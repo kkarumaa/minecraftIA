@@ -55,7 +55,7 @@ class PerformTests(unittest.TestCase):
     def test_motion_steps_preserve_signed_totals(self):
         deltas = list(motion_steps(-17, 8, 6))
         self.assertEqual(len(deltas), 6)
-        self.assertEqual(tuple(map(sum, zip(*deltas))), (-17, 8))
+        self.assertEqual(tuple(map(sum, zip(*deltas, strict=True))), (-17, 8))
 
     def test_normal_action_releases_inputs_in_reverse_order(self):
         ownership = [0, 0, 0]

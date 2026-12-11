@@ -113,7 +113,7 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 & $python .\scripts\mc.py capture --hwnd $hwnd --capture .\captures\etat.png --wait 5
 ```
 
-Utilisez Python 3.12. Si nécessaire, créez l’environnement avec `py -3.12 -m venv .venv` ou avec le chemin de votre installation Python. La bibliothèque standard suffit pour la capture GDI et l’encodage PNG.
+Utilisez Python 3.12. Si nécessaire, créez l’environnement avec `py -3.12 -m venv .venv` ou avec le chemin de votre installation Python. La bibliothèque standard suffit pour la capture GDI et l’encodage PNG. Pour développer, installez aussi les outils de vérification (Ruff, linter) avec `& $python -m pip install -r requirements-dev.txt`.
 
 Attribuez à `$hwnd` la valeur du champ `hwnd` de la fenêtre voulue dans `status`. Avec une seule fenêtre Java vérifiée, `--hwnd` est facultatif. Si Windows refuse de lire l’exécutable et que `requires_hwnd` vaut `true`, vérifiez le titre et la classe GLFW, puis indiquez explicitement le handle. La détection automatique reconnaît aujourd’hui les titres commençant par `Minecraft` et celui de Direwolf20 ; pour un autre lanceur ou modpack, passez `--hwnd`. `capture` attend cinq secondes par défaut pour vous laisser passer au jeu. Cette commande reste disponible après un arrêt et n’envoie aucune entrée. Utilisez un client en mode fenêtré, entièrement visible, sans superposition ni changement de résolution pendant les actions.
 
@@ -170,6 +170,7 @@ Un PNG par observation figure dans `captures/session-…/`. Le journal JSONL de 
 ## Vérification et limites
 
 ```powershell
+& $python -m ruff check runtime scripts src tests
 & $python -m unittest discover -s tests -v
 & $python -m compileall -q scripts runtime src tests
 & $python -m pip check

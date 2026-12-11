@@ -46,9 +46,10 @@ La mémoire du monde sert à planifier. Une action qui modifie le monde repose t
 - Couvrir les erreurs introduites ou corrigées, notamment les observations invalides ou masquées, les limites spatiales, les résultats inattendus, l’arrêt, la perte de focus et le relâchement après échec.
 - Garder les coordonnées réelles, les captures de session, les journaux, la mémoire SQLite et les profils locaux dans les emplacements ignorés (`captures/`, `reports/`, `config.local.json`). Utiliser des exemples fictifs ou des données de test dédiées dans les fichiers partagés.
 - Distinguer dans les comptes rendus les résultats obtenus en simulation, avec les poids d’un modèle local et dans Minecraft.
-- Vérifier depuis la racine du projet. Si une vérification dépend d’une fenêtre interactive, d’une instance, d’un serveur ou d’un accès indisponible, signaler ce blocage et les contrôles effectivement réalisés.
+- Vérifier depuis la racine du projet, avec les outils de développement de `requirements-dev.txt` installés. `ruff check` doit être propre sur les fichiers modifiés ; corriger les constats ou justifier une exception par un `# noqa: CODE` commenté, sans élargir la configuration de `pyproject.toml` sans accord. Si une vérification dépend d’une fenêtre interactive, d’une instance, d’un serveur ou d’un accès indisponible, signaler ce blocage et les contrôles effectivement réalisés.
 
 ```powershell
+& .\.venv\Scripts\python.exe -m ruff check runtime scripts src tests
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 & .\.venv\Scripts\python.exe -m compileall -q runtime scripts src tests
 & .\.venv\Scripts\python.exe -m pip check

@@ -1,14 +1,14 @@
 import json
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from minecraftia.state import Uncertain
 from runtime.forge_observation import ForgeObserver
 
+from minecraftia.state import Uncertain
 
 SESSION = "ec06f21d-3908-41cd-a412-f3bacf50cbef"
 NEXT_SESSION = "b14fcb57-5c41-42a0-b202-56777e19c32d"

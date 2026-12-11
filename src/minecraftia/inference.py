@@ -1,13 +1,13 @@
 """Provider-independent suggestions for one objective and one observation."""
 
-from dataclasses import dataclass, replace
 import hashlib
-from http.client import HTTPConnection, HTTPException
 import json
 import math
-from pathlib import Path
 import re
 import time
+from dataclasses import dataclass, replace
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
 from typing import Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
 

@@ -1,21 +1,21 @@
-from contextlib import redirect_stdout
 import io
-from pathlib import Path
 import struct
 import sys
 import unittest
-from dataclasses import replace
-from unittest.mock import Mock, patch
 import zlib
+from contextlib import redirect_stdout
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from runtime.win_capture import Frame
 
 from minecraftia.interactions import plan, verify
 from minecraftia.observation import Observer
 from minecraftia.session import session
 from minecraftia.state import Config, Reading, Uncertain
-from runtime.win_capture import Frame
-
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "100.500 65.000 100.500 0 0 minecraft:overworld jour jeu immobile vides"
@@ -51,7 +51,8 @@ class RuleTests(unittest.TestCase):
             verify(self.config, before, replace(before, yaw=177, pitch=-1.2), action)
 
     def test_wrong_dimension_unknown_and_non_finite_are_rejected(self):
-        for line in (ORIGIN.replace("jour", "?"), ORIGIN.replace("100.500", "nan"), ORIGIN.replace("jour", "jour@24000"),
+        for line in (ORIGIN.replace("jour", "?"), ORIGIN.replace("100.500", "nan"),
+                     ORIGIN.replace("jour", "jour@24000"),
                      ORIGIN.replace("immobile", "mobile"), ORIGIN.replace("jeu", "pause")):
             with self.subTest(line=line), self.assertRaises(Uncertain):
                 Reading.parse(line)

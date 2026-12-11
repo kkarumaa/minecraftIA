@@ -1,9 +1,9 @@
 """Provider-independent state and one-action contract."""
 
-from dataclasses import asdict, dataclass, replace
 import math
 import re
 import time
+from dataclasses import asdict, dataclass, replace
 
 from .interactions import near, plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, Action, bed_distance, check_state, verify_motion
@@ -170,7 +170,7 @@ def verify_observed(config, before, after, action):
         raise Uncertain("La fenêtre de jeu a changé ou perdu le focus.")
     check_state(config, new)
     if action.label == "navigate":
-        dx, dz = (end - start for start, end in zip(old.position[::2], new.position[::2]))
+        dx, dz = (end - start for start, end in zip(old.position[::2], new.position[::2], strict=True))
         distance = math.hypot(dx, dz)
         tx, tz = block_center(action.target)[::2]
         vx, vz = tx - old.position[0], tz - old.position[2]

@@ -1,9 +1,9 @@
 """Interactive operator-reviewed session. Each command produces at most one action."""
 
-from dataclasses import asdict
-from datetime import datetime, timezone
 import json
 import math
+from dataclasses import asdict
+from datetime import UTC, datetime
 
 from .interactions import plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, check_state
@@ -24,7 +24,7 @@ def read(snapshot):
 
 
 def record(log, event, **fields):
-    entry = {"time": datetime.now(timezone.utc).isoformat(), "event": event, **fields}
+    entry = {"time": datetime.now(UTC).isoformat(), "event": event, **fields}
     print(json.dumps(entry, ensure_ascii=False), file=log, flush=True)
 
 
@@ -117,7 +117,9 @@ def session(desktop, target, config, captures, log, execute, request_stop, resum
             raise Uncertain("Démarrage hors vue de jeu ou hors de la position de départ configurée.")
         record(log, "observation", capture=str(shot.path), state=asdict(before), resume=resume)
         while before.screen != "lit":
-            line = input("observe | walk MS | look DX DY | open | take X Y | deposit X Y | close | sleep | quit > ").strip()
+            line = input(
+                "observe | walk MS | look DX DY | open | take X Y | deposit X Y | close | sleep | quit > "
+            ).strip()
             if line == "quit":
                 return
             if line == "observe":

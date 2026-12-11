@@ -1,15 +1,16 @@
-from dataclasses import asdict, replace
-from pathlib import Path
 import sys
 import unittest
+from dataclasses import asdict, replace
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from runtime.forge_control import ForgeControl, as_json, transfer_slot
+
 from minecraftia.engine import Engine, plan_observed, same_evidence, verify_observed
 from minecraftia.simulation import make_simulation
 from minecraftia.state import Config, Uncertain
-from runtime.forge_control import ForgeControl, as_json, transfer_slot
 
 
 class ProofTests(unittest.TestCase):

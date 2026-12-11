@@ -1,11 +1,11 @@
 """Native desktop capture and lossless PNG output, using the Python standard library."""
 
 import ctypes as C
+import struct
+import zlib
 from ctypes import wintypes as W
 from dataclasses import dataclass
 from pathlib import Path
-import struct
-import zlib
 
 
 @dataclass(frozen=True)

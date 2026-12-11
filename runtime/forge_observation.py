@@ -9,7 +9,6 @@ from uuid import UUID
 from minecraftia.engine import Observation
 from minecraftia.state import Reading, Uncertain, vector
 
-
 _RESOURCE_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9/_.-]+")
 _MAX_BYTES = 64 * 1024
 

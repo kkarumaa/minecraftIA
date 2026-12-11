@@ -1,8 +1,8 @@
 """Native screenshots associated with one foreground window and observation."""
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
-import time
 
 from .state import Uncertain
 

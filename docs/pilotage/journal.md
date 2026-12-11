@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Ajout de Ruff aux vérifications
+
+- **Agent / modèle :** Claude Code (Opus 5.5).
+- **Objectif de la session :** intégrer le linter Ruff, accepté par le joueur, au développement et aux comptes rendus des sous-agents.
+- **Réalisé :** Ruff 0.17.7 installé dans `.venv` et figé dans `requirements-dev.txt` ; configuration `[tool.ruff]` dans `pyproject.toml` (E402 ignoré dans `scripts/` et `tests/`, qui ajoutent `src/` au chemin) ; constats corrigés dans les fichiers propres (imports triés, `zip(strict=True)`, `itertools.pairwise`, lignes longues, `noqa: B023` commenté dans `runtime/forge_control.py`, faux positif d’un rappel synchrone). AGENTS.md, README, `delegation.md` et etat.md mis à jour. Non commité.
+- **Vérifications :** simulation uniquement. `ruff check` : 15 constats restants, tous dans les fichiers du chantier de détection de fenêtre en cours (voir etat.md, Dette) ; `unittest` 87 tests OK sur l’arbre de travail incluant ce chantier, et 72 tests dont 1 erreur connue (voir etat.md, Dette) sur le contenu seul du commit Ruff ; `compileall` OK ; `pip check` OK.
+- **Décisions :** voir etat.md, Décisions structurantes.
+- **Non terminé / blocages :** fichiers du chantier de détection de fenêtre non touchés pour ne pas interférer avec le travail en cours ; README partagé avec ce chantier.
+- **Passation :** commiter Ruff séparément du chantier de détection de fenêtre, puis traiter les 15 constats restants à sa clôture.
+
 ## 2026-12-11 — Risque du clic gauche hors interface
 
 - **Agent / modèle :** Claude Code (Opus 5.5).

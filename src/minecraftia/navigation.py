@@ -1,7 +1,7 @@
 """Short constrained moves and checks against the observed postcondition."""
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 from .state import Uncertain, vector
 
@@ -84,7 +84,7 @@ def verify_motion(config, before, after, action):
     pitch = after.pitch - before.pitch
     if action.label == "walk":
         vx, vz = toward(before.yaw)
-        dx, dy, dz = (end - start for start, end in zip(before.position, after.position))
+        dx, dy, dz = (end - start for start, end in zip(before.position, after.position, strict=True))
         forward, sideways = dx * vx + dz * vz, dx * vz - dz * vx
         if (travel > config.zone.travel or forward <= POSITION_ERROR
                 or abs(dy) > POSITION_ERROR or abs(sideways) > max(POSITION_ERROR, forward * 0.2)
@@ -96,7 +96,7 @@ def verify_motion(config, before, after, action):
     if travel > POSITION_ERROR:
         raise Uncertain("La position a changé pendant une action sur place.")
     if action.label == "look":
-        for delta, actual in zip(action.delta, (yaw, pitch)):
+        for delta, actual in zip(action.delta, (yaw, pitch), strict=True):
             if (delta and (delta * actual <= 0 or abs(actual) <= ANGLE_ERROR or abs(actual) > 35)
                     or not delta and abs(actual) > ANGLE_ERROR):
                 raise Uncertain("La rotation observée ne correspond pas au mouvement prévu.")

@@ -1,12 +1,11 @@
 import io
 import json
-from pathlib import Path
 import subprocess
 import sys
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -14,7 +13,6 @@ from minecraftia.engine import Engine
 from minecraftia.protocol import dispatch, serve
 from minecraftia.simulation import make_simulation
 from minecraftia.state import Config
-
 
 ROOT = Path(__file__).resolve().parents[1]
 

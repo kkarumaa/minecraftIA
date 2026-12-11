@@ -1,15 +1,16 @@
 import json
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from minecraftia.inference import InferenceError, OllamaAgent, load_agent
 from runtime.local_setup import GIB, recommend_profile, setup_local
+
+from minecraftia.inference import InferenceError, OllamaAgent, load_agent
 
 PROFILES = ROOT / "config.inference.example.json"
 RESOURCES = {"ram": {"free_bytes": 17 * GIB},

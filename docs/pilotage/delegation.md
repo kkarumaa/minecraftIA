@@ -13,7 +13,7 @@ Le chef de projet confie un chantier à un sous-agent avec la **consigne** ci-de
 - **Fichiers autorisés en écriture :** liste exhaustive ; tout autre fichier est en lecture seule.
 - **Interfaces à respecter :** signatures, formats, protocole v1 à ne pas modifier.
 - **Limites :** ce qui est interdit (Minecraft, installation de dépendance, réseau, commit…).
-- **Vérifications attendues :** commandes à lancer et niveau de preuve visé (simulation, poids locaux, Minecraft).
+- **Vérifications attendues :** au minimum celles d’AGENTS.md (`ruff check`, `unittest`, `compileall`, `pip check`), plus les commandes propres au chantier et le niveau de preuve visé (simulation, poids locaux, Minecraft).
 - **Modèle et effort :** choix retenu pour ce chantier.
 ```
 
@@ -25,7 +25,7 @@ Le chef de projet confie un chantier à un sous-agent avec la **consigne** ci-de
 - **Résultat :** fait / partiel / bloqué, en une phrase.
 - **Fichiers modifiés :** chemins.
 - **Décisions touchant d’autres composants :** …
-- **Commandes et résultats :** avant et après les changements, pour distinguer une régression d’un échec déjà présent.
+- **Commandes et résultats :** avant et après les changements, pour distinguer une régression d’un échec déjà présent ; `ruff check` lancé juste avant de rendre le compte rendu, constats restants listés avec leur justification.
 - **Niveau de preuve :** simulation / poids locaux / Minecraft (version, chargeur, solo ou serveur).
 - **Écarts à la consigne :** fichiers hors liste, limites non tenues, avec la raison.
 - **Reste à vérifier :** cas non couverts, vérifications impossibles et pourquoi.

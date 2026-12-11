@@ -3,7 +3,8 @@
 import json
 
 from .engine import BLOCK, ITEM, VERSION, integer
-from .objectives import ACTION_SCHEMA, CRITERIA_SCHEMA, schema_object as object_schema
+from .objectives import ACTION_SCHEMA, CRITERIA_SCHEMA
+from .objectives import schema_object as object_schema
 from .protocol import dispatch, reject_constant, unique_object
 
 MCP_VERSION = "2025-11-25"
@@ -35,7 +36,8 @@ def tools_for(engine, agent, managed=None):
                 "dimension": TEXT, "filters": {"type": "object"},
             }),
             "mission_create": ("Enregistrer une demande et, si défini, un objectif de transfert précis.", {
-                "mission_id": TEXT, "objective": TEXT, "transfer": {"anyOf": [*TRANSFER_PLAN["anyOf"], {"type": "null"}]},
+                "mission_id": TEXT, "objective": TEXT,
+                "transfer": {"anyOf": [*TRANSFER_PLAN["anyOf"], {"type": "null"}]},
             }),
             "mission_plan": ("Fixer le transfert d’une mission dont l’objectif était encore à préciser.", {
                 "mission_id": TEXT, "transfer": TRANSFER_PLAN,

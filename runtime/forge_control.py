@@ -1,20 +1,20 @@
 """Operator-confirmed Win32 actions bound to an integrated Forge connection."""
 
-from contextlib import contextmanager
-from dataclasses import asdict, replace
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+from pathlib import Path
 from uuid import uuid4
 
-from minecraftia.engine import Engine, MAX_AGE, same_evidence
-from minecraftia.observation import Observer
-from minecraftia.state import Uncertain
 from runtime.forge_observation import ForgeObserver
 from runtime.minecraft_control import STOP_FILE, Windows, run_action
 
+from minecraftia.engine import MAX_AGE, Engine, same_evidence
+from minecraftia.observation import Observer
+from minecraftia.state import Uncertain
 
 TRIAL_ACTIONS = ("walk", "look", "open", "close", "sleep", "transfer_exact")
 
@@ -199,9 +199,10 @@ def qualify_game(*, config, telemetry, session_id, hwnd, reports):
                 backend.approve(name, args)
                 before = engine.observe()
                 attempt = {}
+                # Rappel exécuté pendant engine.propose, dans la même itération : la capture est voulue.
                 def prepared(frame, action):
-                    attempt.update(action=asdict(action), name=name, args=args, tick=frame.tick)
-                    _journal(log, {"event": "prepared", **attempt, "before": frame.public()})
+                    attempt.update(action=asdict(action), name=name, args=args, tick=frame.tick)  # noqa: B023
+                    _journal(log, {"event": "prepared", **attempt, "before": frame.public()})  # noqa: B023
                 result = engine.propose(name, args, before, before_execute=prepared)
                 if result["status"] == "confirmed":
                     _journal(log, {"event": "verified", **attempt, "after": result["observation"]})

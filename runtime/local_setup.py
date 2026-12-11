@@ -2,14 +2,14 @@
 
 import csv
 import ctypes
-from datetime import datetime, timezone
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from minecraftia.inference import PROMPT_DIGEST, InferenceError, make_agent, read_profiles
@@ -92,7 +92,8 @@ def recommend_profile(resources, profiles, minecraft_ram_gib, minecraft_vram_gib
         for name, (model, hardware, context, ram_needed, vram_needed) in PROFILE_REQUIREMENTS.items():
             spec = profiles.get(name)
             if (isinstance(spec, dict) and spec.get("engine") == "ollama"
-                    and (spec.get("model"), spec.get("hardware"), spec.get("context_tokens")) == (model, hardware, context)
+                    and (spec.get("model"), spec.get("hardware"), spec.get("context_tokens"))
+                    == (model, hardware, context)
                     and free_ram >= ram_needed
                     and (not vram_needed or free_vram is not None and free_vram >= vram_needed)):
                 fitting.append(name)
@@ -163,7 +164,7 @@ def setup_local(profiles, output, *, profile=None, confirm=False, pull=False, tr
     if agent.installed_model() != identity:
         raise InferenceError("Les poids ou le moteur ont changé pendant la qualification.")
     settings = agent.operational_settings()
-    evidence = {"version": 1, "measured_at": datetime.now(timezone.utc).isoformat(),
+    evidence = {"version": 1, "measured_at": datetime.now(UTC).isoformat(),
                 "prompt_digest": PROMPT_DIGEST,
                 "settings": settings, "identity": identity, "resources": resources,
                 "minecraft_reservation": recommendation,

@@ -1,11 +1,12 @@
 """Reproducible simulated qualification with a model choosing every action."""
 
-from dataclasses import replace
+import itertools
 import json
+from dataclasses import replace
 from statistics import median
 from time import perf_counter
 
-from .engine import Engine, VERSION, block_center, counts
+from .engine import VERSION, Engine, block_center, counts
 from .interactions import near
 from .protocol import dispatch
 from .simulation import Simulation
@@ -151,7 +152,7 @@ class QualificationWorld(Simulation):
 
     def inventories(self):
         return {name: counts(self.chests[block]) for name, block in zip(
-            ("principal", "reserve", "depot"), self.config.chests
+            ("principal", "reserve", "depot"), self.config.chests, strict=True
         )} | {"joueur": counts(self.player)}
 
 
@@ -295,7 +296,7 @@ def qualify_once(config, agent, max_decisions, stop_requested=lambda: False):
     if status == "budget_epuise" and slept and world.reading.screen == "jeu" and world.inventories() == expected:
         status = "reussie"
     times = [entry["secondes"] for entry in trace]
-    recovery = [(left["statut"], right["statut"]) for left, right in zip(trace, trace[1:])
+    recovery = [(left["statut"], right["statut"]) for left, right in itertools.pairwise(trace)
                 if left["statut"] in {"refused", "abstention"}]
     return {
         "statut": status, "secondes_totales": round(perf_counter() - started, 4),

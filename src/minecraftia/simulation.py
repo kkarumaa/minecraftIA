@@ -1,14 +1,13 @@
 """Deterministic fixture and one-action-at-a-time chest mission."""
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
 
 from .engine import Observation, Stopped, block_center, counts, parameters
 from .interactions import near
 from .state import Reading, Uncertain
-
 
 SCENARIOS = ("normal", "insufficient", "night", "stopped", "uncertain")
 ITEM = "minecraft:iron_ingot"
@@ -202,7 +201,8 @@ def run_mission(engine, mission):
 
     identity = (source, destination, item, quantity)
     if identity in engine.mission_checkpoints:
-        return summary("refused", reason="Cette mission est déjà entamée. Vérifier les stocks et traiter le reliquat directement.",
+        return summary("refused",
+                       reason="Cette mission est déjà entamée. Vérifier les stocks et traiter le reliquat directement.",
                        checkpoint=engine.mission_checkpoints[identity])
     key = identity
     engine.mission_checkpoints[key] = {"status": "in_progress", "taken_confirmed": 0, "deposited_confirmed": 0}

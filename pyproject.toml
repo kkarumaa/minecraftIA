@@ -11,3 +11,18 @@ dependencies = []
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src", "runtime", "scripts", "tests"]
+extend-exclude = ["forge", "captures", "reports", "worlds"]
+
+[tool.ruff.lint]
+# Erreurs pyflakes/pycodestyle, ordre des imports, pièges courants, syntaxe Python 3.12.
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Les scripts et les tests ajoutent src/ au chemin d’import avant d’importer minecraftia.
+"scripts/*.py" = ["E402"]
+"tests/*.py" = ["E402"]

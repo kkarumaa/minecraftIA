@@ -1,7 +1,7 @@
 """Durable, bounded operations shared by JSON Lines and MCP."""
 
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 from time import monotonic
 
 from .engine import MAX_AGE, Observation, counts, same_evidence, verify_observed
@@ -9,7 +9,6 @@ from .navigation import Action
 from .objectives import CRITERIA_SCHEMA, action_spec, evaluate, validate_criteria
 from .simulation import Simulation, approach, validate_mission
 from .state import Reading, Uncertain
-
 
 MANAGED_OPERATIONS = {
     "context": (),
@@ -304,7 +303,8 @@ class ManagedSession:
             return self.mission_status(mission_id)
         stage_index, stage = next((index, stage) for index, stage in enumerate(progress["objectives"])
                                   if stage["status"] != "confirmed")
-        source, destination, item, quantity = validate_mission(self.engine.config, transfer_entries(transfer)[stage_index])
+        entry = transfer_entries(transfer)[stage_index]
+        source, destination, item, quantity = validate_mission(self.engine.config, entry)
         missing = sorted(set(Simulation.capabilities) - {cap["name"] for cap in self.engine.capabilities()})
         if missing:
             return {**progress, "status": "refused", "missing_capabilities": missing}

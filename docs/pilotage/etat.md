@@ -41,6 +41,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | 2026-12-11 | Qualification en jeu sur l’instance vanilla FTB (Minecraft 1.20.6), monde figé `MinecraftIA-Qualification` : Survie, Paisible, superflat, graine `minecraftia`, commandes autorisées pour l’opérateur seulement. | Demande du joueur : un seul monde nommé, restauré avant chaque essai ; ne pas toucher aux autres mondes. |
 | 2026-12-11 | L’outil s’adapte aux réglages du client (raccourcis, clavier, pause, entrée brute) sans les modifier. | Décision du joueur : il doit fonctionner sur n’importe quel client tel qu’il est configuré. |
 | 2026-12-11 | Toute nouvelle dépendance et toute modification technique importante se discutent avec le joueur avant d’être engagées. | Le joueur est ingénieur de développement et veut valider ces choix. |
+| 2026-12-11 | Ruff 0.17.7 (dépendance de développement, `requirements-dev.txt`) fait partie des vérifications ; règles `E`, `F`, `I`, `B`, `UP`, lignes de 120 caractères, sans `ruff format` pour l’instant. Tout sous-agent le lance avant son compte rendu. | Accord du joueur : détecter noms non définis, imports inutiles et pièges courants que `compileall` ne voit pas. |
 | 2026-12-11 | Règles des agents centralisées dans AGENTS.md, importées par CLAUDE.md. | Une seule source pour Codex, Claude Code et les autres agents. |
 
 ## Dette et anomalies connues
@@ -50,6 +51,9 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 - `runtime/minecraft_control.py` envoie des touches physiques fixes (table `KEYS`) en supposant les raccourcis par défaut, et la procédure du README demande au joueur de modifier ses réglages (Attaquer, entrée brute, pause à la perte de focus). Contraire à la règle du 2026-12-11 : lire les raccourcis effectifs, tenir compte de la disposition du clavier (AZERTY sur la machine de qualification) et tolérer `rawMouseInput` et `pauseOnLostFocus`, actifs dans l’instance vanilla.
 - **Risque à traiter avec E6 — clic gauche hors interface.** Désaffecter « Attaquer » protégeait le monde : un Maj + clic gauche envoyé alors que le coffre n’est plus ouvert (fermeture, latence, observation périmée, vue déplacée) ne faisait rien. Sans ce réglage, le clic part dans le monde et peut casser un bloc fragile (torche, culture, rail), commencer à miner, casser si le bouton reste enfoncé, ou frapper une entité ou un autre joueur. L’outil doit donc : n’envoyer un clic gauche que dans une interface confirmée par une capture prise juste avant ; l’annuler si l’observation est trop ancienne ou ambiguë ; relâcher le bouton même après une erreur ; n’autoriser aucun clic gauche dans le monde tant qu’aucune mission n’exige de casser un bloc. Prévoir des tests dédiés (interface fermée entre l’observation et le clic, capture périmée, échec avant relâchement).
+
+- Constats Ruff restants (15) dans les fichiers du chantier de détection de fenêtre, non commité au moment de l’ajout de Ruff et laissés intacts : `runtime/minecraft_control.py`, `scripts/mc.py`, `src/minecraftia/state.py`, `src/minecraftia/window_selection.py`, `tests/test_inference.py`, `tests/test_window_detection.py`. Les corriger en clôturant ce chantier (`ruff check --fix` pour les imports, puis les lignes longues, `UP031` et le `zip` sans `strict=`).
+- Formatage automatique (`ruff format`) non activé : à décider avec le joueur, dans un commit dédié qui ne mélange pas d’autre changement.
 
 ## Blocages et décisions en attente du joueur
 

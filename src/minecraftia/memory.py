@@ -1,16 +1,15 @@
 """Local planning evidence and a durable journal for mutation requests."""
 
-from contextlib import contextmanager
 import json
 import math
 import os
-from pathlib import Path
 import sqlite3
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 from .engine import Observation, counts
 from .state import Uncertain
-
 
 _SCHEMA = (
     """CREATE TABLE sessions (
@@ -474,7 +473,9 @@ class WorldMemory:
                 raise Uncertain("Mission inconnue dans ce monde et cette dimension.")
             mission = json.loads(row["mission"])
             if mission["transfer"] is not None and mission["transfer"] != transfer:
-                raise Uncertain("Le transfert est déjà fixé. Consulter les effets confirmés avant de traiter un reliquat.")
+                raise Uncertain(
+                    "Le transfert est déjà fixé. Consulter les effets confirmés avant de traiter un reliquat."
+                )
             mission.setdefault("initial_transfer", mission["transfer"])
             mission["transfer"] = transfer
             db.execute(
