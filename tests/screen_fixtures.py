@@ -96,7 +96,7 @@ class F3Spec:
     pitch: float = 12.5
     facing: str | None = None  # None : déduit du lacet ; sinon valeur forcée (incohérence)
     dimension: str = "minecraft:overworld"
-    target: tuple | None = (3, 64, -5)
+    target: tuple | None = (12, 65, -10)  # dans la portée et sur le rayon du regard par défaut
     target_type: str | None = "minecraft:chest"
     layout: str = "a"  # "a" ou "b" : deux dispositions de lignes fictives (profils par version)
     omit: tuple = ()  # clés de lignes absentes (reduced_debug_info)
@@ -187,7 +187,8 @@ def f3_variants(width=1280, height=720):
         "f3_nominal_s2": f3_frame(1280, 720, 2, base, "f3_nominal_s2"),
         "f3_nominal_s3_1080p": f3_frame(1920, 1080, 3, base, "f3_nominal_s3_1080p"),
         "f3_nominal_s1_small": f3_frame(854, 480, 1, base, "f3_nominal_s1_small"),
-        "f3_negative_sign": f3_frame(width, height, None, replace(base, position=(-12.5, 64.0, -7.25)),
+        "f3_negative_sign": f3_frame(width, height, None,
+                                     replace(base, position=(-12.5, 64.0, -7.25), target=(-13, 65, -10)),
                                      "f3_negative_sign"),
         "f3_ambiguous_glyph": f3_frame(width, height, None, replace(base, alter="xyz"), "f3_ambiguous_glyph"),
         "f3_reduced_debug": f3_frame(width, height, None, replace(base, omit=("xyz", "block", "target", "target_type")),
@@ -197,6 +198,8 @@ def f3_variants(width=1280, height=720):
         "f3_block_mismatch": f3_frame(width, height, None, replace(base, block=(99, 64, -8)), "f3_block_mismatch"),
         "f3_facing_mismatch": f3_frame(width, height, None, replace(base, facing="north", yaw=0.0),
                                        "f3_facing_mismatch"),
+        "f3_target_out_of_range": f3_frame(width, height, None, replace(base, target=(12, 58, -40)),
+                                           "f3_target_out_of_range"),
         "f3_layout_b": f3_frame(width, height, None, replace(base, layout="b"), "f3_layout_b"),
     }
 
@@ -383,3 +386,18 @@ class ScriptedFrameSource:
 
     def guard(self):
         self.guards += 1
+
+
+# ---------------------------------------------------------------------------------------------------
+# Gabarits de la police fictive (lot L3)
+# ---------------------------------------------------------------------------------------------------
+
+def fictive_font():
+    """``GlyphFont`` des gabarits de la police fictive 5x7 (avance 6), pour les lecteurs de texte."""
+    from minecraftia.screen_text import Glyph, GlyphFont
+
+    glyphs = {}
+    for char, pattern in FONT.items():
+        rows = [pattern[row * GLYPH_W:(row + 1) * GLYPH_W] for row in range(GLYPH_H)]
+        glyphs[char] = Glyph.from_rows(rows, ADVANCE)
+    return GlyphFont(glyphs, GLYPH_H)

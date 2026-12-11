@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Lot L3 de l’observation par écran et numpy
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (L3), Haiku (vérifications).
+- **Objectif de la session :** lecture du texte et de l’écran F3 par gabarits.
+- **Réalisé :** numpy 2.5.5 installé dans `.venv` avec l’accord du joueur, épinglé dans `requirements.txt` et déclaré dans `pyproject.toml` (`numpy>=2.5,<3`) ; README (installation). `src/minecraftia/screen_text.py`, `src/minecraftia/screen_f3.py` (lecture F3, recoupements, décision d’ouverture de F3 sans envoi d’entrée), décodeur PNG en lecture seule dans `runtime/client_files.py`, fixtures complétées, 72 tests. Après relecture : recoupement du bloc visé activé par défaut (portée 6 blocs), ouverture de F3 permise avec le seul motif `unknown_format`. Précisions dans la section 1.9 de `docs/observation-ecran.md`.
+- **Vérifications :** simulation uniquement. `ruff check` OK ; `unittest` 311 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK ; aucun import de `runtime/` depuis `src/`. Lecture F3 ~21 ms sur trame simulée 1920×1080.
+- **Décisions :** numpy retenu et épinglé ; échec fermé du recoupement du bloc visé ; F3 ouvrable sans version connue.
+- **Non terminé / blocages :** formats et rendu F3 réels non qualifiés (liste dans la dette).
+- **Passation :** lancer L4 et L5 en parallèle.
+
 ## 2026-12-11 — Lots L1, L2 et L6 de l’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; trois sous-agents Sonnet en parallèle, Haiku pour les vérifications.

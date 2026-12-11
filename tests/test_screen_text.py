@@ -1,0 +1,428 @@
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+import zlib
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from runtime.client_files import decode_png, read_png
+
+import screen_fixtures as fx
+from minecraftia.screen_contracts import Rect
+from minecraftia.screen_observation import Quality, Source
+from minecraftia.screen_reading import GlyphReader
+from minecraftia.screen_text import (
+    BLANK_ADVANCES,
+    IDENTITY_ROWS,
+    Glyph,
+    GlyphFont,
+    PixelSheet,
+    TemplateGlyphReader,
+    TextStyle,
+    font_from_glyph_sheet,
+)
+from minecraftia.state import Uncertain
+
+T = 100.0
+STYLE = TextStyle(color=fx.TEXT, shadow=fx.SHADOW)
+FONT = fx.fictive_font()
+
+
+def draw_variable(canvas, x, y, text, font, scale, color=fx.TEXT, shadow=fx.SHADOW):
+    """Dessine ``text`` avec les largeurs et avances propres à chaque glyphe de ``font``."""
+    def one(px, py, glyph, tint):
+        for column, bits in enumerate(glyph.columns):
+            for row in range(font.height):
+                if bits >> row & 1:
+                    canvas.rect(px + column * scale, py + row * scale, scale, scale, tint)
+
+    cursor = x
+    for char in text:
+        glyph = font.glyphs[char]
+        if shadow is not None:
+            one(cursor + scale, y + scale, glyph, shadow)
+        one(cursor, y, glyph, color)
+        cursor += glyph.advance * scale
+
+
+def line_frame(text, scale=2, x=0, width=640, height=120, shadow=True, font=FONT, name="line"):
+    canvas = fx.Canvas(width, height)
+    y = 4 * scale
+    if font is FONT:
+        canvas.text(x * scale, y, text, scale, shadow=shadow)
+    else:
+        draw_variable(canvas, x * scale, y, text, font, scale, shadow=fx.SHADOW if shadow else None)
+    rect = Rect(0, y, width, (font.height + 1) * scale)
+    return canvas.freeze(), rect
+
+
+def fixture_rect(fixture, key):
+    rect = fixture.rects[key]
+    return Rect(rect.x, rect.y, rect.width + fixture.scale, rect.height)
+
+
+class GlyphModelTests(unittest.TestCase):
+    def test_glyph_from_rows_encodes_columns_top_to_bottom(self):
+        glyph = Glyph.from_rows([[1, 0], [0, 0], [1, 1]])
+        self.assertEqual(glyph.columns, (0b101, 0b100))
+        self.assertEqual(glyph.advance, 3)
+
+    def test_invalid_glyphs_and_fonts_are_refused(self):
+        for rows in ([], [[]], [[1, 0], [1]]):
+            with self.assertRaises(Uncertain):
+                Glyph.from_rows(rows)
+        with self.assertRaises(Uncertain):
+            Glyph((1, 2, 3), 2)  # avance plus étroite que la largeur
+        with self.assertRaises(Uncertain):
+            GlyphFont({"a": Glyph((1 << 8,), 2)}, 7)  # colonne plus haute que la cellule
+        with self.assertRaises(Uncertain):
+            GlyphFont({"ab": Glyph((1,), 2)}, 7)
+        with self.assertRaises(Uncertain):
+            GlyphFont({"a": Glyph((1,), 2)}, 17)
+
+    def test_reader_satisfies_the_glyph_reader_protocol(self):
+        reader: GlyphReader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        frame, rect = line_frame("Block: 1 2 3")
+        self.assertEqual(reader.read_text(frame, rect, captured_at=T).value, "Block: 1 2 3")
+
+    def test_invalid_reader_parameters(self):
+        for scale in (0, 1.5, "2"):
+            with self.assertRaises(Uncertain):
+                TemplateGlyphReader(FONT, scale)
+        with self.assertRaises(Uncertain):
+            TextStyle(color=(300, 0, 0))
+        with self.assertRaises(Uncertain):
+            TextStyle(shadow_offset=0)
+
+
+class FixtureReadingTests(unittest.TestCase):
+    def test_every_f3_line_is_read_exactly_at_each_scale(self):
+        for name, fixture in fx.f3_variants().items():
+            if name in ("f3_ambiguous_glyph", "f3_partially_covered"):
+                continue
+            reader = TemplateGlyphReader(FONT, fixture.scale, style=STYLE)
+            for key in fixture.rects:
+                with self.subTest(fixture=name, line=key):
+                    field = reader.read_text(fixture.frame, fixture_rect(fixture, key), captured_at=T)
+                    self.assertTrue(field.ok, field.evidence)
+                    self.assertEqual(field.value, fixture.truth[key])
+                    self.assertIs(field.source, Source.SCREEN)
+                    self.assertLess(field.confidence, 1.0)  # 1.0 est réservé au recoupement
+                    self.assertEqual(field.captured_at, T)
+
+    def test_negative_sign_is_read(self):
+        fixture = fx.f3_variants()["f3_negative_sign"]
+        reader = TemplateGlyphReader(FONT, fixture.scale, style=STYLE)
+        self.assertEqual(reader.read_text(fixture.frame, fixture_rect(fixture, "xyz"), captured_at=T).value,
+                         "XYZ: -12.500 / 64.00000 / -7.250")
+
+    def test_altered_glyph_makes_the_whole_line_unreadable(self):
+        fixture = fx.f3_variants()["f3_ambiguous_glyph"]
+        reader = TemplateGlyphReader(FONT, fixture.scale, style=STYLE)
+        field = reader.read_text(fixture.frame, fixture_rect(fixture, "xyz"), captured_at=T)
+        self.assertIs(field.quality, Quality.UNREADABLE)
+        self.assertIsNone(field.value)
+        other = reader.read_text(fixture.frame, fixture_rect(fixture, "dimension"), captured_at=T)
+        self.assertTrue(other.ok)  # les autres lignes restent lisibles
+
+    def test_covered_line_is_unreadable_not_masked(self):
+        fixture = fx.f3_variants()["f3_partially_covered"]
+        reader = TemplateGlyphReader(FONT, fixture.scale, style=STYLE)
+        field = reader.read_text(fixture.frame, fixture_rect(fixture, "xyz"), captured_at=T)
+        self.assertIs(field.quality, Quality.UNREADABLE)
+
+    def test_region_without_text_is_masked(self):
+        fixture = fx.f3_variants()["f3_closed"]
+        reader = TemplateGlyphReader(FONT, fixture.scale, style=STYLE)
+        field = reader.read_text(fixture.frame, Rect(0, 4, 500, reader.line_height), captured_at=T)
+        self.assertIs(field.quality, Quality.MASKED)
+
+    def test_wrong_scale_is_unreadable(self):
+        fixture = fx.f3_variants()["f3_nominal_s2"]
+        for wrong in (1, 3):
+            reader = TemplateGlyphReader(FONT, wrong, style=STYLE)
+            field = reader.read_text(fixture.frame, fixture_rect(fixture, "xyz"), captured_at=T)
+            self.assertFalse(field.ok)
+
+    def test_invalid_frame_or_region_is_unreadable_and_never_raises(self):
+        fixture = fx.f3_variants()["f3_nominal_s2"]
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        too_far = Rect(fixture.frame.width - 10, 0, 100, reader.line_height)
+        small = Rect(0, 0, 100, reader.line_height - 2)
+        broken = replace(fixture.frame, rgb=fixture.frame.rgb[:-3])
+        for frame, rect in ((fixture.frame, too_far), (fixture.frame, small),
+                            (broken, fixture_rect(fixture, "xyz"))):
+            self.assertIs(reader.read_text(frame, rect, captured_at=T).quality, Quality.UNREADABLE)
+
+    def test_text_without_shadow_is_unreadable_for_a_shadowed_style(self):
+        frame, rect = line_frame("12.5 / -7", shadow=False)
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        self.assertIs(reader.read_text(frame, rect, captured_at=T).quality, Quality.UNREADABLE)
+        flat = TemplateGlyphReader(FONT, 2, style=TextStyle(color=fx.TEXT, shadow=None))
+        self.assertEqual(flat.read_text(frame, Rect(0, 8, 640, flat.line_height), captured_at=T).value, "12.5 / -7")
+
+    def test_color_tolerance(self):
+        canvas = fx.Canvas(300, 60)
+        canvas.text(0, 8, "12.5", 2, color=(fx.TEXT[0] - 3, fx.TEXT[1], fx.TEXT[2] + 2))
+        frame, rect = canvas.freeze(), Rect(0, 8, 300, 16)
+        self.assertFalse(TemplateGlyphReader(FONT, 2, style=STYLE).read_text(frame, rect, captured_at=T).ok)
+        tolerant = TemplateGlyphReader(FONT, 2, style=replace(STYLE, tolerance=4))
+        self.assertEqual(tolerant.read_text(frame, rect, captured_at=T).value, "12.5")
+
+    def test_alphabet_restricts_the_candidates(self):
+        frame, rect = line_frame("12.5 / -7")
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        digits = "0123456789 .-/"
+        self.assertEqual(reader.read_text(frame, rect, captured_at=T, alphabet=digits).value, "12.5 / -7")
+        self.assertIs(reader.read_text(frame, rect, captured_at=T, alphabet="0123").quality, Quality.UNREADABLE)
+        restricted = TemplateGlyphReader(FONT, 2, style=STYLE, alphabet=digits)
+        self.assertEqual(restricted.read_text(frame, rect, captured_at=T).value, "12.5 / -7")
+
+    def test_blank_runs_are_refused_unless_allowed(self):
+        frame, rect = line_frame("ab  cd")
+        strict = TemplateGlyphReader(FONT, 2, style=STYLE)
+        self.assertIs(strict.read_text(frame, rect, captured_at=T).quality, Quality.UNREADABLE)
+        lax = TemplateGlyphReader(FONT, 2, style=STYLE, max_blank_run=2)
+        self.assertEqual(lax.read_text(frame, rect, captured_at=T).value, "ab  cd")
+
+    def test_aligned_reading_finds_the_origin_of_right_aligned_text(self):
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        for x in (3, 50, 131):
+            frame, rect = line_frame("Block: 1 2 3", x=x)
+            self.assertEqual(reader.read_aligned(frame, rect, captured_at=T).value, "Block: 1 2 3")
+
+    def test_reading_is_deterministic_and_does_not_modify_the_frame(self):
+        fixture = fx.f3_variants()["f3_nominal_s2"]
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        before = fixture.frame.rgb
+        first = reader.read_text(fixture.frame, fixture_rect(fixture, "xyz"), captured_at=T)
+        second = reader.read_text(fixture.frame, fixture_rect(fixture, "xyz"), captured_at=T)
+        self.assertEqual(first, second)
+        self.assertEqual(before, fixture.frame.rgb)
+
+
+class VariableWidthTests(unittest.TestCase):
+    def setUp(self):
+        self.font = GlyphFont({
+            "I": Glyph((0b1111111,), 2),
+            "H": Glyph((0b1111111, 0b0001000, 0b1111111), 4),
+            "a": Glyph((0b1111111, 0, 0b1111111), 4),  # même colonnes que « I » + vide + « I »
+            ".": Glyph((0b1000000,), 2),
+            " ": Glyph((), 4),
+        }, 7)
+
+    def read(self, text, alphabet=None):
+        frame, rect = line_frame(text, font=self.font)
+        reader = TemplateGlyphReader(self.font, 2, style=STYLE, alphabet=alphabet)
+        return reader.read_text(frame, Rect(rect.x, rect.y, rect.width, reader.line_height), captured_at=T)
+
+    def test_narrow_and_wide_glyphs_decode(self):
+        self.assertEqual(self.read("HI.H").value, "HI.H")
+        self.assertEqual(self.read("I H").value, "I H")
+
+    def test_glyph_prefix_is_not_confused_with_a_wider_glyph(self):
+        self.assertEqual(self.read("H").value, "H")  # « I » n'est pas un préfixe de « H »
+
+    def test_two_decodings_are_ambiguous_and_the_alphabet_resolves_it(self):
+        ambiguous = self.read("II")  # « II » et « a » donnent les mêmes pixels
+        self.assertIs(ambiguous.quality, Quality.UNREADABLE)
+        self.assertEqual(self.read("II", alphabet="IH. ").value, "II")
+        self.assertEqual(self.read("a", alphabet="aH. ").value, "a")
+
+    def test_identical_glyphs_in_the_font_are_ambiguous(self):
+        twin = GlyphFont({"l": Glyph((0b1111111,), 2), "|": Glyph((0b1111111,), 2)}, 7)
+        frame, rect = line_frame("l", font=twin)
+        reader = TemplateGlyphReader(twin, 2, style=STYLE)
+        self.assertIs(reader.read_text(frame, rect, captured_at=T).quality, Quality.UNREADABLE)
+        self.assertEqual(reader.read_text(frame, rect, captured_at=T, alphabet="l").value, "l")
+
+
+class GlyphSheetTests(unittest.TestCase):
+    CELL = 8
+
+    def sheet(self, chars=None, channels=4, blank_background=True):
+        """Feuille 128x128 : la cellule de chaque caractère porte son motif fictif (point de code = ligne*16+col)."""
+        chars = chars or [c for c in fx.FONT if c != " "]
+        data = bytearray(128 * 128 * channels)
+        for char in chars:
+            code = ord(char)
+            row, col = divmod(code, 16)
+            for index, on in enumerate(fx.FONT[char]):
+                if on:
+                    px, py = col * 8 + index % fx.GLYPH_W, row * 8 + index // fx.GLYPH_W
+                    offset = (py * 128 + px) * channels
+                    data[offset:offset + channels] = bytes([255] * channels)
+        return PixelSheet(128, 128, channels, bytes(data))
+
+    def expected_columns(self, char):
+        pattern = fx.FONT[char]
+        cols = [sum(1 << r for r in range(fx.GLYPH_H) if pattern[r * fx.GLYPH_W + c]) for c in range(fx.GLYPH_W)]
+        while cols and cols[-1] == 0:
+            cols.pop()
+        return tuple(cols)
+
+    def test_glyphs_are_cut_with_trimmed_width_and_client_advance(self):
+        font = font_from_glyph_sheet(self.sheet())
+        self.assertEqual(font.height, 8)
+        for char in ("a", "X", "0", "-", "/"):
+            glyph = font.glyphs[char]
+            self.assertEqual(glyph.columns, self.expected_columns(char), char)
+            self.assertEqual(glyph.advance, len(self.expected_columns(char)) + 1)
+        self.assertEqual(font.glyphs[" "], Glyph((), BLANK_ADVANCES[" "]))
+
+    def test_other_channel_layouts_give_the_same_font(self):
+        reference = font_from_glyph_sheet(self.sheet(channels=4)).glyphs
+        for channels in (1, 3):
+            self.assertEqual(dict(font_from_glyph_sheet(self.sheet(channels=channels)).glyphs), dict(reference))
+
+    def test_blank_cells_are_omitted_and_the_alphabet_limits_the_font(self):
+        font = font_from_glyph_sheet(self.sheet(chars=["a", "b"]))
+        self.assertEqual(set(font.glyphs), {"a", "b", " "})
+        small = font_from_glyph_sheet(self.sheet(), alphabet="ab ")
+        self.assertEqual(set(small.glyphs), {"a", "b", " "})
+
+    def test_custom_cell_layout(self):
+        rows = list(IDENTITY_ROWS)
+        rows[6] = rows[6].replace("a", "~")  # la cellule de « a » porte « ~ » dans cette disposition
+        font = font_from_glyph_sheet(self.sheet(), rows=rows)
+        self.assertEqual(font.glyphs["~"].columns, self.expected_columns("a"))
+        self.assertNotIn("a", font.glyphs)
+
+    def test_unsupported_sheets_are_refused(self):
+        with self.assertRaises(Uncertain):
+            font_from_glyph_sheet(PixelSheet(256, 256, 4, bytes(256 * 256 * 4)))  # cellules de 16
+        with self.assertRaises(Uncertain):
+            font_from_glyph_sheet(PixelSheet(128, 128, 4, bytes(128 * 128 * 4)), alphabet="a", advances={})  # vide
+        with self.assertRaises(Uncertain):
+            font_from_glyph_sheet(self.sheet(), rows=("abc",) * 16)
+        with self.assertRaises(Uncertain):
+            PixelSheet(2, 2, 2, bytes(8))
+        with self.assertRaises(Uncertain):
+            PixelSheet(2, 2, 4, bytes(3))
+
+    def test_a_font_cut_from_a_sheet_reads_text_drawn_with_it(self):
+        font = font_from_glyph_sheet(self.sheet())
+        for scale in (1, 2, 3):
+            frame, rect = line_frame("Block: 12 64 -8", scale=scale, font=font)
+            reader = TemplateGlyphReader(font, scale, style=STYLE)
+            field = reader.read_aligned(frame, Rect(rect.x, rect.y, rect.width, reader.line_height), captured_at=T)
+            self.assertEqual(field.value, "Block: 12 64 -8", (scale, field.evidence))
+
+
+def png(width, height, color, rows, filters=None, extra=(), bad_crc=False, interlace=0, depth=8):
+    """PNG minimal : ``rows`` = lignes d'octets déjà au format du type de couleur ; ``filters`` : un type par ligne."""
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
+    filters = filters or [0] * height
+    out, previous = bytearray(), bytes(width * channels)
+    for row, kind in zip(rows, filters, strict=True):
+        line = bytearray()
+        for i, value in enumerate(row):
+            left = row[i - channels] if i >= channels else 0
+            up = previous[i]
+            up_left = previous[i - channels] if i >= channels else 0
+            if kind == 0:
+                predictor = 0
+            elif kind == 1:
+                predictor = left
+            elif kind == 2:
+                predictor = up
+            elif kind == 3:
+                predictor = (left + up) // 2
+            else:
+                estimate = left + up - up_left
+                dl, du, dul = abs(estimate - left), abs(estimate - up), abs(estimate - up_left)
+                predictor = left if dl <= du and dl <= dul else up if du <= dul else up_left
+            line.append((value - predictor) & 255)
+        out += bytes([kind]) + line
+        previous = bytes(row)
+
+    def chunk(kind, body):
+        crc = zlib.crc32(kind + body) ^ (1 if bad_crc and kind == b"IDAT" else 0)
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, interlace)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + b"".join(chunk(k, b) for k, b in extra)
+            + chunk(b"IDAT", zlib.compress(bytes(out))) + chunk(b"IEND", b""))
+
+
+class PngTests(unittest.TestCase):
+    ROWS_RGBA = [bytes((10 * r + 3 * c) % 256 for c in range(12)) for r in range(5)]  # 3 pixels RVBA x 5 lignes
+
+    def test_all_filter_types_round_trip(self):
+        width = 3
+        for kind in range(5):
+            data = png(width, 5, 6, self.ROWS_RGBA, filters=[kind] * 5)
+            sheet = decode_png(data)
+            self.assertEqual((sheet.width, sheet.height, sheet.channels), (3, 5, 4), kind)
+            self.assertEqual(sheet.data, b"".join(self.ROWS_RGBA), kind)
+
+    def test_mixed_filters_per_row(self):
+        data = png(3, 5, 6, self.ROWS_RGBA, filters=[0, 1, 2, 3, 4])
+        self.assertEqual(decode_png(data).data, b"".join(self.ROWS_RGBA))
+
+    def test_color_types(self):
+        gray = decode_png(png(2, 2, 0, [bytes([1, 2]), bytes([3, 4])]))
+        self.assertEqual((gray.channels, gray.data), (1, bytes([1, 2, 3, 4])))
+        rgb = decode_png(png(1, 2, 2, [bytes([1, 2, 3]), bytes([4, 5, 6])]))
+        self.assertEqual((rgb.channels, rgb.data), (3, bytes(range(1, 7))))
+        gray_alpha = decode_png(png(1, 2, 4, [bytes([9, 255]), bytes([8, 0])]))
+        self.assertEqual((gray_alpha.channels, gray_alpha.data), (4, bytes([9, 9, 9, 255, 8, 8, 8, 0])))
+        palette = [(b"PLTE", bytes([1, 2, 3, 4, 5, 6])), (b"tRNS", bytes([128]))]
+        indexed = decode_png(png(2, 1, 3, [bytes([0, 1])], extra=palette))
+        self.assertEqual((indexed.channels, indexed.data), (4, bytes([1, 2, 3, 128, 4, 5, 6, 255])))
+        opaque = decode_png(png(2, 1, 3, [bytes([1, 0])], extra=palette[:1]))
+        self.assertEqual((opaque.channels, opaque.data), (3, bytes([4, 5, 6, 1, 2, 3])))
+
+    def test_invalid_files_are_refused_not_repaired(self):
+        good = png(3, 5, 6, self.ROWS_RGBA)
+        cases = {
+            "signature": b"nope" + good[4:],
+            "tronqué": good[:-10],
+            "somme": png(3, 5, 6, self.ROWS_RGBA, bad_crc=True),
+            "entrelacé": png(3, 5, 6, self.ROWS_RGBA, interlace=1),
+            "16 bits": png(3, 5, 6, self.ROWS_RGBA, depth=16),
+            "palette absente": png(2, 1, 3, [bytes([0, 1])]),
+            "indice": png(2, 1, 3, [bytes([0, 5])], extra=[(b"PLTE", bytes([1, 2, 3]))]),
+            "vide": b"",
+        }
+        for name, data in cases.items():
+            with self.subTest(name), self.assertRaises(Uncertain):
+                decode_png(data)
+
+    def test_read_png_from_file_and_archive_is_read_only(self):
+        data = png(3, 5, 6, self.ROWS_RGBA)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ascii.png"
+            path.write_bytes(data)
+            stamp = path.stat().st_mtime_ns
+            self.assertEqual(read_png(path).data, b"".join(self.ROWS_RGBA))
+            self.assertEqual(path.stat().st_mtime_ns, stamp)
+            archive = Path(folder) / "client.jar"
+            with zipfile.ZipFile(archive, "w") as handle:
+                handle.writestr("assets/minecraft/textures/font/ascii.png", data)
+            self.assertEqual(read_png(archive, "assets/minecraft/textures/font/ascii.png").width, 3)
+            for missing in ((Path(folder) / "absent.png", None), (archive, "absent.png"),
+                            (Path(folder) / "ascii.png", "x"), (folder, None)):
+                with self.assertRaises(Uncertain):
+                    read_png(*missing)
+
+
+class PerformanceTests(unittest.TestCase):
+    def test_one_full_hd_frame_is_read_well_within_budget(self):
+        import time
+
+        fixture = fx.f3_variants()["f3_nominal_s3_1080p"]
+        reader = TemplateGlyphReader(FONT, 3, style=STYLE)
+        started = time.perf_counter()
+        for key in fixture.rects:
+            self.assertTrue(reader.read_text(fixture.frame, fixture_rect(fixture, key), captured_at=T).ok)
+        self.assertLess(time.perf_counter() - started, 0.3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,1 +1,3 @@
-# Aucune dépendance Python externe nécessaire sous Windows.
+# Dépendances d’exécution (Python 3.12, Windows).
+# numpy : comparaisons de pixels du backend d’observation par écran (accord du joueur, 2026-12-11).
+numpy==2.5.5

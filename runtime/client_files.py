@@ -6,6 +6,9 @@ Aucun chemin n'est codé en dur : le dossier de l'instance est fourni par l'appe
 
 import ctypes as C
 import os
+import struct
+import zipfile
+import zlib
 from ctypes import wintypes as W
 from pathlib import Path
 
@@ -20,6 +23,8 @@ from minecraftia.screen_profile import (
     physical_key_code,
     split_key_code,
 )
+from minecraftia.screen_text import PixelSheet
+from minecraftia.state import Uncertain
 
 MAX_OPTIONS_BYTES = 1 << 20  # un options.txt réel fait quelques Ko ; au-delà, on ne le tient pas pour tel
 # Sous-dossiers usuels d'un lanceur contenant le dossier de jeu (ni modpack ni lanceur précis).
@@ -115,3 +120,125 @@ def load_client_profile(instance_dir, resolution, *, version=None, loader=None, 
     resolver = layout_checked_resolver(layout) if layout is not None else physical_key_code
     return build_client_profile(reading, resolution, version=version, loader=loader, key_resolver=resolver,
                                 required_actions=required_actions)
+
+
+# --------------------------------------------------------------------------------------------------
+# Feuilles de glyphes (lot L3) : décodage PNG (bibliothèque standard) et lecture seule des fichiers du client.
+# --------------------------------------------------------------------------------------------------
+
+MAX_PNG_BYTES = 16 << 20  # une feuille de police fait quelques Ko ; au-delà, on ne la tient pas pour telle
+MAX_PNG_PIXELS = 4096 * 4096
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}  # type de couleur -> canaux avant conversion
+
+
+def decode_png(data):
+    """PNG 8 bits non entrelacé (gris, gris+alpha, RVB, RVBA, palette) -> ``PixelSheet`` (1, 3 ou 4 canaux).
+
+    Le gris+alpha devient RVBA ; la palette devient RVB, ou RVBA si le fichier porte une transparence. Les sommes de
+    contrôle sont vérifiées. Tout le reste (profondeur différente de 8, entrelacement, fichier tronqué ou
+    incohérent) lève ``Uncertain`` : une feuille de police douteuse n'est jamais « réparée ».
+    """
+    if not isinstance(data, (bytes, bytearray)) or bytes(data[:8]) != PNG_SIGNATURE:
+        raise Uncertain("PNG : signature absente.")
+    chunks, position = [], 8
+    while position < len(data):
+        if position + 12 > len(data):
+            raise Uncertain("PNG : fichier tronqué.")
+        length, kind = struct.unpack(">I4s", data[position:position + 8])
+        body = bytes(data[position + 8:position + 8 + length])
+        crc = data[position + 8 + length:position + 12 + length]
+        if len(body) != length or len(crc) != 4 or zlib.crc32(kind + body) != struct.unpack(">I", crc)[0]:
+            raise Uncertain("PNG : bloc tronqué ou somme de contrôle invalide.")
+        chunks.append((kind, body))
+        position += 12 + length
+        if kind == b"IEND":
+            break
+    if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13 or chunks[-1][0] != b"IEND":
+        raise Uncertain("PNG : en-tête ou fin de fichier manquants.")
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
+    if (depth != 8 or color not in _PNG_CHANNELS or compression != 0 or filtering != 0 or interlace != 0
+            or not 0 < width * height <= MAX_PNG_PIXELS):
+        raise Uncertain("PNG : format non pris en charge (8 bits, non entrelacé, sans palette < 8 bits).")
+    palette = next((body for kind, body in chunks if kind == b"PLTE"), None)
+    transparency = next((body for kind, body in chunks if kind == b"tRNS"), None)
+    if color == 3 and (palette is None or len(palette) % 3 or not palette):
+        raise Uncertain("PNG : palette manquante ou invalide.")
+    channels = _PNG_CHANNELS[color]
+    stride = width * channels
+    expected = (stride + 1) * height
+    inflater = zlib.decompressobj()
+    try:
+        raw = inflater.decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"), expected + 1)
+    except zlib.error as error:
+        raise Uncertain("PNG : données compressées invalides.") from error
+    if len(raw) != expected or not inflater.eof:
+        raise Uncertain("PNG : taille des données incohérente.")
+    pixels = _unfilter(raw, width, height, channels)
+    if color == 4:
+        pixels = b"".join(bytes((g, g, g, a)) for g, a in zip(pixels[0::2], pixels[1::2], strict=True))
+        return PixelSheet(width, height, 4, pixels)
+    if color == 3:
+        entries = len(palette) // 3
+        alpha = (transparency or b"") + b"\xff" * max(0, entries - len(transparency or b""))
+        if max(pixels) >= entries:
+            raise Uncertain("PNG : indice de palette hors de la palette.")
+        if transparency:
+            out = b"".join(palette[i * 3:i * 3 + 3] + alpha[i:i + 1] for i in pixels)
+            return PixelSheet(width, height, 4, out)
+        return PixelSheet(width, height, 3, b"".join(palette[i * 3:i * 3 + 3] for i in pixels))
+    return PixelSheet(width, height, channels, pixels)
+
+
+def _unfilter(raw, width, height, channels):
+    stride = width * channels
+    out = bytearray()
+    previous = bytearray(stride)
+    for row in range(height):
+        start = row * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        if kind == 0:
+            pass
+        elif kind == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 255
+        elif kind == 2:
+            for i in range(stride):
+                line[i] = (line[i] + previous[i]) & 255
+        elif kind == 3:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((left + previous[i]) >> 1)) & 255
+        elif kind == 4:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                up_left = previous[i - channels] if i >= channels else 0
+                estimate = left + previous[i] - up_left
+                dl, du, dul = abs(estimate - left), abs(estimate - previous[i]), abs(estimate - up_left)
+                predictor = left if dl <= du and dl <= dul else previous[i] if du <= dul else up_left
+                line[i] = (line[i] + predictor) & 255
+        else:
+            raise Uncertain("PNG : filtre de ligne inconnu.")
+        out += line
+        previous = line
+    return bytes(out)
+
+
+def read_png(path, member=None):
+    """Feuille de pixels d'un PNG du client, en lecture seule : fichier ``path``, ou entrée ``member`` de
+    l'archive ``path`` (jar du client, pack de ressources). Aucun chemin n'est codé en dur : l'appelant le
+    fournit. ``Uncertain`` si le fichier est absent, trop gros ou invalide."""
+    try:
+        if member is None:
+            with open(path, "rb") as handle:
+                data = handle.read(MAX_PNG_BYTES + 1)
+        else:
+            with zipfile.ZipFile(path, "r") as archive:
+                if archive.getinfo(member).file_size > MAX_PNG_BYTES:
+                    raise Uncertain("PNG : entrée d'archive anormalement volumineuse.")
+                data = archive.read(member)
+    except (OSError, KeyError, zipfile.BadZipFile) as error:
+        raise Uncertain(f"PNG illisible : {type(error).__name__}.") from error
+    if len(data) > MAX_PNG_BYTES:
+        raise Uncertain("PNG : fichier anormalement volumineux.")
+    return decode_png(data)

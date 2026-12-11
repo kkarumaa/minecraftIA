@@ -168,6 +168,14 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - **L2** (`screen_profile.py`, `runtime/client_files.py`) : Minecraft (GLFW) désigne les touches par leur **position physique** (noms de la disposition US) : le scancode envoyé ne dépend pas de la disposition Windows, qui sert de garde-fou et de libellé (à qualifier sur AZERTY). **F3 n'est pas un raccourci d'`options.txt`** en vanilla : touche physique fixe ; un client qui la déplacerait se configure (précision de la décision Q3). Version et chargeur ne sont pas dans `options.txt` : fournis par la configuration ou une détection ultérieure, sinon motif `unknown_format`.
 - **L6** (`screen_policy.py`) : `click_permission` exige en plus, en mots-clés, `profile`, `current_window`, `confirmations` (une `ClickConfirmation` par trame) et `target` (`ClickTarget` avec la vignette) : à produire par L7. Titres standard de coffre par défaut en anglais et en français : à dériver du fichier de langue du client en L8, avec la clé de liste blanche. L3/L7 doivent émettre un `Problem` `reduced_debug_info` explicite pour le distinguer de `f3_closed`.
 
+### 1.9 Précisions apportées par le lot L3 (simulation)
+
+- `screen_text.py` : `TemplateGlyphReader` (gabarits exacts avec numpy, échelle entière, couleurs du texte et de l'ombre réglables par `TextStyle`) ; toute ambiguïté, double lecture, zone recouverte ou pixel hors grille donne UNREADABLE. `font_from_glyph_sheet` construit la police depuis une feuille `ascii.png` déjà décodée ; `runtime/client_files.py` décode le PNG (bibliothèque standard) en lecture seule, fichier ou entrée d'archive.
+- `screen_f3.py` : `read_f3` produit un `F3Reading` (état CLOSED, OPEN, REDUCED, UNKNOWN ; `Problem` `f3_closed` ou `reduced_debug_info` explicites). Formats (`F3Format`), géométrie (`F3Geometry`, deux colonnes) et recoupements (`F3Checks`) remplaçables : les valeurs par défaut sont des hypothèses à qualifier sur 1.20.6. Recoupement du bloc visé avec la position et le regard **actif par défaut**, portée maximale 6,0 blocs (réglable pour un client moddé).
+- Ouverture de F3 : `decide_f3_open` n'appuie que si F3 est fermé de façon certaine et que le profil ne porte ni `unknown_keys` ni `unreadable_scale` ni `reducedDebugInfo` ; `unknown_format` seul ne bloque pas (F3 sert à lire la version). `verify_f3_opened` exige une trame distincte et postérieure montrant F3 ouvert. Aucune entrée n'est envoyée par ce lot.
+- Non produit : `target_chest_partner` (moitié d'un double coffre), à dériver des propriétés du bloc visé une fois le format qualifié ; d'ici là `to_engine` refuse un coffre visé.
+- Mesure : lecture complète de F3 en ~21 ms sur une trame simulée 1920×1080.
+
 ## 2. Découpage capture → lecture → état
 
 ```
