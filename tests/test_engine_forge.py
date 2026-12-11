@@ -52,6 +52,13 @@ class ProofTests(unittest.TestCase):
         with self.assertRaises(Uncertain):
             verify_observed(config, state, replace(after, metadata={}), action)
 
+    def test_unknown_inventory_is_uncertain_never_a_type_error(self):
+        state = replace(self.state, reading=replace(self.state.reading, screen="coffre"), open_chest=self.block,
+                        chest_slots=None, player_slots=None, cursor_empty=True)
+        args = {"direction": "take", "item": "minecraft:iron_ingot", "quantity": 1}
+        with self.assertRaises(Uncertain):
+            plan_observed(self.config, state, "transfer_exact", args)
+
     def test_whole_stack_slot_order_and_required_server_corroboration(self):
         item = "minecraft:iron_ingot"
         chest = (None,) * 27

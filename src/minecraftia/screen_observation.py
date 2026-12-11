@@ -56,6 +56,8 @@ class Interface(Enum):
 SCREEN_NAME = {Interface.WORLD: "jeu", Interface.CHEST: "coffre", Interface.BED: "lit"}
 OTHER_SCREENS = frozenset({Interface.INVENTORY, Interface.FURNACE, Interface.CRAFTING, Interface.PAUSE,
                            Interface.CHAT, Interface.OTHER_SCREEN})
+# Écrans sans menu lu (pause, mort, chat) : aucune action n'y a lieu ; refus explicite ``unsupported_interface``.
+UNSUPPORTED_SCREENS = frozenset({Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN})
 
 # Clés de Observation.metadata produites par to_engine. Les clés lues par engine.same_evidence et
 # verify_observed y figurent ; ``provenance`` est l'ajout additif de la section 2.3 (ignoré du moteur).
@@ -64,7 +66,8 @@ METADATA_KEYS = ("window", "focused", "hwnd", "pid", "integrated", "menu_id", "m
 
 
 class ScreenUncertain(Uncertain):
-    """Observation par écran inexploitable ; ``code`` ∈ {unreadable, masked, stale, inconsistent}."""
+    """Observation par écran inexploitable ; ``code`` ∈ {unreadable, masked, stale, inconsistent,
+    unsupported_interface}."""
 
     def __init__(self, code, message, names=()):
         super().__init__(message)
@@ -190,6 +193,12 @@ class ScreenObservation:
         if width <= 0 or height <= 0:
             raise ScreenUncertain("inconsistent", "Rectangle client invalide.", ["window"])
 
+        if self.menu is None and self.interface.ok and self.interface.value in UNSUPPORTED_SCREENS:
+            # Avant l'exigence des champs du monde : un écran de pause, de mort ou de chat n'a pas de menu lu et aucune
+            # action n'y a lieu, quel que soit l'état de F3 ou de la barre rapide (code explicite pour la manageuse).
+            raise ScreenUncertain("unsupported_interface",
+                                  "Écran non pris en charge (pause, mort, chat…) : aucune action n'y a lieu.",
+                                  ["interface"])
         world, menu = self.world, self.menu
         needed = {"interface": self.interface, "position": world.position, "yaw": world.yaw,
                   "pitch": world.pitch, "dimension": world.dimension, "target_block": world.target_block,

@@ -206,12 +206,12 @@ def read_f3(frame, profile: ClientProfile, *, captured_at, font: GlyphFont, form
         return _blind(captured_at, seq, Quality.UNREADABLE, "échelle d'interface non validée", "profile.gui_scale")
     scale = profile.gui_scale.value
     reader = TemplateGlyphReader(font, scale, style=style, alphabet=alphabet)
-    scan = _scan(frame, reader, geometry, captured_at)
+    scan = scan_f3(frame, reader, geometry, captured_at)
     state = F3State.CLOSED if scan.lines == 0 else None  # sinon fixé après la reconnaissance des lignes
-    return _assemble(scan, state, profile, captured_at, seq, format, checks)
+    return assemble_f3(scan, state, profile, captured_at, seq, format, checks)
 
 
-def _scan(frame, reader, geometry, captured_at):
+def scan_f3(frame, reader, geometry, captured_at):
     scale, height = reader.scale, reader.line_height
     mid = (int(frame.width * geometry.split) // scale) * scale
     bands = (("left", 0, mid), ("right", mid, ((frame.width - mid) // scale) * scale))
@@ -239,7 +239,7 @@ def _blind(captured_at, seq, quality, evidence, field_name="f3"):
                      problems=(Problem(quality.value, field_name, evidence),), captured_at=captured_at, seq=seq)
 
 
-def _assemble(scan, state, profile, captured_at, seq, fmt, checks):
+def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
     found = {}  # clé -> [(côté, ligne, correspondance)]
     for (side, slot), text in sorted(scan.texts.items(), key=lambda item: (item[0][1], item[0][0])):
         classified = fmt.classify(text)

@@ -98,7 +98,7 @@ def cursor_at(slot=0):
 
 
 class ClickCase(unittest.TestCase):
-    policy = ScreenPolicy()
+    policy = ScreenPolicy(require_parked_recheck=False)
 
     def decide(self, obs=None, cursor=None, now=T + 0.2, *, policy=None, prof=None, current=None,
                confirmations=None, tgt="default", hold=None):
@@ -130,7 +130,8 @@ class TestClickGuard(ClickCase):
         self.assertRefused(self.decide(now=T + 0.1 + 0.251), ClickMotif.STALE_CAPTURE)
 
     def test_age_limit_is_tunable(self):
-        self.assertRefused(self.decide(now=T + 0.2, policy=ScreenPolicy(max_capture_age=0.05)),
+        self.assertRefused(self.decide(now=T + 0.2, policy=ScreenPolicy(max_capture_age=0.05,
+                                                                          require_parked_recheck=False)),
                            ClickMotif.STALE_CAPTURE)
 
     def test_clock_going_backwards_is_refused(self):
@@ -161,7 +162,7 @@ class TestClickGuard(ClickCase):
                            ClickMotif.FRAMES_INSUFFICIENT)
 
     def test_more_frames_required_by_policy(self):
-        policy = ScreenPolicy(min_frames=3)
+        policy = ScreenPolicy(min_frames=3, require_parked_recheck=False)
         self.assertRefused(self.decide(policy=policy), ClickMotif.FRAMES_INSUFFICIENT)
         frames = [confirmation(2, T + 0.05), confirmation(3, T + 0.1)]
         self.assertEqual(self.decide(policy=policy, confirmations=frames), (True, ClickMotif.ALLOWED))
@@ -234,7 +235,7 @@ class TestClickGuard(ClickCase):
         # Un clic de case alors que la vue de jeu est active partirait dans le monde.
         self.assertRefused(self.decide(obs=world_obs, confirmations=frames), ClickMotif.WORLD_CLICK_FORBIDDEN)
         # Même ouvert par la politique, il faut encore les preuves de fraîcheur et de fenêtre.
-        permissive = ScreenPolicy(world_click_allowed=True)
+        permissive = ScreenPolicy(world_click_allowed=True, require_parked_recheck=False)
         self.assertEqual(self.decide(obs=world_obs, confirmations=frames, tgt=None, policy=permissive),
                          (True, ClickMotif.ALLOWED))
         self.assertRefused(self.decide(obs=world_obs, confirmations=frames, tgt=None, policy=permissive, now=T + 5),
@@ -260,6 +261,122 @@ class TestClickGuard(ClickCase):
         self.assertRefused(self.decide(tgt="oops"), ClickMotif.AMBIGUOUS)
 
 
+PARKED_THUMB = "thumb-slot-0-parked"
+AWAY = (5, 5)  # curseur garé hors de la case visée
+
+
+def hover_frame(seq, at, thumbnail=THUMB, cursor_xy=None):
+    return dataclasses.replace(confirmation(seq, at, thumbnail=thumbnail), cursor_xy=cursor_xy or CENTERS[0])
+
+
+def parked_frame(seq, at, thumbnail=PARKED_THUMB, cursor_xy=AWAY):
+    return dataclasses.replace(confirmation(seq, at, thumbnail=thumbnail), parked=True, cursor_xy=cursor_xy)
+
+
+def bracketed():
+    """Séquence attendue : survol, relecture garée, survol (les trois postérieures à la lecture)."""
+    return [hover_frame(2, T + 0.05), parked_frame(3, T + 0.10), hover_frame(4, T + 0.15)]
+
+
+def parked_target(**changes):
+    return dataclasses.replace(target(), parked_thumbnail=PARKED_THUMB, **changes)
+
+
+class TestParkedRecheck(ClickCase):
+    """Faille « lecture garée / survol » : un contenu changé entre la lecture et le survol ne doit pas passer."""
+
+    policy = ScreenPolicy.strict()
+
+    def go(self, frames=None, tgt=None, **options):
+        return self.decide(confirmations=bracketed() if frames is None else frames,
+                           tgt=parked_target() if tgt is None else tgt, now=T + 0.2, **options)
+
+    def test_strict_policy_requires_the_recheck(self):
+        self.assertTrue(ScreenPolicy.strict().require_parked_recheck)
+        self.assertTrue(ScreenPolicy().require_parked_recheck)
+        self.assertTrue(ScreenPolicy.strict(min_frames=3).require_parked_recheck)
+        with self.assertRaises(Uncertain):
+            ScreenPolicy(require_parked_recheck="oui")
+
+    def test_nominal_bracketed_click_is_allowed(self):
+        self.assertEqual(self.go(), (True, ClickMotif.ALLOWED))
+
+    def test_hovered_frames_alone_are_no_longer_enough(self):
+        hovered = [hover_frame(2, T + 0.05), hover_frame(3, T + 0.10)]
+        self.assertRefused(self.decide(confirmations=hovered, tgt=target(), now=T + 0.2),
+                           ClickMotif.PARKED_RECHECK_MISSING)
+        self.assertEqual(self.decide(confirmations=hovered, tgt=target(), now=T + 0.2,
+                         policy=ScreenPolicy(require_parked_recheck=False)),
+                         (True, ClickMotif.ALLOWED))  # comportement antérieur, conservé hors politique stricte
+
+    def test_content_changed_between_reading_and_hover_is_refused(self):
+        """La case a changé avant le survol : survols et relecture garée s'accordent entre eux, pas avec la lecture."""
+        changed_everywhere = [hover_frame(2, T + 0.05, "coal-hover"), parked_frame(3, T + 0.10, "coal-parked"),
+                              hover_frame(4, T + 0.15, "coal-hover")]
+        tgt = dataclasses.replace(parked_target(), thumbnail="coal-hover")
+        self.assertRefused(self.go(changed_everywhere, tgt), ClickMotif.CONTENT_CHANGED)
+        # Sans la relecture garée (garde antérieure), ce même scénario était autorisé : c'était la faille.
+        old = self.decide(confirmations=[hover_frame(2, T + 0.05, "coal-hover"), hover_frame(3, T + 0.1, "coal-hover")],
+                          tgt=dataclasses.replace(target(), thumbnail="coal-hover"), now=T + 0.2,
+                          policy=ScreenPolicy(require_parked_recheck=False))
+        self.assertEqual(old, (True, ClickMotif.ALLOWED))
+
+    def test_content_changed_after_the_recheck_is_refused(self):
+        frames = [hover_frame(2, T + 0.05), parked_frame(3, T + 0.10), hover_frame(4, T + 0.15, "coal-hover")]
+        self.assertRefused(self.go(frames), ClickMotif.FRAMES_DISCORDANT)
+
+    def test_content_changed_before_the_recheck_is_refused(self):
+        frames = [hover_frame(2, T + 0.05, "coal-hover"), parked_frame(3, T + 0.10), hover_frame(4, T + 0.15)]
+        self.assertRefused(self.go(frames), ClickMotif.FRAMES_DISCORDANT)
+
+    def test_the_sequence_must_end_hovering_and_start_hovering(self):
+        ends_parked = [hover_frame(2, T + 0.05), hover_frame(3, T + 0.10), parked_frame(4, T + 0.15)]
+        starts_parked = [parked_frame(2, T + 0.05), hover_frame(3, T + 0.10), hover_frame(4, T + 0.15)]
+        for name, frames in {"ends parked": ends_parked, "starts parked": starts_parked,
+                             "only parked": [parked_frame(2, T + 0.05), parked_frame(3, T + 0.10)]}.items():
+            with self.subTest(name):
+                self.assertRefused(self.go(frames), ClickMotif.PARKED_RECHECK_MISSING)
+
+    def test_the_parked_frame_must_really_have_the_cursor_away(self):
+        for xy in (None, CENTERS[0], (CENTERS[0][0] + 5, CENTERS[0][1])):
+            with self.subTest(xy=xy):
+                frames = [hover_frame(2, T + 0.05), parked_frame(3, T + 0.10, cursor_xy=xy), hover_frame(4, T + 0.15)]
+                self.assertRefused(self.go(frames), ClickMotif.PARKED_RECHECK_MISSING)
+
+    def test_hovered_frame_with_cursor_elsewhere_is_refused(self):
+        frames = bracketed()
+        frames[0] = dataclasses.replace(frames[0], cursor_xy=AWAY)
+        self.assertRefused(self.go(frames), ClickMotif.CURSOR_OUTSIDE_CELL)
+
+    def test_target_without_parked_thumbnail_or_with_a_vacuous_one_is_refused(self):
+        self.assertRefused(self.go(tgt=target()), ClickMotif.PARKED_RECHECK_MISSING)
+        self.assertRefused(self.go(tgt=dataclasses.replace(target(), parked_thumbnail=THUMB)),
+                           ClickMotif.FRAMES_DISCORDANT)  # le survol ne change pas la vignette : preuve vide
+
+    def test_a_supplied_recheck_is_checked_even_without_the_strict_policy(self):
+        changed = [hover_frame(2, T + 0.05), parked_frame(3, T + 0.10, "other"), hover_frame(4, T + 0.15)]
+        self.assertRefused(self.go(changed, policy=ScreenPolicy(require_parked_recheck=False)),
+                          ClickMotif.CONTENT_CHANGED)
+        self.assertEqual(self.go(policy=ScreenPolicy(require_parked_recheck=False)), (True, ClickMotif.ALLOWED))
+
+    def test_other_guards_still_apply_to_the_bracketed_flow(self):
+        self.assertRefused(self.go(cursor=cursor_at(1)), ClickMotif.CURSOR_OUTSIDE_CELL)
+        self.assertRefused(self.go(cursor=CursorState(False, None)), ClickMotif.CURSOR_HIDDEN)
+        self.assertRefused(self.decide(confirmations=bracketed(), tgt=parked_target(), now=T + 0.5),
+                           ClickMotif.STALE_CAPTURE)
+        shifted = bracketed()
+        shifted[1] = dataclasses.replace(shifted[1], menu_fingerprint="chest-27-s3")
+        self.assertRefused(self.go(shifted), ClickMotif.FRAMES_DISCORDANT)
+        closed = bracketed()
+        closed[1] = dataclasses.replace(closed[1], interface=Interface.PAUSE)
+        self.assertRefused(self.go(closed), ClickMotif.INTERFACE_CLOSED)
+
+    def test_malformed_flag_is_refused(self):
+        frames = bracketed()
+        frames[1] = dataclasses.replace(frames[1], parked="oui")
+        self.assertRefused(self.go(frames), ClickMotif.AMBIGUOUS)
+
+
 class TestPluginMenus(ClickCase):
     def test_unknown_title_refused_by_default(self):
         self.assertRefused(self.decide(obs=observation(menu_reading=menu(title="Shop"))),
@@ -270,12 +387,12 @@ class TestPluginMenus(ClickCase):
         self.assertRefused(self.decide(obs=observation(menu_reading=broken)), ClickMotif.PLUGIN_MENU_UNKNOWN)
 
     def test_listed_title_accepted_with_standard_geometry(self):
-        policy = ScreenPolicy(plugin_title_allowlist=frozenset({"Shop"}))
+        policy = ScreenPolicy(plugin_title_allowlist=frozenset({"Shop"}), require_parked_recheck=False)
         self.assertEqual(self.decide(obs=observation(menu_reading=menu(title="Shop")), policy=policy),
                          (True, ClickMotif.ALLOWED))
 
     def test_listed_title_refused_with_non_standard_geometry(self):
-        policy = ScreenPolicy(plugin_title_allowlist=frozenset({"Shop"}))
+        policy = ScreenPolicy(plugin_title_allowlist=frozenset({"Shop"}), require_parked_recheck=False)
         skewed = tuple((x + (5 if i == 4 else 0), y) for i, (x, y) in enumerate(CENTERS))
         obs = observation(menu_reading=menu(title="Shop", centers=skewed))
         frame = confirmation(centers=skewed)

@@ -586,7 +586,7 @@ class TestEngineContract(unittest.TestCase):
 
 
 class TestPolicy(unittest.TestCase):
-    policy = ScreenPolicy()
+    policy = ScreenPolicy(require_parked_recheck=False)
 
     def test_standard_titles_are_accepted_with_standard_geometry(self):
         for kind in ("chest27", "chest54"):
@@ -607,7 +607,7 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual(reading.interface.value, Interface.CHEST)  # la géométrie décide du type
         self.assertEqual(reading.menu.title.value, "Shop")
         self.assertEqual(menu_acceptance(reading.menu, profile(), self.policy), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
-        allowed = ScreenPolicy(plugin_title_allowlist={"Shop"})
+        allowed = ScreenPolicy(plugin_title_allowlist={"Shop"}, require_parked_recheck=False)
         self.assertEqual(menu_acceptance(reading.menu, profile(), allowed), (True, ClickMotif.ALLOWED))
 
     def test_unreadable_title_is_refused(self):
@@ -638,7 +638,7 @@ class TestPolicy(unittest.TestCase):
 class TestClickGuard(unittest.TestCase):
     """Parcours réel : lecture curseur garé, puis déplacement sur la case, puis trames de confirmation."""
 
-    policy = ScreenPolicy()
+    policy = ScreenPolicy(require_parked_recheck=False)
 
     def flow(self, slot=1, fixture_kwargs=None, second_kwargs=None, cursor_on=True):
         base = fx.menu_frame("chest27", **(fixture_kwargs or {}))

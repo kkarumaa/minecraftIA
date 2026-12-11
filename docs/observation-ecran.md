@@ -186,6 +186,16 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
   4. Écran du lit : `cursor_empty` inconnu, `close` retiré par le masque ; à revoir si une mission l'exige.
 - **L5** (`screen_icons.py`, `runtime/icon_store.py`) : `FingerprintIconReader` par empreintes exactes (zones de quantité et de durabilité neutralisées) ; inconnue ou en collision ⇒ illisible. Apprentissage par survol (`plan_hovers`, `learn_from_hover`) avec nom d'infobulle et fichier de langue du client lus en lecture seule ; calibration JSON locale sous `reports/`, liée au profil client, à l'échelle et à la géométrie, écrite de façon atomique. **Objets enchantés toujours inconnus** (reflet animé) : seuls leurs transferts sont bloqués.
 
+### 1.11 Précisions apportées par le lot L7 (simulation)
+
+- Chaîne complète : trame → `read_screen` (`screen_reader.py`) → `ScreenObservation` → `to_engine()` → `Engine` via `ScreenAdapter` (`screen_adapter.py` ; `capabilities` dynamique, `context()` JSON, `qualification="screen_unqualified"`, `execute` refusé tant qu'E6 n'existe pas). Câblage réel par injection dans `runtime/screen_observer.py` (`build_screen_observer`). Observation complète ~165–206 ms à 1920×1080 en simulation.
+- **Garde du clic, faille fermée** : séquence exigée `lecture garée P0 < survol < relecture garée < survol < appui` ; vignettes survolées égales entre elles, vignettes garées égales à celle de P0, sinon `CONTENT_CHANGED` ; relecture absente ou mal placée ⇒ `PARKED_RECHECK_MISSING`. `ScreenPolicy.require_parked_recheck=True` par défaut. Résiduel documenté : contenu qui change puis revient à l'identique entre deux trames ; atténué par le contrôle exact des quantités avant/après transfert.
+- Écrans sans menu (pause, mort, chat) : `to_engine` lève `unsupported_interface` (remplace `inconsistent` du lot 0 pour ces écrans).
+- Lecture des cases curseur garé : `needs_parking`, `parking_point`, `Problem("cursor_not_parked")` ; l'adaptateur ne déplace jamais le curseur de lui-même (rappel `parker` injecté, à brancher sur le circuit d'entrées d'E6).
+- `menu_acceptance` (Q10) appliqué avant d'exposer les cases ; refus ⇒ interface `UNKNOWN` avec le motif.
+- Dérivations : `open_chest` depuis le bloc visé (immobile, ≤ 5 s), `empty_hands` en menu depuis la dernière vue de jeu, `target_chest_partner` depuis les propriétés `facing`/`type` de F3 (hypothèse à qualifier). Rupture de continuité ⇒ nouvelle époque de session.
+- Phase : `PhaseSource` injectée ; sans elle, `to_engine` refuse jusqu'à L9.
+
 ## 2. Découpage capture → lecture → état
 
 ```

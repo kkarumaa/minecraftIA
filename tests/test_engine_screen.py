@@ -1,0 +1,339 @@
+"""Bout en bout du lot L7 : trames fictives (F3 + coffre + barre rapide) -> ``ScreenAdapter`` -> ``Engine``.
+
+Résultats **en simulation** : aucune fenêtre Minecraft, aucune entrée envoyée. Les trames portent l'horloge
+monotone réelle, car ``Engine.observe`` compare ``captured_at`` à ``time.monotonic()``."""
+
+import dataclasses
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import screen_fixtures as fx
+from minecraftia.engine import Engine, Stopped, plan_observed
+from minecraftia.screen_adapter import ScreenAdapter
+from minecraftia.screen_contracts import CursorState
+from minecraftia.screen_menus import read_interface
+from minecraftia.screen_observation import ScreenUncertain
+from minecraftia.screen_policy import ClickMotif, ScreenPolicy, click_permission
+from minecraftia.screen_reader import click_target_with_parked, hovered_confirmation, parked_confirmation
+from minecraftia.state import Config, Uncertain
+
+PROFILE = fx.fictive_profile()
+SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(102, 65, 100),
+                 target_props=("facing: east", "type: single"))
+HIDDEN = CursorState(False, None)
+OTHER = [None, ("minecraft:coal", 9)] + [None] * 61
+
+
+def world(spec=SPEC, **options):
+    return fx.world_scene(spec, **options)
+
+
+def chest(spec=SPEC, **options):
+    return fx.menu_scene(fx.menu_frame("chest27", **options), spec)
+
+
+def parked(fixture):
+    return CursorState(True, fixture.truth["park"])
+
+
+class EngineCase(unittest.TestCase):
+    def setUp(self):
+        self.config = Config.load(ROOT / "config.example.json")
+        self.source = fx.LiveSource(world(), HIDDEN)
+        self.parked_at = []
+        self.adapter = self.make_adapter()
+        self.engine = Engine(self.config, self.adapter)
+
+    def make_adapter(self, profile=PROFILE, **options):
+        options.setdefault("burst_gap", 0.002)
+        options.setdefault("session_prefix", "scr-e2e")
+        options.setdefault("parker", self.park)
+        return ScreenAdapter(self.source, profile, fx.reader_config(profile), **options)
+
+    def park(self, point):
+        """Parker simulé : aucune entrée réelle, la scène de test déplace seulement son curseur."""
+        self.parked_at.append(point)
+        self.source.show(cursor=CursorState(True, tuple(point)))
+
+    def open_menu(self, scene=None, **options):
+        """Vue de jeu sur le coffre, puis menu ouvert curseur garé (état d'une ouverture réussie)."""
+        self.engine.observe()
+        scene = scene or chest(**options)
+        self.source.show(scene, parked(scene))
+        return self.engine.observe()
+
+    def names(self):
+        return {item["name"] for item in self.engine.capabilities()}
+
+
+class TestCatalogueAndPreconditions(EngineCase):
+    def test_nothing_is_offered_before_the_first_reading(self):
+        self.assertEqual(self.engine.capabilities(), [])
+        self.assertEqual(self.adapter.capabilities, ())
+
+    def test_world_view_offers_the_catalogue_and_open_is_plannable(self):
+        state = self.engine.observe()
+        self.assertEqual((state.reading.screen, state.target_type), ("jeu", "chest"))
+        self.assertGreaterEqual(self.names(), {"open", "close", "transfer_exact"})
+        action = plan_observed(self.config, state, "open", {})
+        self.assertEqual(action.label, "open")
+        self.assertEqual(action.target, (102, 65, 100))
+        for entry in self.engine.capabilities():
+            self.assertEqual(entry["qualification"], "screen_unqualified")
+            self.assertEqual(entry["limits"]["backend"], "screen")
+        json.dumps(self.engine.state(), allow_nan=False)
+
+    def test_open_is_refused_when_the_target_is_not_a_chest_or_the_hands_are_full(self):
+        stone = world(dataclasses.replace(SPEC, target_type="minecraft:stone", target_props=()))
+        self.source.show(stone)
+        state = self.engine.observe()
+        with self.assertRaises(Uncertain):
+            plan_observed(self.config, state, "open", {})
+        busy = fx.world_scene(SPEC, hotbar=[("minecraft:torch", 1)] + [None] * 8, selected=0)
+        self.source.show(busy)
+        state = self.engine.observe()
+        self.assertFalse(state.reading.empty_hands)
+        with self.assertRaises(Uncertain):
+            plan_observed(self.config, state, "open", {})
+
+    def test_chest_menu_exposes_close_and_exact_transfers(self):
+        state = self.open_menu()
+        self.assertEqual(state.reading.screen, "coffre")
+        self.assertEqual(state.open_chest, (102, 65, 100))
+        self.assertTrue(state.cursor_empty)
+        self.assertEqual(plan_observed(self.config, state, "close", {}).label, "close")
+        take = plan_observed(self.config, state, "transfer_exact",
+                             {"direction": "take", "item": "minecraft:cobblestone", "quantity": 10})
+        self.assertEqual((take.target, take.quantity), ((102, 65, 100), 10))
+        plan_observed(self.config, state, "transfer_exact",
+                      {"direction": "deposit", "item": "minecraft:iron_ingot", "quantity": 12})
+        for args in ({"direction": "take", "item": "minecraft:cobblestone", "quantity": 65},
+                     {"direction": "take", "item": "minecraft:diamond", "quantity": 1},
+                     {"direction": "deposit", "item": "minecraft:cobblestone", "quantity": 1}):
+            with self.subTest(args=args), self.assertRaises(Uncertain):
+                plan_observed(self.config, state, "transfer_exact", args)
+
+    def test_consecutive_readings_keep_the_session_and_the_tick_increases(self):
+        first = self.open_menu()
+        second = self.engine.observe()
+        self.assertEqual(first.session_id, second.session_id)
+        self.assertGreater(second.tick, first.tick)
+
+    def test_player_leaving_the_origin_before_the_first_reading_is_refused(self):
+        self.source.show(world(dataclasses.replace(SPEC, position=(103.5, 65.0, 100.5))))
+        with self.assertRaises(Uncertain):
+            self.engine.observe()
+
+    def test_adapter_never_executes(self):
+        state = self.engine.observe()
+        with self.assertRaises(Uncertain):
+            self.adapter.execute(plan_observed(self.config, state, "open", {}), state)
+
+
+class TestRefusals(EngineCase):
+    def refused(self, scene=None, cursor=None, code=None, **source):
+        if scene is not None:
+            self.source.show(scene, cursor)
+        for key, value in source.items():
+            setattr(self.source, key, value)
+        with self.assertRaises(Uncertain) as caught:
+            self.engine.observe()
+        if code is not None:
+            self.assertIsInstance(caught.exception, ScreenUncertain)
+            self.assertEqual(caught.exception.code, code)
+        return caught.exception
+
+    def assertNoActions(self, reason=None):
+        self.assertEqual(self.engine.capabilities(), [])
+        removed = {item["name"]: item for item in self.adapter.context()["removed"]}
+        self.assertTrue(removed)
+        if reason is not None:
+            self.assertTrue(all(item["reason"] == reason for item in removed.values()), removed)
+
+    def test_f3_closed_removes_every_action_with_its_reason(self):
+        self.refused(world(f3=False), code="masked")
+        self.assertNoActions()
+        context = self.adapter.context()
+        self.assertEqual(context["mode"], "observe_only")
+        self.assertIn("f3_closed", {p["code"] for p in context["problems"]})
+        json.dumps(context, allow_nan=False)
+
+    def test_reduced_debug_info_is_reported_as_the_reason(self):
+        omitted = ("xyz", "block", "target", "target_type", "target_prop_0", "target_prop_1")
+        self.refused(world(dataclasses.replace(SPEC, omit=omitted)), code="masked")
+        self.assertNoActions()
+        reasons = {item["reason"] for item in self.adapter.context()["removed"]}
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("reduced", next(iter(reasons)).lower())
+
+    def test_unlisted_plugin_menu_is_not_exposed(self):
+        self.engine.observe()
+        scene = chest(title="Shop")
+        self.source.show(scene, parked(scene))
+        with self.assertRaises(Uncertain):
+            self.engine.observe()
+        report = self.adapter.last_read
+        self.assertIsNone(report.observation.menu)
+        self.assertIn("plugin_menu_unknown", {p.code for p in report.observation.problems})
+        self.assertNotIn("transfer_exact", self.adapter.capabilities)
+
+    def test_stale_frame_is_refused(self):
+        self.refused(code="stale", age=3.0)
+
+    def test_screens_without_menu_are_unsupported(self):
+        self.engine.observe()
+        for name, base in {"pause": fx.pause_frame(), "death": fx.death_frame(), "chat": fx.chat_frame()}.items():
+            with self.subTest(name):
+                self.refused(fx.menu_scene(base, SPEC), CursorState(True, (640, 360)), code="unsupported_interface")
+                self.assertNotIn("open", self.adapter.capabilities)
+        self.assertEqual({r["reason"] for r in self.adapter.context()["removed"]}, {"unsupported_interface"})
+
+    def test_minimized_window_is_refused(self):
+        self.refused(window_override=fx.window(minimized=True))
+
+    def test_lost_focus_stops_before_any_reading(self):
+        self.source.stop = "arrêt d'urgence"
+        with self.assertRaises(Stopped):
+            self.engine.observe()
+        self.assertEqual(self.source.grabs, 0)
+
+    def test_teleport_opens_a_new_session_and_the_engine_refuses_the_mix(self):
+        first = self.engine.observe()
+        far = world(dataclasses.replace(SPEC, position=(180.5, 65.0, 100.5), target=(182, 65, 100)))
+        self.source.show(far)
+        state = self.adapter.observe()
+        self.assertNotEqual(state.session_id, first.session_id)
+        with self.assertRaises(Uncertain):
+            self.engine.observe()  # la manageuse doit se reconnecter : le moteur n'accepte pas l'amalgame
+
+    def test_dimension_change_opens_a_new_session(self):
+        first = self.engine.observe()
+        self.source.show(world(dataclasses.replace(SPEC, dimension="minecraft:the_nether")))
+        self.assertNotEqual(self.adapter.observe().session_id, first.session_id)
+
+    def test_without_profile_keys_nothing_is_offered(self):
+        profile = fx.fictive_profile(keys=False)
+        self.adapter = self.make_adapter(profile)
+        self.engine = Engine(self.config, self.adapter)
+        self.engine.observe()  # l'observation reste lisible, mais aucune action n'est offerte
+        self.assertEqual(self.engine.capabilities(), [])
+        self.assertEqual(self.adapter.context()["mode"], "observe_only")
+
+
+class TestParkingFlow(EngineCase):
+    def hover_scene(self, scene):
+        return CursorState(True, scene.truth["centers"][1])
+
+    def test_slots_under_the_cursor_stay_unknown_until_the_cursor_is_parked(self):
+        self.engine.observe()
+        scene = chest()
+        self.source.show(scene, self.hover_scene(scene))
+        state = self.engine.observe()
+        self.assertIsNone(state.chest_slots)
+        self.assertEqual(self.parked_at, [])  # observer ne déplace jamais le curseur
+        report = self.adapter.last_read
+        self.assertTrue(report.needs_parking)
+        self.assertIn("cursor_not_parked", {p.code for p in report.observation.problems})
+        self.assertEqual(self.adapter.context()["cursor_parking"], list(report.parking_point))
+        # Le transfert exact est impossible sans contenu lu.
+        with self.assertRaises(Uncertain):
+            plan_observed(self.config, state, "transfer_exact",
+                          {"direction": "take", "item": "minecraft:cobblestone", "quantity": 1})
+
+    def test_explicit_parking_reads_the_slots(self):
+        self.engine.observe()
+        scene = chest()
+        self.source.show(scene, self.hover_scene(scene))
+        state = self.adapter.observe_parked()
+        self.assertEqual(len(self.parked_at), 1)
+        self.assertEqual(len(state.chest_slots), 27)
+        self.assertFalse(self.adapter.last_read.needs_parking)
+        self.assertIsNone(self.adapter.context()["cursor_parking"])
+
+    def test_auto_park_is_off_by_default_and_without_a_parker_nothing_moves(self):
+        self.assertFalse(self.adapter.auto_park)
+        bare = ScreenAdapter(self.source, PROFILE, fx.reader_config(PROFILE), burst_gap=0.002)
+        bare.observe()
+        scene = chest()
+        self.source.show(scene, self.hover_scene(scene))
+        self.assertIsNone(bare.observe_parked().chest_slots)
+
+    def test_auto_park_option_parks_when_needed(self):
+        adapter = self.make_adapter(auto_park=True)
+        adapter.observe()
+        scene = chest()
+        self.source.show(scene, self.hover_scene(scene))
+        self.assertEqual(len(adapter.observe().chest_slots), 27)
+        self.assertEqual(len(self.parked_at), 1)
+
+
+class TestClickGuardThroughTheAdapter(EngineCase):
+    """La faille de la garde du clic de case (1.10, point 2), de bout en bout depuis les trames de l'adaptateur."""
+
+    SLOT = 1
+
+    def prepare(self, hover_slots, recheck_slots=None, final_slots=None, *, recheck=True):
+        """Lecture complète garée par l'adaptateur, puis survol, relecture garée, survol ; retourne la décision."""
+        self.engine.observe()
+        scene = chest()
+        self.source.show(scene, parked(scene))
+        self.adapter.observe()
+        reading = self.adapter.last_read
+        center = scene.truth["centers"][self.SLOT]
+        over, away = CursorState(True, center), parked(scene)
+        style = self.adapter.config.menu_style
+
+        def frame(slots, cursor, hovered):
+            fixture = fx.menu_scene(fx.menu_frame("chest27", slots=slots, hover_slot=self.SLOT if hovered else None),
+                                    SPEC)
+            self.source.show(fixture, cursor)
+            return self.source.grab(not_before=0.0)
+
+        frames = [hovered_confirmation(frame(hover_slots, over, True), PROFILE, self.SLOT, style=style)]
+        if recheck:
+            frames.append(parked_confirmation(frame(recheck_slots or hover_slots, away, False), PROFILE, self.SLOT,
+                                              style=style))
+        last = frame(final_slots or hover_slots, over, True)
+        frames.append(hovered_confirmation(last, PROFILE, self.SLOT, style=style))
+        hovered = read_interface(last.frame, PROFILE, captured_at=last.captured_at, cursor=over, style=style,
+                                 contents=False)
+        target = click_target_with_parked(hovered, reading.interface, reading.cursor, self.SLOT)
+
+        def decide(policy):
+            import time
+            return click_permission(reading.observation, over, time.monotonic(), policy, profile=PROFILE,
+                                    current_window=fx.window(), confirmations=frames, target=target)
+        return decide, target
+
+    def test_unchanged_cell_is_allowed(self):
+        decide, _ = self.prepare(None)
+        self.assertEqual(decide(ScreenPolicy.strict()), (True, ClickMotif.ALLOWED))
+
+    def test_cell_swapped_between_the_parked_reading_and_the_hover_never_authorises_a_click(self):
+        decide, target = self.prepare(OTHER)
+        self.assertEqual(decide(ScreenPolicy.strict()), (False, ClickMotif.CONTENT_CHANGED))
+
+    def test_old_guard_alone_let_the_swap_through(self):
+        """Preuve de la faille : sans relecture garée (garde antérieure), le même échange est autorisé."""
+        decide, target = self.prepare(OTHER, recheck=False)
+        self.assertEqual(decide(ScreenPolicy(require_parked_recheck=False)), (True, ClickMotif.ALLOWED))
+        self.assertEqual(decide(ScreenPolicy.strict()), (False, ClickMotif.PARKED_RECHECK_MISSING))
+
+    def test_cell_swapped_after_the_recheck_is_refused(self):
+        decide, _ = self.prepare(None, final_slots=OTHER)
+        allowed, motif = decide(ScreenPolicy.strict())
+        self.assertFalse(allowed)
+
+    def test_cell_swapped_between_hover_and_recheck_is_refused(self):
+        decide, _ = self.prepare(None, recheck_slots=OTHER)
+        self.assertFalse(decide(ScreenPolicy.strict())[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

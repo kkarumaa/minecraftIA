@@ -12,7 +12,14 @@ from enum import StrEnum
 
 from .engine import RULES
 from .screen_contracts import CursorState, Rect, WindowIdentity
-from .screen_observation import BLOCKING_PROBLEMS, Interface, MenuReading, Quality, ScreenObservation
+from .screen_observation import (
+    BLOCKING_PROBLEMS,
+    UNSUPPORTED_SCREENS,
+    Interface,
+    MenuReading,
+    Quality,
+    ScreenObservation,
+)
 from .screen_profile import ClientProfile, ProfileReason
 from .state import Uncertain
 
@@ -20,7 +27,7 @@ from .state import Uncertain
 # ChestMenu vanilla (85 - (18 + 3 x 18)), à qualifier sur 1.20.6 ; paramétrable dans ``standard_container_geometry``.
 CONTAINER_GAP = 13
 
-UNSUPPORTED_INTERFACES = frozenset({Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN})
+UNSUPPORTED_INTERFACES = UNSUPPORTED_SCREENS
 
 
 class CapabilityReason(StrEnum):
@@ -60,6 +67,8 @@ class ClickMotif(StrEnum):
     HOLD_TOO_LONG = "hold_too_long"
     WORLD_CLICK_FORBIDDEN = "world_click_forbidden"
     NUMBER_KEY_TRANSFER_REFUSED = "number_key_transfer_refused"
+    PARKED_RECHECK_MISSING = "parked_recheck_missing"  # relecture curseur garé absente, mal placée ou invalide
+    CONTENT_CHANGED = "content_changed"  # la case n'est plus celle qui a été lue curseur garé
 
 
 @dataclass(frozen=True)
@@ -75,14 +84,24 @@ class ScreenPolicy:
     standard_titles: frozenset[str] = frozenset({"Chest", "Large Chest", "Coffre", "Grand coffre"})
     # Q10 : titres de menus de plugin acceptés (clé de configuration ajoutée en L8) ; vide = refus par défaut.
     plugin_title_allowlist: frozenset[str] = frozenset()
+    # Faille « lecture garée / survol » (L7) : exige une relecture curseur garé, intercalée entre deux trames
+    # survolées, identique à la lecture. ``False`` par défaut seulement pour la compatibilité des appelants
+    # antérieurs à L7 ; le backend d'observation construit toujours ``ScreenPolicy.strict()``.
+    require_parked_recheck: bool = True
 
     def __post_init__(self):
         if (not isinstance(self.max_capture_age, (int, float)) or self.max_capture_age <= 0
                 or not isinstance(self.max_hold, (int, float)) or self.max_hold <= 0
-                or type(self.min_frames) is not int or self.min_frames < 2):
+                or type(self.min_frames) is not int or self.min_frames < 2
+                or type(self.require_parked_recheck) is not bool):
             raise Uncertain("Politique d'écran invalide : seuils positifs et au moins 2 trames exigés.")
         object.__setattr__(self, "standard_titles", frozenset(self.standard_titles))
         object.__setattr__(self, "plugin_title_allowlist", frozenset(self.plugin_title_allowlist))
+
+    @classmethod
+    def strict(cls, **changes):
+        """Politique du chemin réel : la relecture curseur garé est exigée avant tout clic de case."""
+        return cls(**{**changes, "require_parked_recheck": True})
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -240,6 +259,10 @@ class ClickConfirmation:
     menu_fingerprint: str
     slot_centers: tuple[tuple[int, int], ...]
     thumbnail: bytes | str | None  # empreinte ou pixels de la case visée ; None = non lue
+    # Relecture curseur garé (L7) : trame prise curseur hors de la case visée, intercalée entre deux trames
+    # survolées. ``thumbnail`` est alors l'empreinte de la case non survolée, à comparer à celle de la lecture.
+    parked: bool = False
+    cursor_xy: tuple[int, int] | None = None  # curseur système sur cette trame (pixels client)
 
 
 @dataclass(frozen=True)
@@ -249,7 +272,8 @@ class ClickTarget:
     slot: int
     cell: Rect
     point: tuple[int, int]
-    thumbnail: bytes | str | None
+    thumbnail: bytes | str | None  # vignette de la case survolée (trames survolées)
+    parked_thumbnail: bytes | str | None = None  # vignette de la même case sur la lecture curseur garé
 
 
 def hotkey_transfer_permission():
@@ -350,13 +374,57 @@ def _decide(observation, cursor, now, policy, profile, current_window, confirmat
         return _refuse(ClickMotif.NOT_A_CELL_CENTER)
     if not target.cell.within(*window.size):
         return _refuse(ClickMotif.NOT_A_CELL_CENTER)
-    if target.thumbnail is None or any(item.thumbnail != target.thumbnail for item in confirmations):
-        return _refuse(ClickMotif.FRAMES_DISCORDANT)
+    motif = _content_motif(policy, target, confirmations)
+    if motif is not None:
+        return _refuse(motif)
     if not cursor.showing or cursor.client_xy is None:
         return _refuse(ClickMotif.CURSOR_HIDDEN)
     if not target.cell.contains(cursor.client_xy):
         return _refuse(ClickMotif.CURSOR_OUTSIDE_CELL)
     return True, ClickMotif.ALLOWED
+
+
+def _content_motif(policy, target, confirmations):
+    """Le contenu de la case visée est-il celui qui a été lu ? ``None`` si oui, sinon le motif de refus.
+
+    Les vignettes changent au survol (surbrillance) : la lecture complète se fait curseur garé, la visée curseur
+    sur la case, et les deux ne se comparent pas pixel à pixel. Sans autre preuve, un contenu changé entre la
+    lecture et le survol resterait invisible (les trames survolées s'accordent entre elles). La parade est de
+    **borner le survol par deux relectures** : la séquence attendue est
+    ``lecture (garée) < survol ... < relecture garée < survol ... < appui``. Le contenu est alors le même à la
+    lecture et à la relecture (vignettes garées identiques) et le même avant et après la relecture (vignettes
+    survolées identiques, qui sont aussi celles de la cible). Un changement entre la lecture et la fin du survol
+    fausse l'une des égalités ; seul un contenu qui change et revient à l'identique entre deux trames de
+    30 à 100 ms resterait invisible (résiduel documenté), et le contrôle des quantités avant et après le
+    transfert le borne ensuite.
+    """
+    if target.thumbnail is None:
+        return ClickMotif.FRAMES_DISCORDANT
+    flags = [item.parked for item in confirmations]
+    if any(type(flag) is not bool for flag in flags):
+        return ClickMotif.AMBIGUOUS
+    parked_frames = [item for item in confirmations if item.parked]
+    for item in confirmations:
+        if item.parked:
+            continue
+        if item.thumbnail != target.thumbnail:
+            return ClickMotif.FRAMES_DISCORDANT
+        if item.cursor_xy is not None and not target.cell.contains(tuple(item.cursor_xy)):
+            return ClickMotif.CURSOR_OUTSIDE_CELL
+    if not parked_frames:
+        return ClickMotif.PARKED_RECHECK_MISSING if policy.require_parked_recheck else None
+    # Une relecture garée fournie est toujours contrôlée, même si la politique ne l'exige pas.
+    first = flags.index(True)
+    if first == 0 or flags[-1] or target.parked_thumbnail is None:
+        return ClickMotif.PARKED_RECHECK_MISSING  # il faut un survol avant, un survol après, et la lecture garée
+    if target.parked_thumbnail == target.thumbnail:
+        return ClickMotif.FRAMES_DISCORDANT  # le survol ne change pas la vignette : la preuve serait vide
+    for item in parked_frames:
+        if item.cursor_xy is None or target.cell.contains(tuple(item.cursor_xy)):
+            return ClickMotif.PARKED_RECHECK_MISSING  # la trame « garée » n'a pas le curseur hors de la case
+        if item.thumbnail != target.parked_thumbnail:
+            return ClickMotif.CONTENT_CHANGED
+    return None
 
 
 def menu_acceptance(menu, profile, policy):

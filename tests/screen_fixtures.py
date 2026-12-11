@@ -104,6 +104,7 @@ class F3Spec:
     cover: tuple = ()  # clés de lignes recouvertes par un rectangle d'une autre fenêtre
     alter: str | None = None  # clé d'une ligne dont un glyphe est altéré (ambigu)
     version: str = "FictiveCraft 0.0 (fictive/none)"
+    target_props: tuple = ()  # lignes de propriétés du bloc visé, sous son identifiant (ex. "facing: east")
 
 
 def facing_for(yaw):
@@ -131,7 +132,10 @@ def f3_lines(spec):
         lines["target_type"] = spec.target_type or "minecraft:air"
     order = {"a": ("version", "xyz", "block", "facing", "dimension", "target", "target_type"),
              "b": ("version", "dimension", "facing", "xyz", "block", "target", "target_type")}[spec.layout]
-    return [(key, lines[key]) for key in order if key in lines and key not in spec.omit]
+    rows = [(key, lines[key]) for key in order if key in lines and key not in spec.omit]
+    if spec.target is not None and "target_type" not in spec.omit:
+        rows += [(f"target_prop_{index}", text) for index, text in enumerate(spec.target_props)]
+    return rows
 
 
 @dataclass(frozen=True)
@@ -595,3 +599,147 @@ def menu_variants():
     for percent in (0, 50, 100):
         cases[f"furnace_progress_{percent}"] = furnace_frame(percent / 100)
     return cases
+
+
+# ---------------------------------------------------------------------------------------------------
+# Scènes composées (lot L7) : F3 par-dessus une vue de jeu avec barre rapide, ou par-dessus une interface
+# ---------------------------------------------------------------------------------------------------
+
+def overlay(base, top, boxes):
+    """Copie sur ``base`` (``Fixture``) les rectangles ``boxes`` (``Rect``) de ``top`` ; retourne une ``Fixture``.
+
+    Sert à poser les lignes de F3 (leurs rectangles élargis) sur une autre trame, sans dessiner deux fois."""
+    if (base.frame.width, base.frame.height) != (top.frame.width, top.frame.height):
+        raise ValueError("trames de tailles différentes")
+    width = base.frame.width
+    pixels = bytearray(base.frame.rgb)
+    for box in boxes:
+        for row in range(box.y, box.bottom):
+            start, end = (row * width + box.x) * 3, (row * width + box.right) * 3
+            pixels[start:end] = top.frame.rgb[start:end]
+    return replace(base, frame=FakeFrame(base.frame.width, base.frame.height, bytes(pixels)))
+
+
+def f3_boxes(f3):
+    """Rectangles de F3 (ligne, marge et fond sombre) à copier avec ``overlay``."""
+    scale = f3.scale
+    return [Rect(r.x - scale, r.y - scale, r.width + 2 * scale, r.height + 2 * scale) for r in f3.rects.values()]
+
+
+def world_scene(spec=None, scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=None, f3=True,
+                name="world_scene"):
+    """Vue de jeu fictive : barre rapide au bas et F3 en haut à gauche (``spec`` : ``F3Spec``)."""
+    hud = hud_frame(scale, width, height, hotbar, selected, offhand, name)
+    if not f3:
+        return hud
+    overlay_f3 = f3_frame(width, height, scale, spec or F3Spec(), name)
+    scene = overlay(hud, overlay_f3, f3_boxes(overlay_f3))
+    return replace(scene, truth={**hud.truth, **overlay_f3.truth}, rects={**hud.rects, **overlay_f3.rects})
+
+
+def menu_scene(fixture, spec=None, name=None):
+    """Interface à cases (``menu_frame``/``chest_frame``) avec F3 par-dessus, sans recouvrir le fond de l'interface."""
+    overlay_f3 = f3_frame(fixture.frame.width, fixture.frame.height, fixture.scale, spec or F3Spec(),
+                          name or fixture.name)
+    scene = overlay(fixture, overlay_f3, f3_boxes(overlay_f3))
+    return replace(scene, name=name or fixture.name, truth={**overlay_f3.truth, **fixture.truth},
+                   rects={**overlay_f3.rects, **fixture.rects})
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lot L7 : source de trames à horloge réelle, profil, lecteur d'icônes et configuration de lecture fictifs
+# ---------------------------------------------------------------------------------------------------
+
+class LiveSource:
+    """``FrameSource`` de test à horloge **réelle** (``time.monotonic``) : chaque ``grab`` photographie la scène
+    courante, que le test change entre deux appels. ``age`` vieillit les trames (trame périmée) ; ``stop`` fait
+    lever ``Stopped`` à ``guard``. ``on_grab`` : rappel appelé avant chaque capture (scénarios où la scène change
+    pendant la rafale)."""
+
+    def __init__(self, fixture, cursor=None, *, age=0.0):
+        self.fixture, self.cursor, self.age = fixture, cursor or CursorState(False, None), age
+        self.seq, self.guards, self.grabs, self.stop = 0, 0, 0, None
+        self.on_grab, self.window_override = None, None
+
+    def show(self, fixture=None, cursor=None):
+        if fixture is not None:
+            self.fixture = fixture
+        if cursor is not None:
+            self.cursor = cursor
+
+    def guard(self):
+        from minecraftia.engine import Stopped
+        self.guards += 1
+        if self.stop is not None:
+            raise Stopped(self.stop)
+
+    def grab(self, *, not_before=0.0):
+        import time
+        while time.monotonic() - self.age < not_before:
+            time.sleep(0.0005)
+        self.grabs += 1
+        if self.on_grab is not None:
+            self.on_grab(self)
+        self.seq += 1
+        frame = self.fixture.frame
+        now = time.monotonic() - self.age
+        win = self.window_override or window(frame.width, frame.height)
+        return CapturedFrame(self.seq, frame, win, self.cursor, now, 1_800_000_000.0 + now)
+
+
+def fictive_profile(scale=2, size=(1280, 720), *, version="0.0", keys=True, reduced=False, packs=("vanilla",)):
+    """``ClientProfile`` fictif complet (version, échelle, raccourcis, packs) ; ``None`` retire une valeur."""
+    from minecraftia.screen_observation import NOT_READ, Field, Source
+    from minecraftia.screen_profile import ClientProfile
+
+    def config(value):
+        return Field.valid(value, Source.CONFIG, 0.9, None, "test")
+    return ClientProfile(
+        resolution=size, version=config(version) if version else NOT_READ, language=config("en_us"),
+        gui_scale=Field.valid(scale, Source.DERIVED, 1.0, None, "test"),
+        resource_packs=config(tuple(packs)) if packs is not None else NOT_READ,
+        key_codes=config((("key.forward", 0x11),)) if keys else NOT_READ,
+        reduced_debug_info=config(reduced) if reduced is not None else NOT_READ)
+
+
+FICTIVE_ITEMS = ("minecraft:cobblestone", "minecraft:iron_ingot", "minecraft:torch", "minecraft:coal",
+                 "minecraft:stick")
+
+
+def fictive_icon_reader(profile, items=FICTIVE_ITEMS):
+    """``FingerprintIconReader`` dont la calibration connaît les icônes fictives de ``draw_stack``."""
+    from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry, fingerprint_icon
+
+    scale = profile.gui_scale.value
+    geometry = IconGeometry(scale)
+    calibration = IconCalibration.empty(profile, geometry)
+    for item in items:
+        canvas = Canvas(40 * scale, 30 * scale)
+        draw_slot(canvas, 4 * scale, 4 * scale, scale)
+        draw_stack(canvas, 4 * scale, 4 * scale, scale, item, 1)
+        frame = canvas.freeze()
+        icon = fingerprint_icon(frame, Rect(5 * scale, 5 * scale, 16 * scale, 16 * scale), geometry)
+        calibration = calibration.with_item(icon.exact, item)
+    return FingerprintIconReader(geometry, calibration, profile=profile)
+
+
+def day_phase(first, last):
+    """Source de phase fictive (lot L9 non livré) : toujours « jour »."""
+    from minecraftia.screen_observation import NOT_READ, Field, Source
+    return Field.valid("jour", Source.DERIVED, 0.9, last.captured_at, "phase fictive"), NOT_READ
+
+
+def reader_config(profile, **changes):
+    """``ReaderConfig`` des fixtures : police fictive, couleurs fictives, icônes calibrées, phase « jour »."""
+    from minecraftia.screen_layout import SlotStyle
+    from minecraftia.screen_menus import MenuStyle
+    from minecraftia.screen_reader import ReaderConfig
+    from minecraftia.screen_text import TextStyle
+
+    options = {
+        "font": fictive_font(), "icons": fictive_icon_reader(profile), "phase": day_phase,
+        "f3_style": TextStyle(color=TEXT, shadow=SHADOW),
+        "menu_style": MenuStyle(slot=SlotStyle(overdraw=(SHADOW,)), count=TextStyle(color=TEXT, shadow=SHADOW),
+                                progress_empty=ARROW_EMPTY, progress_full=ARROW_FULL)}
+    options.update(changes)
+    return ReaderConfig(**options)

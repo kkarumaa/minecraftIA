@@ -280,6 +280,32 @@ class ToEngineTests(unittest.TestCase):
             observation(dataclasses.replace(chest_menu(), slots=tuple(slots)), Interface.CHEST).to_engine()
         self.assertEqual(caught.exception.code, "inconsistent")
 
+    def test_screens_without_menu_are_unsupported_not_inconsistent(self):
+        for interface in (Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN):
+            with self.subTest(interface=interface), self.assertRaises(ScreenUncertain) as caught:
+                observation(None, interface).to_engine()
+            self.assertEqual(caught.exception.code, "unsupported_interface")
+            self.assertEqual(caught.exception.names, ("interface",))
+            self.assertIsInstance(caught.exception, Uncertain)
+
+    def test_unsupported_screen_is_named_before_the_world_fields(self):
+        """Pause, mort et chat n'ont ni main lisible ni toujours F3 : le refus doit rester explicite."""
+        blind = world(position=bad(Quality.MASKED), empty_hands=bad(Quality.MASKED), phase=bad(Quality.MASKED))
+        with self.assertRaises(ScreenUncertain) as caught:
+            observation(None, Interface.PAUSE, world=blind).to_engine()
+        self.assertEqual(caught.exception.code, "unsupported_interface")
+        # Interface non lue : le refus est celui du champ d'interface, pas un écran non pris en charge.
+        with self.assertRaises(ScreenUncertain) as caught:
+            dataclasses.replace(observation(None, Interface.PAUSE), interface=bad(Quality.UNREADABLE)).to_engine()
+        self.assertEqual(caught.exception.code, "unreadable")
+
+    def test_missing_menu_of_a_menu_interface_stays_inconsistent(self):
+        for interface in (Interface.CHEST, Interface.INVENTORY, Interface.FURNACE, Interface.CRAFTING,
+                          Interface.BED):
+            with self.subTest(interface=interface), self.assertRaises(ScreenUncertain) as caught:
+                observation(None, interface).to_engine()
+            self.assertEqual(caught.exception.code, "inconsistent")
+
 
 class RefusalTests(unittest.TestCase):
     def refused(self, obs, code, **kwargs):

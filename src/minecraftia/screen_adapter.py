@@ -1,0 +1,167 @@
+"""Adaptateur du backend d'observation par écran vers le moteur (lot L7, sections 2.3 et 2.4 de
+docs/observation-ecran.md).
+
+``ScreenAdapter`` est ce que ``Engine`` consomme comme backend d'observation : ``observe`` (une ``Observation`` du
+moteur ou ``Uncertain``), ``guard``, ``capabilities`` **dynamique** (relue par ``Engine.permits`` à chaque appel, donc
+aucun changement du moteur pour retirer une capacité), ``capability_limits`` et ``qualification``. ``observe_report``
+rend toujours la lecture complète (diagnostic de la manageuse, journal) et ne décide aucune action ; ``context`` est la
+valeur additive de ``context.observation`` (section 4.3).
+
+Le module ne touche ni Windows ni disque : la source de trames (``FrameSource``), le profil et le lecteur d'icônes
+sont injectés (``runtime/screen_observer.py`` les branche pour de bon). **Aucune entrée n'est jamais envoyée ici**,
+sauf par le rappel facultatif ``parker`` fourni par l'appelant (déplacement du curseur système vers le point de
+stationnement), qui doit lui-même passer par le circuit de validation des entrées (arrêt, focus, relâchement).
+Sans ``parker``, les cases d'un coffre que le curseur couvre restent inconnues et ``ScreenRead.needs_parking`` ou
+``Problem('cursor_not_parked')`` le disent. ``auto_park`` est désactivé par défaut : une observation qui déplacerait
+le curseur au milieu d'un clic (entre le survol et l'appui) le défierait ; l'appelant demande le stationnement
+explicitement par ``observe_report(park=True)`` ou ``observe_parked()``.
+"""
+
+import time
+import uuid
+from collections.abc import Callable
+
+from .engine import MAX_AGE, RULES
+from .screen_contracts import CapturedFrame, FrameSource
+from .screen_policy import capability_mask, observation_context
+from .screen_profile import ClientProfile
+from .screen_reader import Memory, ReaderConfig, ScreenRead, read_screen
+from .state import Uncertain
+
+DEFAULT_BURST_GAP = 0.03  # s entre les deux trames d'une rafale (quelques dizaines de ms, Q7)
+DEFAULT_PARK_SETTLE = 0.05  # s entre la fin du déplacement du curseur et la première trame de relecture
+
+
+class ScreenAdapter:
+    """Backend d'observation par écran pour ``Engine`` (sans exécution : ``ScreenControl`` est le lot E6)."""
+
+    qualification = "screen_unqualified"
+
+    def __init__(self, source: FrameSource, profile: ClientProfile, config: ReaderConfig, *,
+                 session_prefix: str | None = None, profile_factory: Callable | None = None,
+                 clock: Callable = time.monotonic, sleep: Callable = time.sleep,
+                 burst_gap: float = DEFAULT_BURST_GAP, parker: Callable | None = None, auto_park: bool = False,
+                 park_settle: float = DEFAULT_PARK_SETTLE, names: tuple | None = None):
+        if (not hasattr(source, "grab") or not hasattr(source, "guard") or not isinstance(profile, ClientProfile)
+                or not isinstance(config, ReaderConfig) or type(burst_gap) not in (int, float) or burst_gap < 0
+                or type(park_settle) not in (int, float) or park_settle < 0
+                or (parker is not None and not callable(parker))
+                or (profile_factory is not None and not callable(profile_factory))):
+            raise Uncertain("Adaptateur d'observation par écran : paramètres invalides.")
+        self.source, self.profile, self.config = source, profile, config
+        self.profile_factory, self.clock, self.sleep = profile_factory, clock, sleep
+        self.burst_gap, self.parker, self.auto_park, self.park_settle = burst_gap, parker, auto_park, park_settle
+        self.names = tuple(RULES) if names is None else tuple(names)
+        self.launch = uuid.uuid4().hex[:8]
+        self.session_prefix = session_prefix
+        self.memory = Memory()
+        self.last_read: ScreenRead | None = None
+        self._removals = ()
+
+    # -- contrat de backend de ``Engine`` ------------------------------------------------------------
+
+    @property
+    def capabilities(self):
+        """Capacités offertes par la dernière lecture : relue par ``Engine.permits`` à chaque appel. Vide avant
+        la première observation, ou si une cause globale (profil, F3, interface) les retire toutes."""
+        if self.last_read is None:
+            return ()
+        removed = {removal.name for removal in self._removals}
+        return tuple(name for name in self.names if name not in removed)
+
+    def capability_limits(self, name):
+        limits = {"backend": "screen", "execution": "non branchée (ScreenControl, lot E6)",
+                  "parked_recheck": self.config.policy.require_parked_recheck}
+        for removal in self._removals:
+            if removal.name == name:
+                limits["removed"] = removal.to_dict()
+        if name == "transfer_exact":
+            limits["stack"] = "Cases lues curseur garé ; clic de case précédé d'une relecture garée (section 5)."
+        return limits
+
+    def guard(self):
+        self.source.guard()
+
+    def observe(self):
+        """``Observation`` du moteur, ou ``Uncertain`` (``ScreenUncertain`` avec un code) : jamais de valeur devinée."""
+        read = self.observe_report()
+        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE)
+
+    def observe_parked(self):
+        """Comme ``observe``, mais gare d'abord le curseur (via ``parker``) si des cases en dépendent."""
+        read = self.observe_report(park=True)
+        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE)
+
+    def execute(self, action, before):
+        raise Uncertain("Le backend d'observation par écran n'exécute aucune entrée (ScreenControl : lot E6).")
+
+    # -- diagnostic ------------------------------------------------------------------------------------
+
+    def observe_report(self, park=None) -> ScreenRead:
+        """Lecture complète (``ScreenObservation`` avec ses ``problems``), sans décision d'action.
+
+        ``park`` : ``True`` gare le curseur si des cases en dépendent et qu'un ``parker`` existe, puis relit une seule
+        fois ; ``None`` suit ``auto_park``. Le rapport est conservé pour ``capabilities`` et ``context`` même si
+        ``to_engine`` refuse ensuite."""
+        park = self.auto_park if park is None else park
+        read = self._read()
+        if park and read.needs_parking and read.parking_point is not None and self.parker is not None:
+            self.source.guard()
+            self.parker(tuple(read.parking_point))
+            self.source.guard()
+            read = self._read(not_before=self.clock() + self.park_settle)
+        self._publish(read)
+        return read
+
+    def context(self):
+        """Valeur additive de ``context.observation`` : mode, capacités offertes et retirées avec leur motif, profil,
+        problèmes de la dernière lecture. Sérialisable en JSON."""
+        context = observation_context(self._removals, self.names)
+        read = self.last_read
+        profile = self.profile
+        context["profile"] = {
+            "fingerprint": profile.fingerprint,
+            "version": profile.version.value, "language": profile.language.value,
+            "gui_scale": profile.gui_scale.value, "reasons": [str(reason) for reason in profile.reasons]}
+        if read is not None:
+            observation = read.observation
+            context["session_id"] = observation.session_id
+            context["interface"] = (observation.interface.value.value if observation.interface.ok else None)
+            context["problems"] = [{"code": p.code, "field": p.field, "detail": p.detail}
+                                   for p in observation.problems]
+            context["cursor_parking"] = (list(read.parking_point)
+                                         if read.needs_parking and read.parking_point is not None else None)
+        return context
+
+    # -- interne ---------------------------------------------------------------------------------------
+
+    def _grab_burst(self, not_before=0.0):
+        self.source.guard()
+        first = self.source.grab(not_before=not_before)
+        self.source.guard()
+        last = self.source.grab(not_before=first.captured_at + self.burst_gap)
+        return first, last
+
+    def _read(self, not_before=0.0) -> ScreenRead:
+        first, last = self._grab_burst(not_before)
+        self._refresh_profile(last)
+        read = read_screen(self.config, self.profile, first, last, session_prefix=self._prefix(last),
+                           memory=self.memory)
+        self.memory = read.memory
+        return read
+
+    def _prefix(self, frame: CapturedFrame):
+        if self.session_prefix is not None:
+            return self.session_prefix
+        return f"scr-{frame.window.pid}-{frame.window.hwnd}-{self.launch}"
+
+    def _refresh_profile(self, frame):
+        if self.profile.resolution != frame.window.size and self.profile_factory is not None:
+            self.profile = self.profile_factory(frame.window.size)
+
+    def _publish(self, read):
+        self.last_read = read
+        self._removals = capability_mask(read.observation, self.profile, self.names)
+
+
+__all__ = ["DEFAULT_BURST_GAP", "DEFAULT_PARK_SETTLE", "ScreenAdapter"]

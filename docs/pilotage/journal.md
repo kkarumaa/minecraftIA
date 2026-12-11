@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Lot L7 de l’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (L7), Haiku (vérifications).
+- **Objectif de la session :** assembler les lots en un backend d’observation consommable par le moteur, et fermer la faille de la garde du clic.
+- **Réalisé :** `src/minecraftia/screen_reader.py`, `screen_adapter.py`, `runtime/screen_observer.py` ; tests `test_screen_reader.py`, `test_screen_observer.py`, `test_engine_screen.py` (bout en bout jusqu’à `Engine`) ; `screen_policy.py` (relecture garée exigée par défaut, motifs `CONTENT_CHANGED` et `PARKED_RECHECK_MISSING`) ; `screen_observation.py` (`unsupported_interface`) ; `screen_f3.py` (`scan_f3`, `assemble_f3` publics) ; test moteur `transfer_exact` avec inventaire inconnu (`test_engine_forge.py`). Fixtures complétées. Précisions dans la section 1.11 de `docs/observation-ecran.md`.
+- **Vérifications :** simulation uniquement. `ruff check` OK ; `unittest` 576 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK ; aucun import de `runtime/` depuis `src/`. Observation complète ~165–206 ms sur trames simulées 1920×1080.
+- **Décisions :** garde du clic par encadrement de relectures curseur garé, stricte par défaut ; l’adaptateur ne déplace jamais le curseur de lui-même.
+- **Non terminé / blocages :** branchement CLI/manageuse (L8), phase (L9), exécution (E6) ; rien de qualifié en jeu.
+- **Passation :** lancer L8, puis L9.
+
 ## 2026-12-11 — Lots L4 et L5 de l’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; deux sous-agents Sonnet en parallèle (L4 interrompu par la limite d’usage puis repris), Haiku pour les vérifications.
