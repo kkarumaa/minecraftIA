@@ -162,6 +162,12 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - **Métadonnées** : `menu_revision` vaut 0 (constant) quand un menu est ouvert ; `integrated` est toujours `False` ; `cursor_empty` inconnu ⇒ `False` ; `provenance = {champ: [source, confiance]}` (clés triées, sans âge ni horodatage). `day_tick` hors `0..23999` ou non entier est ignoré (`None`).
 - **Péremption** : champ dont `captured_at` précède celui de l'observation ⇒ `stale` ; âge > `max_age` (si `now` est fourni) ⇒ `stale` ; fenêtre réduite ⇒ `masked`.
 
+### 1.8 Précisions apportées par les lots L1, L2 et L6 (simulation)
+
+- **L1** (`runtime/screen_source.py`) : `Win32FrameSource(DesktopApi(Windows()), hwnd)` ; fenêtre de référence fixée à la construction (`accept_current_window()` pour un redimensionnement voulu) ; premier plan exigé ; arrêt vérifié avant, après et pendant l'attente de la barrière ; aucune trame partielle. Test sur fenêtre témoin seulement avec `MINECRAFTIA_WINDOW_TESTS=1`.
+- **L2** (`screen_profile.py`, `runtime/client_files.py`) : Minecraft (GLFW) désigne les touches par leur **position physique** (noms de la disposition US) : le scancode envoyé ne dépend pas de la disposition Windows, qui sert de garde-fou et de libellé (à qualifier sur AZERTY). **F3 n'est pas un raccourci d'`options.txt`** en vanilla : touche physique fixe ; un client qui la déplacerait se configure (précision de la décision Q3). Version et chargeur ne sont pas dans `options.txt` : fournis par la configuration ou une détection ultérieure, sinon motif `unknown_format`.
+- **L6** (`screen_policy.py`) : `click_permission` exige en plus, en mots-clés, `profile`, `current_window`, `confirmations` (une `ClickConfirmation` par trame) et `target` (`ClickTarget` avec la vignette) : à produire par L7. Titres standard de coffre par défaut en anglais et en français : à dériver du fichier de langue du client en L8, avec la clé de liste blanche. L3/L7 doivent émettre un `Problem` `reduced_debug_info` explicite pour le distinguer de `f3_closed`.
+
 ## 2. Découpage capture → lecture → état
 
 ```

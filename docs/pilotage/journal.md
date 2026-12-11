@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Lots L1, L2 et L6 de l’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; trois sous-agents Sonnet en parallèle, Haiku pour les vérifications.
+- **Objectif de la session :** source de trames, profil client et politique de capacités contre les contrats du lot 0.
+- **Réalisé :** `runtime/screen_source.py` (L1, 30 tests, test sur fenêtre témoin opt-in) ; `screen_profile.py` complété et `runtime/client_files.py` (L2, parseur d’`options.txt` en lecture seule, échelle effective, scancodes physiques, 39 tests, fixtures `tests/data/options_*.txt`) ; `src/minecraftia/screen_policy.py` (L6, masque de capacités motivé, `click_permission`, liste blanche Q10, refus Q8, 45 tests). Précisions consignées dans la section 1.8 de `docs/observation-ecran.md`.
+- **Vérifications :** simulation uniquement (et fenêtre témoin Tkinter exécutée une fois par l’agent L1). `ruff check` OK ; `unittest` 239 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK ; aucun import de `runtime/` depuis `src/`.
+- **Décisions :** précision de Q3 (F3 touche physique fixe en vanilla, configurable pour un client qui la déplace) ; touches désignées par position physique. Voir section 1.8.
+- **Non terminé / blocages :** numpy à faire valider avant L3 ; qualifications en jeu listées dans la dette.
+- **Passation :** présenter la version de numpy au joueur, puis lancer L3.
+
 ## 2026-12-11 — Lot 0 de l’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agents Sonnet (lot 0, alignement du document) et Haiku (vérifications).

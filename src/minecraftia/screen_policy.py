@@ -1,0 +1,396 @@
+"""Politique du backend d'observation par écran (lot L6, sections 4.3 et 5 de docs/observation-ecran.md).
+
+Fonctions pures, sans Windows ni entrée : elles décident (a) quelles capacités le backend écran peut offrir
+et pourquoi les autres sont retirées, (b) si un clic est permis à un instant donné. Dans le doute, elles
+refusent (aucune entrée n'est envoyée sans accord explicite). Les seuils sont ceux des décisions Q7 et
+restent réglables dans ``ScreenPolicy`` ; ils sont à qualifier en jeu.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+
+from .engine import RULES
+from .screen_contracts import CursorState, Rect, WindowIdentity
+from .screen_observation import BLOCKING_PROBLEMS, Interface, MenuReading, Quality, ScreenObservation
+from .screen_profile import ClientProfile, ProfileReason
+from .state import Uncertain
+
+UNSUPPORTED_INTERFACES = frozenset({Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN})
+
+
+class CapabilityReason(StrEnum):
+    """Motifs de retrait propres à l'observation (ceux du profil sont ``ProfileReason``)."""
+
+    REDUCED_DEBUG_INFO = "reduced_debug_info"
+    F3_CLOSED = "f3_closed"
+    WINDOW_MINIMIZED = "window_minimized"
+    INTERFACE_UNREADABLE = "interface_unreadable"
+    UNSUPPORTED_INTERFACE = "unsupported_interface"
+    UNREADABLE = "unreadable"
+    MASKED = "masked"
+    STALE = "stale"
+    INCONSISTENT = "inconsistent"
+
+
+class ClickMotif(StrEnum):
+    """Résultat de ``click_permission`` : ``ALLOWED`` ou le motif de refus (aucune entrée n'est envoyée)."""
+
+    ALLOWED = "allowed"
+    AMBIGUOUS = "ambiguous"  # donnée absente ou invalide : refus par défaut
+    PROFILE_BLOCKED = "profile_blocked"  # raccourcis, échelle ou format inconnus
+    REDUCED_DEBUG_INFO = "reduced_debug_info"
+    OBSERVATION_BLOCKED = "observation_blocked"  # problème bloquant (périmé, incohérent)
+    WINDOW_CHANGED = "window_changed"
+    WINDOW_NOT_FOREGROUND = "window_not_foreground"
+    INTERFACE_NOT_EXPECTED = "interface_not_expected"
+    INTERFACE_CLOSED = "interface_closed"  # la confirmation ne montre plus l'interface lue
+    PLUGIN_MENU_UNKNOWN = "plugin_menu_unknown"
+    GEOMETRY_NOT_STANDARD = "geometry_not_standard"
+    FRAMES_INSUFFICIENT = "frames_insufficient"
+    FRAMES_DISCORDANT = "frames_discordant"  # empreinte, cases ou vignette différentes
+    STALE_CAPTURE = "stale_capture"
+    CURSOR_HIDDEN = "cursor_hidden"
+    CURSOR_OUTSIDE_CELL = "cursor_outside_cell"
+    NOT_A_CELL_CENTER = "not_a_cell_center"
+    HOLD_TOO_LONG = "hold_too_long"
+    WORLD_CLICK_FORBIDDEN = "world_click_forbidden"
+    NUMBER_KEY_TRANSFER_REFUSED = "number_key_transfer_refused"
+
+
+@dataclass(frozen=True)
+class ScreenPolicy:
+    """Seuils de départ (Q7, à qualifier en jeu) et paramètres de la garde du clic."""
+
+    max_capture_age: float = 0.250  # s, de la trame de confirmation à l'appui
+    min_frames: int = 2  # trames concordantes (lecture + confirmation)
+    max_hold: float = 0.080  # s, maintien d'un appui ; relâchement garanti par l'appelant
+    world_click_allowed: bool = False  # aucun clic gauche dans le monde sans capacité de destruction
+    expected_interface: Interface = Interface.CHEST
+    # Titres des conteneurs standard (dépendent de la langue : L8 les dérivera du profil).
+    standard_titles: frozenset[str] = frozenset({"Chest", "Large Chest", "Coffre", "Grand coffre"})
+    # Q10 : titres de menus de plugin acceptés (clé de configuration ajoutée en L8) ; vide = refus par défaut.
+    plugin_title_allowlist: frozenset[str] = frozenset()
+
+    def __post_init__(self):
+        if (not isinstance(self.max_capture_age, (int, float)) or self.max_capture_age <= 0
+                or not isinstance(self.max_hold, (int, float)) or self.max_hold <= 0
+                or type(self.min_frames) is not int or self.min_frames < 2):
+            raise Uncertain("Politique d'écran invalide : seuils positifs et au moins 2 trames exigés.")
+        object.__setattr__(self, "standard_titles", frozenset(self.standard_titles))
+        object.__setattr__(self, "plugin_title_allowlist", frozenset(self.plugin_title_allowlist))
+
+
+# ---------------------------------------------------------------------------------------------------
+# (a) Masque de capacités
+# ---------------------------------------------------------------------------------------------------
+
+WORLD_FIELDS = ("position", "yaw", "pitch", "dimension", "phase", "stationary")  # phase : assouplie par L9
+TARGET_FIELDS = ("target_block", "target_type", "empty_hands")
+F3_FIELDS = frozenset({"position", "yaw", "pitch", "dimension", "target_block", "target_type"})
+REQUIRED = {
+    "open": WORLD_FIELDS + TARGET_FIELDS,
+    "sleep": WORLD_FIELDS + TARGET_FIELDS,
+    "close": WORLD_FIELDS + ("menu.cursor_empty",),
+    "transfer_exact": WORLD_FIELDS + ("menu.cursor_empty", "menu.slots", "menu.open_chest"),
+}
+RESTORES = {
+    ProfileReason.UNKNOWN_KEYS: "Rendre options.txt lisible : les raccourcis ne sont jamais supposés.",
+    ProfileReason.UNREADABLE_SCALE: "Obtenir une échelle d'interface mesurée et calculée en accord.",
+    ProfileReason.UNKNOWN_FORMAT: "Identifier la version du client (profil de format F3 connu).",
+    CapabilityReason.REDUCED_DEBUG_INFO: "Désactiver reducedDebugInfo (joueur ou serveur) ; sinon observation seule.",
+    CapabilityReason.F3_CLOSED: "Afficher F3 (le moteur peut l'ouvrir par la touche lue dans options.txt).",
+    CapabilityReason.WINDOW_MINIMIZED: "Restaurer la fenêtre du jeu.",
+    CapabilityReason.INTERFACE_UNREADABLE: "Obtenir une lecture lisible du type d'interface.",
+    CapabilityReason.UNSUPPORTED_INTERFACE: "Revenir à la vue de jeu ou à un coffre.",
+    CapabilityReason.UNREADABLE: "Obtenir une nouvelle lecture lisible (zone non recouverte).",
+    CapabilityReason.MASKED: "Rendre l'information visible à l'écran.",
+    CapabilityReason.STALE: "Obtenir une nouvelle observation distincte.",
+    CapabilityReason.INCONSISTENT: "Obtenir une nouvelle observation cohérente.",
+}
+
+
+@dataclass(frozen=True)
+class CapabilityRemoval:
+    """Capacité retirée : forme de chaque entrée de la future clé additive ``context.observation``."""
+
+    name: str
+    missing: tuple[str, ...]  # observation(s) manquante(s)
+    reason: str
+    restores: str
+
+    def to_dict(self):
+        return {"name": self.name, "missing": list(self.missing), "reason": self.reason,
+                "restores": self.restores}
+
+
+def capability_mask(observation, profile, names=None):
+    """Capacités retirées (``CapabilityRemoval``) pour une observation de rapport et un profil.
+
+    Ordre de priorité : profil bloquant (options.txt illisible ⇒ aucune action de jeu, Q5), reducedDebugInfo
+    (observation seule, Q6), fenêtre réduite, interface, puis champs requis par capacité. Une capacité
+    absente du résultat n'est pas retirée par cette politique (la configuration de session s'applique ensuite).
+    """
+    names = tuple(RULES) if names is None else tuple(names)
+    global_cause = _global_cause(observation, profile)
+    if global_cause is not None:
+        missing, reason = global_cause
+        return tuple(CapabilityRemoval(name, missing, str(reason), RESTORES[reason]) for name in names)
+    removals = []
+    for name in names:
+        missing, reason = _missing(observation, name)
+        if missing:
+            removals.append(CapabilityRemoval(name, missing, str(reason), RESTORES[reason]))
+    return tuple(removals)
+
+
+def observation_context(removals, names=None):
+    """Valeur destinée à ``context.observation`` (L8 l'ajoutera au protocole, sans modification ici)."""
+    names = tuple(RULES) if names is None else tuple(names)
+    removed = {r.name for r in removals}
+    available = [name for name in names if name not in removed]
+    return {"mode": "actions" if available else "observe_only", "available": available,
+            "removed": [r.to_dict() for r in removals]}
+
+
+def _global_cause(observation, profile):
+    reasons = profile.reasons
+    if reasons:
+        first = reasons[0]
+        missing = {ProfileReason.UNKNOWN_KEYS: "profile.key_codes",
+                   ProfileReason.UNREADABLE_SCALE: "profile.gui_scale",
+                   ProfileReason.UNKNOWN_FORMAT: "profile.version"}[first]
+        return (missing,), first
+    codes = {p.code for p in observation.problems}
+    if (profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True
+            or CapabilityReason.REDUCED_DEBUG_INFO in codes):
+        return ("world.position", "world.target_block", "world.target_type"), CapabilityReason.REDUCED_DEBUG_INFO
+    if observation.window.minimized:
+        return ("window",), CapabilityReason.WINDOW_MINIMIZED
+    interface = observation.interface
+    if not interface.ok or interface.value is Interface.UNKNOWN:
+        return ("interface",), CapabilityReason.INTERFACE_UNREADABLE
+    no_menu = observation.menu is None and interface.value is not Interface.WORLD
+    if interface.value in UNSUPPORTED_INTERFACES or no_menu:
+        return ("interface",), CapabilityReason.UNSUPPORTED_INTERFACE
+    blocking = [p for p in observation.problems if p.code in BLOCKING_PROBLEMS]
+    if blocking:
+        return tuple(p.field for p in blocking), CapabilityReason(blocking[0].code)
+    return None
+
+
+def _missing(observation, name):
+    world, menu = observation.world, observation.menu
+    codes = {p.code for p in observation.problems}
+    missing, worst = [], None
+    for field_name in REQUIRED.get(name, WORLD_FIELDS):
+        quality = _quality(world, menu, field_name)
+        if quality is Quality.OK:
+            continue
+        missing.append(field_name)
+        worst = _worse(worst, _reason(field_name, quality, codes))
+    return tuple(missing), worst
+
+
+def _quality(world, menu, field_name):
+    if field_name.startswith("menu."):
+        if menu is None:  # menu non ouvert : état passager, pas une limite du backend
+            return Quality.OK
+        if field_name == "menu.slots":
+            bad = [s for s in menu.slots if not (s.item.ok and s.count.ok)]
+            return Quality.UNREADABLE if bad or not menu.slots else Quality.OK
+        return getattr(menu, field_name.split(".", 1)[1]).quality
+    return getattr(world, field_name).quality
+
+
+def _reason(field_name, quality, codes):
+    if quality is Quality.MASKED and field_name in F3_FIELDS:
+        if CapabilityReason.REDUCED_DEBUG_INFO in codes:
+            return CapabilityReason.REDUCED_DEBUG_INFO
+        return CapabilityReason.F3_CLOSED
+    return CapabilityReason(quality.value)
+
+
+_SEVERITY = (CapabilityReason.INCONSISTENT, CapabilityReason.STALE, CapabilityReason.UNREADABLE,
+             CapabilityReason.REDUCED_DEBUG_INFO, CapabilityReason.F3_CLOSED, CapabilityReason.MASKED)
+
+
+def _worse(current, candidate):
+    if current is None:
+        return candidate
+    return min(current, candidate, key=_SEVERITY.index)
+
+
+# ---------------------------------------------------------------------------------------------------
+# (b) Garde du clic
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ClickConfirmation:
+    """Ce que L7 extrait d'une trame de confirmation, postérieure à la lecture, avant l'appui."""
+
+    seq: int
+    captured_at: float  # time.monotonic() de la trame
+    window: WindowIdentity
+    interface: Interface
+    menu_fingerprint: str
+    slot_centers: tuple[tuple[int, int], ...]
+    thumbnail: bytes | str | None  # empreinte ou pixels de la case visée ; None = non lue
+
+
+@dataclass(frozen=True)
+class ClickTarget:
+    """Case visée : indice, rectangle (``LayoutModel.slot_rects``), point du clic et vignette lue."""
+
+    slot: int
+    cell: Rect
+    point: tuple[int, int]
+    thumbnail: bytes | str | None
+
+
+def hotkey_transfer_permission():
+    """Q8 : aucun transfert par touche numérique, quelles que soient les preuves."""
+    return False, ClickMotif.NUMBER_KEY_TRANSFER_REFUSED
+
+
+def click_permission(observation, cursor, now, policy, *, profile, current_window, confirmations,
+                     target=None, hold=None):
+    """``(autorisé, motif)`` pour un clic gauche ; refus sans entrée au moindre doute.
+
+    ``observation`` : lecture ``ScreenObservation`` du menu. ``cursor`` : ``GetCursorInfo`` pris juste avant
+    l'appui. ``now`` : ``time.monotonic()``. ``current_window`` : identité vérifiée avant l'appui.
+    ``confirmations`` : trames distinctes postérieures à la lecture. ``target`` : case visée, ``None`` pour
+    un clic dans le monde (refusé sauf ``policy.world_click_allowed``). ``hold`` : maintien prévu (s).
+    """
+    try:
+        return _decide(observation, cursor, now, policy, profile, current_window, tuple(confirmations),
+                       target, hold)
+    except Exception:  # noqa: BLE001 - garde de sécurité : toute donnée inattendue refuse le clic
+        return False, ClickMotif.AMBIGUOUS
+
+
+def _refuse(motif):
+    return False, motif
+
+
+def _decide(observation, cursor, now, policy, profile, current_window, confirmations, target, hold):
+    if not (isinstance(observation, ScreenObservation) and isinstance(cursor, CursorState)
+            and isinstance(policy, ScreenPolicy) and isinstance(profile, ClientProfile)
+            and isinstance(current_window, WindowIdentity)
+            and isinstance(now, (int, float)) and not isinstance(now, bool)):
+        return _refuse(ClickMotif.AMBIGUOUS)
+    if profile.reasons:
+        return _refuse(ClickMotif.PROFILE_BLOCKED)
+    if (profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True
+            or any(p.code == "reduced_debug_info" for p in observation.problems)):
+        return _refuse(ClickMotif.REDUCED_DEBUG_INFO)
+    if hold is not None and (not isinstance(hold, (int, float)) or hold <= 0 or hold > policy.max_hold):
+        return _refuse(ClickMotif.HOLD_TOO_LONG)
+    if any(p.code in BLOCKING_PROBLEMS for p in observation.problems):
+        return _refuse(ClickMotif.OBSERVATION_BLOCKED)
+
+    interface = observation.interface
+    if not interface.ok or interface.value is Interface.UNKNOWN:
+        return _refuse(ClickMotif.INTERFACE_NOT_EXPECTED)
+    world_click = target is None
+    expected = Interface.WORLD if world_click else policy.expected_interface
+    if world_click and not policy.world_click_allowed:
+        return _refuse(ClickMotif.WORLD_CLICK_FORBIDDEN)
+    if interface.value is Interface.WORLD and not world_click:
+        return _refuse(ClickMotif.WORLD_CLICK_FORBIDDEN)  # un clic de case dans la vue de jeu partirait dans le monde
+    if interface.value is not expected:
+        return _refuse(ClickMotif.INTERFACE_NOT_EXPECTED)
+
+    # Fenêtre inchangée, au premier plan, non réduite : lecture, confirmations, vérification finale.
+    window = observation.window
+    if not window.same_window(current_window):
+        return _refuse(ClickMotif.WINDOW_CHANGED)
+    for candidate in (window, current_window):
+        if candidate.minimized or not candidate.foreground:
+            return _refuse(ClickMotif.WINDOW_NOT_FOREGROUND)
+
+    if len(confirmations) + 1 < policy.min_frames:
+        return _refuse(ClickMotif.FRAMES_INSUFFICIENT)
+    previous_seq, previous_at = observation.seq, observation.captured_at
+    for item in confirmations:
+        if not isinstance(item, ClickConfirmation) or item.seq <= previous_seq or item.captured_at < previous_at:
+            return _refuse(ClickMotif.FRAMES_INSUFFICIENT)  # trame non distincte ou antérieure
+        previous_seq, previous_at = item.seq, item.captured_at
+        if not item.window.same_window(window) or item.window.minimized or not item.window.foreground:
+            return _refuse(ClickMotif.WINDOW_CHANGED)
+        if item.interface is not expected:
+            return _refuse(ClickMotif.INTERFACE_CLOSED)
+    last = confirmations[-1]
+    age = now - last.captured_at
+    if age < 0 or age > policy.max_capture_age:
+        return _refuse(ClickMotif.STALE_CAPTURE)
+    if world_click:
+        return True, ClickMotif.ALLOWED
+
+    menu = observation.menu
+    if menu is None or not menu.kind.ok or menu.kind.value is not expected:
+        return _refuse(ClickMotif.INTERFACE_NOT_EXPECTED)
+    accepted, motif = menu_acceptance(menu, profile, policy)
+    if not accepted:
+        return _refuse(motif)
+    if not menu.fingerprint:
+        return _refuse(ClickMotif.AMBIGUOUS)
+    centers = tuple(tuple(slot.center) for slot in menu.slots)
+    for item in confirmations:
+        if item.menu_fingerprint != menu.fingerprint or tuple(map(tuple, item.slot_centers)) != centers:
+            return _refuse(ClickMotif.FRAMES_DISCORDANT)
+
+    if not isinstance(target, ClickTarget) or not 0 <= target.slot < len(menu.slots):
+        return _refuse(ClickMotif.AMBIGUOUS)
+    if (tuple(target.point) != target.cell.center or tuple(target.point) != centers[target.slot]):
+        return _refuse(ClickMotif.NOT_A_CELL_CENTER)
+    if not target.cell.within(*window.size):
+        return _refuse(ClickMotif.NOT_A_CELL_CENTER)
+    if target.thumbnail is None or any(item.thumbnail != target.thumbnail for item in confirmations):
+        return _refuse(ClickMotif.FRAMES_DISCORDANT)
+    if not cursor.showing or cursor.client_xy is None:
+        return _refuse(ClickMotif.CURSOR_HIDDEN)
+    if not target.cell.contains(cursor.client_xy):
+        return _refuse(ClickMotif.CURSOR_OUTSIDE_CELL)
+    return True, ClickMotif.ALLOWED
+
+
+def menu_acceptance(menu, profile, policy):
+    """Q10 : un titre standard, ou listé dans la liste blanche, est accepté si la géométrie est standard.
+
+    Un titre illisible ou inconnu est refusé (``plugin_menu_unknown``), même avec une géométrie standard.
+    """
+    if not isinstance(menu, MenuReading) or not profile.gui_scale.ok:
+        return False, ClickMotif.AMBIGUOUS
+    title = menu.title.value if menu.title.ok else None
+    if title is None or not (title in policy.standard_titles or title in policy.plugin_title_allowlist):
+        return False, ClickMotif.PLUGIN_MENU_UNKNOWN
+    if not standard_container_geometry(menu.slots, profile.gui_scale.value):
+        return False, ClickMotif.GEOMETRY_NOT_STANDARD
+    return True, ClickMotif.ALLOWED
+
+
+def standard_container_geometry(slots: Sequence, scale):
+    """Géométrie d'un coffre standard (à qualifier) : 27 ou 54 cases puis 36 du joueur, pas de 18 × échelle.
+
+    Conteneur en rangées de 9, inventaire du joueur 27 cases à 14 × échelle sous la dernière rangée, puis la
+    barre rapide à 4 × échelle sous l'inventaire.
+    """
+    if type(scale) is not int or scale <= 0:
+        return False
+    total = len(slots)
+    rows = (total - 36) // 9
+    if total - 36 not in (27, 54) or [slot.index for slot in slots] != list(range(total)):
+        return False
+    centers = [tuple(slot.center) for slot in slots]
+    pitch = 18 * scale
+    x0, y0 = centers[0]
+    for index in range(rows * 9):
+        if centers[index] != (x0 + pitch * (index % 9), y0 + pitch * (index // 9)):
+            return False
+    inv_y = y0 + pitch * (rows - 1) + pitch + 14 * scale
+    for index in range(27):
+        if centers[rows * 9 + index] != (x0 + pitch * (index % 9), inv_y + pitch * (index // 9)):
+            return False
+    hotbar_y = inv_y + 3 * pitch + 4 * scale
+    return all(centers[rows * 9 + 27 + index] == (x0 + pitch * index, hotbar_y) for index in range(9))
