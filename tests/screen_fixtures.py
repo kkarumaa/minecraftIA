@@ -249,7 +249,7 @@ def chest_frame(rows=3, scale=2, width=1280, height=720, slots=None, title="Ches
     canvas.rect(left, top, gui_w, gui_h, PANEL)
     canvas.text(left + 8 * scale, top + 6 * scale, title, scale, (64, 64, 64), shadow=False)
     origins = [(left + (8 + 18 * (i % 9)) * scale, top + (18 + 18 * (i // 9)) * scale) for i in range(rows * 9)]
-    inv_top = 18 + rows * 18 + 14
+    inv_top = 18 + rows * 18 + 13
     origins += [(left + (8 + 18 * (i % 9)) * scale, top + (inv_top + 18 * (i // 9)) * scale) for i in range(27)]
     origins += [(left + (8 + 18 * i) * scale, top + (inv_top + 58) * scale) for i in range(9)]
     centers = []
@@ -401,3 +401,197 @@ def fictive_font():
         rows = [pattern[row * GLYPH_W:(row + 1) * GLYPH_W] for row in range(GLYPH_H)]
         glyphs[char] = Glyph.from_rows(rows, ADVANCE)
     return GlyphFont(glyphs, GLYPH_H)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Autres interfaces à cases, écrans de mort, de chat et du lit (lot L4)
+#
+# Dispositions FICTIVES (pas de fichier du jeu) inspirées de la structure d'un client vanilla, en pixels
+# d'interface (« px GUI ») depuis le coin haut-gauche du fond. Les nombres sont écrits ici indépendamment de
+# ceux de ``screen_layout`` : un test compare les deux, pour qu'une erreur de transcription se voie.
+# ---------------------------------------------------------------------------------------------------
+
+BUTTON = (110, 110, 110)
+TITLE_COLOR = (64, 64, 64)
+HOVER_FILL = (197, 197, 197)  # remplissage d'une case survolée : (139 + 255) // 2
+ARROW_EMPTY, ARROW_FULL = (120, 120, 120), (240, 240, 240)
+DEATH_TINT = (96, 18, 20)
+TOOLTIP = (16, 0, 16)
+
+
+def _grid(x, y, columns, rows):
+    return [(x + 18 * c, y + 18 * r) for r in range(rows) for c in range(columns)]
+
+
+def _menu_layout(kind):
+    """``dict`` : container (cadres), player (36 cadres), size, title (texte, x ou None si centré), output, arrow."""
+    if kind in ("chest27", "chest54"):
+        rows = 3 if kind == "chest27" else 6
+        return {"container": _grid(8, 18, 9, rows),
+                "player": _grid(8, 31 + 18 * rows, 9, 3) + _grid(8, 89 + 18 * rows, 9, 1),
+                "size": (176, 114 + 18 * rows), "title": ("Chest" if rows == 3 else "Large Chest", 8),
+                "output": None, "arrow": None}
+    player = _grid(7, 83, 9, 3) + _grid(7, 141, 9, 1)
+    if kind == "inventory":
+        container = [(153, 27), *_grid(97, 17, 2, 2), *[(7, 7 + 18 * i) for i in range(4)], (76, 61)]
+        return {"container": container, "player": player, "size": (176, 166), "title": ("Crafting", 97),
+                "output": 0, "arrow": None}
+    if kind == "crafting":
+        return {"container": [(123, 34), *_grid(29, 16, 3, 3)], "player": player, "size": (176, 166),
+                "title": ("Crafting", 28), "output": 0, "arrow": None}
+    if kind == "furnace":
+        return {"container": [(55, 16), (55, 52), (115, 34)], "player": player, "size": (176, 166),
+                "title": ("Furnace", None), "output": 2, "arrow": (79, 34, 24, 17)}
+    raise ValueError(kind)
+
+
+def _tint(canvas, x, y, w, h):
+    """Surbrillance d'une case survolée : mélange à 50 % avec du blanc, comme le client."""
+    for yy in range(max(y, 0), min(y + h, canvas.height)):
+        start = (yy * canvas.width + max(x, 0)) * 3
+        end = (yy * canvas.width + min(x + w, canvas.width)) * 3
+        canvas.pixels[start:end] = bytes((v + 255) // 2 for v in canvas.pixels[start:end])
+
+
+def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, cover_slot=None, cursor=None,
+               held=None, hover_slot=None, progress=None, plain_output=False, name=None):
+    """Interface fictive à cases : ``kind`` ∈ chest27, chest54, inventory, crafting, furnace.
+
+    ``slots`` : (item, count) ou None par indice (conteneur d'abord, puis 36 cases du joueur ; inventaire :
+    résultat, grille 2x2, armure, main secondaire ; four : entrée, combustible, résultat). ``cursor`` : point
+    client du curseur ; ``held`` : pile portée, dessinée à l'emplacement du curseur (en dernier). ``hover_slot`` :
+    case survolée (surbrillance). ``cover_slot`` : indice recouvert par une infobulle. ``progress`` : flèche du
+    four (0..1). ``plain_output`` : case de résultat sans biseau (cadre non standard).
+    """
+    layout = _menu_layout(kind)
+    container, player = layout["container"], layout["player"]
+    total = len(container) + 36
+    if slots is None:
+        slots = [None] * total
+        slots[1] = ("minecraft:cobblestone", 64)
+        slots[len(container)] = ("minecraft:iron_ingot", 12)
+        slots[len(container) + 27] = ("minecraft:torch", 1)
+    if len(slots) != total:
+        raise ValueError("nombre de cases incorrect")
+    gui_w, gui_h = layout["size"]
+    left = ((width // scale - gui_w) // 2) * scale
+    top = ((height // scale - gui_h) // 2) * scale
+    canvas = Canvas(width, height)
+    canvas.rect(left, top, gui_w * scale, gui_h * scale, PANEL)
+    text, text_x = title or layout["title"][0], layout["title"][1]
+    if text_x is None:
+        text_x = (gui_w - (len(text) * ADVANCE - 1)) // 2
+    canvas.text(left + text_x * scale, top + 6 * scale, text, scale, TITLE_COLOR, shadow=False)
+    origins = [(left + x * scale, top + y * scale) for x, y in container + player]
+    centers = []
+    for index, ((x, y), stack) in enumerate(zip(origins, slots, strict=True)):
+        if plain_output and index == layout["output"]:
+            canvas.rect(x, y, 18 * scale, 18 * scale, SLOT_FILL)
+        else:
+            draw_slot(canvas, x, y, scale)
+        if stack is not None:
+            draw_stack(canvas, x, y, scale, *stack)
+        centers.append((x + 9 * scale, y + 9 * scale))
+    rects = {"gui": Rect(left, top, gui_w * scale, gui_h * scale),
+             "title": Rect(left + text_x * scale, top + 6 * scale, text_width(text, scale), GLYPH_H * scale)}
+    rects.update({f"slot_{i}": Rect(x, y, 18 * scale, 18 * scale) for i, (x, y) in enumerate(origins)})
+    if layout["arrow"] is not None:
+        ax, ay, aw, ah = layout["arrow"]
+        full = 0 if progress is None else round(aw * progress)
+        canvas.rect(left + ax * scale, top + ay * scale, aw * scale, ah * scale, ARROW_EMPTY)
+        canvas.rect(left + ax * scale, top + ay * scale, full * scale, ah * scale, ARROW_FULL)
+        rects["arrow"] = Rect(left + ax * scale, top + ay * scale, aw * scale, ah * scale)
+    if hover_slot is not None:
+        x, y = origins[hover_slot]
+        _tint(canvas, x + scale, y + scale, 16 * scale, 16 * scale)
+    if cover_slot is not None:
+        x, y = origins[cover_slot]
+        canvas.rect(x - 2 * scale, y - 2 * scale, 90 * scale, 24 * scale, TOOLTIP)
+    if held is not None and cursor is not None:
+        fx, fy = (cursor[0] // scale - 8) * scale, (cursor[1] // scale - 8) * scale
+        draw_stack(canvas, fx - scale, fy - scale, scale, *held)
+    park = (left + 156 * scale, top + 9 * scale)  # point neutre : fond du bandeau supérieur, à droite du titre
+    truth = {"kind": kind, "slots": tuple(slots), "centers": tuple(centers), "scale": scale, "title": text,
+             "container": len(container), "held": held, "cursor": cursor, "progress": progress,
+             "output": layout["output"], "park": park}
+    return Fixture(name or f"{kind}_s{scale}", canvas.freeze(), scale, truth, rects)
+
+
+def inventory_frame(scale=2, **options):
+    return menu_frame("inventory", scale, name=options.pop("name", "inventory_2x2"), **options)
+
+
+def crafting_frame(scale=2, **options):
+    return menu_frame("crafting", scale, name=options.pop("name", "crafting_3x3"), **options)
+
+
+def furnace_frame(progress=0.5, scale=2, **options):
+    return menu_frame("furnace", scale, progress=progress,
+                      name=options.pop("name", f"furnace_progress_{round(progress * 100)}"), **options)
+
+
+def _world_canvas(width, height):
+    """Fond de « monde » fictif : dégradé vertical lisse (pour les écrans translucides)."""
+    canvas = Canvas(width, height)
+    for y in range(height):
+        canvas.rect(0, y, width, 1, (24 + 60 * y // height, 60 + 80 * y // height, 50 + 40 * y // height))
+    return canvas
+
+
+def _dim(canvas, x, y, w, h, numerator=1, denominator=2):
+    """Assombrit une zone comme un fond translucide : chaque canal est multiplié par la fraction donnée."""
+    for yy in range(y, y + h):
+        start, end = (yy * canvas.width + x) * 3, (yy * canvas.width + x + w) * 3
+        canvas.pixels[start:end] = bytes(v * numerator // denominator for v in canvas.pixels[start:end])
+
+
+def _chat_bar(canvas, scale, text="/home"):
+    """Barre de saisie du chat : translucide, de 2 px GUI du bord gauche et droit, 12 px GUI de haut."""
+    x, y = 2 * scale, canvas.height - 14 * scale
+    w, h = canvas.width - 4 * scale, 12 * scale
+    _dim(canvas, x, y, w, h)
+    canvas.text(x + 2 * scale, y + 2 * scale, text, scale)
+    return Rect(x, y, w, h)
+
+
+def chat_frame(scale=2, width=1280, height=720, name="chat_open"):
+    canvas = _world_canvas(width, height)
+    bar = _chat_bar(canvas, scale)
+    return Fixture(name, canvas.freeze(), scale, {}, {"bar": bar})
+
+
+def bed_frame(scale=2, width=1280, height=720, name="bed_screen"):
+    """Écran du lit : barre de chat et un seul bouton centré en bas (« Leave Bed »)."""
+    canvas = _world_canvas(width, height)
+    rect = Rect((width - 200 * scale) // 2, height - 40 * scale, 200 * scale, 20 * scale)
+    canvas.rect(rect.x, rect.y, rect.width, rect.height, BUTTON)
+    canvas.text(rect.x + 8 * scale, rect.y + 6 * scale, "Leave Bed", scale)
+    bar = _chat_bar(canvas, scale, "")
+    return Fixture(name, canvas.freeze(), scale, {}, {"button": rect, "bar": bar})
+
+
+def death_frame(scale=2, width=1280, height=720, name="death_screen"):
+    """Écran de mort : teinte rouge sur tout l'écran, grand titre, deux boutons centrés."""
+    canvas = Canvas(width, height, DEATH_TINT)
+    canvas.text((width - text_width("You Died", 2 * scale)) // 2, height // 4, "You Died", 2 * scale)
+    rects = {}
+    for i, label in enumerate(("Respawn", "Title Screen")):
+        rect = Rect((width - 200 * scale) // 2, height // 2 + i * 24 * scale, 200 * scale, 20 * scale)
+        canvas.rect(rect.x, rect.y, rect.width, rect.height, BUTTON)
+        canvas.text(rect.x + 8 * scale, rect.y + 6 * scale, label, scale)
+        rects[f"button_{i}"] = rect
+    return Fixture(name, canvas.freeze(), scale, {}, rects)
+
+
+def menu_variants():
+    """Les cas de la section 7 ajoutés par L4, par nom."""
+    cases = {
+        "inventory_2x2": inventory_frame(),
+        "crafting_3x3": crafting_frame(),
+        "bed_screen": bed_frame(),
+        "death_screen": death_frame(),
+        "chat_open": chat_frame(),
+    }
+    for percent in (0, 50, 100):
+        cases[f"furnace_progress_{percent}"] = furnace_frame(percent / 100)
+    return cases

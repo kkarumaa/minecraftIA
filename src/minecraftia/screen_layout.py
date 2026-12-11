@@ -1,0 +1,420 @@
+"""Géométrie des interfaces à cases (lot L4, section 6.A2 de docs/observation-ecran.md).
+
+Reconnaît l'interface ouverte par sa **structure** et non par sa langue : réseau de cases au pas de
+``18 x échelle`` (motif de biseau), puis disposition propre à chaque type (coffre simple ou double, inventaire
+du joueur, établi, four). Implémente ``LayoutModel`` (``screen_reading``) avec des régions **mesurées sur la
+trame**, jamais codées en dur pour une résolution : seuls des décalages en pixels d'interface (« px GUI »)
+relatifs à une ancre mesurée sont définis, puis multipliés par l'échelle du profil.
+
+Tout est hypothèse à qualifier sur 1.20.6 (couleurs du biseau, décalages, écarts entre blocs) : ``SlotStyle`` et
+``MenuTemplate`` sont remplaçables. En cas de doute le résultat est « aucune interface reconnue » : une case dont
+le cadre n'est pas retrouvé (infobulle, objet porté) reste **non vérifiée** et sa lecture est inconnue, jamais
+vide.
+
+numpy sert aux masques de couleur et aux sommes intégrales ; le module ne lit aucun fichier.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+import numpy as np
+
+from .screen_contracts import Rect, frame_ok
+from .screen_observation import Interface
+from .screen_policy import CONTAINER_GAP
+from .state import Uncertain
+
+GUI_PITCH = 18  # pas des cases, en px GUI
+SLOT_SIZE = 18
+PLAYER_COLUMNS = 9
+HOTBAR_DY = 58  # de la première ligne de l'inventaire à la barre rapide (3 x 18 + 4)
+MIN_LATTICE_FRAMES = 9  # cadres au pas de 18 pour parler d'un menu à cases (une rangée au moins)
+PANEL_PROBE_COLUMNS = (2, 4, 6)  # colonnes (px GUI du bord gauche du fond) qui servent à mesurer le haut du fond
+PARK_OFFSET = (156, 9)  # point neutre dans le bandeau supérieur du fond, px GUI du coin du fond (hypothèse)
+
+
+def _color_ok(value):
+    return (isinstance(value, tuple) and len(value) == 3 and all(type(v) is int and 0 <= v <= 255 for v in value))
+
+
+@dataclass(frozen=True)
+class SlotStyle:
+    """Couleurs du biseau d'une case et du fond (hypothèse vanilla, à qualifier ; remplaçables par client).
+
+    ``hover`` : remplissage d'une case vide survolée (surbrillance), ``None`` si inconnu. ``overdraw`` : couleurs
+    qui peuvent recouvrir les bords clairs (ombre du texte de la quantité, dessinée sur le bas et la droite de la
+    case) : ces bords sont acceptés s'ils ne contiennent que du clair et ces couleurs. ``tolerance`` : écart
+    maximal par canal (0 = couleur exacte)."""
+
+    dark: tuple = (55, 55, 55)
+    light: tuple = (255, 255, 255)
+    fill: tuple = (139, 139, 139)
+    hover: tuple | None = (197, 197, 197)
+    panel: tuple = (198, 198, 198)
+    overdraw: tuple = ((63, 63, 63),)
+    tolerance: int = 0
+
+    def __post_init__(self):
+        if (not all(_color_ok(c) for c in (self.dark, self.light, self.fill, self.panel))
+                or (self.hover is not None and not _color_ok(self.hover))
+                or not isinstance(self.overdraw, tuple) or not all(_color_ok(c) for c in self.overdraw)
+                or type(self.tolerance) is not int or not 0 <= self.tolerance <= 32):
+            raise Uncertain("Style de case invalide.")
+
+
+DEFAULT_SLOT_STYLE = SlotStyle()
+
+
+def pixels_of(frame):
+    """Vue (hauteur, largeur, 3) sur les octets de la trame, sans copie ; ``Uncertain`` si la trame est invalide."""
+    if not frame_ok(frame):
+        raise Uncertain("Trame invalide.")
+    return np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3).reshape(
+        frame.height, frame.width, 3)
+
+
+def color_mask(pixels, color, tolerance=0):
+    """Masque booléen des pixels de couleur ``color`` (à ``tolerance`` près par canal)."""
+    if tolerance == 0:
+        return (pixels == np.array(color, dtype=np.uint8)).all(axis=2)
+    return (np.abs(pixels.astype(np.int16) - np.array(color, dtype=np.int16)) <= tolerance).all(axis=2)
+
+
+def _pack(pixels):
+    """Un entier par pixel (R, V, B) : une comparaison de couleur devient une comparaison de scalaires."""
+    wide = pixels.astype(np.uint32)
+    return (wide[:, :, 0] << 16) | (wide[:, :, 1] << 8) | wide[:, :, 2]
+
+
+def _packed_mask(packed, pixels, color, tolerance):
+    if tolerance:
+        return color_mask(pixels, color, tolerance)
+    return packed == ((color[0] << 16) | (color[1] << 8) | color[2])
+
+
+def _prefix(mask):
+    """Somme intégrale (hauteur+1, largeur+1) d'un masque."""
+    total = np.zeros((mask.shape[0] + 1, mask.shape[1] + 1), dtype=np.int32)
+    np.cumsum(np.cumsum(mask, axis=0, dtype=np.int32), axis=1, out=total[1:, 1:])
+    return total
+
+
+def _box(prefix, ys, xs, y_off, x_off, box_h, box_w):
+    """Somme du masque sur le rectangle de coin (ys + y_off, xs + x_off), pour des tableaux de coins."""
+    y0, x0 = ys + y_off, xs + x_off
+    y1, x1 = y0 + box_h, x0 + box_w
+    return prefix[y1, x1] - prefix[y0, x1] - prefix[y1, x0] + prefix[y0, x0]
+
+
+def _box_all(prefix, rows, cols, y_off, x_off, box_h, box_w):
+    """Comme ``_box`` pour tous les coins d'une grille ``rows x cols`` (découpes, sans indexation avancée)."""
+    y1, x1 = y_off + box_h, x_off + box_w
+    return (prefix[y1:y1 + rows, x1:x1 + cols] - prefix[y_off:y_off + rows, x1:x1 + cols]
+            - prefix[y1:y1 + rows, x_off:x_off + cols] + prefix[y_off:y_off + rows, x_off:x_off + cols])
+
+
+def slot_frames(frame, scale, style=DEFAULT_SLOT_STYLE):
+    """Origines (x, y) des cadres de case détectés par leur biseau, triées par ligne puis colonne.
+
+    Un cadre de ``18 x échelle`` pixels a un bord haut et gauche sombres et un bord bas et droit clairs, de
+    l'épaisseur d'un pixel d'interface. Seul le **cœur** de chaque bord (sans les coins) est exigé, car les
+    coins varient selon les packs ; les bords clairs peuvent porter l'ombre du texte de la quantité
+    (``SlotStyle.overdraw``). Le contenu de la case n'est pas examiné."""
+    if type(scale) is not int or scale < 1:
+        raise Uncertain("Échelle invalide.")
+    pixels = pixels_of(frame)
+    height, width = pixels.shape[:2]
+    size, core = SLOT_SIZE * scale, (SLOT_SIZE - 2) * scale
+    if width < size or height < size:
+        return ()
+    rows, cols = height - size + 1, width - size + 1
+    packed = _pack(pixels)
+    dark = _prefix(_packed_mask(packed, pixels, style.dark, style.tolerance))
+    # Bord haut : filtre bon marché sur tous les coins possibles, les autres bords ne sont testés que sur les restes.
+    top = _box_all(dark, rows, cols, 0, scale, scale, core) == scale * core
+    ys, xs = np.nonzero(top)
+    if ys.size == 0:
+        return ()
+    keep = _box(dark, ys, xs, scale, 0, core, scale) == core * scale
+    ys, xs = ys[keep], xs[keep]
+    if ys.size == 0:
+        return ()
+    edge = _packed_mask(packed, pixels, style.light, style.tolerance)
+    for color in style.overdraw:
+        edge |= _packed_mask(packed, pixels, color, style.tolerance)
+    light = _prefix(edge)
+    keep = ((_box(light, ys, xs, (SLOT_SIZE - 1) * scale, scale, scale, core) == scale * core)
+            & (_box(light, ys, xs, scale, (SLOT_SIZE - 1) * scale, core, scale) == core * scale))
+    found = sorted(zip(ys[keep].tolist(), xs[keep].tolist(), strict=True))
+    return tuple((x, y) for y, x in found)
+
+
+def lattice_frames(frames, scale):
+    """Cadres qui ont au moins un voisin exactement au pas de 18 x échelle (colonne ou rangée)."""
+    pitch, known = GUI_PITCH * scale, set(frames)
+    return tuple(f for f in frames if any((f[0] + dx, f[1] + dy) in known
+                                          for dx, dy in ((pitch, 0), (-pitch, 0), (0, pitch), (0, -pitch))))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Dispositions par type d'interface (px GUI relatifs à l'ancre)
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SlotSpec:
+    """Un cadre de case : coin haut-gauche relatif à l'ancre, en px GUI.
+
+    ``framed`` : le cadre suit le biseau standard et doit être retrouvé pour vérifier la case. ``False`` pour les
+    cases de résultat, dont le cadre peut être d'un autre dessin : leur position vient de l'ancre seulement."""
+
+    dx: int
+    dy: int
+    framed: bool = True
+    role: str = ""
+
+
+@dataclass(frozen=True)
+class MenuTemplate:
+    """Disposition d'un type d'interface. ``slots`` suit l'ordre des indices : conteneur d'abord, puis les 36
+    cases du joueur (27 de l'inventaire en rangées, puis la barre rapide). L'ancre est le cadre haut-gauche de
+    l'inventaire principal du joueur, présent dans toutes les interfaces prises en charge."""
+
+    name: str
+    kind: Interface
+    slots: tuple[SlotSpec, ...]
+    gui: tuple[int, int, int, int]  # dx, dy, largeur, hauteur du fond
+    title: tuple[int, int, int]  # dx, dy, largeur de la bande du titre
+    arrow: tuple[int, int, int, int] | None = None  # four : flèche de progression (dx, dy, largeur, hauteur)
+
+    def __post_init__(self):
+        if len(self.slots) < 36 + 1 or any(not isinstance(s, SlotSpec) for s in self.slots):
+            raise Uncertain("Disposition d'interface invalide.")
+
+    @property
+    def container_size(self):
+        return len(self.slots) - 36
+
+    @property
+    def parking(self):
+        """Point neutre (relatif à l'ancre) où garer le curseur : bandeau supérieur du fond, à droite du titre."""
+        return self.gui[0] + PARK_OFFSET[0], self.gui[1] + PARK_OFFSET[1]
+
+
+def _player_slots():
+    main = [SlotSpec(GUI_PITCH * (i % 9), GUI_PITCH * (i // 9), True, "main") for i in range(27)]
+    hotbar = [SlotSpec(GUI_PITCH * i, HOTBAR_DY, True, "hotbar") for i in range(9)]
+    return tuple(main + hotbar)
+
+
+def chest_template(rows, gap=CONTAINER_GAP):
+    """Coffre à ``rows`` rangées de 9 (3 = simple, 6 = double). ``gap`` : écart entre la dernière rangée du
+    conteneur et l'inventaire du joueur (14 px GUI : valeur de ``screen_policy.standard_container_geometry`` et des
+    fixtures ; un client vanilla pourrait en avoir 13, à qualifier)."""
+    top = -(GUI_PITCH * rows + gap)
+    container = tuple(SlotSpec(GUI_PITCH * (i % 9), top + GUI_PITCH * (i // 9), True, "container")
+                      for i in range(rows * 9))
+    gui_dy = top - 18
+    return MenuTemplate(name=f"chest{rows * 9}", kind=Interface.CHEST, slots=container + _player_slots(),
+                        gui=(-8, gui_dy, 176, 101 + GUI_PITCH * rows + gap), title=(0, gui_dy + 6, 160))
+
+
+def _inventory_template():
+    container = ((SlotSpec(146, -56, False, "result"),)
+                 + tuple(SlotSpec(90 + 18 * (i % 2), -66 + 18 * (i // 2), True, "craft") for i in range(4))
+                 + tuple(SlotSpec(0, -76 + 18 * i, True, "armor") for i in range(4))
+                 + (SlotSpec(69, -22, True, "offhand"),))
+    return MenuTemplate("inventory", Interface.INVENTORY, container + _player_slots(), (-7, -83, 176, 166),
+                        (90, -77, 72))
+
+
+def _crafting_template():
+    container = (SlotSpec(116, -49, False, "result"),) + tuple(
+        SlotSpec(22 + 18 * (i % 3), -67 + 18 * (i // 3), True, "craft") for i in range(9))
+    return MenuTemplate("crafting", Interface.CRAFTING, container + _player_slots(), (-7, -83, 176, 166),
+                        (21, -77, 100))
+
+
+def _furnace_template():
+    container = (SlotSpec(48, -67, True, "input"), SlotSpec(48, -31, True, "fuel"),
+                 SlotSpec(108, -49, False, "output"))
+    return MenuTemplate("furnace", Interface.FURNACE, container + _player_slots(), (-7, -83, 176, 166),
+                        (1, -77, 160), arrow=(72, -49, 24, 17))
+
+
+DEFAULT_TEMPLATES = (chest_template(3), chest_template(6), _inventory_template(), _crafting_template(),
+                     _furnace_template())
+
+
+# ---------------------------------------------------------------------------------------------------
+# Mesure
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class MeasuredLayout:
+    """``LayoutModel`` mesuré sur une trame : type reconnu, cases et régions en pixels client.
+
+    ``verified[i]`` : le cadre de la case ``i`` a été retrouvé (ou la case n'a pas de cadre standard). Une case non
+    vérifiée (infobulle, objet porté, pack inconnu) ne doit jamais être lue comme vide."""
+
+    kind: Interface
+    template: MenuTemplate
+    scale: int
+    size: tuple[int, int]
+    anchor: tuple[int, int]
+    slots: tuple[Rect, ...]
+    verified: tuple[bool, ...]
+    regions: Mapping[str, Rect] = field(default_factory=dict)
+    matched: int = 0  # cadres standard retrouvés
+    expected: int = 0  # cadres standard attendus
+
+    def __post_init__(self):
+        object.__setattr__(self, "regions", MappingProxyType(dict(self.regions)))
+
+    def region(self, name):
+        return self.regions.get(name)
+
+    def slot_rects(self, kind):
+        return self.slots if kind is self.kind else ()
+
+    @property
+    def container_size(self):
+        return self.template.container_size
+
+    @property
+    def unverified(self):
+        return tuple(i for i, ok in enumerate(self.verified) if not ok)
+
+
+@dataclass(frozen=True)
+class LayoutResult:
+    """Résultat de ``measure_layout`` : ``layout`` ou ``None`` avec la raison.
+
+    ``reason`` : ``ok``, ``no_slot_frames`` (aucun réseau de cases : écran sans menu à cases), ``no_template``
+    (réseau de cases mais disposition inconnue : géométrie non standard), ``ambiguous`` (plusieurs types
+    possibles), ``panel_mismatch`` (le fond ne correspond pas à la disposition), ``outside_window``."""
+
+    layout: MeasuredLayout | None
+    frames: int
+    lattice: int
+    reason: str
+
+
+def measure_layout(frame, scale, *, style=DEFAULT_SLOT_STYLE, templates=DEFAULT_TEMPLATES, min_match=0.5):
+    """Reconnaît l'interface à cases ouverte sur ``frame`` ; ne devine jamais (ambigu ou inconnu ⇒ ``None``).
+
+    Un type est retenu si au moins ``min_match`` de ses cadres standard sont retrouvés, dont ``min_match`` de ceux
+    qui le distinguent des autres (hors inventaire principal et barre rapide), si aucun cadre inexpliqué ne se
+    trouve dans son fond et si le haut du fond mesuré (couleur du fond, colonnes de la marge gauche) est à la
+    hauteur prévue : c'est ce dernier test qui sépare un coffre simple d'un coffre double dont le haut est masqué.
+    Plusieurs types ou ancres également bons ⇒ ``ambiguous``."""
+    pixels = pixels_of(frame)
+    height, width = pixels.shape[:2]
+    frames = slot_frames(frame, scale, style)
+    lattice = lattice_frames(frames, scale)
+    if len(lattice) < MIN_LATTICE_FRAMES:
+        return LayoutResult(None, len(frames), len(lattice), "no_slot_frames")
+    found = set(frames)
+    pitch = GUI_PITCH * scale
+    keys = ((0, 0), (8 * pitch, 0), (0, HOTBAR_DY * scale), (8 * pitch, HOTBAR_DY * scale))
+    anchors = {(fx - kx, fy - ky) for fx, fy in lattice for kx, ky in keys}
+    players = _player_slots()
+    good_anchors = [a for a in sorted(anchors)
+                    if sum((a[0] + p.dx * scale, a[1] + p.dy * scale) in found for p in players) >= 18]
+    best, best_score, tie, reason = None, 0, False, "no_template"
+    for anchor in good_anchors:
+        for template in templates:
+            verdict = _score(template, anchor, scale, found, pixels, style, min_match)
+            if verdict is None:
+                continue
+            if isinstance(verdict, str):
+                if reason == "no_template":
+                    reason = verdict
+                continue
+            if verdict > best_score:
+                best, best_score, tie = (template, anchor), verdict, False
+            elif verdict == best_score and best is not None and (template.name, anchor) != (best[0].name, best[1]):
+                tie = True
+    if best is None:
+        return LayoutResult(None, len(frames), len(lattice), reason)
+    if tie:
+        return LayoutResult(None, len(frames), len(lattice), "ambiguous")
+    layout = _build(best[0], best[1], scale, (width, height), found, best_score)
+    if layout is None:
+        return LayoutResult(None, len(frames), len(lattice), "outside_window")
+    return LayoutResult(layout, len(frames), len(lattice), "ok")
+
+
+def _score(template, anchor, scale, found, pixels, style, min_match):
+    """Nombre de cadres retrouvés, ``None`` si le type est écarté, ou un motif (``str``) si écarté pour fond."""
+    framed = [s for s in template.slots if s.framed]
+    positions = {(anchor[0] + s.dx * scale, anchor[1] + s.dy * scale) for s in template.slots}
+    matched = sum((anchor[0] + s.dx * scale, anchor[1] + s.dy * scale) in found for s in framed)
+    if matched < min_match * len(framed):
+        return None
+    distinct = [s for s in template.slots[:template.container_size] if s.framed]
+    if distinct and sum((anchor[0] + s.dx * scale, anchor[1] + s.dy * scale) in found for s in distinct) \
+            < min_match * len(distinct):
+        return None
+    gx, gy, gw, gh = template.gui
+    left, top = anchor[0] + gx * scale, anchor[1] + gy * scale
+    right, bottom = left + gw * scale, top + gh * scale
+    if any(left <= x < right and top <= y < bottom and (x, y) not in positions for x, y in found):
+        return None  # cadre inexpliqué dans le fond : disposition différente
+    if not _panel_top_ok(pixels, template, anchor, scale, style):
+        return "panel_mismatch"
+    return matched
+
+
+def _panel_top_ok(pixels, template, anchor, scale, style):
+    """Le haut du fond, mesuré dans la marge gauche, est à la hauteur prévue (au moins 2 colonnes sur 3).
+
+    Part d'un point sûrement dans le fond (8 px GUI sous le haut prévu) et remonte tant que le pixel est de la
+    couleur du fond ; l'arrêt doit tomber à moins de 4 px GUI du haut prévu. Un type dont le haut prévu est dans le
+    décor, ou un fond interrompu par une infobulle sur la plupart des colonnes, est refusé."""
+    height, width = pixels.shape[:2]
+    gx, gy = template.gui[0], template.gui[1]
+    left, top = anchor[0] + gx * scale, anchor[1] + gy * scale
+    start = top + 8 * scale
+    agree = 0
+    for column in PANEL_PROBE_COLUMNS:
+        x = left + column * scale
+        if not (0 <= x < width and 0 <= start < height):
+            continue
+        column_pixels = pixels[:start + 1, x]
+        mask = color_mask(column_pixels[:, None, :], style.panel, style.tolerance)[:, 0]
+        if not mask[start]:
+            continue
+        stops = np.flatnonzero(~mask)
+        measured = int(stops[-1]) + 1 if stops.size else 0
+        if abs(measured - top) <= 4 * scale:
+            agree += 1
+    return agree >= 2
+
+
+def _build(template, anchor, scale, size, found, matched):
+    rects, verified = [], []
+    for spec in template.slots:
+        x, y = anchor[0] + spec.dx * scale, anchor[1] + spec.dy * scale
+        rect = Rect(x, y, SLOT_SIZE * scale, SLOT_SIZE * scale)
+        if not rect.within(*size):
+            return None
+        rects.append(rect)
+        verified.append(True if not spec.framed else (x, y) in found)
+    gx, gy, gw, gh = template.gui
+    gui = Rect(anchor[0] + gx * scale, anchor[1] + gy * scale, gw * scale, gh * scale)
+    tx, ty, tw = template.title
+    title = Rect(anchor[0] + tx * scale, anchor[1] + ty * scale, tw * scale, 8 * scale)
+    px, py = template.parking
+    park_x, park_y = anchor[0] + px * scale, anchor[1] + py * scale
+    # Zone de 16 x 16 px GUI qu'un objet porté occuperait si le curseur est au point de stationnement.
+    park = Rect((park_x // scale - 8) * scale, (park_y // scale - 8) * scale, 16 * scale, 16 * scale)
+    regions = {"gui": gui, "title": title, "park": park}
+    if template.arrow is not None:
+        ax, ay, aw, ah = template.arrow
+        regions["arrow"] = Rect(anchor[0] + ax * scale, anchor[1] + ay * scale, aw * scale, ah * scale)
+    if not all(r.within(*size) for r in regions.values()):
+        return None
+    framed = sum(1 for s in template.slots if s.framed)
+    return MeasuredLayout(template.kind, template, scale, size, anchor, tuple(rects), tuple(verified), regions,
+                          matched, framed)

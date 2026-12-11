@@ -16,6 +16,10 @@ from .screen_observation import BLOCKING_PROBLEMS, Interface, MenuReading, Quali
 from .screen_profile import ClientProfile, ProfileReason
 from .state import Uncertain
 
+# Écart (px d'interface) entre la dernière rangée du conteneur et l'inventaire du joueur d'un coffre : 13 d'après
+# ChestMenu vanilla (85 - (18 + 3 x 18)), à qualifier sur 1.20.6 ; paramétrable dans ``standard_container_geometry``.
+CONTAINER_GAP = 13
+
 UNSUPPORTED_INTERFACES = frozenset({Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN})
 
 
@@ -370,10 +374,10 @@ def menu_acceptance(menu, profile, policy):
     return True, ClickMotif.ALLOWED
 
 
-def standard_container_geometry(slots: Sequence, scale):
+def standard_container_geometry(slots: Sequence, scale, gap=CONTAINER_GAP):
     """Géométrie d'un coffre standard (à qualifier) : 27 ou 54 cases puis 36 du joueur, pas de 18 × échelle.
 
-    Conteneur en rangées de 9, inventaire du joueur 27 cases à 14 × échelle sous la dernière rangée, puis la
+    Conteneur en rangées de 9, inventaire du joueur 27 cases à ``gap`` (13) × échelle sous la dernière rangée, puis la
     barre rapide à 4 × échelle sous l'inventaire.
     """
     if type(scale) is not int or scale <= 0:
@@ -388,7 +392,7 @@ def standard_container_geometry(slots: Sequence, scale):
     for index in range(rows * 9):
         if centers[index] != (x0 + pitch * (index % 9), y0 + pitch * (index // 9)):
             return False
-    inv_y = y0 + pitch * (rows - 1) + pitch + 14 * scale
+    inv_y = y0 + pitch * (rows - 1) + pitch + gap * scale
     for index in range(27):
         if centers[rows * 9 + index] != (x0 + pitch * (index % 9), inv_y + pitch * (index // 9)):
             return False

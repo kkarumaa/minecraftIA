@@ -176,6 +176,16 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - Non produit : `target_chest_partner` (moitié d'un double coffre), à dériver des propriétés du bloc visé une fois le format qualifié ; d'ici là `to_engine` refuse un coffre visé.
 - Mesure : lecture complète de F3 en ~21 ms sur une trame simulée 1920×1080.
 
+### 1.10 Précisions apportées par les lots L4 et L5 (simulation)
+
+- **L4** (`screen_layout.py`, `screen_menus.py`) : `read_interface(...) -> InterfaceReading` reconnaît coffre simple et double, inventaire, établi, four, lit, pause, mort (`OTHER_SCREEN`, `label="death"`), chat et vue de jeu, par la géométrie d'abord (biseau des cases) ; géométrie non standard ⇒ `UNKNOWN` + `geometry_not_standard`. Écart conteneur → inventaire du coffre : 13 px d'interface (`CONTAINER_GAP`, réglable, à qualifier). Une case non vérifiée ou masquée (survol, objet porté) est inconnue, jamais vide.
+- **À reprendre en L7 :**
+  1. Lecture complète des cases seulement curseur garé hors des cases (`InterfaceReading.parking_point`) ; sinon `chest_slots` reste inconnu et `transfer_exact` n'est pas offert.
+  2. Les vignettes changent au survol : `ClickTarget` se construit depuis une trame survolée et se compare à des trames survolées. La garde du clic ne couvre donc pas encore un changement de contenu entre la lecture garée et le survol : **à fermer en L7** (par exemple, relire la case garée juste après le clic, ou comparer l'icône hors zone de surbrillance).
+  3. `to_engine` ne vérifie pas les titres : L7 appelle `menu_acceptance` (Q10) avant d'exposer les cases d'un coffre.
+  4. Écran du lit : `cursor_empty` inconnu, `close` retiré par le masque ; à revoir si une mission l'exige.
+- **L5** (`screen_icons.py`, `runtime/icon_store.py`) : `FingerprintIconReader` par empreintes exactes (zones de quantité et de durabilité neutralisées) ; inconnue ou en collision ⇒ illisible. Apprentissage par survol (`plan_hovers`, `learn_from_hover`) avec nom d'infobulle et fichier de langue du client lus en lecture seule ; calibration JSON locale sous `reports/`, liée au profil client, à l'échelle et à la géométrie, écrite de façon atomique. **Objets enchantés toujours inconnus** (reflet animé) : seuls leurs transferts sont bloqués.
+
 ## 2. Découpage capture → lecture → état
 
 ```

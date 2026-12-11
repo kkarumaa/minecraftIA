@@ -296,6 +296,15 @@ class TestPluginMenus(ClickCase):
         self.assertFalse(standard_container_geometry(slots[:-1], 3))
         self.assertFalse(standard_container_geometry(slots, 0))
 
+    def test_container_gap_is_13_and_tunable(self):
+        slots = menu().slots
+        self.assertTrue(standard_container_geometry(slots, 2, gap=13))
+        self.assertFalse(standard_container_geometry(slots, 2, gap=14))
+        shifted = tuple(SlotReading(i, (c[0], c[1] + (2 if i >= 27 else 0)), ok(None), ok(None))
+                        for i, c in enumerate(CENTERS))
+        self.assertFalse(standard_container_geometry(shifted, 2))  # 14 px d'écart : refusé par défaut
+        self.assertTrue(standard_container_geometry(shifted, 2, gap=14))
+
     def test_unreadable_scale_refuses_menu(self):
         self.assertRefused(self.decide(prof=profile(gui_scale=bad(Quality.UNREADABLE))), ClickMotif.PROFILE_BLOCKED)
 

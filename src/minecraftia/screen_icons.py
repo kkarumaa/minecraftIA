@@ -1,0 +1,394 @@
+"""Identification des icônes de cases par empreintes exactes (lot L5, section 6.A3 de docs/observation-ecran.md).
+
+Implémente ``IconReader`` (``screen_reading``) sans dépendance autre que numpy :
+
+- **Empreinte** : hachage des pixels exacts de l'icône à l'échelle connue, après neutralisation de la zone de
+  quantité (en bas à droite) et de la barre de durabilité (``IconGeometry``). Une case est **vide** si sa région est
+  d'une seule couleur de fond déclarée. Les valeurs par défaut de la géométrie sont des hypothèses à qualifier sur
+  le client (icône 16 x 16 pixels d'interface, texte de quantité à partir de x = 4 et y = 8, barre sur les lignes
+  13 et 14) : elles sont remplaçables.
+- **Calibration** (``IconCalibration``, immuable) : empreinte -> identifiant, propre à un profil client
+  (``ClientProfile.fingerprint``), une échelle et une géométrie ; un autre profil, une autre échelle ou une autre
+  géométrie la rend inutilisable (``CalibrationMismatch``). La persistance est dans ``runtime/icon_store.py``.
+- **Jamais de devinette** : empreinte jamais apprise => inconnue ; empreinte associée à deux objets différents =>
+  collision, inconnue pour toujours dans cette calibration.
+- **Apprentissage par survol (Q2, A3)** : fonctions pures. L'envoi du survol n'est pas ici : ce module décide quelles
+  cases survoler (``plan_hovers``) et traite l'observation obtenue (``learn_from_hover``) : nom lu dans l'infobulle
+  par ``TemplateGlyphReader`` (``read_tooltip_name``), puis identifiant par le fichier de langue du client
+  (``item_names_from_lang``), lu en lecture seule par ``runtime/client_files.py``. L'option F3+H est exclue.
+
+Reflet d'enchantement : c'est une texture violette animée mélangée à l'icône ; sans cette texture il ne peut pas
+être retiré pixel par pixel, et une comparaison approchée ferait confondre des objets (jamais acceptable ici).
+Comportement retenu, sûr : l'empreinte d'une icône avec reflet change d'une trame à l'autre, donc elle ne
+correspond à rien (inconnue) et l'apprentissage la refuse, car l'empreinte avant et après le survol diffère
+(``UNSTABLE``). Un objet enchanté reste ainsi inconnu et ne bloque que les transferts de cet objet. À qualifier :
+l'animation du reflet sur 1.20.6, et les icônes 3D dont le rendu serait identique d'une trame à l'autre.
+
+Le survol lui-même change l'icône (surbrillance de la case) : l'empreinte de référence est prise **hors survol**,
+avant et après (même case, curseur ailleurs), jamais sur la trame de l'infobulle.
+"""
+
+import hashlib
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import lru_cache
+from types import MappingProxyType
+
+import numpy as np
+
+from .screen_contracts import FrameLike, Rect, frame_ok
+from .screen_observation import Field, Quality, Source
+from .state import Uncertain
+
+ALGORITHM = "icon-exact-1"
+CALIBRATION_FORMAT = 1
+ICON_CONFIDENCE = 0.95  # correspondance exacte non recoupée ; 1.0 est réservé au recoupement (Field)
+EMPTY_CONFIDENCE = 0.9
+MAX_ENTRIES = 200_000
+PRINT = re.compile(r"[0-9a-f]{32}")
+ITEM_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
+LANG_KEY = re.compile(r"(item|block)\.([a-z0-9_-]+)\.([a-z0-9_/-]+)")  # sans point dans le chemin : ni .desc ni .effect
+
+
+class CalibrationMismatch(Uncertain):
+    """Calibration d'un autre profil client, d'une autre échelle ou d'une autre géométrie : inutilisable."""
+
+
+# ---------------------------------------------------------------------------------------------------
+# Géométrie et empreinte
+# ---------------------------------------------------------------------------------------------------
+
+Zone = tuple[int, int, int, int]  # x0, y0, x1, y1 en pixels d'interface depuis le coin de l'icône (x1, y1 exclus)
+
+
+@dataclass(frozen=True)
+class IconGeometry:
+    """Disposition de l'icône d'une case à une échelle entière connue. Hypothèses à qualifier (voir le module)."""
+
+    scale: int
+    icon_cells: int = 16
+    count_zone: Zone = (4, 8, 16, 16)  # deux chiffres de quantité, ombre comprise ; trois chiffres débordent
+    durability_zone: Zone = (2, 13, 15, 15)  # fond noir et remplissage de la barre
+    empty_colors: tuple[tuple[int, int, int], ...] = ((139, 139, 139),)  # fond uni d'une case vide
+    min_colors: int = 2  # moins de couleurs visibles : région non informative, jamais apprise
+
+    def __post_init__(self):
+        def zone_ok(zone):
+            return (isinstance(zone, tuple) and len(zone) == 4 and all(type(v) is int for v in zone)
+                    and 0 <= zone[0] < zone[2] <= self.icon_cells and 0 <= zone[1] < zone[3] <= self.icon_cells)
+        if (type(self.scale) is not int or not 1 <= self.scale <= 16
+                or type(self.icon_cells) is not int or not 1 <= self.icon_cells <= 64
+                or not zone_ok(self.count_zone) or not zone_ok(self.durability_zone)
+                or not isinstance(self.empty_colors, tuple)
+                or any(not (isinstance(c, tuple) and len(c) == 3 and all(type(v) is int and 0 <= v <= 255 for v in c))
+                       for c in self.empty_colors)
+                or type(self.min_colors) is not int or self.min_colors < 1):
+            raise Uncertain("Géométrie d'icône invalide.")
+
+    @property
+    def icon_px(self):
+        return self.icon_cells * self.scale
+
+    @property
+    def key(self):
+        """Identifie ce qui change la valeur d'une empreinte (algorithme, tailles, zones neutralisées)."""
+        text = f"{ALGORITHM}|{self.icon_cells}|{self.count_zone}|{self.durability_zone}"
+        return hashlib.sha256(text.encode("ascii")).hexdigest()[:12]
+
+
+@lru_cache(maxsize=32)
+def _mask(geometry):
+    """Pixels conservés (vrai) : toute l'icône sauf les zones neutralisées."""
+    cells = np.ones((geometry.icon_cells, geometry.icon_cells), dtype=bool)
+    for x0, y0, x1, y1 in (geometry.count_zone, geometry.durability_zone):
+        cells[y0:y1, x0:x1] = False
+    mask = np.repeat(np.repeat(cells, geometry.scale, axis=0), geometry.scale, axis=1)
+    mask.setflags(write=False)
+    return mask
+
+
+@dataclass(frozen=True)
+class IconPrint:
+    """Empreinte d'une icône. ``exact`` : 128 bits hexadécimaux ; ``empty`` : région d'une couleur de fond ;
+    ``informative`` : assez de couleurs visibles pour être apprise."""
+
+    exact: str
+    empty: bool
+    informative: bool
+
+    def __post_init__(self):
+        if not isinstance(self.exact, str) or not PRINT.fullmatch(self.exact):
+            raise Uncertain("Empreinte invalide.")
+
+
+def fingerprint_icon(frame: FrameLike, rect: Rect, geometry: IconGeometry) -> IconPrint:
+    """Empreinte exacte de la région ``rect`` (l'icône seule, ``icon_px`` de côté). ``Uncertain`` si la trame ou
+    la région est invalide. Pure et déterministe."""
+    if not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height):
+        raise Uncertain("Empreinte d'icône : trame invalide ou région hors de la trame.")
+    size = geometry.icon_px
+    if rect.width != size or rect.height != size:
+        raise Uncertain("Empreinte d'icône : la région n'a pas la taille de l'icône à cette échelle.")
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right]
+    first = region[0, 0]
+    empty = bool((region == first).all()) and tuple(int(v) for v in first) in geometry.empty_colors
+    mask = _mask(geometry)
+    kept = region[mask]
+    packed = (kept[:, 0].astype(np.uint32) << 16) | (kept[:, 1].astype(np.uint32) << 8) | kept[:, 2]
+    informative = int(np.unique(packed).size) >= geometry.min_colors
+    digest = hashlib.sha256()
+    digest.update(f"{geometry.key}|{geometry.scale}|".encode("ascii"))
+    digest.update(np.where(mask[:, :, None], region, 0).astype(np.uint8).tobytes())
+    return IconPrint(digest.hexdigest()[:32], empty, informative)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Calibration
+# ---------------------------------------------------------------------------------------------------
+
+class LearnStatus(StrEnum):
+    LEARNED = "learned"
+    ALREADY_KNOWN = "already_known"
+    COLLISION = "collision"  # la même empreinte désigne deux objets : inconnue désormais
+    UNSTABLE = "unstable"  # empreinte différente avant et après le survol (reflet, animation, pile déplacée)
+    NOT_INFORMATIVE = "not_informative"  # case vide ou région uniforme
+    TOOLTIP_UNREADABLE = "tooltip_unreadable"
+    NAME_UNKNOWN = "name_unknown"  # absent du fichier de langue (objet renommé, potion, mod sans langue)
+    NAME_AMBIGUOUS = "name_ambiguous"  # le nom désigne plusieurs identifiants
+    KNOWN_COLLISION = "known_collision"
+
+
+@dataclass(frozen=True)
+class LearnResult:
+    status: LearnStatus
+    item: str | None = None
+    detail: str = ""
+
+    @property
+    def learned(self):
+        return self.status in (LearnStatus.LEARNED, LearnStatus.ALREADY_KNOWN)
+
+
+@dataclass(frozen=True)
+class IconCalibration:
+    """Empreinte -> identifiant, pour un profil client, une échelle et une géométrie donnés (immuable)."""
+
+    profile: str  # ClientProfile.fingerprint
+    scale: int
+    geometry_key: str
+    items: Mapping[str, str]
+    collisions: frozenset[str] = frozenset()
+
+    def __post_init__(self):
+        if (not isinstance(self.profile, str) or not re.fullmatch(r"[0-9a-f]{16}", self.profile)
+                or type(self.scale) is not int or self.scale < 1 or not isinstance(self.geometry_key, str)
+                or not re.fullmatch(r"[0-9a-f]{12}", self.geometry_key)):
+            raise Uncertain("Calibration d'icônes invalide : profil, échelle ou géométrie.")
+        items, collisions = dict(self.items), frozenset(self.collisions)
+        if (len(items) + len(collisions) > MAX_ENTRIES
+                or any(not isinstance(k, str) or not PRINT.fullmatch(k) or not isinstance(v, str)
+                       or not ITEM_ID.fullmatch(v) for k, v in items.items())
+                or any(not isinstance(k, str) or not PRINT.fullmatch(k) for k in collisions)
+                or collisions & items.keys()):
+            raise Uncertain("Calibration d'icônes invalide : entrées.")
+        object.__setattr__(self, "items", MappingProxyType(items))
+        object.__setattr__(self, "collisions", collisions)
+
+    @classmethod
+    def empty(cls, profile, geometry):
+        """Calibration vide pour un ``ClientProfile`` (échelle effective et packs connus exigés)."""
+        if not profile.gui_scale.ok or not profile.resource_packs.ok:
+            raise Uncertain("Calibration d'icônes impossible : échelle d'interface ou packs de ressources inconnus.")
+        if profile.gui_scale.value != geometry.scale:
+            raise CalibrationMismatch("Géométrie d'une autre échelle que celle du profil client.")
+        return cls(profile.fingerprint, geometry.scale, geometry.key, {})
+
+    def require_compatible(self, profile, geometry):
+        """Lève ``CalibrationMismatch`` si la calibration n'est pas celle de ce profil, échelle et géométrie."""
+        if self.profile != profile.fingerprint:
+            raise CalibrationMismatch("Calibration d'un autre profil client (version, langue, échelle, packs…).")
+        if self.scale != geometry.scale or self.geometry_key != geometry.key:
+            raise CalibrationMismatch("Calibration d'une autre échelle ou d'une autre géométrie d'icône.")
+
+    def lookup(self, exact):
+        """``(item, None)``, ``(None, 'collision')`` ou ``(None, None)`` si jamais apprise."""
+        if exact in self.collisions:
+            return None, "collision"
+        return self.items.get(exact), None
+
+    def with_item(self, exact, item):
+        """Nouvelle calibration avec ``exact -> item`` ; une empreinte déjà liée à un autre objet devient collision."""
+        known = self.items.get(exact)
+        if exact in self.collisions or known == item:
+            return self
+        if known is not None:
+            items = {k: v for k, v in self.items.items() if k != exact}
+            return IconCalibration(self.profile, self.scale, self.geometry_key, items, self.collisions | {exact})
+        return IconCalibration(self.profile, self.scale, self.geometry_key, {**self.items, exact: item},
+                               self.collisions)
+
+    def to_dict(self):
+        return {"format": CALIBRATION_FORMAT, "algorithm": ALGORITHM, "profile": self.profile, "scale": self.scale,
+                "geometry": self.geometry_key, "items": dict(sorted(self.items.items())),
+                "collisions": sorted(self.collisions)}
+
+    @classmethod
+    def from_dict(cls, data):
+        """Lecture stricte : format, algorithme, clés et valeurs exacts, sinon ``Uncertain`` (jamais réparé)."""
+        keys = {"format", "algorithm", "profile", "scale", "geometry", "items", "collisions"}
+        if not isinstance(data, dict) or set(data) != keys:
+            raise Uncertain("Calibration d'icônes : structure inattendue.")
+        if type(data["format"]) is not int or data["format"] != CALIBRATION_FORMAT or data["algorithm"] != ALGORITHM:
+            raise Uncertain("Calibration d'icônes : format ou algorithme non pris en charge.")
+        if not isinstance(data["items"], dict) or not isinstance(data["collisions"], list):
+            raise Uncertain("Calibration d'icônes : entrées de type inattendu.")
+        return cls(data["profile"], data["scale"], data["geometry"], data["items"], frozenset(data["collisions"]))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lecteur
+# ---------------------------------------------------------------------------------------------------
+
+class FingerprintIconReader:
+    """``IconReader`` par empreintes exactes. ``rect`` : l'icône (``geometry.icon_px`` de côté), pas la case entière.
+
+    Si ``profile`` est fourni, la calibration doit être celle de ce profil (sinon ``CalibrationMismatch``).
+    """
+
+    def __init__(self, geometry, calibration, *, profile=None):
+        if not isinstance(geometry, IconGeometry) or not isinstance(calibration, IconCalibration):
+            raise Uncertain("Lecteur d'icônes : géométrie ou calibration invalide.")
+        if profile is not None:
+            calibration.require_compatible(profile, geometry)
+        elif calibration.scale != geometry.scale or calibration.geometry_key != geometry.key:
+            raise CalibrationMismatch("Calibration d'une autre échelle ou d'une autre géométrie d'icône.")
+        self.geometry, self.calibration, self._profile = geometry, calibration, profile
+
+    def with_calibration(self, calibration):
+        """Lecteur de même géométrie avec une calibration enrichie (même vérification)."""
+        return FingerprintIconReader(self.geometry, calibration, profile=self._profile)
+
+    def fingerprint(self, frame, rect):
+        return fingerprint_icon(frame, rect, self.geometry)
+
+    def identify(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
+        try:
+            icon = fingerprint_icon(frame, rect, self.geometry)
+        except Uncertain as error:
+            return Field.unknown(Quality.UNREADABLE, captured_at, str(error))
+        return self.identify_print(icon, captured_at)
+
+    def identify_print(self, icon, captured_at):
+        if icon.empty:
+            return Field.valid(None, Source.SCREEN, EMPTY_CONFIDENCE, captured_at, "case vide : fond uni")
+        item, problem = self.calibration.lookup(icon.exact)
+        if problem:
+            return Field.unknown(Quality.UNREADABLE, captured_at, "collision d'empreintes : objet indécidable")
+        if item is None:
+            return Field.unknown(Quality.UNREADABLE, captured_at, "icône jamais apprise")
+        return Field.valid(item, Source.SCREEN, ICON_CONFIDENCE, captured_at, "empreinte exacte (calibration)")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Apprentissage par survol : décision et traitement (aucune entrée envoyée ici)
+# ---------------------------------------------------------------------------------------------------
+
+def normalize_name(name):
+    """Nom d'objet comparable : espaces de bord retirés ; la casse et les accents sont conservés (exact)."""
+    return name.strip() if isinstance(name, str) else ""
+
+
+@dataclass(frozen=True)
+class ItemNames:
+    """Nom affiché -> identifiants possibles, dans la langue du fichier de langue lu."""
+
+    by_name: Mapping[str, tuple[str, ...]]
+
+    def __post_init__(self):
+        object.__setattr__(self, "by_name", MappingProxyType({k: tuple(v) for k, v in dict(self.by_name).items()}))
+
+    def ids(self, name):
+        return self.by_name.get(normalize_name(name), ())
+
+
+def item_names_from_lang(lang: Mapping[str, str], *, ignore: Callable[[str], bool] | Sequence[str] = ()) -> ItemNames:
+    """Table nom -> identifiants depuis un fichier de langue (clés ``item.<espace>.<chemin>`` et
+    ``block.<espace>.<chemin>`` ; les clés à sous-chemin, comme ``.desc`` ou ``.effect``, et les valeurs à
+    paramètres ``%`` sont ignorées). ``ignore`` retire des identifiants non obtenables (liste ou prédicat),
+    par exemple une variante murale qui porte le même nom qu'un objet. Un nom partagé par plusieurs
+    identifiants reste ambigu : ``learn_from_hover`` le refuse."""
+    skip = ignore if callable(ignore) else frozenset(ignore).__contains__
+    names: dict[str, set[str]] = {}
+    for key, value in lang.items():
+        match = LANG_KEY.fullmatch(key) if isinstance(key, str) and isinstance(value, str) else None
+        if not match or "%" in value or not normalize_name(value):
+            continue
+        item = f"{match.group(2)}:{match.group(3)}"
+        if not skip(item):
+            names.setdefault(normalize_name(value), set()).add(item)
+    return ItemNames({name: tuple(sorted(ids)) for name, ids in names.items()})
+
+
+def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
+    """Nom de la première ligne d'une infobulle, lu par un ou plusieurs ``TemplateGlyphReader`` (un par couleur
+    de rareté). Au moins un doit lire ; toutes les lectures réussies doivent concorder, sinon illisible. Un nom
+    personnalisé (italique) ne correspond pas aux gabarits droits : illisible, donc jamais pris pour un objet."""
+    results = [reader.read_text(frame, rect, captured_at=captured_at) for reader in readers]
+    texts = {normalize_name(r.value) for r in results if r.ok}
+    if len(texts) == 1 and next(iter(texts)):
+        return Field.valid(texts.pop(), Source.SCREEN, ICON_CONFIDENCE, captured_at, "nom d'infobulle")
+    if len(texts) > 1:
+        return Field.unknown(Quality.UNREADABLE, captured_at, "lectures de l'infobulle discordantes")
+    worst = next((r.quality for r in results if r.quality is Quality.UNREADABLE), None) or Quality.MASKED
+    return Field.unknown(worst, captured_at, "nom d'infobulle illisible")
+
+
+def plan_hovers(slots: Sequence[tuple[int, IconPrint]], calibration: IconCalibration, *,
+                attempted: frozenset[str] = frozenset(), limit: int = 4) -> tuple[int, ...]:
+    """Indices de cases à survoler : une seule case par empreinte inconnue (ni vide, ni apprise, ni en collision,
+    ni déjà tentée), informative, dans l'ordre des cases, au plus ``limit``. Décision pure, aucun envoi."""
+    chosen, seen = [], set()
+    for index, icon in slots:
+        if (icon.empty or not icon.informative or icon.exact in seen or icon.exact in attempted
+                or icon.exact in calibration.collisions or icon.exact in calibration.items):
+            continue
+        seen.add(icon.exact)
+        chosen.append(index)
+        if len(chosen) >= limit:
+            break
+    return tuple(chosen)
+
+
+def learn_from_hover(calibration: IconCalibration, before: IconPrint, after: IconPrint, tooltip: Field[str],
+                     names: ItemNames) -> tuple[IconCalibration, LearnResult]:
+    """Associe l'empreinte d'une case au nom lu dans l'infobulle de son survol, puis à un identifiant.
+
+    ``before`` et ``after`` : empreintes de la même case hors survol, avant puis après (trames distinctes du
+    survol, curseur ailleurs) ; elles doivent être identiques. Retourne la calibration (inchangée si l'on ne
+    peut rien conclure) et le résultat. Ne devine jamais : nom illisible, absent, ambigu ou empreinte en
+    collision => rien n'est appris.
+    """
+    if before.empty or after.empty or not before.informative or not after.informative:
+        return calibration, LearnResult(LearnStatus.NOT_INFORMATIVE, detail="case vide ou région uniforme")
+    if before.exact != after.exact:
+        return calibration, LearnResult(LearnStatus.UNSTABLE, detail="empreinte changée entre avant et après")
+    if before.exact in calibration.collisions:
+        return calibration, LearnResult(LearnStatus.KNOWN_COLLISION, detail="empreinte déjà en collision")
+    if not tooltip.ok or not tooltip.value:
+        return calibration, LearnResult(LearnStatus.TOOLTIP_UNREADABLE, detail=tooltip.evidence)
+    ids = names.ids(tooltip.value)
+    if not ids:
+        return calibration, LearnResult(LearnStatus.NAME_UNKNOWN, detail="nom absent du fichier de langue")
+    if len(ids) > 1:
+        return calibration, LearnResult(LearnStatus.NAME_AMBIGUOUS, detail=f"{len(ids)} identifiants possibles")
+    item = ids[0]
+    known = calibration.items.get(before.exact)
+    if known == item:
+        return calibration, LearnResult(LearnStatus.ALREADY_KNOWN, item)
+    updated = calibration.with_item(before.exact, item)
+    if known is not None:
+        return updated, LearnResult(LearnStatus.COLLISION, None, f"{known} et {item} partagent une empreinte")
+    return updated, LearnResult(LearnStatus.LEARNED, item)

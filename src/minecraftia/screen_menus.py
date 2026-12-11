@@ -1,0 +1,657 @@
+"""Lecture des interfaces ouvertes : type, cases, quantités, curseur (lot L4, sections 2.2 et 6.A2 de
+docs/observation-ecran.md).
+
+``read_interface`` part d'une trame et du ``ClientProfile`` (échelle) et produit une ``InterfaceReading`` :
+
+- l'**interface** par sa géométrie d'abord (``screen_layout`` : réseau de cases au pas de 18 x échelle, motif de
+  biseau, disposition par type), le **titre** ensuite (gabarits de ``screen_text``), lu mais pas nécessaire à
+  l'identification ; titre inconnu ⇒ la décision revient à ``screen_policy.menu_acceptance`` (Q10) ;
+- les écrans **sans cases** (pause, mort, chat, lit) par leurs boutons et la barre de saisie, pour que la politique
+  les refuse : jamais pris pour un inventaire ;
+- un ``MenuReading`` : centres des cases, quantités (chiffres en bas à droite, avec ombre), case vide ou occupée,
+  objet porté par le curseur, progression de la flèche du four ;
+- les vignettes de case de la garde du clic (``slot_thumbnail``, ``click_target``, ``make_confirmation``).
+
+L'**identification des objets n'est pas ici** (L5) : un ``IconReader`` est injecté, par défaut un lecteur nul qui
+rend tout inconnu. Une case occupée dont l'objet est inconnu rend le groupe entier inconnu pour le moteur.
+
+Règles de sûreté (fail-closed) :
+
+- une case dont le cadre n'est pas retrouvé (infobulle, objet porté) est **non vérifiée** : lecture inconnue, jamais
+  vide ;
+- une case sous le curseur (ou touchée par la zone de l'objet porté) n'est lue que si elle est **vide** : occupée, on
+  ne distingue pas son contenu de l'objet porté ni du survol ⇒ inconnue. La lecture complète exige donc un **curseur
+  garé** (``InterfaceReading.parking_point``) ; sans curseur lisible, toutes les cases sont inconnues ;
+- ``cursor_empty`` n'est vrai que si la zone de 16 x 16 px GUI de l'objet porté est composée de couleurs du fond, des
+  cases et du titre : sinon faux (objet porté hors case) ou inconnu (ambigu) ;
+- une pile non annotée vaut 1 seulement si aucune quantité n'est visible **et** que la zone ne contient pas les pixels
+  d'ombre d'un texte (``MenuStyle.shadow_guard``) ; un pixel d'icône de la couleur du texte sans ombre rend la case
+  illisible ;
+- géométrie à cases non standard ⇒ ``Interface.UNKNOWN`` ; aucun écran reconnu et curseur visible ou inconnu ⇒
+  ``UNKNOWN`` ; ``WORLD`` exige un curseur système masqué (à qualifier).
+
+Toutes les couleurs, tailles et seuils sont des hypothèses à qualifier sur 1.20.6, regroupées dans ``MenuStyle``.
+"""
+
+import hashlib
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+import numpy as np
+
+from .screen_contracts import CapturedFrame, CursorState, Rect, WindowIdentity, frame_ok
+from .screen_layout import (
+    DEFAULT_SLOT_STYLE,
+    DEFAULT_TEMPLATES,
+    MeasuredLayout,
+    SlotStyle,
+    color_mask,
+    measure_layout,
+    pixels_of,
+)
+from .screen_observation import (
+    NOT_READ,
+    Field,
+    Interface,
+    MenuReading,
+    Problem,
+    Quality,
+    SlotReading,
+    Source,
+)
+from .screen_policy import ClickConfirmation, ClickTarget
+from .screen_profile import ClientProfile
+from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
+from .state import Uncertain
+
+GEOMETRY_CONFIDENCE = 0.95  # géométrie et gabarits exacts, non recoupés
+SCREEN_CONFIDENCE = 0.9  # écrans sans cases : boutons, barre de saisie
+DIGITS = "0123456789"
+NEUTRALS = ((0, 0, 0), (1, 1, 1), (2, 2, 2))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Style
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ButtonStyle:
+    """Boutons des écrans sans cases (hypothèse : aplat gris ; un pack texturé n'est pas reconnu ⇒ échec sûr).
+
+    Tailles en px GUI : un bouton fait ``min_width`` au moins et entre ``min_height`` et ``max_height`` de haut ;
+    ``max_gap`` : hauteur maximale d'un texte qui interrompt la ligne de couleur du bouton ; ``margin`` : bandes
+    latérales qui doivent rester unies sur ces lignes."""
+
+    fill: tuple = (110, 110, 110)
+    tolerance: int = 0
+    min_width: int = 96
+    min_height: int = 18
+    max_height: int = 22
+    max_gap: int = 12
+    margin: int = 2
+
+    def __post_init__(self):
+        if (not isinstance(self.fill, tuple) or len(self.fill) != 3 or type(self.tolerance) is not int
+                or not 0 <= self.tolerance <= 32
+                or any(type(v) is not int or v < 1 for v in (self.min_width, self.min_height, self.max_height,
+                                                              self.max_gap, self.margin))):
+            raise Uncertain("Style de bouton invalide.")
+
+
+@dataclass(frozen=True)
+class ChatStyle:
+    """Barre de saisie du chat : fond translucide à ``left`` px GUI des bords gauche et droit, de ``top`` à
+    ``bottom`` px GUI du bas. Reconnue par le **rapport d'assombrissement** de l'intérieur sur l'extérieur,
+    constant le long des quatre bords (le monde derrière varie : aucune couleur n'est supposée)."""
+
+    left: int = 2
+    top: int = 14
+    bottom: int = 2
+    min_ratio: float = 0.15
+    max_ratio: float = 0.85
+    spread: float = 0.08
+    agree: float = 0.8
+    min_samples: int = 40
+    min_brightness: int = 90  # somme des canaux à l'extérieur, pour que le rapport soit significatif
+
+    def __post_init__(self):
+        if (any(type(v) is not int or v < 1 for v in (self.left, self.top, self.bottom, self.min_samples,
+                                                      self.min_brightness)) or self.top <= self.bottom
+                or not 0 < self.min_ratio < self.max_ratio < 1 or not 0 < self.spread < 0.5
+                or not 0.5 < self.agree <= 1):
+            raise Uncertain("Style de barre de chat invalide.")
+
+
+@dataclass(frozen=True)
+class MenuStyle:
+    """Couleurs et seuils de lecture, hypothèses à qualifier sur 1.20.6 (jamais figés pour un pack).
+
+    ``count_top`` : haut des chiffres de la quantité depuis le haut du cadre de la case (px GUI), les chiffres étant
+    alignés à droite. ``progress_empty``/``progress_full`` : couleurs de la flèche du four vide et remplie.
+    ``red_ratio`` : rapport rouge / (vert + bleu)/2 minimal de l'écran de mort. ``clean_colors`` : couleurs
+    supplémentaires du fond qui ne sont pas un objet porté."""
+
+    slot: SlotStyle = DEFAULT_SLOT_STYLE
+    count: TextStyle = TextStyle(color=(255, 255, 255), shadow=(63, 63, 63))
+    title: TextStyle = TextStyle(color=(64, 64, 64), shadow=None)
+    buttons: ButtonStyle = ButtonStyle()
+    chat: ChatStyle = ChatStyle()
+    progress_empty: tuple = (139, 139, 139)
+    progress_full: tuple = (255, 255, 255)
+    red_ratio: float = 1.5
+    count_top: int = 10
+    max_digits: int = 3
+    shadow_guard: int = 4  # pixels d'ombre sans texte qui rendent « pile non annotée » douteuse ; 0 = désactivé
+    clean_colors: tuple = ()
+
+    def __post_init__(self):
+        if (not isinstance(self.slot, SlotStyle) or not isinstance(self.count, TextStyle)
+                or not isinstance(self.title, TextStyle) or type(self.count_top) is not int
+                or not 0 <= self.count_top <= 17 or type(self.max_digits) is not int
+                or not 1 <= self.max_digits <= 4 or type(self.shadow_guard) is not int or self.shadow_guard < 0
+                or type(self.red_ratio) not in (int, float) or self.red_ratio <= 1
+                or not isinstance(self.clean_colors, tuple)
+                or not all(isinstance(c, tuple) and len(c) == 3 for c in self.clean_colors)):
+            raise Uncertain("Style de menu invalide.")
+
+    @property
+    def palette(self):
+        """Couleurs de la partie « propre » de l'interface (aucun objet porté n'y figure)."""
+        slot = self.slot
+        colors = [slot.panel, slot.dark, slot.light, slot.fill, self.title.color, self.progress_empty,
+                  self.progress_full, *self.clean_colors]
+        if slot.hover is not None:
+            colors.append(slot.hover)
+        return tuple(dict.fromkeys(colors))
+
+
+DEFAULT_STYLE = MenuStyle()
+
+
+class NullIconReader:
+    """``IconReader`` par défaut : aucune icône n'est identifiée (L5 fournit le vrai lecteur)."""
+
+    def identify(self, frame, rect, *, captured_at):
+        return Field.unknown(Quality.UNREADABLE, captured_at, "aucun lecteur d'icônes")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Résultat
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class HeldReading:
+    """Objet porté par le curseur (meilleur effort ; ``MenuReading`` n'a que ``cursor_empty``)."""
+
+    item: Field
+    count: Field
+
+
+@dataclass(frozen=True)
+class InterfaceReading:
+    """Ce que ``read_interface`` rend : l'interface, son menu éventuel et ce qui sert à la garde du clic.
+
+    ``label`` précise l'écran sans cases (``world``, ``pause``, ``death``, ``chat``, ``bed``, ``buttons``,
+    ``slots_unknown``…) : ``Interface`` n'a pas de valeur « mort ». ``thumbnails`` : vignettes des cases dont le
+    cadre est vérifié. ``parking_point`` : point neutre (pixels client) où garer le curseur avant une lecture
+    complète ; ``None`` sans menu reconnu."""
+
+    interface: Field
+    menu: MenuReading | None
+    layout: MeasuredLayout | None
+    label: str
+    problems: tuple[Problem, ...] = ()
+    thumbnails: Mapping[int, str] = field(default_factory=dict)
+    parking_point: tuple[int, int] | None = None
+    held: HeldReading | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, "thumbnails", MappingProxyType(dict(self.thumbnails)))
+
+
+@dataclass(frozen=True)
+class _Pixels:
+    """Sous-trame (satisfait ``FrameLike``) passée aux lecteurs de texte."""
+
+    width: int
+    height: int
+    rgb: bytes
+
+
+# ---------------------------------------------------------------------------------------------------
+# Point d'entrée
+# ---------------------------------------------------------------------------------------------------
+
+def read_interface(frame, profile: ClientProfile, *, captured_at, cursor: CursorState | None,
+                   font: GlyphFont | None = None, style: MenuStyle = DEFAULT_STYLE, icons=None,
+                   templates=DEFAULT_TEMPLATES, contents=True, title_hints: Mapping | None = None) -> InterfaceReading:
+    """Lit l'interface ouverte sur ``frame``. Ne lève pas pour un contenu illisible : tout est inconnu et
+    ``problems`` l'explique. ``Uncertain`` seulement pour des paramètres invalides.
+
+    ``contents=False`` : géométrie, type et vignettes seulement (confirmations de clic : pas de police ni de
+    lecture de quantités). ``title_hints`` : titres attendus par ``Interface`` pour recouper la géométrie (écart ⇒
+    ``Problem`` ``title_unexpected``, jamais un refus par ce module)."""
+    if not isinstance(profile, ClientProfile) or not isinstance(style, MenuStyle) or (
+            cursor is not None and not isinstance(cursor, CursorState)):
+        raise Uncertain("Lecture d'interface : profil, style ou curseur invalide.")
+    if contents and not isinstance(font, GlyphFont):
+        raise Uncertain("Lecture d'interface : une police (GlyphFont) est nécessaire pour lire titre et quantités.")
+    if type(captured_at) not in (int, float):
+        raise Uncertain("Lecture d'interface : horodatage invalide.")
+    if not frame_ok(frame):
+        return _failed(captured_at, "trame invalide", "frame")
+    scale = profile.gui_scale.value if profile.gui_scale.ok else None
+    if type(scale) is not int or scale < 1:
+        return _failed(captured_at, "échelle d'interface non validée", "profile.gui_scale")
+    pixels = pixels_of(frame)
+    icons = icons or NullIconReader()
+    measured = measure_layout(frame, scale, style=style.slot, templates=templates)
+    if measured.layout is not None:
+        return _read_menu(frame, pixels, measured.layout, scale, style, cursor, font, icons, captured_at, contents,
+                          title_hints)
+    if measured.reason != "no_slot_frames":
+        detail = f"réseau de cases sans disposition reconnue ({measured.reason}, {measured.lattice} cadres)"
+        return InterfaceReading(
+            Field.valid(Interface.UNKNOWN, Source.SCREEN, 0.5, captured_at, detail), None, None, "slots_unknown",
+            (Problem("geometry_not_standard", "interface", detail),))
+    return _read_without_slots(pixels, scale, style, cursor, captured_at)
+
+
+def _failed(captured_at, detail, name):
+    return InterfaceReading(Field.unknown(Quality.UNREADABLE, captured_at, detail), None, None, "unreadable",
+                            (Problem("unreadable", name, detail),))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Écrans sans cases : pause, mort, chat, lit, monde
+# ---------------------------------------------------------------------------------------------------
+
+def find_buttons(pixels, scale, style=DEFAULT_STYLE.buttons):
+    """Rectangles de boutons (couleur unie de ``style.fill``), triés par ligne puis colonne.
+
+    Un bouton est un bloc de lignes de couleur unie de même étendue, dont le texte n'interrompt pas les bandes
+    latérales ; les boutons empilés (écart d'une ou deux lignes de fond) restent distincts."""
+    height, width = pixels.shape[:2]
+    mask = color_mask(pixels, style.fill, style.tolerance)
+    padded = np.zeros((height, width + 2), dtype=np.int8)
+    padded[:, 1:-1] = mask
+    delta = np.diff(padded, axis=1)
+    start_rows, start_cols = np.nonzero(delta == 1)
+    _, end_cols = np.nonzero(delta == -1)
+    keep = (end_cols - start_cols) >= style.min_width * scale
+    groups = {}
+    for y, x0, x1 in zip(start_rows[keep].tolist(), start_cols[keep].tolist(), end_cols[keep].tolist(), strict=True):
+        groups.setdefault((x0, x1), []).append(y)
+    margin, buttons = style.margin * scale, []
+    for (x0, x1), rows in groups.items():
+        blocks = []
+        for y in rows:
+            if blocks and y == blocks[-1][1] + 1:
+                blocks[-1][1] = y
+            else:
+                blocks.append([y, y])
+        merged = [blocks[0]]
+        for block in blocks[1:]:
+            previous = merged[-1]
+            gap = slice(previous[1] + 1, block[0])
+            if (block[0] - previous[1] - 1 <= style.max_gap * scale and mask[gap, x0:x0 + margin].all()
+                    and mask[gap, x1 - margin:x1].all()):
+                previous[1] = block[1]
+            else:
+                merged.append(block)
+        for top, bottom in merged:
+            if style.min_height * scale <= bottom - top + 1 <= style.max_height * scale:
+                buttons.append(Rect(x0, top, x1 - x0, bottom - top + 1))
+    return tuple(sorted(buttons, key=lambda r: (r.y, r.x)))
+
+
+def _button_rows(buttons, scale):
+    """Boutons regroupés par ligne : ``[(y, x_min, x_max, nombre)]``."""
+    rows = []
+    for rect in buttons:
+        if rows and abs(rows[-1][0] - rect.y) <= scale:
+            y, left, right, count = rows[-1]
+            rows[-1] = (y, min(left, rect.x), max(right, rect.right), count + 1)
+        else:
+            rows.append((rect.y, rect.x, rect.right, 1))
+    return rows
+
+
+def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat):
+    """Rectangle de la barre de saisie du chat, ou ``None``.
+
+    Le fond de la barre est translucide : à chaque bord, le rapport entre le pixel intérieur et le pixel extérieur
+    voisin vaut l'assombrissement (indépendant du monde). Il doit être dans ``[min_ratio, max_ratio]`` et le même
+    (à ``spread`` près) sur au moins 3 bords sur 4 ; trop peu d'échantillons lumineux ⇒ pas de reconnaissance."""
+    height, width = pixels.shape[:2]
+    x0, x1 = style.left * scale, width - style.left * scale
+    y0, y1 = height - style.top * scale, height - style.bottom * scale
+    if x0 < 1 or y0 < 1 or x1 + 1 > width or y1 + 1 > height or x1 - x0 < 10 * scale:
+        return None
+    wide = pixels.astype(np.int32)
+    pairs = ((wide[y0:y1, x0], wide[y0:y1, x0 - 1]), (wide[y0:y1, x1 - 1], wide[y0:y1, x1]),
+             (wide[y0, x0:x1], wide[y0 - 1, x0:x1]), (wide[y1 - 1, x0:x1], wide[y1, x0:x1]))
+    ratios = []
+    for inside, outside in pairs:
+        inside_sum, outside_sum = inside.sum(axis=1), outside.sum(axis=1)
+        valid = outside_sum >= style.min_brightness
+        ratios.append(inside_sum[valid] / outside_sum[valid])
+    everything = np.concatenate(ratios)
+    if everything.size < style.min_samples:
+        return None
+    median = float(np.median(everything))
+    if not style.min_ratio <= median <= style.max_ratio:
+        return None
+    agreeing = sum(1 for r in ratios if r.size >= 5 and float((np.abs(r - median) <= style.spread).mean())
+                   >= style.agree)
+    return Rect(x0, y0, x1 - x0, y1 - y0) if agreeing >= 3 else None
+
+
+def _red_ratio(pixels):
+    sample = pixels[::8, ::8].reshape(-1, 3).astype(np.float64).mean(axis=0)
+    return float(sample[0] / ((sample[1] + sample[2]) / 2 + 1))
+
+
+def _read_without_slots(pixels, scale, style, cursor, captured_at):
+    height, width = pixels.shape[:2]
+    buttons = find_buttons(pixels, scale, style.buttons)
+    bar = chat_bar(pixels, scale, style.chat)
+    rows = _button_rows(buttons, scale)
+    centered = bool(rows) and all(abs((left + right) / 2 - width / 2) <= 2 * scale for _, left, right, _ in rows)
+
+    def screen(interface, label, detail):
+        return InterfaceReading(Field.valid(interface, Source.SCREEN, SCREEN_CONFIDENCE, captured_at, detail),
+                                _bare_menu(interface, label, captured_at, scale, (width, height)), None, label)
+
+    if bar is not None and len(rows) == 1 and rows[0][3] == 1 and centered and rows[0][0] >= height - 48 * scale:
+        return screen(Interface.BED, "bed", "bouton unique en bas et barre de saisie : écran du lit")
+    if bar is not None and not buttons:
+        return screen(Interface.CHAT, "chat", "barre de saisie du chat (assombrissement constant des bords)")
+    if bar is None and len(rows) == 2 and centered and _red_ratio(pixels) >= style.red_ratio:
+        return screen(Interface.OTHER_SCREEN, "death", "deux boutons centrés sur fond rouge : écran de mort")
+    if bar is None and len(rows) >= 3 and centered:
+        return screen(Interface.PAUSE, "pause", "pile de boutons centrés : menu de pause")
+    if buttons or bar is not None:
+        return screen(Interface.OTHER_SCREEN, "buttons", "boutons ou barre de saisie non classés : écran inconnu")
+    if cursor is not None and not cursor.showing:
+        return InterfaceReading(Field.valid(Interface.WORLD, Source.SCREEN, 0.8, captured_at,
+                                            "aucun menu, curseur système masqué"), None, None, "world")
+    detail = "aucun écran reconnu et curseur système " + ("visible" if cursor is not None else "inconnu")
+    return InterfaceReading(Field.valid(Interface.UNKNOWN, Source.SCREEN, 0.5, captured_at, detail), None, None,
+                            "unknown", (Problem("unreadable", "interface", detail),))
+
+
+def _bare_menu(interface, label, captured_at, scale, size):
+    """``MenuReading`` d'un écran sans cases : le lit en a besoin (``to_engine``) ; les autres n'en ont pas."""
+    if interface is not Interface.BED:
+        return None
+    kind = Field.valid(interface, Source.SCREEN, SCREEN_CONFIDENCE, captured_at, "écran du lit")
+    unknown = Field.unknown(Quality.MASKED, captured_at, "écran sans inventaire")
+    return MenuReading(kind=kind, title=unknown, slots=(), cursor_empty=unknown,
+                       fingerprint=_fingerprint(label, "", scale, (0, 0), size))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Menus à cases
+# ---------------------------------------------------------------------------------------------------
+
+def _fingerprint(kind, template, scale, anchor, size):
+    text = f"{kind}|{template}|{scale}|{anchor[0]},{anchor[1]}|{size[0]}x{size[1]}"
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def slot_thumbnail(frame, rect, scale):
+    """Vignette d'une case : empreinte de son intérieur (16 x 16 px GUI). Identique d'une trame à l'autre tant que
+    la case et le survol ne changent pas ; à comparer entre trames où le curseur n'a pas bougé."""
+    pixels = pixels_of(frame)
+    inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
+    if not inner.within(frame.width, frame.height):
+        raise Uncertain("Vignette hors de la trame.")
+    block = pixels[inner.y:inner.bottom, inner.x:inner.right]
+    return hashlib.sha256(block.tobytes()).hexdigest()[:16]
+
+
+def menu_slot_centers(menu):
+    """Centres des cases d'un ``MenuReading``, comme la clé ``menu_slot_centers`` de ``Observation.metadata``."""
+    return tuple(tuple(slot.center) for slot in menu.slots)
+
+
+def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, captured_at, contents, title_hints):
+    problems = []
+    kind = layout.kind
+    template = layout.template
+    detail = (f"réseau de cases au pas de 18 x {scale} : {template.name}, "
+              f"{layout.matched}/{layout.expected} cadres retrouvés")
+    kind_field = Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail)
+    fingerprint = _fingerprint(kind.value, template.name, scale, layout.anchor, layout.size)
+    park = layout.region("park")
+    parking = park.center if park is not None else None
+
+    cursor_ok = (cursor is not None and cursor.showing and cursor.client_xy is not None
+                 and all(type(v) is int for v in cursor.client_xy))
+    if cursor_ok:
+        float_rect = Rect((cursor.client_xy[0] // scale - 8) * scale, (cursor.client_xy[1] // scale - 8) * scale,
+                          16 * scale, 16 * scale)
+        # L'objet porté s'étend d'un px GUI au-delà de ses 16 px (ombre de la quantité) : zone d'influence 18 x 18.
+        reach = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
+        hot = {i for i, rect in enumerate(layout.slots) if _intersects(rect, reach)}
+    else:
+        float_rect, hot = None, set()
+        problems.append(Problem("cursor_unknown", "menu.cursor_empty",
+                                "curseur système absent ou illisible : un objet porté ne peut pas être exclu"))
+
+    if not contents:
+        unknown = Field.unknown(Quality.UNREADABLE, captured_at, "lecture du contenu non demandée")
+        slots = tuple(SlotReading(i, rect.center, unknown, unknown) for i, rect in enumerate(layout.slots))
+        menu = MenuReading(kind=kind_field, title=NOT_READ, slots=slots, cursor_empty=NOT_READ,
+                           fingerprint=fingerprint)
+        thumbs = _thumbnails(frame, layout, scale)
+        return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
+                                layout, kind.value, tuple(problems), thumbs, parking)
+
+    title = _read_title(frame, layout, scale, style, font, captured_at)
+    if title_hints is not None and title.ok and kind in title_hints and title.value not in title_hints[kind]:
+        problems.append(Problem("title_unexpected", "menu.title", f"titre inattendu pour {kind.value}"))
+    reader = TemplateGlyphReader(font, scale, style=style.count, alphabet=DIGITS)
+    slots, unverified = [], []
+    for index, rect in enumerate(layout.slots):
+        if not layout.verified[index]:
+            unverified.append(index)
+            slots.append(_unreadable_slot(index, rect, captured_at,
+                                          "cadre non retrouvé (infobulle, objet porté, pack inconnu ?)"))
+        elif not cursor_ok:
+            slots.append(_unreadable_slot(index, rect, captured_at, "curseur absent : objet porté non exclu"))
+        else:
+            slots.append(_read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured_at,
+                                    index in hot))
+    if unverified:
+        problems.append(Problem("unreadable", "menu.slots", f"{len(unverified)} case(s) non vérifiée(s)"))
+    cursor_empty, held = _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at, cursor_ok,
+                                      float_rect)
+    progress = _read_progress(pixels, layout, scale, style, captured_at) if layout.region("arrow") else NOT_READ
+    menu = MenuReading(kind=kind_field, title=title, slots=tuple(slots), cursor_empty=cursor_empty,
+                       progress=progress, fingerprint=fingerprint)
+    return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
+                            layout, kind.value, tuple(problems), _thumbnails(frame, layout, scale), parking, held)
+
+
+def _intersects(a, b):
+    return a.x < b.right and b.x < a.right and a.y < b.bottom and b.y < a.bottom
+
+
+def _thumbnails(frame, layout, scale):
+    return {i: slot_thumbnail(frame, rect, scale) for i, rect in enumerate(layout.slots) if layout.verified[i]}
+
+
+def _unreadable_slot(index, rect, captured_at, why):
+    unknown = Field.unknown(Quality.UNREADABLE, captured_at, why)
+    return SlotReading(index, rect.center, unknown, unknown)
+
+
+def _read_title(frame, layout, scale, style, font, captured_at):
+    reader = TemplateGlyphReader(font, scale, style=style.title)
+    region = layout.region("title")
+    rect = Rect(region.x, region.y, region.width, reader.line_height)
+    if not rect.within(frame.width, frame.height):
+        return Field.unknown(Quality.UNREADABLE, captured_at, "titre hors de la trame")
+    return reader.read_aligned(frame, rect, captured_at=captured_at)
+
+
+def _all_in(block, colors, tolerance=0):
+    """Vrai si tous les pixels de ``block`` ont l'une de ``colors``."""
+    covered = np.zeros(block.shape[:2], dtype=bool)
+    for color in colors:
+        covered |= color_mask(block, color, tolerance)
+    return bool(covered.all())
+
+
+def _read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured_at, hot):
+    """Case dont le cadre est vérifié et que le curseur ne touche pas (ou qui est vide)."""
+    inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
+    block = pixels[inner.y:inner.bottom, inner.x:inner.right]
+    slot = style.slot
+    empty_colors = [slot.fill] + ([slot.hover] if slot.hover is not None else [])
+    if any(_all_in(block, [color], slot.tolerance) for color in empty_colors):
+        return SlotReading(index, rect.center,
+                           Field.valid(None, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at,
+                                       "intérieur uniforme : case vide"),
+                           Field.valid(None, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, "case vide"))
+    if hot:
+        return _unreadable_slot(index, rect, captured_at,
+                                "case sous le curseur : contenu, survol et objet porté non distinguables")
+    item = icons.identify(frame, inner, captured_at=captured_at)
+    if item.ok and item.value is None:  # le lecteur d'icônes reconnaît une case vide (icône fantôme d'armure…)
+        return SlotReading(index, rect.center, item, Field.valid(None, Source.SCREEN, item.confidence, captured_at,
+                                                                 "case vide selon le lecteur d'icônes"))
+    count = _read_count(pixels, rect, scale, reader, style, captured_at, bevel=True)
+    return SlotReading(index, rect.center, item, count)
+
+
+def _read_count(pixels, rect, scale, reader, style, captured_at, *, bevel):
+    """Quantité d'une case occupée : chiffres alignés à droite en bas ; aucune quantité ⇒ 1 (pile non annotée)."""
+    top = rect.y + style.count_top * scale
+    line = reader.line_height
+    height, width = pixels.shape[:2]
+    left, right = rect.x, rect.x + 18 * scale
+    if top < 0 or top + line > height or left < 0 or right > width:
+        return Field.unknown(Quality.UNREADABLE, captured_at, "zone de la quantité hors de la trame")
+    sub = pixels[top:top + line, left:right].copy()
+    count_style = style.count
+    if bevel:
+        # Le texte clair de la quantité a la couleur du biseau clair : les bords bas et droit de la case, jamais du
+        # texte, sont neutralisés pour ne pas passer pour des pixels de texte sans ombre.
+        neutral = next(c for c in NEUTRALS if c != count_style.color and c != count_style.shadow)
+        strip = sub[:, 17 * scale:18 * scale]
+        strip[color_mask(strip, count_style.color, count_style.tolerance)] = neutral
+        first = (17 * scale) - style.count_top * scale
+        if first < line:
+            strip = sub[max(first, 0):max((18 * scale) - style.count_top * scale, 0), :]
+            if strip.size:
+                strip[color_mask(strip, count_style.color, count_style.tolerance)] = neutral
+    result = reader.read_aligned(_Pixels(right - left, line, sub.tobytes()), Rect(0, 0, right - left, line),
+                                 captured_at=captured_at, alphabet=DIGITS)
+    if result.ok:
+        text = result.value
+        if re.fullmatch(f"[1-9][0-9]{{0,{style.max_digits - 1}}}", text) and int(text) >= 2:
+            return Field.valid(int(text), Source.SCREEN, result.confidence, captured_at, "quantité lue (gabarits)")
+        return Field.unknown(Quality.UNREADABLE, captured_at, f"quantité hors format : {text!r}")
+    if result.quality is Quality.MASKED:
+        if (style.shadow_guard and count_style.shadow is not None
+                and int(color_mask(sub, count_style.shadow, count_style.tolerance).sum()) >= style.shadow_guard):
+            return Field.unknown(Quality.UNREADABLE, captured_at,
+                                 "pixels d'ombre de texte sans chiffres : pile non annotée douteuse")
+        return Field.valid(1, Source.DERIVED, 0.9, captured_at, "aucune quantité affichée : pile non annotée")
+    return Field.unknown(result.quality, captured_at, result.evidence)
+
+
+def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at, cursor_ok, float_rect):
+    """``cursor_empty`` et, si un objet est porté, ce qu'on en lit (meilleur effort)."""
+    if not cursor_ok:
+        return Field.unknown(Quality.UNREADABLE, captured_at, "curseur système absent ou illisible"), None
+    gui = layout.region("gui")
+    if not (float_rect.within(frame.width, frame.height) and gui.contains((float_rect.x, float_rect.y))
+            and gui.contains((float_rect.right - 1, float_rect.bottom - 1))):
+        return Field.unknown(Quality.UNREADABLE, captured_at,
+                             "curseur hors du fond de l'interface : objet porté non distinguable du décor"), None
+    block = pixels[float_rect.y:float_rect.bottom, float_rect.x:float_rect.right]
+    clean = np.zeros(block.shape[:2], dtype=bool)
+    for color in style.palette:
+        clean |= color_mask(block, color, style.slot.tolerance)
+    if clean.all():
+        return Field.valid(True, Source.SCREEN, 0.9, captured_at,
+                           "zone de l'objet porté faite du fond et des cases"), None
+    inside_slot = np.zeros(block.shape[:2], dtype=bool)
+    for rect in layout.slots:
+        inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
+        if _intersects(inner, float_rect):
+            x0, y0 = max(inner.x, float_rect.x) - float_rect.x, max(inner.y, float_rect.y) - float_rect.y
+            x1 = min(inner.right, float_rect.right) - float_rect.x
+            y1 = min(inner.bottom, float_rect.bottom) - float_rect.y
+            inside_slot[y0:y1, x0:x1] = True
+    if (~clean & ~inside_slot).any():
+        held_item = icons.identify(frame, float_rect, captured_at=captured_at)
+        frame_rect = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
+        held_count = _read_count(pixels, frame_rect, scale, reader, style, captured_at, bevel=False)
+        why = "pixels étrangers au fond hors des cases : objet porté"
+        return Field.valid(False, Source.SCREEN, 0.8, captured_at, why), HeldReading(held_item, held_count)
+    return Field.unknown(Quality.UNREADABLE, captured_at,
+                         "zone de l'objet porté sur une case occupée : objet porté ou contenu de la case ?"), None
+
+
+def _read_progress(pixels, layout, scale, style, captured_at):
+    """Progression de la flèche du four : colonnes remplies de gauche à droite, chacune unie (sinon illisible)."""
+    arrow = layout.region("arrow")
+    block = pixels[arrow.y:arrow.bottom, arrow.x:arrow.right]
+    columns = arrow.width // scale
+    full = 0
+    seen_empty = False
+    for column in range(columns):
+        cell = block[:, column * scale:(column + 1) * scale]
+        if _all_in(cell, [style.progress_full], style.slot.tolerance):
+            if seen_empty:
+                return Field.unknown(Quality.UNREADABLE, captured_at, "flèche : colonnes remplies non contiguës")
+            full += 1
+        elif _all_in(cell, [style.progress_empty], style.slot.tolerance):
+            seen_empty = True
+        else:
+            return Field.unknown(Quality.UNREADABLE, captured_at, "flèche : colonne ni vide ni remplie (recouverte ?)")
+    return Field.valid(full / columns, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at,
+                       f"flèche du four : {full}/{columns} colonnes")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Garde du clic
+# ---------------------------------------------------------------------------------------------------
+
+def click_target(reading: InterfaceReading, index) -> ClickTarget:
+    """``ClickTarget`` de la case ``index`` pour ``screen_policy.click_permission``.
+
+    ``Uncertain`` si la case n'a pas de cadre vérifié ou de vignette : aucun clic ne se prépare sur une case non lue."""
+    layout = reading.layout
+    if layout is None or reading.menu is None or type(index) is not int or not 0 <= index < len(layout.slots):
+        raise Uncertain("Aucune case à viser dans cette lecture.")
+    thumbnail = reading.thumbnails.get(index)
+    if not layout.verified[index] or thumbnail is None:
+        raise Uncertain("Case non vérifiée : aucun clic ne peut la viser.")
+    rect = layout.slots[index]
+    return ClickTarget(slot=index, cell=rect, point=rect.center, thumbnail=thumbnail)
+
+
+def make_confirmation(captured: CapturedFrame, profile: ClientProfile, index, *, style: MenuStyle = DEFAULT_STYLE,
+                      templates=DEFAULT_TEMPLATES) -> ClickConfirmation:
+    """``ClickConfirmation`` d'une trame de confirmation : interface et empreinte du menu, centres des cases et
+    vignette de la case ``index`` relus sur cette trame (géométrie seule, sans lecture du contenu)."""
+    if not isinstance(captured, CapturedFrame) or not isinstance(captured.window, WindowIdentity):
+        raise Uncertain("Confirmation : trame capturée invalide.")
+    reading = read_interface(captured.frame, profile, captured_at=captured.captured_at, cursor=captured.cursor,
+                             style=style, templates=templates, contents=False)
+    interface = reading.interface.value if reading.interface.ok else Interface.UNKNOWN
+    menu = reading.menu
+    centers = menu_slot_centers(menu) if menu is not None else ()
+    thumbnail = reading.thumbnails.get(index) if type(index) is int else None
+    return ClickConfirmation(seq=captured.seq, captured_at=captured.captured_at, window=captured.window,
+                             interface=interface, menu_fingerprint=menu.fingerprint if menu is not None else "",
+                             slot_centers=centers, thumbnail=thumbnail)
+

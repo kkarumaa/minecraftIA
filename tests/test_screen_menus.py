@@ -1,0 +1,758 @@
+import dataclasses
+import sys
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import screen_fixtures as fx
+from minecraftia.screen_contracts import CursorState, Rect
+from minecraftia.screen_layout import SlotStyle, chest_template
+from minecraftia.screen_menus import (
+    ButtonStyle,
+    ChatStyle,
+    MenuStyle,
+    NullIconReader,
+    click_target,
+    find_buttons,
+    make_confirmation,
+    menu_slot_centers,
+    read_interface,
+    slot_thumbnail,
+)
+from minecraftia.screen_observation import (
+    NOT_READ,
+    Field,
+    Interface,
+    Quality,
+    ScreenObservation,
+    ScreenUncertain,
+    Source,
+    WorldReading,
+)
+from minecraftia.screen_policy import (
+    CONTAINER_GAP,
+    CapabilityReason,
+    ClickMotif,
+    ScreenPolicy,
+    capability_mask,
+    click_permission,
+    menu_acceptance,
+    standard_container_geometry,
+)
+from minecraftia.screen_profile import ClientProfile
+from minecraftia.screen_text import TextStyle
+from minecraftia.state import Uncertain
+
+T = 100.0
+FONT = fx.fictive_font()
+STYLE = MenuStyle(slot=SlotStyle(overdraw=(fx.SHADOW,)), count=TextStyle(color=fx.TEXT, shadow=fx.SHADOW),
+                  progress_empty=fx.ARROW_EMPTY, progress_full=fx.ARROW_FULL)
+ITEMS = ("minecraft:cobblestone", "minecraft:iron_ingot", "minecraft:torch", "minecraft:coal", "minecraft:stick")
+HIDDEN, NO_CURSOR = CursorState(False, None), None
+
+
+def profile(scale=2, size=(1280, 720), scale_ok=True):
+    def ok(value):
+        return Field.valid(value, Source.CONFIG, 0.9, None, "test")
+    return ClientProfile(
+        resolution=size, version=ok("fictive"), gui_scale=Field.valid(scale, Source.DERIVED, 1.0, None, "test")
+        if scale_ok else NOT_READ, key_codes=ok((("key.forward", 0x11),)), reduced_debug_info=ok(False))
+
+
+class FixtureIcons:
+    """``IconReader`` de test : retrouve l'objet par la couleur centrale de l'icône fictive."""
+
+    def __init__(self, items=ITEMS, empty_for=()):
+        self.colors = {fx.icon_color(item)[0]: item for item in items}
+        self.empty_for = set(empty_for)
+
+    def identify(self, frame, rect, *, captured_at):
+        x, y = rect.x + rect.width // 2, rect.y + rect.height // 2
+        offset = (y * frame.width + x) * 3
+        pixel = tuple(frame.rgb[offset:offset + 3])
+        if pixel in self.empty_for:
+            return Field.valid(None, Source.SCREEN, 0.9, captured_at, "icône fantôme")
+        item = self.colors.get(pixel)
+        if item is None:
+            return Field.unknown(Quality.UNREADABLE, captured_at, "icône inconnue")
+        return Field.valid(item, Source.SCREEN, 0.95, captured_at, "test")
+
+
+ICONS = FixtureIcons()
+
+
+def read(fixture, cursor="park", prof=None, icons=ICONS, **options):
+    """Lecture d'une fixture ; le curseur est garé au point neutre par défaut."""
+    if cursor == "park":
+        cursor = CursorState(True, fixture.truth["park"])
+    prof = prof or profile(fixture.scale, (fixture.frame.width, fixture.frame.height))
+    return read_interface(fixture.frame, prof, captured_at=T, cursor=cursor, font=FONT, style=STYLE, icons=icons,
+                          **options)
+
+
+def at_slot(fixture, index):
+    return CursorState(True, fixture.truth["centers"][index])
+
+
+def expected(stack):
+    """(objet, quantité) attendu pour une pile de la fixture : une pile non annotée vaut 1."""
+    return None if stack is None else (stack[0], stack[1])
+
+
+def stacks(reading):
+    return [(s.item.value, s.count.value) if s.item.ok and s.count.ok and s.item.value is not None
+            else (None if s.item.ok and s.item.value is None else "?") for s in reading.menu.slots]
+
+
+def paint(fixture, rect, color=fx.TOOLTIP):
+    canvas = fx.Canvas(fixture.frame.width, fixture.frame.height)
+    canvas.pixels = bytearray(fixture.frame.rgb)
+    canvas.rect(rect.x, rect.y, rect.width, rect.height, color)
+    return dataclasses.replace(fixture, frame=canvas.freeze())
+
+
+def full_stacks():
+    slots = [None] * 63
+    for index in range(0, 63, 2):
+        slots[index] = (ITEMS[index % 4], 2 + (index * 7) % 62)
+    return slots
+
+
+class TestRecognition(unittest.TestCase):
+    def test_each_interface_is_recognised_by_its_geometry(self):
+        cases = {"chest27": Interface.CHEST, "chest54": Interface.CHEST, "inventory": Interface.INVENTORY,
+                 "crafting": Interface.CRAFTING, "furnace": Interface.FURNACE}
+        for kind, interface in cases.items():
+            fixture = fx.menu_frame(kind, 2, 1280, 800)
+            reading = read(fixture)
+            with self.subTest(kind=kind):
+                self.assertEqual(reading.interface.value, interface)
+                self.assertEqual(reading.menu.kind.value, interface)
+                self.assertTrue(reading.interface.ok)
+                self.assertLess(reading.interface.confidence, 1.0)  # 1.0 est réservé au recoupement
+                self.assertEqual(reading.interface.source, Source.SCREEN)
+                self.assertEqual(reading.menu.title.value, fixture.truth["title"])
+                self.assertEqual(menu_slot_centers(reading.menu), fixture.truth["centers"])
+
+    def test_scales_and_resolutions(self):
+        for scale, size in ((1, (854, 480)), (2, (1280, 720)), (3, (1920, 1080))):
+            fixture = fx.menu_frame("chest27", scale, *size)
+            with self.subTest(scale=scale):
+                reading = read(fixture)
+                self.assertEqual(reading.interface.value, Interface.CHEST)
+                self.assertEqual(stacks(reading), [expected(s) for s in fixture.truth["slots"]])
+
+    def test_legacy_chest_fixtures(self):
+        for name, fixture in fx.chest_variants().items():
+            reading = read(fixture, cursor=HIDDEN if name != "chest_cursor_holding" else HIDDEN)
+            with self.subTest(name=name):
+                self.assertEqual(reading.interface.value, Interface.CHEST)
+                self.assertEqual(reading.menu.title.value, fixture.truth["title"])
+
+    def test_extra_fixtures_of_section_7(self):
+        for name, fixture in fx.menu_variants().items():
+            reading = read(fixture, cursor=CursorState(True, (640, 360)))
+            with self.subTest(name=name):
+                self.assertNotEqual(reading.interface.value, Interface.WORLD)
+                self.assertNotEqual(reading.interface.value, Interface.UNKNOWN)
+
+    def test_pause_death_and_chat_have_no_menu_and_never_look_like_an_inventory(self):
+        cursor = CursorState(True, (640, 360))
+        expected_screens = {"pause_menu": (fx.pause_frame(), Interface.PAUSE, "pause"),
+                            "death_screen": (fx.death_frame(), Interface.OTHER_SCREEN, "death"),
+                            "chat_open": (fx.chat_frame(), Interface.CHAT, "chat")}
+        for name, (fixture, interface, label) in expected_screens.items():
+            reading = read(fixture, cursor=cursor)
+            with self.subTest(name=name):
+                self.assertEqual(reading.interface.value, interface)
+                self.assertEqual(reading.label, label)
+                self.assertIsNone(reading.menu)
+                self.assertIsNone(reading.layout)
+                self.assertIsNone(reading.parking_point)
+
+    def test_bed_screen_gets_a_slotless_menu(self):
+        reading = read(fx.bed_frame(), cursor=CursorState(True, (640, 360)))
+        self.assertEqual(reading.interface.value, Interface.BED)
+        self.assertEqual(reading.menu.kind.value, Interface.BED)
+        self.assertEqual(reading.menu.slots, ())
+        self.assertFalse(reading.menu.cursor_empty.ok)  # rien ne le prouve : inconnu, jamais « vide »
+        self.assertTrue(reading.menu.fingerprint)
+
+    def test_world_requires_a_hidden_system_cursor(self):
+        hud = fx.hud_frame(hotbar=[("minecraft:torch", 1)] * 9)
+        self.assertEqual(read(hud, cursor=HIDDEN).interface.value, Interface.WORLD)
+        self.assertEqual(read(hud, cursor=HIDDEN).label, "world")
+        self.assertEqual(read(hud, cursor=CursorState(True, (5, 5))).interface.value, Interface.UNKNOWN)
+        self.assertEqual(read(hud, cursor=NO_CURSOR).interface.value, Interface.UNKNOWN)
+        self.assertEqual(read(fx.black_frame(), cursor=HIDDEN).interface.value, Interface.WORLD)
+
+    def test_flat_world_is_not_taken_for_a_chat_bar(self):
+        flat = fx.Fixture("flat", fx.Canvas(1280, 720, (80, 90, 70)).freeze(), 2)
+        self.assertEqual(read(flat, cursor=HIDDEN).interface.value, Interface.WORLD)
+
+    def test_chat_on_a_dark_world_is_unknown_not_world_when_the_cursor_is_visible(self):
+        dark = fx.chat_frame()
+        canvas = fx.Canvas(1280, 720, (20, 20, 20))
+        canvas.pixels = bytearray(dark.frame.rgb)
+        for y in range(720):
+            canvas.rect(0, y, 1280, 1, (2, 2, 2))
+        _bar = fx._chat_bar(canvas, 2)
+        frame = canvas.freeze()
+        reading = read(fx.Fixture("dark", frame, 2), cursor=CursorState(True, (10, 10)))
+        self.assertEqual(reading.interface.value, Interface.UNKNOWN)
+
+    def test_non_standard_geometry_is_unknown(self):
+        fixture = fx.menu_frame("chest27")
+        canvas = fx.Canvas(1280, 720)
+        canvas.pixels = bytearray(fixture.frame.rgb)
+        gui = fixture.rects["gui"]
+        canvas.rect(gui.x, gui.y + 32, gui.width, 18 * 2 * 3 + 8, fx.PANEL)
+        for r in range(3):
+            for c in range(3):
+                fx.draw_slot(canvas, gui.x + (62 + 18 * c) * 2, gui.y + (18 + 18 * r) * 2, 2)
+        reading = read(fx.Fixture("dispenser", canvas.freeze(), 2, fixture.truth, fixture.rects))
+        self.assertEqual(reading.interface.value, Interface.UNKNOWN)
+        self.assertTrue(reading.interface.ok)
+        self.assertIsNone(reading.menu)
+        self.assertEqual([p.code for p in reading.problems], ["geometry_not_standard"])
+
+    def test_unreadable_scale_gives_an_unreadable_interface(self):
+        fixture = fx.menu_frame("chest27")
+        reading = read(fixture, prof=profile(scale_ok=False))
+        self.assertFalse(reading.interface.ok)
+        self.assertIsNone(reading.menu)
+        self.assertEqual(reading.problems[0].field, "profile.gui_scale")
+
+    def test_invalid_frame_gives_an_unreadable_interface(self):
+        reading = read_interface(fx.FakeFrame(10, 10, b"x"), profile(), captured_at=T, cursor=HIDDEN, font=FONT)
+        self.assertEqual(reading.interface.quality, Quality.UNREADABLE)
+
+    def test_invalid_parameters_raise(self):
+        frame = fx.menu_frame("chest27").frame
+        with self.assertRaises(Uncertain):
+            read_interface(frame, profile(), captured_at=T, cursor=HIDDEN, font=None)
+        with self.assertRaises(Uncertain):
+            read_interface(frame, "profil", captured_at=T, cursor=HIDDEN, font=FONT)
+        with self.assertRaises(Uncertain):
+            read_interface(frame, profile(), captured_at=T, cursor=(1, 2), font=FONT)
+        with self.assertRaises(Uncertain):
+            read_interface(frame, profile(), captured_at="now", cursor=HIDDEN, font=FONT)
+        for bad in ({"max_digits": 0}, {"count_top": 40}, {"red_ratio": 1}, {"clean_colors": [(1, 2, 3)]}):
+            with self.assertRaises(Uncertain):
+                MenuStyle(**bad)
+        for bad in (ButtonStyle(fill=(1, 2, 3)), ChatStyle()):
+            self.assertIsNotNone(bad)
+        with self.assertRaises(Uncertain):
+            ButtonStyle(min_width=0)
+        with self.assertRaises(Uncertain):
+            ChatStyle(top=2, bottom=2)
+
+    def test_buttons_and_stacked_buttons_stay_distinct(self):
+        pixels = np.frombuffer(fx.pause_frame().frame.rgb, dtype=np.uint8).reshape(720, 1280, 3)
+        buttons = find_buttons(pixels, 2)
+        self.assertEqual(len(buttons), 3)
+        self.assertEqual({b.height for b in buttons}, {40})
+        self.assertEqual([b.y for b in buttons], sorted(b.y for b in buttons))
+
+    def test_buttons_colour_is_a_parameter(self):
+        pause = fx.pause_frame()
+        reading = read_interface(pause.frame, profile(), captured_at=T, cursor=CursorState(True, (1, 1)),
+                                 font=FONT, style=dataclasses.replace(STYLE, buttons=ButtonStyle(fill=(1, 2, 3))))
+        self.assertEqual(reading.interface.value, Interface.UNKNOWN)  # inconnu : jamais un menu à cases ni le monde
+
+
+class TestSlotReading(unittest.TestCase):
+    def test_nominal_chest_with_icons(self):
+        fixture = fx.menu_frame("chest27")
+        reading = read(fixture)
+        self.assertEqual(stacks(reading), [expected(s) for s in fixture.truth["slots"]])
+        self.assertEqual([s.index for s in reading.menu.slots], list(range(63)))
+        self.assertEqual(reading.problems, ())
+        for slot, stack in zip(reading.menu.slots, fixture.truth["slots"], strict=True):
+            self.assertEqual(slot.center, fixture.truth["centers"][slot.index])
+            if stack is None:
+                self.assertTrue(slot.item.ok and slot.item.value is None)
+                self.assertTrue(slot.count.ok and slot.count.value is None)
+
+    def test_unannotated_stack_counts_one(self):
+        reading = read(fx.menu_frame("chest27"))
+        torch = reading.menu.slots[27 + 27]
+        self.assertEqual((torch.item.value, torch.count.value), ("minecraft:torch", 1))
+        self.assertEqual(torch.count.source, Source.DERIVED)
+
+    def test_without_an_icon_reader_the_item_stays_unknown_and_the_group_unusable(self):
+        fixture = fx.menu_frame("chest27")
+        reading = read(fixture, icons=None)
+        cobble = reading.menu.slots[1]
+        self.assertFalse(cobble.item.ok)
+        self.assertEqual(cobble.count.value, 64)  # la quantité est lue sans L5
+        self.assertTrue(reading.menu.slots[0].item.ok and reading.menu.slots[0].item.value is None)
+        self.assertIsInstance(NullIconReader().identify(fixture.frame, Rect(0, 0, 4, 4), captured_at=T), Field)
+        self.assertIsNone(engine_observation(reading).to_engine().chest_slots)  # objets inconnus : groupe inconnu
+
+    def test_two_digit_and_three_digit_quantities(self):
+        slots = [None] * 63
+        slots[0], slots[1], slots[2] = ("minecraft:coal", 99), ("minecraft:coal", 10), ("minecraft:coal", 2)
+        reading = read(fx.menu_frame("chest27", slots=slots))
+        self.assertEqual([reading.menu.slots[i].count.value for i in range(3)], [99, 10, 2])
+
+    def test_three_digit_quantity_is_never_misread(self):
+        slots = [None] * 63
+        slots[0] = ("minecraft:coal", 100)
+        reading = read(fx.menu_frame("chest27", slots=slots))
+        slot = reading.menu.slots[0]
+        self.assertFalse(slot.count.ok and slot.count.value != 100)
+
+    def test_covered_slots_are_unreadable_never_empty(self):
+        fixture = fx.menu_frame("chest27", cover_slot=1)
+        reading = read(fixture)
+        covered = [s for s in reading.menu.slots if not s.item.ok]
+        self.assertGreaterEqual(len(covered), 5)
+        for slot in covered:
+            self.assertEqual(slot.item.quality, Quality.UNREADABLE)
+            self.assertIsNone(slot.item.value)
+            self.assertFalse(slot.count.ok)
+        self.assertEqual(reading.interface.value, Interface.CHEST)
+        self.assertTrue(any(p.field == "menu.slots" for p in reading.problems))
+        self.assertEqual(menu_slot_centers(reading.menu), fixture.truth["centers"])
+
+    def test_engine_gets_none_for_the_unreadable_group_only(self):
+        reading = read(fx.menu_frame("chest27", cover_slot=1))
+        observation = engine_observation(reading).to_engine()
+        self.assertIsNone(observation.chest_slots)  # jamais une case None isolée
+        self.assertEqual(len(observation.player_slots), 36)
+
+    def test_altered_digit_makes_the_group_unreadable(self):
+        fixture = fx.menu_frame("chest27")
+        rect = fixture.rects["slot_1"]  # 64 cobblestone
+        canvas = fx.Canvas(1280, 720)
+        canvas.pixels = bytearray(fixture.frame.rgb)
+        for index in range(10):  # inverse les pixels d'un chiffre de « 64 »
+            x, y = rect.x + 12 + (index % 5) * 2, rect.y + 20 + (index // 5) * 2
+            for dy in range(2):
+                for dx in range(2):
+                    offset = ((y + dy) * 1280 + x + dx) * 3
+                    canvas.pixels[offset:offset + 3] = bytes(255 - v for v in canvas.pixels[offset:offset + 3])
+        reading = read(dataclasses.replace(fixture, frame=canvas.freeze()))
+        self.assertFalse(reading.menu.slots[1].count.ok)
+        self.assertIsNone(engine_observation(reading).to_engine().chest_slots)
+
+    def test_text_coloured_icon_pixel_without_shadow_is_unreadable_not_a_count(self):
+        fixture = fx.menu_frame("chest27")
+        rect = fixture.rects["slot_54"]  # la torche : pile non annotée, aucun texte attendu
+        slot = read(paint(fixture, Rect(rect.x + 20, rect.y + 24, 2, 2), fx.TEXT)).menu.slots[54]
+        self.assertTrue(slot.item.ok)
+        self.assertFalse(slot.count.ok)  # un pixel de la couleur du texte sans ombre : jamais « 1 »
+
+    def test_shadow_pixels_without_digits_do_not_make_a_unannotated_stack(self):
+        fixture = fx.menu_frame("chest27")
+        rect = fixture.rects["slot_54"]
+        marked = paint(fixture, Rect(rect.x + 24, rect.y + 24, 6, 4), fx.SHADOW)
+        self.assertFalse(read(marked).menu.slots[54].count.ok)
+        relaxed = dataclasses.replace(STYLE, shadow_guard=0)
+        reading = read_interface(marked.frame, profile(), captured_at=T,
+                                 cursor=CursorState(True, marked.truth["park"]), font=FONT, style=relaxed, icons=ICONS)
+        self.assertEqual(reading.menu.slots[54].count.value, 1)
+
+    def test_icon_reader_may_declare_a_ghost_icon_empty(self):
+        fixture = fx.menu_frame("inventory")
+        main = fx.icon_color("minecraft:cobblestone")[0]
+        ghost = FixtureIcons(empty_for=[main])
+        slot = read(fixture, icons=ghost).menu.slots[1]
+        self.assertTrue(slot.item.ok)
+        self.assertIsNone(slot.item.value)
+        self.assertTrue(slot.count.ok)
+        self.assertIsNone(slot.count.value)
+
+    def test_hovered_empty_slot_is_empty(self):
+        fixture = fx.menu_frame("chest27", hover_slot=3)
+        reading = read(fixture, cursor=at_slot(fixture, 3))
+        self.assertTrue(reading.menu.slots[3].item.ok)
+        self.assertIsNone(reading.menu.slots[3].item.value)
+
+    def test_hovered_occupied_slot_is_unreadable(self):
+        fixture = fx.menu_frame("chest27", hover_slot=1)
+        reading = read(fixture, cursor=at_slot(fixture, 1))
+        self.assertFalse(reading.menu.slots[1].item.ok)
+        self.assertFalse(reading.menu.slots[1].count.ok)
+        neighbours_unread = [s.index for s in reading.menu.slots if not s.item.ok]
+        self.assertIn(1, neighbours_unread)
+        self.assertLess(len(neighbours_unread), 8)
+
+    def test_slots_far_from_the_cursor_stay_readable(self):
+        fixture = fx.menu_frame("chest27")
+        reading = read(fixture, cursor=at_slot(fixture, 20))
+        far = [s for s in reading.menu.slots if s.index not in (11, 12, 13, 19, 20, 21, 29, 30, 31)]
+        self.assertTrue(all(s.item.ok for s in far))
+
+    def test_without_a_cursor_every_slot_is_unknown(self):
+        fixture = fx.menu_frame("chest27")
+        for cursor in (NO_CURSOR, HIDDEN, CursorState(True, None)):
+            reading = read(fixture, cursor=cursor)
+            with self.subTest(cursor=cursor):
+                self.assertEqual(reading.interface.value, Interface.CHEST)
+                self.assertTrue(all(not s.item.ok and not s.count.ok for s in reading.menu.slots))
+                self.assertFalse(reading.menu.cursor_empty.ok)
+                self.assertTrue(any(p.code == "cursor_unknown" for p in reading.problems))
+
+    def test_slots_of_all_kinds_have_contiguous_indices_and_distinct_centers(self):
+        for kind in ("inventory", "crafting", "furnace", "chest54"):
+            reading = read(fx.menu_frame(kind, 2, 1280, 800))
+            centers = [s.center for s in reading.menu.slots]
+            self.assertEqual([s.index for s in reading.menu.slots], list(range(len(centers))))
+            self.assertEqual(len(set(centers)), len(centers))
+            self.assertGreaterEqual(len(centers), 39)
+
+    def test_inventory_slot_order(self):
+        fixture = fx.inventory_frame()
+        reading = read(fixture)
+        self.assertEqual(len(reading.menu.slots), 46)
+        self.assertEqual(stacks(reading)[1], ("minecraft:cobblestone", 64))  # première case de fabrication
+        self.assertEqual(stacks(reading)[10], ("minecraft:iron_ingot", 12))  # première case de l'inventaire principal
+
+    def test_deterministic_and_input_unchanged(self):
+        fixture = fx.menu_frame("chest27", slots=full_stacks())
+        before = bytes(fixture.frame.rgb)
+        self.assertEqual(read(fixture), read(fixture))
+        self.assertEqual(bytes(fixture.frame.rgb), before)
+
+
+class TestCursor(unittest.TestCase):
+    def test_parked_cursor_with_nothing_held(self):
+        field = read(fx.menu_frame("chest27")).menu.cursor_empty
+        self.assertTrue(field.ok)
+        self.assertIs(field.value, True)
+
+    def test_parked_cursor_holding_a_stack(self):
+        base = fx.menu_frame("chest27")
+        fixture = fx.menu_frame("chest27", cursor=base.truth["park"], held=("minecraft:iron_ingot", 5))
+        reading = read(fixture)
+        self.assertTrue(reading.menu.cursor_empty.ok)
+        self.assertIs(reading.menu.cursor_empty.value, False)
+        self.assertEqual((reading.held.item.value, reading.held.count.value), ("minecraft:iron_ingot", 5))
+        self.assertEqual(stacks(reading), [expected(s) for s in fixture.truth["slots"]])  # les cases restent lisibles
+
+    def test_held_stack_without_a_label_counts_one(self):
+        base = fx.menu_frame("chest27")
+        fixture = fx.menu_frame("chest27", cursor=base.truth["park"], held=("minecraft:torch", 1))
+        self.assertEqual(read(fixture).held.count.value, 1)
+
+    def test_cursor_on_an_empty_slot_proves_nothing_is_held(self):
+        fixture = fx.menu_frame("chest27", hover_slot=5)
+        field = read(fixture, cursor=at_slot(fixture, 5)).menu.cursor_empty
+        self.assertIs(field.value, True)
+
+    def test_cursor_on_an_occupied_slot_cannot_tell_held_from_content(self):
+        fixture = fx.menu_frame("chest27", hover_slot=1)
+        field = read(fixture, cursor=at_slot(fixture, 1)).menu.cursor_empty
+        self.assertFalse(field.ok)
+        self.assertEqual(field.quality, Quality.UNREADABLE)
+
+    def test_held_stack_exactly_over_a_slot_is_ambiguous_and_hides_the_slot(self):
+        base = fx.menu_frame("chest27")
+        centre = base.truth["centers"][4]
+        fixture = fx.menu_frame("chest27", cursor=centre, held=("minecraft:coal", 7))
+        reading = read(fixture, cursor=CursorState(True, centre))
+        self.assertFalse(reading.menu.cursor_empty.ok)
+        self.assertFalse(reading.menu.slots[4].item.ok)  # la pile portée recouvre la case : pas de lecture
+        self.assertIsNone(reading.held)
+
+    def test_held_stack_between_slots_is_detected(self):
+        base = fx.menu_frame("chest27")
+        a, b = base.truth["centers"][4], base.truth["centers"][5]
+        middle = ((a[0] + b[0]) // 2, a[1])
+        fixture = fx.menu_frame("chest27", cursor=middle, held=("minecraft:coal", 7))
+        reading = read(fixture, cursor=CursorState(True, middle))
+        self.assertIs(reading.menu.cursor_empty.value, False)
+        self.assertTrue(all(not reading.menu.slots[i].item.ok for i in (4, 5)))  # cadres masqués : inconnus
+
+    def test_cursor_outside_the_gui_is_not_provable(self):
+        fixture = fx.menu_frame("chest27")
+        field = read(fixture, cursor=CursorState(True, (20, 20))).menu.cursor_empty
+        self.assertFalse(field.ok)
+
+    def test_legacy_fixture_holding_a_stack_is_not_empty_for_the_engine(self):
+        fixture = fx.chest_variants()["chest_cursor_holding"]
+        reading = read(fixture, cursor=CursorState(True, (fixture.frame.width // 2 + 49 * 2, 600)))
+        self.assertIsNot(reading.menu.cursor_empty.value, True)
+        self.assertFalse(engine_observation(reading).to_engine().cursor_empty)
+
+    def test_cursor_empty_is_false_for_the_engine_when_unknown(self):
+        reading = read(fx.menu_frame("chest27"), cursor=HIDDEN)
+        self.assertFalse(engine_observation(reading).to_engine().cursor_empty)
+
+    def test_parking_point_is_a_clean_spot(self):
+        for kind in ("chest27", "chest54", "inventory", "crafting", "furnace"):
+            fixture = fx.menu_frame(kind, 2, 1280, 800)
+            reading = read(fixture, cursor=None)
+            self.assertEqual(reading.parking_point, fixture.truth["park"])
+            self.assertIs(read(fixture).menu.cursor_empty.value, True, kind)
+
+
+class TestFurnaceProgress(unittest.TestCase):
+    def test_arrow_progress(self):
+        for progress in (0.0, 0.5, 1.0):
+            fixture = fx.furnace_frame(progress)
+            with self.subTest(progress=progress):
+                self.assertAlmostEqual(read(fixture).menu.progress.value, progress)
+
+    def test_covered_arrow_is_unreadable(self):
+        fixture = fx.furnace_frame(0.5)
+        arrow = fixture.rects["arrow"]
+        covered = paint(fixture, Rect(arrow.x + 10, arrow.y + 4, 14, 14))
+        self.assertEqual(read(covered).menu.progress.quality, Quality.UNREADABLE)
+
+    def test_non_contiguous_arrow_is_unreadable(self):
+        fixture = fx.furnace_frame(0.0)
+        arrow = fixture.rects["arrow"]
+        marked = paint(fixture, Rect(arrow.x + 20, arrow.y, 4, arrow.height), fx.ARROW_FULL)
+        self.assertEqual(read(marked).menu.progress.quality, Quality.UNREADABLE)
+
+    def test_no_progress_outside_the_furnace(self):
+        self.assertEqual(read(fx.menu_frame("chest27")).menu.progress, NOT_READ)
+
+
+class TestFingerprint(unittest.TestCase):
+    def test_stable_while_the_same_menu_stays_open(self):
+        a = read(fx.menu_frame("chest27"))
+        b = read(fx.menu_frame("chest27", slots=full_stacks()))
+        c = read(fx.menu_frame("chest27", cover_slot=2))
+        d = read(fx.menu_frame("chest27", cursor=fx.menu_frame("chest27").truth["park"], held=("minecraft:coal", 3)))
+        self.assertTrue(a.menu.fingerprint)
+        self.assertEqual({a.menu.fingerprint, b.menu.fingerprint, c.menu.fingerprint, d.menu.fingerprint},
+                         {a.menu.fingerprint})
+
+    def test_differs_by_type_scale_and_position(self):
+        prints = {read(fx.menu_frame(kind, 2)).menu.fingerprint for kind in ("chest27", "chest54", "inventory",
+                                                                               "crafting", "furnace")}
+        self.assertEqual(len(prints), 5)
+        self.assertNotEqual(read(fx.menu_frame("chest27", 2)).menu.fingerprint,
+                            read(fx.menu_frame("chest27", 3, 1920, 1080)).menu.fingerprint)
+        self.assertNotEqual(read(fx.menu_frame("chest27", 2, 1280, 720)).menu.fingerprint,
+                            read(fx.menu_frame("chest27", 2, 1400, 720)).menu.fingerprint)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Intégration : contrats du lot 0 et politique du lot L6
+# ---------------------------------------------------------------------------------------------------
+
+def ok(value, source=Source.SCREEN):
+    return Field.valid(value, source, 0.9, T, "test")
+
+
+def engine_observation(reading, seq=1, size=(1280, 720)):
+    world = WorldReading(
+        position=ok((12.5, 64.0, -7.25)), yaw=ok(180.0), pitch=ok(10.0), dimension=ok("minecraft:overworld"),
+        target_block=ok((3, 64, -5)), target_type=ok("chest"), stationary=ok(True, Source.DERIVED),
+        empty_hands=ok(True, Source.DERIVED), phase=ok("jour", Source.DERIVED), target_chest_partner=ok(None))
+    return ScreenObservation("scr-test", seq, T, fx.window(*size), "fp", world, reading.menu, reading.problems,
+                             reading.interface)
+
+
+class TestEngineContract(unittest.TestCase):
+    def test_chest_reaches_the_engine_with_the_contract_rules(self):
+        fixture = fx.menu_frame("chest27", slots=full_stacks())
+        observation = engine_observation(read(fixture)).to_engine()
+        truth = [expected(s) for s in fixture.truth["slots"]]
+        self.assertEqual(list(observation.chest_slots), truth[:27])
+        self.assertEqual(list(observation.player_slots), truth[27:])
+        self.assertEqual(observation.metadata["menu_slot_centers"], fixture.truth["centers"])
+        self.assertTrue(observation.cursor_empty)
+        self.assertIsNone(observation.open_chest)  # identité du coffre non lisible à l'écran (DERIVED, L7)
+
+    def test_double_chest_has_54_container_slots(self):
+        fixture = fx.menu_frame("chest54", 3, 1920, 1080)
+        observation = engine_observation(read(fixture), size=(1920, 1080)).to_engine()
+        self.assertEqual((len(observation.chest_slots), len(observation.player_slots)), (54, 36))
+
+    def test_other_interfaces_are_accepted_as_autre_and_bed_as_lit(self):
+        for kind in ("inventory", "crafting", "furnace"):
+            observation = engine_observation(read(fx.menu_frame(kind))).to_engine()
+            self.assertEqual(observation.reading.screen, "autre")
+            self.assertIsNone(observation.chest_slots)
+        bed = read(fx.bed_frame(), cursor=CursorState(True, (640, 360)))
+        self.assertEqual(engine_observation(bed).to_engine().reading.screen, "lit")
+
+    def test_slotless_screens_are_refused_by_the_engine(self):
+        for fixture in (fx.pause_frame(), fx.death_frame(), fx.chat_frame()):
+            reading = read(fixture, cursor=CursorState(True, (640, 360)))
+            with self.assertRaises(ScreenUncertain):
+                engine_observation(reading).to_engine()
+
+
+class TestPolicy(unittest.TestCase):
+    policy = ScreenPolicy()
+
+    def test_standard_titles_are_accepted_with_standard_geometry(self):
+        for kind in ("chest27", "chest54"):
+            reading = read(fx.menu_frame(kind, 2, 1280, 800))
+            scale = 2
+            self.assertTrue(standard_container_geometry(reading.menu.slots, scale), kind)
+            self.assertEqual(menu_acceptance(reading.menu, profile(), self.policy), (True, ClickMotif.ALLOWED))
+
+    def test_geometry_of_the_other_template_gap_is_not_standard_for_the_policy(self):
+        odd = chest_template(3, gap=14)
+        self.assertEqual(odd.gui[3], 101 + 54 + 14)
+        self.assertEqual(chest_template(3).gui[3], 114 + 54)  # écart par défaut : 13, comme la politique
+        self.assertEqual(CONTAINER_GAP, 13)
+
+    def test_unknown_title_is_left_to_menu_acceptance(self):
+        fixture = fx.menu_frame("chest27", title="Shop")
+        reading = read(fixture)
+        self.assertEqual(reading.interface.value, Interface.CHEST)  # la géométrie décide du type
+        self.assertEqual(reading.menu.title.value, "Shop")
+        self.assertEqual(menu_acceptance(reading.menu, profile(), self.policy), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
+        allowed = ScreenPolicy(plugin_title_allowlist={"Shop"})
+        self.assertEqual(menu_acceptance(reading.menu, profile(), allowed), (True, ClickMotif.ALLOWED))
+
+    def test_unreadable_title_is_refused(self):
+        fixture = fx.menu_frame("chest27")
+        title = fixture.rects["title"]
+        marked = paint(fixture, Rect(title.x + 1, title.y, 4, 8), fx.TITLE_COLOR)
+        reading = read(marked)
+        self.assertFalse(reading.menu.title.ok)
+        self.assertEqual(menu_acceptance(reading.menu, profile(), self.policy), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
+
+    def test_title_hint_mismatch_is_reported_not_refused_here(self):
+        fixture = fx.menu_frame("chest27", title="Shop")
+        reading = read(fixture, title_hints={Interface.CHEST: {"Chest"}})
+        self.assertEqual([p.code for p in reading.problems], ["title_unexpected"])
+        self.assertEqual(reading.interface.value, Interface.CHEST)
+
+    def test_unreadable_slot_removes_transfer_only(self):
+        for cover in (None, 1):  # open_chest est inconnu (L7) : transfer_exact est retiré dans les deux cas
+            reading = read(fx.menu_frame("chest27", cover_slot=cover))
+            names = {r.name for r in capability_mask(engine_observation(reading), profile())}
+            self.assertIn("transfer_exact", names)
+        reading = read(fx.menu_frame("chest27", cover_slot=1))
+        removal = {r.name: r for r in capability_mask(engine_observation(reading), profile())}["transfer_exact"]
+        self.assertIn("menu.slots", removal.missing)
+        self.assertEqual(removal.reason, CapabilityReason.UNREADABLE)
+
+
+class TestClickGuard(unittest.TestCase):
+    """Parcours réel : lecture curseur garé, puis déplacement sur la case, puis trames de confirmation."""
+
+    policy = ScreenPolicy()
+
+    def flow(self, slot=1, fixture_kwargs=None, second_kwargs=None, cursor_on=True):
+        base = fx.menu_frame("chest27", **(fixture_kwargs or {}))
+        reading = read(base)
+        observation = engine_observation(reading, seq=1)
+        hover = fx.menu_frame("chest27", hover_slot=slot, **{**(fixture_kwargs or {}), **(second_kwargs or {})})
+        center = hover.truth["centers"][slot]
+        prof = profile()
+        first = fx.captured(hover, seq=2, at=T + 0.1, cursor=CursorState(True, center))
+        second = fx.captured(hover, seq=3, at=T + 0.15, cursor=CursorState(True, center))
+        confirmations = [make_confirmation(first, prof, slot, style=STYLE),
+                         make_confirmation(second, prof, slot, style=STYLE)]
+        hover_reading = read_interface(hover.frame, prof, captured_at=T + 0.15, cursor=CursorState(True, center),
+                                       style=STYLE, contents=False)
+        target = click_target(hover_reading, slot)
+        return observation, confirmations, target, CursorState(cursor_on, center), prof
+
+    def decide(self, flow, now=T + 0.2, **changes):
+        observation, confirmations, target, cursor, prof = flow
+        return click_permission(changes.get("observation", observation), cursor, now, self.policy, profile=prof,
+                                current_window=fx.window(), confirmations=changes.get("confirmations", confirmations),
+                                target=target)
+
+    def test_nominal_click_on_an_occupied_slot_is_allowed(self):
+        self.assertEqual(self.decide(self.flow()), (True, ClickMotif.ALLOWED))
+
+    def test_confirmation_matches_the_reading(self):
+        observation, confirmations, target, _, _ = self.flow()
+        for item in confirmations:
+            self.assertEqual(item.menu_fingerprint, observation.menu.fingerprint)
+            self.assertEqual(item.slot_centers, menu_slot_centers(observation.menu))
+            self.assertEqual(item.interface, Interface.CHEST)
+            self.assertEqual(item.thumbnail, target.thumbnail)
+        self.assertEqual(target.point, observation.menu.slots[target.slot].center)
+        self.assertEqual(target.cell, Rect(*(getattr(target.cell, a) for a in ("x", "y", "width", "height"))))
+
+    def test_slot_content_changing_between_frames_is_refused(self):
+        flow = self.flow()
+        changed = fx.menu_frame("chest27", hover_slot=1, slots=[None] + [("minecraft:coal", 9)] + [None] * 61)
+        other = make_confirmation(fx.captured(changed, seq=3, at=T + 0.15,
+                                              cursor=CursorState(True, changed.truth["centers"][1])), profile(), 1,
+                                 style=STYLE)
+        observation, confirmations, target, cursor, prof = flow
+        self.assertEqual(self.decide(flow, confirmations=[confirmations[0], other]),
+                         (False, ClickMotif.FRAMES_DISCORDANT))
+
+    def test_pause_screen_instead_of_the_chest_is_refused(self):
+        flow = self.flow()
+        pause = fx.captured(fx.pause_frame(), seq=3, at=T + 0.15, cursor=CursorState(True, (640, 360)))
+        closed = make_confirmation(pause, profile(), 1, style=STYLE)
+        self.assertEqual(closed.interface, Interface.PAUSE)
+        self.assertEqual(self.decide(flow, confirmations=[flow[1][0], closed]), (False, ClickMotif.INTERFACE_CLOSED))
+
+    def test_cursor_hidden_is_refused(self):
+        observation, confirmations, target, cursor, prof = self.flow()
+        flow = (observation, confirmations, target, CursorState(False, None), prof)
+        self.assertEqual(self.decide(flow), (False, ClickMotif.CURSOR_HIDDEN))
+
+    def test_unknown_title_is_refused(self):
+        flow = self.flow(fixture_kwargs={"title": "Shop"}, second_kwargs={"title": "Shop"})
+        self.assertEqual(self.decide(flow), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
+
+    def test_unverified_slot_cannot_be_targeted(self):
+        fixture = fx.menu_frame("chest27", cover_slot=1)
+        reading = read(fixture, cursor=HIDDEN, contents=False)
+        with self.assertRaises(Uncertain):
+            click_target(reading, 1)  # cadre masqué par l'infobulle
+        self.assertEqual(click_target(reading, 40).slot, 40)  # une case lointaine reste visable
+        for bad in (-1, 99, "1", None):
+            with self.assertRaises(Uncertain):
+                click_target(reading, bad)
+        with self.assertRaises(Uncertain):
+            click_target(read(fx.pause_frame(), cursor=HIDDEN), 0)
+
+    def test_confirmation_of_an_unreadable_frame_is_refused_later_by_the_policy(self):
+        pause = fx.captured(fx.black_frame(), seq=3, at=T + 0.15)
+        item = make_confirmation(pause, profile(), 1, style=STYLE)
+        self.assertEqual(item.menu_fingerprint, "")
+        self.assertEqual(item.slot_centers, ())
+        with self.assertRaises(Uncertain):
+            make_confirmation("trame", profile(), 1)
+
+    def test_thumbnail_is_stable_and_sensitive(self):
+        fixture = fx.menu_frame("chest27")
+        rect = fixture.rects["slot_1"]
+        same = fx.menu_frame("chest27")
+        self.assertEqual(slot_thumbnail(fixture.frame, rect, 2), slot_thumbnail(same.frame, rect, 2))
+        other = fx.menu_frame("chest27", slots=[None, ("minecraft:iron_ingot", 64)] + [None] * 61)
+        self.assertNotEqual(slot_thumbnail(fixture.frame, rect, 2), slot_thumbnail(other.frame, rect, 2))
+        with self.assertRaises(Uncertain):
+            slot_thumbnail(fixture.frame, Rect(1270, 710, 36, 36), 2)
+
+    def test_thumbnail_sees_the_hover_highlight(self):
+        """Documente la limite : vignette de lecture (curseur garé) ≠ vignette survolée ; L7 doit comparer des trames
+        survolées entre elles (la lecture du contenu se fait curseur garé, la garde du clic curseur sur la case)."""
+        rect = fx.menu_frame("chest27").rects["slot_1"]
+        parked = slot_thumbnail(fx.menu_frame("chest27").frame, rect, 2)
+        hovered = slot_thumbnail(fx.menu_frame("chest27", hover_slot=1).frame, rect, 2)
+        self.assertNotEqual(parked, hovered)
+
+
+class TestPerformance(unittest.TestCase):
+    def test_double_chest_full_read_at_1080p(self):
+        fixture = fx.menu_frame("chest54", 3, 1920, 1080, slots=full_stacks() + [None] * 27)
+        read(fixture)
+        start = time.perf_counter()
+        runs = 5
+        for _ in range(runs):
+            reading = read(fixture)
+        elapsed = (time.perf_counter() - start) / runs
+        print(f"\n[mesure] lecture complète d'un coffre double à 1920x1080 : {elapsed * 1000:.0f} ms")
+        self.assertEqual(reading.interface.value, Interface.CHEST)
+        self.assertLess(elapsed, 2.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

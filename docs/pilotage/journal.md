@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Lots L4 et L5 de l’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; deux sous-agents Sonnet en parallèle (L4 interrompu par la limite d’usage puis repris), Haiku pour les vérifications.
+- **Objectif de la session :** lecture des interfaces (cases, quantités, curseur) et identification des icônes.
+- **Réalisé :** `src/minecraftia/screen_layout.py`, `screen_menus.py` (L4, 100 tests, fixtures d’interfaces ajoutées à `tests/screen_fixtures.py`) ; `src/minecraftia/screen_icons.py`, `runtime/icon_store.py`, lecture du fichier de langue dans `runtime/client_files.py` (L5, 38 tests, `tests/icon_fixtures.py`). Après relecture : écart conteneur → inventaire du coffre corrigé de 14 à 13 px (`CONTAINER_GAP` dans `screen_policy.py`), sinon tous les vrais coffres auraient été refusés. Précisions et points à reprendre en L7 dans la section 1.10 de `docs/observation-ecran.md`.
+- **Vérifications :** simulation uniquement. `ruff check` OK ; `unittest` 450 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK. Lecture d’un coffre double ~55–75 ms sur trame simulée 1920×1080.
+- **Décisions :** objets enchantés laissés inconnus (échec sûr) ; lecture des cases curseur garé.
+- **Non terminé / blocages :** garde du clic à compléter en L7 (changement de contenu entre lecture garée et survol).
+- **Passation :** lancer L7.
+
 ## 2026-12-11 — Lot L3 de l’observation par écran et numpy
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (L3), Haiku (vérifications).

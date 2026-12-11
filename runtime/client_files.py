@@ -5,7 +5,10 @@ Aucun chemin n'est codé en dur : le dossier de l'instance est fourni par l'appe
 """
 
 import ctypes as C
+import hashlib
+import json
 import os
+import re
 import struct
 import zipfile
 import zlib
@@ -242,3 +245,81 @@ def read_png(path, member=None):
     if len(data) > MAX_PNG_BYTES:
         raise Uncertain("PNG : fichier anormalement volumineux.")
     return decode_png(data)
+
+
+# --------------------------------------------------------------------------------------------------
+# Fichier de langue du client (lot L5) : lecture seule, jamais écrit ni versionné.
+# --------------------------------------------------------------------------------------------------
+
+MAX_LANG_BYTES = 8 << 20  # un lang/*.json vanilla fait environ 0,5 Mo ; au-delà, on ne le tient pas pour tel
+LANGUAGE_CODE = re.compile(r"[a-z]{2,3}_[a-z]{2,3}")
+ASSET_HASH = re.compile(r"[0-9a-f]{40}")
+LANG_MEMBER = "assets/minecraft/lang/{language}.json"  # entrée d'un jar ou d'un pack de ressources
+
+
+def parse_lang(data):
+    """Octets d'un ``lang/*.json`` -> ``dict[str, str]``. UTF-8 strict (BOM toléré) ; tout écart lève ``Uncertain``."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_LANG_BYTES:
+        raise Uncertain("Fichier de langue : absent ou anormalement volumineux.")
+    try:
+        content = json.loads(bytes(data).decode("utf-8-sig"))
+    except (ValueError, RecursionError) as error:
+        raise Uncertain("Fichier de langue : JSON ou UTF-8 invalide.") from error
+    if not isinstance(content, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                for k, v in content.items()):
+        raise Uncertain("Fichier de langue : un objet JSON de chaînes est attendu.")
+    return content
+
+
+def read_lang(path, member=None):
+    """Fichier de langue en lecture seule : fichier ``path``, ou entrée ``member`` de l'archive ``path`` (jar,
+    pack de ressources). Aucun chemin n'est codé en dur. ``Uncertain`` si absent ou invalide."""
+    try:
+        if member is None:
+            with open(path, "rb") as handle:
+                data = handle.read(MAX_LANG_BYTES + 1)
+        else:
+            with zipfile.ZipFile(path, "r") as archive:
+                if archive.getinfo(member).file_size > MAX_LANG_BYTES:
+                    raise Uncertain("Fichier de langue : entrée d'archive anormalement volumineuse.")
+                data = archive.read(member)
+    except (OSError, KeyError, zipfile.BadZipFile) as error:
+        raise Uncertain(f"Fichier de langue illisible : {type(error).__name__}.") from error
+    return parse_lang(data)
+
+
+def read_lang_from_assets(assets_dir, language, index_id=None):
+    """Fichier de langue d'un dossier ``assets`` du lanceur (index puis ``objects/<2 premiers>/<hash>``).
+
+    Les langues autres que ``en_us`` ne sont pas dans le jar : elles passent par l'index d'actifs. Le hash
+    (SHA-1 de 40 hexadécimaux) est validé avant de former un chemin et le contenu est vérifié contre lui.
+    Sans ``index_id``, l'index doit être unique dans ``indexes/``. Lecture seule.
+    """
+    if not isinstance(language, str) or not LANGUAGE_CODE.fullmatch(language):
+        raise Uncertain("Langue invalide (code du type fr_fr attendu).")
+    base = Path(assets_dir)
+    if index_id is None:
+        indexes = sorted((base / "indexes").glob("*.json")) if (base / "indexes").is_dir() else []
+        if len(indexes) != 1:
+            raise Uncertain("Index d'actifs : un identifiant est requis (aucun index ou plusieurs).")
+        index_path = indexes[0]
+    else:
+        if not isinstance(index_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", index_id) or ".." in index_id:
+            raise Uncertain("Identifiant d'index d'actifs invalide.")
+        index_path = base / "indexes" / f"{index_id}.json"
+    try:
+        with open(index_path, "rb") as handle:
+            index = json.loads(handle.read(MAX_LANG_BYTES + 1).decode("utf-8-sig"))
+        entry = index["objects"][f"minecraft/lang/{language}.json"]["hash"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise Uncertain(f"Index d'actifs illisible ou langue absente : {type(error).__name__}.") from error
+    if not isinstance(entry, str) or not ASSET_HASH.fullmatch(entry):
+        raise Uncertain("Index d'actifs : hash invalide.")
+    try:
+        with open(base / "objects" / entry[:2] / entry, "rb") as handle:
+            data = handle.read(MAX_LANG_BYTES + 1)
+    except OSError as error:
+        raise Uncertain(f"Fichier de langue illisible : {type(error).__name__}.") from error
+    if hashlib.sha1(data).hexdigest() != entry:
+        raise Uncertain("Fichier de langue : somme de contrôle différente de l'index.")
+    return parse_lang(data)
