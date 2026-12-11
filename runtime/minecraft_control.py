@@ -107,6 +107,7 @@ class Windows:
         self._bind(self.u, 'MapVirtualKeyExW', [W.UINT, W.UINT, W.HANDLE], W.UINT)
         self._bind(self.u, 'GetForegroundWindow', [], W.HWND)
         self._bind(self.u, 'SetForegroundWindow', [W.HWND], W.BOOL)
+        self._bind(self.u, 'AttachThreadInput', [W.DWORD, W.DWORD, W.BOOL], W.BOOL)
         self._bind(self.u, 'GetAsyncKeyState', [C.c_int], C.c_short)
         self._bind(self.u, 'SendInput', [W.UINT, C.POINTER(INPUT), C.c_int], W.UINT)
         self._bind(self.u, 'GetClientRect', [W.HWND, C.POINTER(W.RECT)], W.BOOL)
@@ -118,6 +119,7 @@ class Windows:
         self._bind(self.u, 'SetCursorPos', [C.c_int, C.c_int], W.BOOL)
         self._bind(self.k, 'OpenProcess', [W.DWORD, W.BOOL, W.DWORD], W.HANDLE)
         self._bind(self.k, 'QueryFullProcessImageNameW', [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)], W.BOOL)
+        self._bind(self.k, 'GetCurrentThreadId', [], W.DWORD)
         self._bind(self.k, 'CloseHandle', [W.HANDLE], W.BOOL)
         self._bind(self.k, 'CreateMutexW', [C.c_void_p, W.BOOL, W.LPCWSTR], W.HANDLE)
         self._bind(self.k, 'WaitForSingleObject', [W.HANDLE, W.DWORD], W.DWORD)
@@ -186,13 +188,27 @@ class Windows:
     def focus(self, target):
         if target['minimized']:
             raise ControlError('Restore Minecraft from the taskbar first.')
-        self.u.SetForegroundWindow(target['hwnd'])
+        if not self.u.SetForegroundWindow(target['hwnd']):
+            self._focus_attached(target['hwnd'])
         deadline = time.monotonic() + 0.5
         while time.monotonic() < deadline:
             if self.u.GetForegroundWindow() == target['hwnd']:
                 return
             time.sleep(0.01)
         raise ControlError('Windows did not grant focus to Minecraft.')
+
+    def _focus_attached(self, hwnd):
+        """Second essai quand Windows refuse le premier plan : attache le thread courant à celui de la fenêtre au
+        premier plan, redemande, puis détache toujours. Aucune touche n'est envoyée."""
+        foreground = self.u.GetForegroundWindow()
+        owner = self.u.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        current = self.k.GetCurrentThreadId()
+        attached = bool(owner) and owner != current and bool(self.u.AttachThreadInput(current, owner, True))
+        try:
+            self.u.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                self.u.AttachThreadInput(current, owner, False)
 
     def guard_window(self, target):
         if (not self.u.IsWindow(target['hwnd']) or self.pid(target['hwnd']) != target['pid']

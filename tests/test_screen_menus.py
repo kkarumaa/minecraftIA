@@ -259,6 +259,27 @@ class TestRecognition(unittest.TestCase):
         self.assertEqual({b.height for b in buttons}, {40})
         self.assertEqual([b.y for b in buttons], sorted(b.y for b in buttons))
 
+    def test_measured_button_defaults_and_textured_button_recognised(self):
+        style = ButtonStyle()
+        self.assertEqual((style.fill, style.tolerance, style.min_height, style.min_width),
+                         ((111, 111, 111), 16, 12, 90))
+        pause = fx.pause_frame()
+        pixels = np.frombuffer(pause.frame.rgb, dtype=np.uint8).reshape(720, 1280, 3).copy()
+        rng = np.random.default_rng(7)
+        for rect in pause.rects.values():  # texture vanilla : valeurs 101 à 123 au pixel près
+            noise = rng.integers(101, 124, size=(rect.height, rect.width, 1), dtype=np.uint8)
+            pixels[rect.y:rect.y + rect.height, rect.x:rect.x + rect.width] = noise
+        found = find_buttons(pixels, 2)
+        self.assertEqual(len(found), 3)
+        # demi-bouton de 94 px GUI de plage unie, 15 px GUI de haut (mesures de 1.20.6)
+        narrow = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        narrow[100:130, 100:288] = rng.integers(101, 124, size=(30, 188, 1), dtype=np.uint8)
+        self.assertEqual(len(find_buttons(narrow, 2)), 1)
+        # un aplat hors de la plage mesurée n'est pas un bouton
+        other = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        other[100:140, 100:500] = 150
+        self.assertEqual(len(find_buttons(other, 2)), 0)
+
     def test_buttons_colour_is_a_parameter(self):
         pause = fx.pause_frame()
         reading = read_interface(pause.frame, profile(), captured_at=T, cursor=CursorState(True, (1, 1)),

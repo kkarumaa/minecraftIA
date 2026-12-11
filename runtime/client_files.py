@@ -15,6 +15,8 @@ import zlib
 from ctypes import wintypes as W
 from pathlib import Path
 
+import numpy as np
+
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_profile import (
     EXTENDED_FLAG,
@@ -136,10 +138,12 @@ _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}  # type de couleur -> canaux avan
 
 
 def decode_png(data):
-    """PNG 8 bits non entrelacé (gris, gris+alpha, RVB, RVBA, palette) -> ``PixelSheet`` (1, 3 ou 4 canaux).
+    """PNG non entrelacé -> ``PixelSheet`` (1, 3 ou 4 canaux).
 
-    Le gris+alpha devient RVBA ; la palette devient RVB, ou RVBA si le fichier porte une transparence. Les sommes de
-    contrôle sont vérifiées. Tout le reste (profondeur différente de 8, entrelacement, fichier tronqué ou
+    8 bits : gris, gris+alpha, RVB, RVBA, palette. Gris et palette acceptent aussi 1, 2 et 4 bits (``ascii.png`` de
+    1.20.6 : 1 bit, palette de deux entrées avec ``tRNS``). Le gris+alpha devient RVBA ; la palette devient RVB, ou
+    RVBA si le fichier porte une transparence ; le gris sous 8 bits est ramené à 0-255. Les sommes de contrôle sont
+    vérifiées. Tout le reste (profondeur 16, entrelacement, ``tRNS`` d'un gris sous 8 bits, fichier tronqué ou
     incohérent) lève ``Uncertain`` : une feuille de police douteuse n'est jamais « réparée ».
     """
     if not isinstance(data, (bytes, bytearray)) or bytes(data[:8]) != PNG_SIGNATURE:
@@ -160,15 +164,17 @@ def decode_png(data):
     if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13 or chunks[-1][0] != b"IEND":
         raise Uncertain("PNG : en-tête ou fin de fichier manquants.")
     width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
-    if (depth != 8 or color not in _PNG_CHANNELS or compression != 0 or filtering != 0 or interlace != 0
-            or not 0 < width * height <= MAX_PNG_PIXELS):
-        raise Uncertain("PNG : format non pris en charge (8 bits, non entrelacé, sans palette < 8 bits).")
+    if (color not in _PNG_CHANNELS or compression != 0 or filtering != 0 or interlace != 0
+            or depth not in ((1, 2, 4, 8) if color in (0, 3) else (8,)) or not 0 < width * height <= MAX_PNG_PIXELS):
+        raise Uncertain("PNG : format non pris en charge (8 bits, ou 1/2/4 bits en gris ou palette ; non entrelacé).")
     palette = next((body for kind, body in chunks if kind == b"PLTE"), None)
     transparency = next((body for kind, body in chunks if kind == b"tRNS"), None)
     if color == 3 and (palette is None or len(palette) % 3 or not palette):
         raise Uncertain("PNG : palette manquante ou invalide.")
+    if depth < 8 and color == 0 and transparency:
+        raise Uncertain("PNG : transparence d'un gris sous 8 bits non prise en charge.")
     channels = _PNG_CHANNELS[color]
-    stride = width * channels
+    stride = (width * channels * depth + 7) // 8
     expected = (stride + 1) * height
     inflater = zlib.decompressobj()
     try:
@@ -177,7 +183,12 @@ def decode_png(data):
         raise Uncertain("PNG : données compressées invalides.") from error
     if len(raw) != expected or not inflater.eof:
         raise Uncertain("PNG : taille des données incohérente.")
-    pixels = _unfilter(raw, width, height, channels)
+    pixels = _unfilter(raw, stride, height, 1 if depth < 8 else channels)
+    if depth < 8:
+        pixels = _unpack_bits(pixels, width, height, depth)
+        if color == 0:
+            pixels = (np.frombuffer(pixels, dtype=np.uint8).astype(np.uint16) * 255 // ((1 << depth) - 1))
+            return PixelSheet(width, height, 1, pixels.astype(np.uint8).tobytes())
     if color == 4:
         pixels = b"".join(bytes((g, g, g, a)) for g, a in zip(pixels[0::2], pixels[1::2], strict=True))
         return PixelSheet(width, height, 4, pixels)
@@ -193,8 +204,16 @@ def decode_png(data):
     return PixelSheet(width, height, channels, pixels)
 
 
-def _unfilter(raw, width, height, channels):
-    stride = width * channels
+def _unpack_bits(data, width, height, depth):
+    """Valeurs de pixels de ``depth`` bits (1, 2 ou 4), octet par pixel ; les bits de bourrage de fin de ligne sont
+    ignorés."""
+    rows = np.frombuffer(data, dtype=np.uint8).reshape(height, -1)
+    bits = np.unpackbits(rows, axis=1).reshape(height, -1, depth)[:, :width, :]
+    weights = (1 << np.arange(depth - 1, -1, -1)).astype(np.uint8)
+    return (bits * weights).sum(axis=2, dtype=np.uint8).tobytes()
+
+
+def _unfilter(raw, stride, height, channels):
     out = bytearray()
     previous = bytearray(stride)
     for row in range(height):

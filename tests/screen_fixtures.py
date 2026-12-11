@@ -156,7 +156,8 @@ def gui_scale(width, height, maximum=0):
     return scale
 
 
-def f3_frame(width=1280, height=720, scale=None, spec=None, name="f3"):
+def f3_frame(width=1280, height=720, scale=None, spec=None, name="f3", shadow=True, translucent=False):
+    """``shadow=False`` : texte sans ombre ; ``translucent`` : fond assombri par transparence (50 %)."""
     spec = spec or F3Spec()
     scale = scale or gui_scale(width, height)
     canvas = Canvas(width, height)
@@ -164,8 +165,11 @@ def f3_frame(width=1280, height=720, scale=None, spec=None, name="f3"):
     if not spec.closed:
         y = 2 * scale
         for key, text in f3_lines(spec):
-            canvas.rect(scale, y - scale, text_width(text, scale) + 2 * scale, (GLYPH_H + 2) * scale, (20, 20, 20))
-            canvas.text(2 * scale, y, text, scale)
+            if translucent:
+                _dim(canvas, scale, y - scale, text_width(text, scale) + 2 * scale, (GLYPH_H + 2) * scale)
+            else:
+                canvas.rect(scale, y - scale, text_width(text, scale) + 2 * scale, (GLYPH_H + 2) * scale, (20, 20, 20))
+            canvas.text(2 * scale, y, text, scale, shadow=shadow)
             rects[key] = Rect(2 * scale, y, text_width(text, scale) + scale, GLYPH_H * scale + scale)
             truth[key] = text
             y += (GLYPH_H + 2) * scale

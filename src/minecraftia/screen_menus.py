@@ -78,16 +78,18 @@ NEUTRALS = ((0, 0, 0), (1, 1, 1), (2, 2, 2))
 
 @dataclass(frozen=True)
 class ButtonStyle:
-    """Boutons des écrans sans cases (hypothèse : aplat gris ; un pack texturé n'est pas reconnu ⇒ échec sûr).
+    """Boutons des écrans sans cases : plage centrale de fond gris, légèrement texturée en vanilla (valeurs 101 à
+    123, mode 111). Défauts mesurés sur 1.20.6 vanilla, 2026-12-12 (échelle 4) ; un autre pack n'est pas reconnu
+    ⇒ échec sûr.
 
     Tailles en px GUI : un bouton fait ``min_width`` au moins et entre ``min_height`` et ``max_height`` de haut ;
     ``max_gap`` : hauteur maximale d'un texte qui interrompt la ligne de couleur du bouton ; ``margin`` : bandes
     latérales qui doivent rester unies sur ces lignes."""
 
-    fill: tuple = (110, 110, 110)
-    tolerance: int = 0
-    min_width: int = 96
-    min_height: int = 18
+    fill: tuple = (111, 111, 111)  # mesuré sur 1.20.6 vanilla, 2026-12-12
+    tolerance: int = 16  # mesuré : texture de 101 à 123 autour de 111
+    min_width: int = 90  # mesuré : plage unie d'un bouton demi-largeur = 94 px GUI
+    min_height: int = 12  # mesuré : plage unie = 15 px GUI (bouton complet 20 avec bordures)
     max_height: int = 22
     max_gap: int = 12
     margin: int = 2
@@ -134,8 +136,10 @@ class MenuStyle:
     supplémentaires du fond qui ne sont pas un objet porté."""
 
     slot: SlotStyle = DEFAULT_SLOT_STYLE
-    count: TextStyle = TextStyle(color=(255, 255, 255), shadow=(63, 63, 63))
-    title: TextStyle = TextStyle(color=(64, 64, 64), shadow=None)
+    count: TextStyle = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))  # mesuré sur 1.20.6 vanilla, 2026-12-12
+    title: TextStyle = TextStyle(color=(64, 64, 64), shadow=None)  # titre de conteneur : non mesuré
+    screen_title: TextStyle = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))  # mesuré, 2026-12-12
+    button_text: TextStyle = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))  # mesuré, 2026-12-12
     buttons: ButtonStyle = ButtonStyle()
     chat: ChatStyle = ChatStyle()
     progress_empty: tuple = (139, 139, 139)
@@ -148,7 +152,9 @@ class MenuStyle:
 
     def __post_init__(self):
         if (not isinstance(self.slot, SlotStyle) or not isinstance(self.count, TextStyle)
-                or not isinstance(self.title, TextStyle) or type(self.count_top) is not int
+                or not isinstance(self.title, TextStyle)
+                or not isinstance(self.screen_title, TextStyle) or not isinstance(self.button_text, TextStyle)
+                or type(self.count_top) is not int
                 or not 0 <= self.count_top <= 17 or type(self.max_digits) is not int
                 or not 1 <= self.max_digits <= 4 or type(self.shadow_guard) is not int or self.shadow_guard < 0
                 or type(self.red_ratio) not in (int, float) or self.red_ratio <= 1

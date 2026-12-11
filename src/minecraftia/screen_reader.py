@@ -41,6 +41,7 @@ from .screen_f3 import (
     DEFAULT_CHECKS,
     DEFAULT_FORMAT,
     DEFAULT_GEOMETRY,
+    F3_STYLE,
     F3Checks,
     F3Format,
     F3Geometry,
@@ -73,7 +74,6 @@ from .screen_observation import (
 )
 from .screen_policy import ClickConfirmation, ClickTarget, ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile
-from .screen_text import DEFAULT_STYLE as DEFAULT_TEXT_STYLE
 from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
 from .state import Uncertain
 
@@ -157,7 +157,7 @@ class ReaderConfig:
     f3_format: F3Format = DEFAULT_FORMAT
     f3_geometry: F3Geometry = DEFAULT_GEOMETRY
     f3_checks: F3Checks = DEFAULT_CHECKS
-    f3_style: TextStyle = DEFAULT_TEXT_STYLE
+    f3_style: TextStyle = F3_STYLE
     menu_style: MenuStyle = DEFAULT_MENU_STYLE
     templates: tuple = DEFAULT_TEMPLATES
     hud: HudStyle = HudStyle()

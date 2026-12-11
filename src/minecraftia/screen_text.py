@@ -106,12 +106,18 @@ class GlyphFont:
 @dataclass(frozen=True)
 class TextStyle:
     """Couleurs du texte et de son ombre (``shadow=None`` : texte sans ombre). Valeurs par défaut : hypothèse
-    (texte de F3 gris clair, ombre au quart de la teinte), à qualifier sur le client ; remplaçables."""
+    (gris clair, ombre au quart de la teinte), à qualifier sur le client ; remplaçables. Le style réel de F3 est
+    ``screen_f3.F3_STYLE``.
+
+    ``accents`` : couleurs supplémentaires de glyphes d'un texte sans ombre (valeurs colorées, comme ``false`` en
+    rouge dans les propriétés du bloc visé) : leurs pixels forment des glyphes comme ceux de ``color``. Réservé aux
+    styles sans ombre : on ne connaît pas l'ombre d'une couleur d'accent."""
 
     color: tuple[int, int, int] = (224, 224, 224)
     shadow: tuple[int, int, int] | None = (56, 56, 56)
     shadow_offset: int = 1  # en pixels d'interface
     tolerance: int = 0  # écart maximal par canal ; 0 = couleur exacte
+    accents: tuple[tuple[int, int, int], ...] = ()
 
     def __post_init__(self):
         def color_ok(value):
@@ -119,7 +125,9 @@ class TextStyle:
                     and all(type(v) is int and 0 <= v <= 255 for v in value))
         if (not color_ok(self.color) or (self.shadow is not None and not color_ok(self.shadow))
                 or type(self.shadow_offset) is not int or not 1 <= self.shadow_offset <= 4
-                or type(self.tolerance) is not int or not 0 <= self.tolerance <= 32):
+                or type(self.tolerance) is not int or not 0 <= self.tolerance <= 32
+                or not isinstance(self.accents, tuple) or not all(color_ok(a) for a in self.accents)
+                or (self.accents and self.shadow is not None)):
             raise Uncertain("Style de texte invalide.")
 
 
@@ -158,6 +166,19 @@ class TemplateGlyphReader:
     @property
     def line_height(self):
         return self.line_cells * self.scale
+
+    @property
+    def word_gap(self):
+        """Colonnes vides qui séparent à coup sûr deux amas de texte : une espace entre deux mots laisse au plus
+        ``avance de l'espace + colonnes vides à la fin d'un glyphe + colonnes vides au début d'un glyphe`` colonnes
+        vides (5 dans la police vanilla : 4 + 1 + 0) ; la valeur renvoyée est supérieure d'une colonne."""
+        blank = self.font.glyphs.get(" ")
+        trailing = lead = 0
+        for glyph in self.font.glyphs.values():
+            ink = [i for i, column in enumerate(glyph.columns) if column]
+            if ink:
+                trailing, lead = max(trailing, glyph.advance - ink[-1] - 1), max(lead, ink[0])
+        return (blank.advance if blank is not None else max(BLANK_ADVANCES.values())) + trailing + lead + 1
 
     def read_text(self, frame: FrameLike, rect: Rect, *, captured_at: float,
                   alphabet: str | None = None) -> Field[str]:
@@ -198,8 +219,8 @@ class TemplateGlyphReader:
             blocks = sub.reshape(cells_h, scale, cells_w, scale, 3)
             cells = blocks[:, 0, :, 0, :]
             uniform = (blocks == cells[:, None, :, None, :]).all(axis=(1, 3, 4))
-        text = uniform & self._match(cells, style.color)
-        if scale > 1 and int(self._match(sub, style.color).sum()) > int(text.sum()) * scale * scale:
+        text = uniform & self._text_mask(cells)
+        if scale > 1 and int(self._text_mask(sub).sum()) > int(text.sum()) * scale * scale:
             # des pixels de la couleur du texte hors des blocs de l'échelle : mauvaise échelle ou texte recouvert,
             # jamais « aucun texte »
             raise _Reject(Quality.UNREADABLE, "pixels de la couleur du texte hors de la grille d'échelle")
@@ -222,6 +243,26 @@ class TemplateGlyphReader:
             raise _Reject(Quality.UNREADABLE, "pixels de texte sans ombre (zone recouverte ?)")
         weights = (1 << np.arange(height, dtype=np.uint32))[:, None]
         return (accepted[:height].astype(np.uint32) * weights).sum(axis=0).tolist()
+
+    def ink_columns(self, frame: FrameLike, rect: Rect):
+        """Par colonne de pixels d'interface de ``rect``, un pixel au moins de la couleur du texte (ou d'un accent) ?
+        Tableau de booléens, ou ``None`` si la trame ou la région est invalide. Aucune validation de glyphe : sert à
+        repérer les amas de texte d'une rangée (colonnes gauche et droite de F3) avant de les lire."""
+        scale = self.scale
+        if (not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height)
+                or rect.width < scale or rect.height < 1):
+            return None
+        cols = rect.width // scale
+        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+        pixels = pixels.reshape(frame.height, frame.width, 3)
+        sub = pixels[rect.y:rect.y + rect.height, rect.x:rect.x + cols * scale]
+        return self._text_mask(sub).reshape(rect.height, cols, scale).any(axis=(0, 2))
+
+    def _text_mask(self, cells):
+        mask = self._match(cells, self.style.color)
+        for accent in self.style.accents:
+            mask = mask | self._match(cells, accent)
+        return mask
 
     def _match(self, cells, color):
         target = np.array(color, dtype=np.int16)

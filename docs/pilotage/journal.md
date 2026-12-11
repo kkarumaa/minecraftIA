@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Première qualification en jeu de l’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agents Sonnet (configuration locale, qualification, corrections), Haiku (vérifications).
+- **Objectif de la session :** confronter le backend d’observation au client réel, en lecture seule.
+- **Réalisé :** `config.local.json` (ignoré) pour l’instance vanilla FTB ; monde `MinecraftIA-Qualification` restauré depuis la référence (jeu fermé vérifié) ; captures et `observe` sur Minecraft 1.20.6. À la demande explicite du joueur, le chef de projet a envoyé Échap (sortie de pause), F3 et un léger mouvement de souris vers le bas ; aucun clic. Corrections : décodeur PNG 1/2/4 bits (`runtime/client_files.py`), boutons et texte des menus mesurés (`screen_menus.py`), `Windows.focus` avec `AttachThreadInput` (`runtime/minecraft_control.py`, `tests/test_minecraft_control_focus.py`), style F3 réel, accents, soulignement et coupure adaptative des colonnes (`screen_text.py`, `screen_f3.py`, `screen_reader.py`), tests associés (dont un test facultatif sur la capture locale). Bilan dans la section 1.13 de `docs/observation-ecran.md`.
+- **Vérifications :** `ruff check` OK ; `unittest` 640 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK. Minecraft 1.20.6 vanilla, solo, instance FTB : fenêtre, profil, police, menu pause et F3 lus correctement sur captures réelles.
+- **Décisions :** F3 lu avec le style mesuré ; les valeurs mesurées remplacent les hypothèses contredites.
+- **Non terminé / blocages :** mains vides et `Targeted Block` masqué (dette) ; coffres et icônes non qualifiés (décor absent). Le jeu est resté ouvert, monde de qualification modifié par la session (à restaurer avant le prochain essai).
+- **Passation :** corriger les deux points de dette, puis installer le décor de test.
+
 ## 2026-12-11 — Lot L8 de l’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (L8), Haiku (vérifications).

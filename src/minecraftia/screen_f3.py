@@ -7,9 +7,9 @@ validés ou inconnus : **une valeur non validée n'est jamais devinée**. Le mod
 ``f3_closed`` (aucun texte F3, certain) et ``reduced_debug_info`` (F3 ouvert sans les lignes de position et de bloc
 visé) par des ``Problem`` ; une zone recouverte ou un glyphe ambigu donne ``UNREADABLE``, jamais ``MASKED``.
 
-Les formats des lignes sont un jeu de motifs **par défaut, à titre d'hypothèse** : établis de mémoire pour 1.20.x,
-non vérifiés dans ce dépôt. Ils sont remplaçables (``F3Format``) et à qualifier sur l'instance vanilla 1.20.6
-avant tout usage réel, de même que la géométrie (``F3Geometry``) et les couleurs (``TextStyle``).
+Les formats des lignes, la géométrie (``F3Geometry``) et le style du texte (``F3_STYLE``) par défaut sont **mesurés
+sur une capture réelle de Minecraft 1.20.6 vanilla (solo, échelle d'interface 4), le 2026-12-12** ; ils restent
+remplaçables (``F3Format``) et à qualifier pour chaque autre version, chargeur, pack de ressources ou serveur.
 
 ``decide_f3_open`` et ``verify_f3_opened`` sont des fonctions pures : elles décident s'il faut appuyer sur F3 et
 quelle observation distincte prouve l'effet ; aucune entrée n'est envoyée ici (l'exécution relève de E6).
@@ -20,11 +20,13 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+import numpy as np
+
 from .engine import MAX_AGE
 from .screen_contracts import Rect, frame_ok
 from .screen_observation import DIMENSION, NOT_READ, Field, Interface, Problem, Quality, Source, WorldReading
 from .screen_profile import ClientProfile, physical_key_code
-from .screen_text import DEFAULT_STYLE, GlyphFont, TemplateGlyphReader, TextStyle
+from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
 from .state import Uncertain
 
 MAX_XZ = 30_000_000.0  # limite du monde (bordure maximale), au-delà la lecture est refusée
@@ -35,6 +37,12 @@ ABSENCE_CONFIDENCE = 0.8  # absence de ligne de bloc visé : « rien n'est visé
 POSITION_NOT_CROSSED = 0.9  # position lue sans la ligne « Block » pour la recouper
 F3_KEY = "key.keyboard.f3"  # touche physique fixe en vanilla (pas un raccourci d'options.txt) ; surchargeable
 DIRECTIONS = {"north": 180.0, "east": -90.0, "south": 0.0, "west": 90.0}  # lacet central de chaque direction
+
+# Style du texte de F3 : mesuré sur 1.20.6 vanilla, 2026-12-12 : texte gris clair (221, 221, 221) SANS ombre, sur un
+# fond translucide par ligne ; les valeurs booléennes des propriétés du bloc visé sont colorées : ``false`` mesuré
+# (252, 84, 84), ``true`` vert (84, 252, 84) ESTIMÉ (même quantification, non mesuré). Les couleurs sont celles de la
+# capture (les couleurs du jeu, 0xE0E0E0 et 0xFF5555, y apparaissent quantifiées).
+F3_STYLE = TextStyle(color=(221, 221, 221), shadow=None, accents=((252, 84, 84), (84, 252, 84)))
 
 
 class F3State(StrEnum):
@@ -57,7 +65,10 @@ class F3Format:
     - ``facing`` : ``dir``, ``yaw``, ``pitch`` ; ``dimension`` (liste) : ``value`` ;
     - ``target`` : ``x``, ``y``, ``z`` ; ``target_id`` (ligne suivante) : ``id``.
 
-    Les valeurs par défaut sont une hypothèse (1.20.x de mémoire), à qualifier ; ``position_side`` et ``target_side``
+    Les valeurs par défaut sont mesurées sur 1.20.6 vanilla, 2026-12-12 (version ``Minecraft 1.20.6 (1.20.6/vanilla)``,
+    dimension ``minecraft:overworld FC: 0``, ``Facing: south (Towards positive Z) (1.2 / 45.3)``, ``Targeted Block:
+    -5, -61, 11`` puis ``minecraft:grass_block``) ; les autres lignes de F3 sont ignorées. ``position_side`` et
+    ``target_side``
     (``left``/``right``/``any``) disent où une ligne absente est attendue : une ligne illisible de ce côté rend
     son absence non établie.
     """
@@ -114,16 +125,29 @@ DEFAULT_FORMAT = F3Format()
 
 @dataclass(frozen=True)
 class F3Geometry:
-    """Lignes de F3, en pixels d'interface (multipliés par l'échelle) : hypothèse vanilla, à qualifier."""
+    """Lignes de F3, en pixels d'interface (multipliés par l'échelle). Mesuré sur 1.20.6 vanilla, 2026-12-12 : texte à
+    ``x = 2`` (colonne gauche) et fini à ``largeur - 2`` (colonne droite, alignée à droite), première ligne à ``y = 2``,
+    pas de 9 ; une ligne vide garde sa place (pas de fond) ; la ligne soulignée (``Targeted Block``) a son trait à la
+    rangée 8 de sa cellule, sous la région lue (rangées 0 à 7) : il ne gêne pas la lecture. Le fond de chaque ligne est
+    translucide (gris 80 à l'opacité 0x90, ~0,56 mesuré) et déborde d'un pixel d'interface autour du texte : il n'est
+    jamais de la couleur du texte, donc ignoré.
+
+    Chaque rangée est lue en deux colonnes. Avec ``gap`` non nul (``None`` par défaut : déduit de la police, 6 en
+    vanilla où une espace entre deux mots laisse 5 colonnes vides), la coupure se place dans le vide qui sépare l'amas
+    de texte de gauche de celui de droite : une ligne de gauche longue (``Facing: north`` à ``-179.5`` dépasse la
+    moitié d'une fenêtre à l'échelle 4) reste lisible ; deux lignes qui se chevauchent ou se touchent sont toutes
+    deux illisibles (échec sûr), sans gêner les autres rangées. ``gap=0`` (ou un amas inclassable) revient à la
+    coupure fixe ``split`` (fraction de la largeur) : une ligne qui la franchit est coupée donc illisible."""
 
     first_line_y: int = 2
     pitch: int = 9
     max_lines: int = 40
-    split: float = 0.5  # fraction de la largeur qui sépare colonne gauche et colonne droite ; une ligne qui la
-    # franchit est coupée donc illisible (échec sûr)
+    split: float = 0.5
+    gap: int | None = None  # colonnes vides qui séparent deux amas ; None : déduit de la police ; 0 : coupure fixe
 
     def __post_init__(self):
         if (any(type(v) is not int or v < 1 for v in (self.first_line_y, self.pitch, self.max_lines))
+                or (self.gap is not None and (type(self.gap) is not int or self.gap < 0))
                 or type(self.split) not in (int, float) or not 0.2 <= self.split <= 0.8):
             raise Uncertain("Géométrie F3 invalide.")
 
@@ -136,8 +160,10 @@ class F3Checks:
     """Recoupement entre bloc visé, position et orientation, activé par défaut (échec fermé).
 
     ``target_max_distance`` : portée maximale (œil -> bloc), 6,0 par défaut (portée d'interaction 4,5 de la 1.20.6
-    plus une marge, à qualifier ; un client moddé peut l'augmenter, ``None`` la supprime) ; ``target_ray`` : le rayon
-    du regard doit traverser le bloc (marge ``ray_margin``). Les hauteurs d'œil essayées couvrent debout, accroupi
+    plus une marge ; cohérent sur la capture 1.20.6 du 2026-12-12 : bloc visé à ~2,2 blocs de l'œil, regard vers le
+    bas, mais une seule capture, à qualifier ; un client moddé peut l'augmenter, ``None`` la supprime) ;
+    ``target_ray`` : le rayon du regard doit traverser le bloc (marge ``ray_margin``). Les hauteurs d'œil essayées
+    couvrent debout, accroupi
     et nageant.
     """
 
@@ -197,7 +223,7 @@ class _Scan:
 
 def read_f3(frame, profile: ClientProfile, *, captured_at, font: GlyphFont, format: F3Format = DEFAULT_FORMAT,
             geometry: F3Geometry = DEFAULT_GEOMETRY, checks: F3Checks = DEFAULT_CHECKS,
-            style: TextStyle = DEFAULT_STYLE, alphabet=None, seq=None) -> F3Reading:
+            style: TextStyle = F3_STYLE, alphabet=None, seq=None) -> F3Reading:
     """Lit F3 sur une trame. Ne lève pas pour un contenu illisible : les champs sont inconnus et ``problems``
     l'explique. ``Uncertain`` seulement pour des paramètres invalides (horodatage, police)."""
     if not frame_ok(frame):
@@ -213,17 +239,26 @@ def read_f3(frame, profile: ClientProfile, *, captured_at, font: GlyphFont, form
 
 def scan_f3(frame, reader, geometry, captured_at):
     scale, height = reader.scale, reader.line_height
-    mid = (int(frame.width * geometry.split) // scale) * scale
-    bands = (("left", 0, mid), ("right", mid, ((frame.width - mid) // scale) * scale))
+    cols = frame.width // scale
+    mid = int(frame.width * geometry.split) // scale
+    gap = reader.word_gap if geometry.gap is None else geometry.gap
     scan = _Scan()
     for slot in range(geometry.max_lines):
         top = (geometry.first_line_y + slot * geometry.pitch) * scale
         if top + height > frame.height:
             break
-        for side, x, width in bands:
-            if width < scale:
+        ink = reader.ink_columns(frame, Rect(0, top, cols * scale, height)) if gap > 0 else None
+        bands, overlap = _plan_row(ink, cols, mid, gap)
+        if overlap:  # deux lignes qui se chevauchent : aucune des deux n'est lisible
+            for side in ("left", "right"):
+                scan.unreadable[side] += 1
+                scan.lines += 1
+            continue
+        for side, x0, x1 in bands:
+            if x1 - x0 < 1:
                 continue
-            result = reader.read_aligned(frame, Rect(x, top, width, height), captured_at=captured_at)
+            rect = Rect(x0 * scale, top, (x1 - x0) * scale, height)
+            result = reader.read_aligned(frame, rect, captured_at=captured_at)
             if result.ok:
                 scan.texts[(side, slot)] = result.value
                 scan.lines += 1
@@ -231,6 +266,39 @@ def scan_f3(frame, reader, geometry, captured_at):
                 scan.unreadable[side] += 1
                 scan.lines += 1
     return scan
+
+
+def _plan_row(ink, cols, mid, gap):
+    """Colonnes (en pixels d'interface) lues pour une rangée : ``([(côté, début, fin)], recouvrement)``.
+
+    ``ink`` : colonnes portant du texte (``None`` : repli sur la coupure fixe ``mid``). Les amas séparés par ``gap``
+    colonnes vides au moins sont distincts ; la colonne gauche commence au bord gauche (marge de F3), la droite finit
+    au bord droit. Un amas unique qui touche les deux bords est un chevauchement ; un amas hors des bords ou une
+    disposition inattendue retombe sur la coupure fixe (la lecture échoue alors d'elle-même si une ligne est coupée)."""
+    fixed = ([("left", 0, mid), ("right", mid, cols)], False)
+    if ink is None:
+        return fixed
+    index = np.flatnonzero(ink)
+    if index.size == 0:
+        return [], False
+    breaks = np.flatnonzero(np.diff(index) > gap)
+    starts = [int(index[0])] + [int(index[k + 1]) for k in breaks]
+    ends = [int(index[k]) + 1 for k in breaks] + [int(index[-1]) + 1]
+    edge = max(6, cols // 20)
+    left, right = starts[0] <= edge, ends[-1] >= cols - edge
+    if len(starts) == 1:
+        if left and right:
+            return [], True
+        if left:
+            return [("left", 0, min(cols, ends[0] + 2))], False
+        if right:
+            return [("right", max(0, starts[0] - 2), cols)], False
+        return fixed
+    if left and right:
+        widest = max(range(len(breaks)), key=lambda k: starts[k + 1] - ends[k])
+        cut = (ends[widest] + starts[widest + 1]) // 2
+        return [("left", 0, cut), ("right", cut, cols)], False
+    return fixed
 
 
 def _blind(captured_at, seq, quality, evidence, field_name="f3"):
@@ -538,7 +606,8 @@ def verify_f3_opened(expectation: F3Expectation, reading: F3Reading, *, seq, cap
 
 
 __all__ = [
-    "DEFAULT_CHECKS", "DEFAULT_FORMAT", "DEFAULT_GEOMETRY", "F3_KEY", "F3Check", "F3Checks", "F3Expectation",
+    "DEFAULT_CHECKS", "DEFAULT_FORMAT", "DEFAULT_GEOMETRY", "F3_KEY", "F3_STYLE", "F3Check", "F3Checks",
+    "F3Expectation",
     "F3Format", "F3Geometry", "F3OpenDecision", "F3Reading", "F3State", "F3Verdict", "OpenReason",
     "decide_f3_open", "read_f3", "verify_f3_opened",
 ]

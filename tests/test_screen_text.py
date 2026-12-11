@@ -174,6 +174,46 @@ class FixtureReadingTests(unittest.TestCase):
         tolerant = TemplateGlyphReader(FONT, 2, style=replace(STYLE, tolerance=4))
         self.assertEqual(tolerant.read_text(frame, rect, captured_at=T).value, "12.5")
 
+    def test_accent_colors_form_glyphs_of_a_shadowless_text(self):
+        red = (252, 84, 84)
+        canvas = fx.Canvas(300, 60)
+        canvas.text(0, 8, "snowy: ", 2, color=fx.TEXT, shadow=False)
+        canvas.text(7 * fx.ADVANCE * 2, 8, "false", 2, color=red, shadow=False)
+        frame, rect = canvas.freeze(), Rect(0, 8, 300, 14)
+        plain = TemplateGlyphReader(FONT, 2, style=TextStyle(color=fx.TEXT, shadow=None))
+        self.assertEqual(plain.read_text(frame, rect, captured_at=T).value, "snowy:")  # la couleur d'accent est ignorée
+        accented = TemplateGlyphReader(FONT, 2, style=TextStyle(color=fx.TEXT, shadow=None, accents=(red,)))
+        self.assertEqual(accented.read_text(frame, rect, captured_at=T).value, "snowy: false")
+        self.assertEqual(accented.read_aligned(frame, rect, captured_at=T).value, "snowy: false")
+
+    def test_accents_are_validated_and_forbidden_with_a_shadow(self):
+        for bad in (((1, 2),), ((300, 0, 0),), [(1, 2, 3)], ("abc",)):
+            with self.assertRaises(Uncertain):
+                TextStyle(color=fx.TEXT, shadow=None, accents=bad)
+        with self.assertRaises(Uncertain):
+            TextStyle(color=fx.TEXT, shadow=fx.SHADOW, accents=((252, 84, 84),))
+        self.assertEqual(TextStyle(color=fx.TEXT, shadow=None, accents=((1, 2, 3),)).accents, ((1, 2, 3),))
+
+    def test_ink_columns_mark_text_colored_columns_without_validating_glyphs(self):
+        frame, rect = line_frame("12.5", x=10)
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE)
+        ink = reader.ink_columns(frame, Rect(0, rect.y, 640, reader.line_height))
+        self.assertEqual(len(ink), 320)
+        index = ink.nonzero()[0]
+        self.assertTrue(10 <= index[0] < 13 and index[-1] < 10 + 4 * fx.ADVANCE)  # colonnes d'interface, pas de pixels
+        self.assertFalse(ink[:10].any() or ink[40:].any())
+        blank = fx.Canvas(100, 40).freeze()
+        self.assertFalse(reader.ink_columns(blank, Rect(0, 0, 100, 16)).any())
+        self.assertIsNone(reader.ink_columns(blank, Rect(90, 0, 100, 16)))  # hors de la trame
+        self.assertIsNone(reader.ink_columns(replace(blank, rgb=blank.rgb[:-3]), Rect(0, 0, 100, 16)))
+        self.assertIsNone(reader.ink_columns(blank, Rect(0, 0, 1, 16)))  # plus étroite qu'une colonne d'interface
+
+    def test_word_gap_covers_the_blanks_around_a_space(self):
+        # police fictive : espace de 6, vides de fin de glyphe jusqu'à 2 et de début jusqu'à 1
+        self.assertEqual(TemplateGlyphReader(FONT, 1, style=STYLE).word_gap, 10)
+        thin = GlyphFont({" ": Glyph((0, 0, 0), 4), "a": Glyph((3, 5), 3)}, 8)  # modèle vanilla : fin 1, début 0
+        self.assertEqual(TemplateGlyphReader(thin, 1, style=STYLE).word_gap, 6)
+
     def test_alphabet_restricts_the_candidates(self):
         frame, rect = line_frame("12.5 / -7")
         reader = TemplateGlyphReader(FONT, 2, style=STYLE)
@@ -377,6 +417,57 @@ class PngTests(unittest.TestCase):
         self.assertEqual((indexed.channels, indexed.data), (4, bytes([1, 2, 3, 128, 4, 5, 6, 255])))
         opaque = decode_png(png(2, 1, 3, [bytes([1, 0])], extra=palette[:1]))
         self.assertEqual((opaque.channels, opaque.data), (3, bytes([4, 5, 6, 1, 2, 3])))
+
+    @staticmethod
+    def pack(values, depth):
+        """Une ligne de valeurs -> octets de ``depth`` bits, bourrage de fin de ligne à zéro."""
+        bits = "".join(format(v, f"0{depth}b") for v in values)
+        bits += "0" * (-len(bits) % 8)
+        return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+
+    def test_low_bit_depths_gray_and_palette(self):
+        for depth in (1, 2, 4):
+            top = (1 << depth) - 1
+            rows = [[(r + c) % (top + 1) for c in range(11)] for r in range(3)]  # 11 : bourrage de ligne
+            packed = [self.pack(row, depth) for row in rows]
+            gray = decode_png(png(11, 3, 0, packed, depth=depth))
+            self.assertEqual((gray.width, gray.height, gray.channels), (11, 3, 1), depth)
+            self.assertEqual(list(gray.data), [v * 255 // top for row in rows for v in row], depth)
+            palette = [(b"PLTE", bytes(v for i in range(top + 1) for v in (i, 2 * i, 3 * i))),
+                       (b"tRNS", bytes([0]))]
+            indexed = decode_png(png(11, 3, 3, packed, extra=palette, depth=depth))
+            expected = b"".join(bytes((v, 2 * v, 3 * v, 0 if v == 0 else 255)) for row in rows for v in row)
+            self.assertEqual((indexed.channels, indexed.data), (4, expected), depth)
+            opaque = decode_png(png(11, 3, 3, packed, extra=palette[:1], depth=depth))
+            self.assertEqual(opaque.channels, 3)
+
+    def test_low_bit_filters_use_byte_neighbours(self):
+        rows = [self.pack([(r + c) % 2 for c in range(20)], 1) for r in range(4)]
+        sheet = decode_png(png(20, 4, 0, rows, filters=[0, 1, 2, 4], depth=1))
+        self.assertEqual(list(sheet.data), [((r + c) % 2) * 255 for r in range(4) for c in range(20)])
+
+    def test_ascii_sheet_like_vanilla_one_bit_two_entry_palette(self):
+        rows = [self.pack([1 if (r % 8) in (1, 3, 5) and (c % 8) in (0, 1, 3) else 0 for c in range(128)], 1)
+                for r in range(128)]
+        extra = [(b"PLTE", bytes([255] * 6)), (b"tRNS", bytes([0]))]
+        sheet = decode_png(png(128, 128, 3, rows, extra=extra, depth=1))
+        self.assertEqual((sheet.width, sheet.height, sheet.channels), (128, 128, 4))
+        self.assertEqual(int(sheet.ink().sum()), 16 * 16 * 9)
+        self.assertIsInstance(font_from_glyph_sheet(sheet), GlyphFont)
+
+    def test_low_bit_refusals(self):
+        packed = [self.pack([1, 0, 1], 1)]
+        cases = {
+            "indice hors palette": png(3, 1, 3, [self.pack([0, 1, 1], 1)], extra=[(b"PLTE", bytes([1, 2, 3]))],
+                                       depth=1),
+            "gris tRNS": png(3, 1, 0, packed, extra=[(b"tRNS", bytes([0, 0]))], depth=1),
+            "rvb 4 bits": png(3, 1, 2, [bytes(9)], depth=4),
+            "gris 16 bits": png(3, 1, 0, packed, depth=16),
+            "profondeur 3": png(3, 1, 0, packed, depth=3),
+        }
+        for name, data in cases.items():
+            with self.subTest(name), self.assertRaises(Uncertain):
+                decode_png(data)
 
     def test_invalid_files_are_refused_not_repaired(self):
         good = png(3, 5, 6, self.ROWS_RGBA)

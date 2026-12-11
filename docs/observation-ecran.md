@@ -204,6 +204,15 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - Mémoire : `metadata.provenance` validé à l'enregistrement s'il est présent ; anciens instantanés relus sans changement.
 - CLI : `mc.py observe --config … [--hwnd] [--wait]` en lecture seule (`read_only: true`, `inputs_sent: 0`). Calibration d'icônes lue sous `reports/screen/`. Sans source de phase (L9), toutes les capacités restent retirées.
 
+### 1.13 Première qualification en jeu (Minecraft 1.20.6 vanilla, solo, instance FTB, 2026-12-12)
+
+Lecture seule, plus trois entrées envoyées à la main avec l'accord explicite du joueur (Échap pour quitter la pause, F3, léger mouvement de souris vers le bas). Captures et mesures dans `captures/` (non versionné).
+
+- **Confirmé :** détection de fenêtre (`javaw.exe`, `GLFW30`, exécutable lisible) ; échelle d'interface 4 lue dans `options.txt` ; raccourcis physiques (WASD affichés ZQSD sur AZERTY) ; police construite depuis `ascii.png` du jar (PNG 1 bit à palette, décodeur étendu) ; menu pause reconnu ; F3 lu sur la capture : position, lacet/tangage, dimension, bloc visé, version et chargeur, recoupements actifs ; écrans `f3_closed` et pause correctement refusés.
+- **Corrigé d'après la mesure :** texte F3 (221,221,221) sans ombre sur fond gris translucide (alpha ≈ 0,56), soulignement de `Targeted Block`, accents rouge/vert (`false`/`true`) ; coupure adaptative des deux colonnes F3 (une ligne longue comme `Facing … north …` n'est plus tronquée) ; boutons de menu texturés (fond 111 ± 16, hauteur ≥ 12, largeur ≥ 90) ; texte des menus (252,252,252) avec ombre (62,62,62) ; `Windows.focus` réessaie par `AttachThreadInput`.
+- **Constaté :** avec `pauseOnLostFocus:true`, le jeu en solo est en pause dès qu'il perd le premier plan, et seul Échap la lève : l'exécution (E6) devra savoir quitter l'écran de pause par une action bornée et vérifiée. Une bulle de tutoriel peut recouvrir le haut de la colonne droite de F3.
+- **Reste faux ou non mesuré :** lecture des mains vides sur la vraie barre d'objets (`unreadable/empty_hands`) ; ligne `Targeted Block` entièrement masquée lue comme « rien n'est visé » (confiance 0,8) au lieu d'illisible ; couleur `true` estimée ; interfaces de coffre, icônes et autres échelles non encore qualifiées (décor de test non installé).
+
 ## 2. Découpage capture → lecture → état
 
 ```
