@@ -1,6 +1,6 @@
 # Backend d'observation par écran — proposition d'interface
 
-**Statut : Proposition — à valider par le joueur.** Aucun code n'est écrit. Les blocs Python sont des esquisses de contrats, pas des modules. Ce document prépare l'exigence E5 (observation sans mod) et sert ensuite à E6 (exécution) et E7 (catalogue). Date : 2026-12-11.
+**Statut : Validée par le joueur le 2026-12-11** (décisions Q1–Q10 en section 8.1). Aucun code n'est écrit. Les blocs Python sont des esquisses de contrats, pas des modules. Ce document prépare l'exigence E5 (observation sans mod) et sert ensuite à E6 (exécution) et E7 (catalogue). Date : 2026-12-11.
 
 Principe directeur : l'écran du client est la seule source du chemin principal ([AGENTS.md](../AGENTS.md#indépendance-vis-à-vis-du-client-et-du-serveur)). Chaque valeur transmise au moteur porte sa source et son niveau de confiance. **Une valeur non validée n'est jamais devinée** : elle devient inconnue, et le moteur refuse l'action qui en dépend.
 
@@ -99,8 +99,8 @@ class WorldReading:                      # F3 et HUD
     target_type: Field[str | None]       # "chest", "bed"... d'après l'identifiant de bloc de F3
     stationary: Field[bool]              # DERIVED : deux trames espacées, mêmes valeurs
     empty_hands: Field[bool]             # DERIVED : case sélectionnée de la barre rapide + case de la main secondaire
-    phase: Field[str]                    # "jour" | "nuit" | inconnue (voir question Q4)
-    day_tick: Field[int | None]
+    phase: Field[str]                    # "jour" | "nuit" | inconnue (voir 1.6)
+    day_tick: Field[int | None]       # DERIVED : estimation par compteur (voir 1.6), jamais lu à l'écran
 
 @dataclass(frozen=True)
 class ScreenObservation:
@@ -135,6 +135,16 @@ L'API a deux niveaux, pour respecter le contrat existant (`Engine.observe` reço
 - **Périmé** : âge > seuil, trame antérieure à la barrière, compteur `seq` qui n'avance pas, ou capture noire/uniforme (déjà détectée par `Observer.snapshot`).
 - **Incohérent** : `Block` ≠ partie entière de `XYZ`, `Facing` en désaccord avec le lacet, vitesse impossible entre deux observations, dimension qui change sans époque, fenêtre déplacée pendant la capture.
 
+### 1.6 Phase jour/nuit et compteur (décision Q4)
+
+Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). La phase combine deux sources indépendantes :
+
+- **Déduction visuelle prudente** : ciel et luminosité de la vue, seuils à qualifier sur l'instance de référence ; elle ne produit que `jour`, `nuit` ou inconnue (jamais de tick).
+- **Estimation par compteur** (`day_tick`, `DERIVED`) : un réveil observé après un sommeil réussi fixe le tick 0 ; un jour = 24 000 ticks (20 min réelles à 20 TPS) ; un lit est utilisable par temps clair à partir du tick ~12 542 (≈ 10 min 27 s après le réveil), à qualifier. Le compteur n'avance que lorsque le jeu tourne : fenêtre au premier plan et aucun écran de pause (y compris la pause à la perte de focus en solo). Sa confiance décroît avec le temps écoulé depuis le dernier recalage.
+- **Causes de dérive à documenter** : TPS du serveur < 20, autres joueurs qui dorment, commandes `/time`, orage qui permet de dormir.
+- **Règle avant de dormir** : estimation **et** observation visuelle doivent concorder ; sinon la phase est inconnue et aucune tentative n'a lieu. Un clic droit sur un lit de jour déplace le point de réapparition : interdit « pour voir ».
+- **Phase inconnue autorisée** pour les actions qui n'en dépendent pas. Cela exige d'assouplir `check_state` (`engine.py`/`navigation.py`), qui exige aujourd'hui la phase pour toute action : modification d'un composant existant, confiée à un lot dédié (L9, section 8.3), avec tests de non-régression. Rien n'est codé à ce stade.
+
 ## 2. Découpage capture → lecture → état
 
 ```
@@ -164,7 +174,7 @@ runtime/ (Win32, rien de spécifique à Minecraft)         src/minecraftia/ (pur
 1. **Capture** : une rafale de 2 trames espacées (quelques dizaines de ms) donne `stationary` et fournit le recoupement temporel. `captured_at` de l'observation = trame la plus ancienne dont dépend un champ de sécurité.
 2. **Profil et échelle** (section 3) : région d'intérêt calculée, non codée en dur.
 3. **Interface ouverte** : reconnaissance par **géométrie d'abord** (réseau régulier de cases au pas `18 × échelle`, nombre et disposition des cases, flèche ou grille de fabrication), **titre ensuite** comme recoupement. La géométrie est indépendante de la langue ; le titre protège contre un faux positif. Cas serveur : géométrie de coffre mais titre inconnu ⇒ `Interface.UNKNOWN`, aucune action (menu de boutique d'un plugin, par exemple).
-4. **F3** : les lignes attendues sont recadrées et lues par gabarits ; format validé champ par champ ; recoupement `XYZ`/`Block`/`Chunk`, `Facing`/lacet, ligne de version (« Minecraft 1.20.6 (…/vanilla) », à qualifier : version et chargeur lus sans configuration).
+4. **F3** : si la capture montre F3 fermé, l'outil peut l'ouvrir lui-même (décision Q3) : une seule touche, dont le raccourci est lu dans `options.txt`, puis vérification par une observation distincte ; même circuit de validation que les autres actions (arrêt, focus, relâchement). Les lignes attendues sont recadrées et lues par gabarits ; format validé champ par champ ; recoupement `XYZ`/`Block`/`Chunk`, `Facing`/lacet, ligne de version (« Minecraft 1.20.6 (…/vanilla) », à qualifier : version et chargeur lus sans configuration).
 5. **HUD** : case sélectionnée et main secondaire (`empty_hands`), barre rapide.
 6. **Cases** : icône (identifiant) et quantité (chiffres en bas à droite) ; curseur chargé = icône flottante au curseur.
 7. **Assemblage** : `ScreenObservation`, contrôles de cohérence, puis `to_engine()`.
@@ -175,12 +185,12 @@ runtime/ (Win32, rien de spécifique à Minecraft)         src/minecraftia/ (pur
 | --- | --- |
 | `state.Reading` (`position`, `yaw`, `pitch`, `dimension`, `phase`, `screen`, `stationary`, `empty_hands`, `target`, `day_tick`) | Valeurs `OK` copiées ; `screen` ∈ {`jeu`, `coffre`, `lit`} (`autre` comme dans l'adaptateur Forge pour les interfaces non prises en charge). Un champ non `OK` fait lever `Uncertain` dans `observe()`. |
 | `engine.Observation` (`session_id`, `tick`, `captured_at`, `size`, `target_type`, `open_chest`, `chest_slots`, `player_slots`, `cursor_empty`, `metadata`) | `tick` = `seq` ; `size` = taille client ; `chest_slots`/`player_slots` = `None` si une case est illisible (le moteur lève « emplacements inconnus » via `counts`) ; `cursor_empty` = `False` si inconnu (le sens sûr). |
-| `Observation.metadata` (clés lues par `same_evidence` et `verify_observed`) | `window`, `focused`, `hwnd`, `pid`, `integrated=False` (non applicable), `menu_id` et `menu_revision` dérivés de `MenuReading.fingerprint` (stables tant que le même menu reste ouvert), `menu_slot_centers` (réutilisé tel quel par la logique de clic de `forge_control.transfer_slot`), `target_chest_partner`, `open_chest_partner`. **Nouvelle clé additive** : `provenance` (`{champ: (source, confiance, âge)}`), ignorée par le moteur actuel. |
+| `Observation.metadata` (clés lues par `same_evidence` et `verify_observed`) | `window`, `focused`, `hwnd`, `pid`, `integrated=False` (non applicable), `menu_id` et `menu_revision` dérivés de `MenuReading.fingerprint` (stables tant que le même menu reste ouvert), `menu_slot_centers` (réutilisé tel quel par la logique de clic de `forge_control.transfer_slot`), `target_chest_partner`, `open_chest_partner`. **Nouvelle clé additive** : `provenance` (`{champ: [source, confiance]}`), ignorée par le moteur actuel ; elle doit être **déterministe pour un tick donné** et JSON-sérialisable (pas d'âge ni de flottant non fini : voir la vérification de `memory.py` ci-dessous). |
 | `open_chest` (exigé par `transfer_exact`) | **Non lisible à l'écran** (le titre dit « Coffre », pas où). `DERIVED` : bloc visé lu dans F3 juste avant l'ouverture, conservé tant que le même menu reste ouvert, joueur immobile. Moitié d'un double coffre : propriétés du bloc visé dans F3 (à qualifier). Sans F3 lisible, `open_chest` est inconnu et `transfer_exact` n'est pas offert. |
 | `server_inventory_tick` (preuve serveur Forge) | Sans équivalent. Remplacé par une preuve de stabilité (section 4.2). |
 | Backend `Engine` : `capabilities`, `capability_limits`, `qualification`, `observe`, `guard`, `validate`, `execute` | `ScreenObserver` fournit `observe`/`guard` et `capabilities` comme **propriété dynamique** : `Engine.permits` la relit à chaque appel, donc **aucun changement du moteur** pour le retrait de capacités. `qualification = "screen_unqualified"` jusqu'à qualification. `execute` revient à `ScreenControl` (E6), sur le modèle de `ForgeControl(reader, desktop, target)`. |
-| `manager.context()` | Ajout **additif** d'une clé `observation` : profil client (empreinte, version, langue, échelle), qualité courante par champ, capacités retirées et motif. Aucun champ existant ne change (protocole v1). À valider (Q9). |
-| `memory.remember` | Reçoit l'`Observation` comme aujourd'hui. Source `screen` : provenance et confiance restent dans `metadata`. Effet sur la sérialisation de la mémoire à vérifier avant le lot d'intégration. |
+| `manager.context()` | Ajout **additif** d'une clé `observation` : profil client (empreinte, version, langue, échelle), qualité courante par champ, capacités retirées et motif. Aucun champ existant ne change (protocole v1) ; additif accepté sans migration (Q9), sous réserve de tests de compatibilité avec d'anciens clients dans le lot qui l'introduit. |
+| `memory.remember` | Reçoit l'`Observation` comme aujourd'hui. Source `screen` : provenance et confiance restent dans `metadata`. **Vérifié dans `memory.py` (2026-12-11)** : `remember` sérialise `observation.public()` (donc `metadata` entier, via `asdict`) en JSON dans `snapshots.observation` ; `metadata` n'est ni une colonne, ni lu par `_facts`. L'ajout de `metadata.provenance` est donc **additif** : aucun changement de schéma SQLite, aucune migration, les bases existantes restent lisibles. Points d'attention pour les tests du lot qui l'introduit : (i) un même `tick` réenregistré avec une charge différente est refusé (« Observation modifiée pour le même tick ») ⇒ pas d'âge ni d'horodatage dans `provenance` ; (ii) `allow_nan=False` ⇒ confiances finies ; (iii) les tuples reviennent en listes à la relecture (`manager.verify_persisted_effect` relit `metadata` tel quel) ; (iv) relire d'anciens instantanés sans `provenance`. |
 
 ### 2.4 Arrêt et observation distincte après action
 
@@ -200,10 +210,10 @@ runtime/ (Win32, rien de spécifique à Minecraft)         src/minecraftia/ (pur
 | Pack de ressources | `resourcePacks` d'`options.txt` entre dans l'empreinte | Pack inconnu ⇒ calibration à refaire (6.A). |
 | Langue | `lang` d'`options.txt` | Reconnaissance par géométrie ; le titre devient un recoupement non bloquant si la langue est sans gabarits. |
 | Version, chargeur | Première ligne de F3 (à qualifier) ou configuration | Champ `UNKNOWN`, profil de format F3 « inconnu » ⇒ pas de lecture F3. |
-| Disposition clavier et raccourcis | `key_key.*` d'`options.txt` : identifiants de touches du client convertis en codes physiques par une table (remplace la table `KEYS` supposant les défauts). À qualifier sur AZERTY : sous Windows le client nomme les touches par position, donc `key.keyboard.w` est le code `0x11`, et c'est la lettre produite (Z) qui change. | Fichier illisible ⇒ raccourcis `UNKNOWN`, **aucune entrée de jeu** (Q5). |
+| Disposition clavier et raccourcis | `key_key.*` d'`options.txt` : identifiants de touches du client convertis en codes physiques par une table (remplace la table `KEYS` supposant les défauts). À qualifier sur AZERTY : sous Windows le client nomme les touches par position, donc `key.keyboard.w` est le code `0x11`, et c'est la lettre produite (Z) qui change. | Fichier introuvable ou illisible ⇒ raccourcis `UNKNOWN`, **aucune entrée de jeu** ; motif `unknown_keys` transmis à la manageuse, observation seule (Q5 ; les raccourcis par défaut ne sont jamais supposés). |
 | Entrée brute, pause à la perte de focus, sensibilité, inversion, FOV | `rawMouseInput`, `pauseOnLostFocus`, `mouseSensitivity`, `invertYMouse`, `fov` ; **lus seulement, jamais écrits** | Valeurs inconnues transmises à la manageuse ; la pause à la perte de focus se détecte aussi à l'écran (menu de pause). |
 | `reducedDebugInfo` | Option du fichier (réglage joueur) **et** indicateur serveur reçu à la connexion, **invisible dans le fichier** : seul F3 le révèle (lignes absentes) | Section 4. |
-| Localisation d'`options.txt` | Configuration (`client.game_dir`) ou argument `--gameDir` de la ligne de commande du processus (lecture à qualifier). | Fichier absent ⇒ voir Q5. |
+| Localisation d'`options.txt` | Configuration (`client.game_dir`) ou argument `--gameDir` de la ligne de commande du processus (lecture à qualifier). | Fichier absent ⇒ `unknown_keys`, observation seule (Q5). |
 
 Remarques : le fichier d'options n'est réécrit par le client qu'à certains moments, donc il peut être en retard sur un réglage changé en cours de partie. Une observation cohérente à l'écran prime (échelle mesurée, menu de pause visible). Les profils calibrés sont locaux (`reports/` ou `config.local.json`), jamais versionnés.
 
@@ -213,7 +223,7 @@ Remarques : le fichier d'options n'est réécrit par le client qu'à certains mo
 
 Quand il est actif (option ou serveur), F3 masque certaines lignes (position, bloc visé…, à qualifier). La lecture marque `position`, `target_block`, `target_type` en `MASKED`.
 
-Conséquence avec le moteur **tel qu'il est** : `check_state` exige position, dimension et zone pour **toute** action, y compris `close`. Donc **aucune action n'est offerte** ; seule l'observation (interfaces, inventaires) reste utilisable pour la manageuse. C'est volontaire : la contrainte « rester dans la base » n'est pas vérifiable sans position, et une position estimée à l'aveugle ne serait pas une preuve. Une position par navigation à l'estime reste exclue. Le mode dégradé est une décision du joueur (Q6).
+Conséquence avec le moteur **tel qu'il est** : `check_state` exige position, dimension et zone pour **toute** action, y compris `close`. Donc **aucune action n'est offerte** ; seule l'observation (interfaces, inventaires) reste utilisable pour la manageuse. C'est volontaire : la contrainte « rester dans la base » n'est pas vérifiable sans position, et une position estimée à l'aveugle ne serait pas une preuve. Une position par navigation à l'estime reste exclue. Décision du joueur (Q6) : observation seule, aucune action, et **pas de saisie de position par l'opérateur**.
 
 ### 4.2 Latence, synchronisation, autres joueurs
 
@@ -222,7 +232,7 @@ Conséquence avec le moteur **tel qu'il est** : `check_state` exige position, di
 | Latence | Mesurée par effet : délai entre la fin d'une entrée et la première trame modifiée, médiane et p95 conservées par capacité. Le délai de stabilisation et le délai maximal avant `uncertain` en dérivent. Aucune valeur de ping n'est supposée lisible. |
 | Prédiction cliente | Un transfert s'affiche d'abord côté client, le serveur peut ensuite refuser. Confirmation exigée : même résultat sur ≥ 2 trames séparées de plus de 2 × la latence mesurée. Preuve renforcée facultative : fermer et rouvrir le menu (coût : actions supplémentaires). La preuve retenue figure dans `capability_limits("transfer_exact")`. |
 | Autres joueurs | Inobservable de façon fiable (noms au-dessus des têtes, liste des joueurs si la touche est maintenue). Statut `shared_world: unknown`, transmis à la manageuse. Le contrôle exact des quantités avant/après borne l'effet d'un autre joueur sur un coffre commun. |
-| Règles du serveur | Menus personnalisés par plugin (géométrie de coffre, titre inconnu) ⇒ refus. Cadence minimale entre actions configurable. |
+| Règles du serveur | Menus personnalisés par plugin (géométrie de coffre, titre inconnu) ⇒ refus par défaut. **Liste blanche configurable de titres** (clé de configuration facultative, additive, Q10) : un titre listé n'est accepté que si la géométrie est celle d'un conteneur standard reconnu. Cadence minimale entre actions configurable. |
 
 ### 4.3 Information de la manageuse
 
@@ -244,7 +254,7 @@ Toutes les conditions suivantes, **sur la même fenêtre** et **sans exception**
 
 ### 5.2 Seuil d'âge
 
-Le `MAX_AGE` du moteur (1,5 s) est trop large pour un clic. Proposition : **≤ 250 ms** entre la trame de confirmation et l'appui (réglable, à qualifier), et vérification de `GetCursorInfo` **immédiatement avant** l'appui. Un appui par confirmation, maintien ≤ 80 ms, relâchement dans un `finally` (circuit `release` existant).
+Le `MAX_AGE` du moteur (1,5 s) est trop large pour un clic. Seuils de départ acceptés (Q7) : **≤ 250 ms** entre la trame de confirmation et l'appui (réglable, à qualifier), et vérification de `GetCursorInfo` **immédiatement avant** l'appui. Un appui par confirmation, maintien ≤ 80 ms, relâchement garanti dans un `finally` (circuit `release` existant).
 
 ### 5.3 Comportement si ambigu
 
@@ -255,26 +265,26 @@ Refus **sans entrée** (`code: precondition`), sans nouvelle tentative automatiq
 - **Résiduel non nul** : l'appui ne peut pas être atomique avec la vérification (quelques ms). Ce risque est documenté, mesuré à la qualification et réduit par les seuils ci-dessus, pas supprimé.
 - **Aucun clic gauche dans le monde** tant qu'aucune capacité de destruction n'est autorisée par la session (`world_click_allowed = False` par défaut).
 - **Clic droit dans le monde** (ouvrir, dormir) : même famille de preuves : bloc visé (type `chest`/`bed` lu dans F3) confirmé sur une trame ≤ 250 ms, mains vides.
-- **Alternative sans clic gauche** à discuter (Q8) : survol de la case + touche numérique de la barre rapide (inoffensive hors interface), limitée aux échanges avec la barre rapide.
+- **Transfert par touche numérique : écarté par le joueur (Q8).** Aucune alternative sans clic gauche n'est offerte.
 - La logique de décision est une **fonction pure** de `screen_policy` : `click_permission(observation, cursor, now, policy) -> (autorisé, motif)`, testable sans Windows.
 
 ## 6. Stratégie de lecture du texte et des icônes
 
-Les deux familles passent par des protocoles interchangeables (`GlyphReader`, `IconReader`), comme le moteur d'inférence : le choix n'est pas figé par les lots 1 à 4.
+**Décision Q1 : stratégie A + numpy (B1).** `Pillow` n'est pas retenu ; les autres options B sont écartées pour l'instant. `numpy` accélère comparaisons et décodage sans changer la nature de A ; il sera épinglé dans `requirements.txt` lors du premier lot de code qui l'utilise (version à qualifier sur Python 3.12) et n'est **pas installé** à ce stade. Les protocoles `GlyphReader`/`IconReader` restent interchangeables, comme le moteur d'inférence : une option B écartée pourra être rediscutée sans toucher au reste.
 
-### A. Sans nouvelle dépendance (bibliothèque standard uniquement)
+### A. Gabarits, structure et empreintes (retenue ; bibliothèque standard, accélérée par numpy)
 
 | Brique | Principe | Provenance | Avantages | Inconvénients |
 | --- | --- | --- | --- | --- |
-| A1. Gabarits de la police bitmap | Comparaison exacte de pixels sur des régions recadrées (texte F3 clair avec ombre, chiffres des quantités), échelle entière connue. Alphabet restreint : chiffres, `. - / : x`, lettres des lignes de F3. | Gabarits **construits localement** : (i) extraits en lecture seule de la police des ressources du client ou du pack (décodeur PNG de ~50 lignes avec `zlib`, déjà utilisé pour écrire) ; ou (ii) appris depuis une capture étiquetée par le joueur. Jamais versionnés (actifs Mojang). | Déterministe, rapide, sans modèle, rejet net en cas de doute. | Un gabarit par (police, échelle) ; police Unicode ou pack exotique non pris en charge (⇒ `UNREADABLE`) ; développement conséquent. |
+| A1. Gabarits de la police bitmap | Comparaison exacte de pixels sur des régions recadrées (texte F3 clair avec ombre, chiffres des quantités), échelle entière connue. Alphabet restreint : chiffres, `. - / : x`, lettres des lignes de F3. | Gabarits **construits localement** : (i) extraits **en lecture seule** (autorisé, Q2) de la police, du fichier de langue et des packs actifs du client, rien n'étant écrit dans l'instance (décodeur PNG de ~50 lignes avec `zlib`, déjà utilisé pour écrire) ; ou (ii) appris depuis une capture étiquetée par le joueur. Jamais versionnés (actifs Mojang). | Déterministe, rapide, sans modèle, rejet net en cas de doute. | Un gabarit par (police, échelle) ; police Unicode ou pack exotique non pris en charge (⇒ `UNREADABLE`) ; développement conséquent. |
 | A2. Structure des menus | Détection du réseau de cases (pas `18 × échelle`) et de la disposition par type d'interface. | Aucun asset : géométrie et motif de biseau des cases. | Indépendant de la langue ; reconnaît les types d'interface. | Dépend du motif de biseau (packs modifiés ⇒ échec propre). |
 | A3. Icônes par empreinte exacte | Empreinte de pixels de l'icône (hors zone de quantité et de barre de durabilité), à une échelle donnée. Les inconnues sont apprises : survol de la case (le curseur bouge, aucun clic), lecture du nom de l'infobulle par A1, correspondance nom → identifiant par le fichier de langue du client. Résultat stocké dans la calibration locale. | Fichiers du client, lus localement. | Sans dépendance ; réutilisable ; les objets modés s'apprennent. | Reflet de l'enchantement et rendu 3D des blocs à masquer ; longue phase d'apprentissage ; une icône jamais apprise reste `UNKNOWN` (bloque seulement les transferts de cet objet) ; l'infobulle modifie la disposition (à vérifier) ; l'option avancée F3+H est **exclue** car elle modifie un réglage du client. |
 
-### B. Avec dépendance (à discuter ; rien n'est installé ni recommandé d'office)
+### B. Options avec dépendance (B1 retenue ; B2 à B6 écartées pour l'instant)
 
 | Option | Provenance et licence | Apport | Inconvénients |
 | --- | --- | --- | --- |
-| B1. `numpy` (± `Pillow`) | PyPI, licences permissives, roues Windows pour Python 3.12 | Accélère les comparaisons et le décodage ; ne change pas la nature de A | Dépendance de plus pour un gain de performance, pas de capacité nouvelle. |
+| B1. `numpy` (**retenue**, sans `Pillow`) | PyPI, licence permissive, roues Windows pour Python 3.12 | Accélère les comparaisons et le décodage ; ne change pas la nature de A | Dépendance de plus pour un gain de performance, pas de capacité nouvelle ; version à épingler et à qualifier. |
 | B2. OCR intégré à Windows (`Windows.Media.Ocr`) | Composant Microsoft de Windows 10/11 ; accès par projection Python (PyPI) ou sous-processus PowerShell sans dépendance Python | Aucun modèle à télécharger | Conçu pour du texte imprimé, mauvais sur police bitmap à petite échelle (agrandissement nécessaire) ; dépend des langues installées ; non déterministe d'une version de Windows à l'autre ; ne lit pas les icônes. |
 | B3. Tesseract | Apache 2.0, binaire séparé (installateurs communautaires) + enveloppe Python ; [guide de qualité](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html) déjà cité dans [control-windows.md](control-windows.md) | Liste blanche de caractères pour les nombres | Binaire externe ; prétraitement indispensable ; erreurs de signe ou de chiffre possibles et cohérentes d'une image à l'autre ; ne lit pas les icônes. |
 | B4. OCR neuronal (RapidOCR/ONNX, EasyOCR, PaddleOCR) | PyPI, poids de modèle téléchargés | Meilleure tolérance au fond et à la police | Dépendances et poids lourds ; concurrence GPU avec le modèle local (cohabitation non mesurée, E1) ; moins déterministe. |
@@ -305,6 +315,7 @@ Toutes les trames sont **générées par du code** (`tests/screen_fixtures.py`, 
 | `furnace_progress_0_50_100`, `crafting_3x3`, `inventory_2x2`, `bed_screen` | Autres interfaces | E8, détection de type, progression. |
 | `pause_menu`, `death_screen`, `chat_open` | Écrans avec curseur visible | Jamais pris pour un inventaire : garde du clic. |
 | `window_frozen_frame`, `window_black`, `window_moved`, `window_minimized` | Trame identique, noire, rectangle changé, fenêtre réduite | `STALE` / `Uncertain` ; arrêt de la lecture. |
+| `phase_counter_*` | Suites réveil / pause / perte de focus / désaccord visuel | Compteur, décroissance de confiance, refus de dormir sans concordance. |
 | `options_default.txt`, `options_azerty_remap.txt`, `options_attack_unbound.txt`, `options_scale3_unicode.txt`, `options_lang_fr.txt`, `options_packs.txt`, `options_duplicate_keys.txt`, `options_missing`, `options_truncated.txt` | Fichiers d'options fictifs, écrits dans un dossier temporaire | Profil, raccourcis, échelle effective ; fichier absent ou mal formé ⇒ `UNKNOWN`. |
 
 Tests de comportement (avec `FakeDesktop` à entrées simulées) :
@@ -316,6 +327,7 @@ Tests de comportement (avec `FakeDesktop` à entrées simulées) :
 - **Échec avant relâchement** : `SendInput` échoue après l'appui ⇒ relâchement tenté (circuit existant) et `uncertain`.
 - **Observation distincte** : pas de nouvelle trame ⇒ `Aucune observation distincte` ; effet absent sur écran gelé ⇒ `uncertain`.
 - **Latence** : effet visible après le délai maximal ⇒ `uncertain`, puis `reconcile` à un tick distinct.
+- **Mémoire** : instantanés avec et sans `metadata.provenance` (anciennes bases lisibles, même tick à charge identique, confiances finies).
 - **Catalogue** : table qualité → capacités retirées et motifs ; `context.observation` ; réinstallation après réouverture de F3.
 - **Adaptateur** : case illisible ⇒ `chest_slots=None` ; curseur inconnu ⇒ `False` ; `metadata` conforme à `same_evidence`.
 - **Moteur de bout en bout** : `tests/test_engine_screen.py` sur le modèle de `test_engine_forge.py` avec une `FrameSource` scriptée.
@@ -325,25 +337,27 @@ Niveau de preuve visé pour ces tests : **simulation**. Aucun résultat Minecraf
 
 ## 8. Questions ouvertes et découpage en lots
 
-### 8.1 Questions au joueur
+### 8.1 Décisions du joueur (2026-12-11)
 
-- **Q1.** Stratégie de lecture : A seule (gabarits et empreintes, zéro dépendance) ou A + une brique B ? Si B, laquelle (section 6) ?
-- **Q2.** Autorisez-vous la lecture **en lecture seule** des ressources du client (police, langue, packs) pour construire localement des gabarits non versionnés, ou préférez-vous uniquement l'apprentissage par captures étiquetées ?
-- **Q3.** F3 : l'outil peut-il l'activer lui-même (action bornée, même circuit de validation) ou doit-il rester ouvert par le joueur ?
-- **Q4.** Phase jour/nuit : aucune lecture écran fiable n'est connue (à qualifier). Saisie par vous ou la manageuse, déduction visuelle prudente, ou capacités dépendantes de l'heure (`sleep`, `open` de jour) retirées sans phase ? Le choix peut exiger d'assouplir `check_state` (phase inconnue autorisée pour les actions qui n'en dépendent pas), donc une évolution de `engine.py`/`navigation.py`.
-- **Q5.** `options.txt` illisible : refuser toute entrée de jeu (proposé) ou supposer les raccourcis par défaut marqués `assumed` ?
-- **Q6.** `reducedDebugInfo` : aucune action, observation seule (proposé), ou saisie de position par l'opérateur ?
-- **Q7.** Seuils : âge maximal 250 ms avant un clic, 2 trames concordantes, rafale de 2 trames pour l'immobilité. Valeurs de départ à qualifier.
-- **Q8.** Faut-il offrir le transfert par touche numérique (sans clic gauche) pour les échanges avec la barre rapide ?
-- **Q9.** Ajouts **additifs** à `context` (JSON/MCP v1) : clé `observation` avec motifs de retrait des capacités ; `metadata.provenance` dans la mémoire. Acceptable sans migration ? (à vérifier sur `memory.py`)
-- **Q10.** Serveurs : l'identification `UNKNOWN` d'un menu de plugin est-elle bien un refus définitif, ou voulez-vous une liste blanche configurable de titres ?
+| Question | Décision |
+| --- | --- |
+| Q1. Stratégie de lecture | **A + numpy (B1)** : gabarits de police bitmap, structure des menus, empreintes d'icônes ; numpy pour accélérer. Pillow non retenu, autres options B écartées pour l'instant ; protocoles interchangeables. numpy épinglé dans `requirements.txt` au premier lot qui l'utilise, non installé maintenant. |
+| Q2. Ressources du client | Lecture **en lecture seule** (police, fichier de langue, packs actifs) autorisée pour construire des gabarits locaux, jamais versionnés ; rien n'est écrit dans l'instance. |
+| Q3. F3 | L'outil peut l'ouvrir : une seule touche (raccourci lu dans `options.txt`), seulement si la capture montre F3 fermé, puis vérification par une observation distincte ; même circuit de validation. |
+| Q4. Phase jour/nuit | Déduction visuelle prudente **combinée** à une estimation par compteur (section 1.6). Dormir exige la concordance ; sinon phase inconnue, pas de tentative. Phase inconnue autorisée pour les actions qui n'en dépendent pas : assouplissement de `check_state` dans un lot dédié (L9). |
+| Q5. `options.txt` illisible | Aucune entrée de jeu ; motif `unknown_keys` transmis à la manageuse ; observation seule. |
+| Q6. `reducedDebugInfo` | Observation seule, aucune action ; pas de saisie de position par l'opérateur. |
+| Q7. Seuils | Acceptés comme valeurs de départ, à qualifier en jeu : capture ≤ 250 ms avant l'appui, 2 trames concordantes, rafale de 2 trames pour l'immobilité, curseur système vérifié juste avant l'appui, maintien ≤ 80 ms, relâchement garanti. |
+| Q8. Touche numérique | **Refusé** : pas de transfert par touche numérique. |
+| Q9. Ajouts additifs | Acceptés sans migration : `context.observation` (JSON/MCP v1) et `metadata.provenance` (mémoire), sous réserve de tests de compatibilité (anciens clients, bases existantes) dans le lot qui les introduit. `memory.py` vérifié : additif (section 2.3). |
+| Q10. Menus de plugin | Refus par défaut ; **liste blanche configurable de titres** (clé facultative, additive) ; un titre listé n'est accepté que si la géométrie est celle d'un conteneur standard reconnu. |
 
 ### 8.2 Interfaces à figer d'abord (lot 0, séquentiel, une seule main)
 
 1. `FrameLike`, `WindowIdentity`, `CursorState`, `CapturedFrame`, `FrameSource` (frontière runtime/src).
 2. `Source`, `Quality`, `Field`, `ScreenObservation`, `to_engine()` et les clés `metadata`.
 3. `ClientProfile` et la sortie du parseur d'options.
-4. `GlyphReader`, `IconReader`, modèle de régions (`LayoutModel`).
+4. `GlyphReader`, `IconReader`, modèle de régions (`LayoutModel`). Aucune dépendance n'y est requise ; `numpy` n'entre qu'avec le premier lot qui l'utilise (L3).
 5. Générateur de trames fictives (`tests/screen_fixtures.py`), pour que tous les lots testent contre les mêmes données.
 
 ### 8.3 Lots parallélisables ensuite
@@ -352,21 +366,22 @@ Niveau de preuve visé pour ces tests : **simulation**. Aucun résultat Minecraf
 | --- | --- | --- | --- |
 | L1 | Source de trames Win32 : identité, DPI, curseur, barrière, arrêt | `runtime/screen_source.py`, tests avec fenêtre Tkinter | lot 0 (1) |
 | L2 | Profil client, parseur d'options, échelle effective, table touches → codes | `src/minecraftia/client_profile.py` (+ lecture disque `runtime/client_files.py`) | lot 0 (3) |
-| L3 | Gabarits de glyphes, parseur et recoupements F3 | `screen_text.py`, `screen_f3.py` | lot 0 (4, 5) |
+| L3 | Gabarits de glyphes (premier usage de numpy : épinglage dans `requirements.txt`, version qualifiée sur Python 3.12, après accord d'installation), parseur et recoupements F3, ouverture de F3 par une touche | `screen_text.py`, `screen_f3.py` | lot 0 (4, 5) ; L2 pour la touche F3 |
 | L4 | Géométrie des interfaces, cases, curseur, quantités | `screen_layout.py`, `screen_menus.py` | L3 (protocole) |
-| L5 | Identification d'icônes (A3 ou brique B retenue) | `screen_icons.py` | décision Q1 |
-| L6 | Politique : masque de capacités, motifs, garde du clic | `screen_policy.py` | lot 0 (2) |
+| L5 | Identification d'icônes par empreintes (A3) | `screen_icons.py` | L3 |
+| L6 | Politique : masque de capacités, motifs (`unknown_keys`, `reduced_debug_info`…), garde du clic, liste blanche de titres | `screen_policy.py` | lot 0 (2) |
 | L7 | Assemblage : lecteur, adaptateur, `ScreenObserver`, test moteur de bout en bout | `screen_reader.py`, `screen_adapter.py`, `runtime/screen_observer.py` | L1–L4, L6 |
-| L8 | Intégration (hors lots parallèles) : `scripts/mc.py`, `manager.context`, README, `docs/control-windows.md`, état | fichiers existants | L7, **après** les agents qui modifient aujourd'hui `engine.py`, la configuration, README et `control-windows.md` |
+| L8 | Intégration (hors lots parallèles) : `scripts/mc.py`, `manager.context` (`observation`), `metadata.provenance` avec tests de compatibilité, README, `docs/control-windows.md`, état | fichiers existants | L7, **après** les agents qui modifient aujourd'hui `engine.py`, la configuration, README et `control-windows.md` |
+| L9 | Phase et compteur jour/nuit (section 1.6) **et** assouplissement de `check_state` (phase inconnue autorisée pour les actions qui n'en dépendent pas) ; modifie `engine.py`/`navigation.py` : séquentiel, après les agents qui y travaillent, tests de non-régression | `screen_phase.py` ; `engine.py`, `navigation.py` | L7 (lecture), qualification du ciel |
 
 Hors périmètre de ce document : `ScreenControl` (E6) et les actions `fabrication`/`four` (E8). Ils consomment les interfaces ci-dessus (`menu_slot_centers`, `click_permission`) et se planifient après L7.
 
 ## 9. Vérification contre AGENTS.md
 
-- **Aucun mod, plugin, datapack, commande ni droit d'opérateur** : seules la capture d'écran, la lecture d'`options.txt` en lecture seule et les entrées Windows sont utilisées. `forge/` reste hors du chemin.
+- **Aucun mod, plugin, datapack, commande ni droit d'opérateur** : seules la capture d'écran, la lecture en lecture seule d'`options.txt` et des ressources du client, et les entrées Windows sont utilisées. `forge/` reste hors du chemin.
 - **Rien de codé en dur** : échelle, résolution, pack, langue, version, raccourcis et disposition sont détectés ou configurés (section 3). Les formats de F3 sont des profils par version, à qualifier.
-- **Réglages du client intacts** : `options.txt` n'est jamais écrit, F3+H est exclu (il modifie un réglage), aucune modification demandée au joueur.
+- **Réglages du client intacts** : `options.txt` n'est jamais écrit, F3+H est exclu (il modifie un réglage) ; l'ouverture de F3 est une bascule d'affichage par la touche du joueur, pas un réglage, aucune modification demandée au joueur.
 - **Serveur** : `reducedDebugInfo`, latence, autres joueurs et menus de plugin traités (section 4), avec information de la manageuse.
 - **Invariants d'une action** : observation récente liée à la fenêtre, une action bornée, arrêt à chaque étape, observation distincte après action, suspension si ambigu (sections 2.4 et 5).
-- **Nouvelle dépendance** : aucune n'est introduite ni recommandée ; les options B sont à discuter (Q1).
+- **Nouvelle dépendance** : seule `numpy` est retenue (Q1), non installée, à épingler et qualifier dans son premier lot ; les autres options B sont écartées.
 - **Dépôt** : aucune capture réelle ni actif Minecraft ; fixtures générées avec une police fictive.

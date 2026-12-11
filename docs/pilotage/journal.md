@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Validation de l’interface d’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (amendement du document).
+- **Objectif de la session :** faire trancher les questions Q1–Q10 et passer la proposition au statut validé.
+- **Réalisé :** réponses du joueur recueillies ; `docs/observation-ecran.md` amendé (statut « Validée », section 8.1 en tableau de décisions, nouvelle section 1.6 sur la phase jour/nuit, sections 2 à 9 et découpage en lots L0–L9 alignés). Vérification à la lecture de `memory.py` : `metadata.provenance` est additif (stocké dans le JSON de l’instantané, pas de schéma à changer) ; points d’attention notés pour les tests du lot L8.
+- **Vérifications :** documentation uniquement, pas de changement de code ; dernière vérification du code inchangée (voir etat.md).
+- **Décisions :** voir etat.md, Décisions structurantes (ligne « Interface d’observation par écran validée »).
+- **Non terminé / blocages :** aucun code d’observation écrit ; installation de numpy à confirmer avant L3.
+- **Passation :** lancer le lot 0 seul, puis les lots parallèles.
+
 ## 2026-12-11 — Test corrigé, détection de fenêtre, proposition d’observation
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agents Sonnet (test, détection de fenêtre, proposition, constats Ruff) et Haiku (vérifications).

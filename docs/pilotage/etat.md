@@ -19,7 +19,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | E2 | Moteur d’inférence et modèle interchangeables, profil exploitable par la manageuse | partiel | Contrat `LocalAgent`, table de fabriques `engines`, `recommended_granularity` | Qualifier un second moteur ; granularité recommandée mesurée seulement en simulation. |
 | E3 | Pilotage des missions par une manageuse externe (JSON/MCP v1), délégation, reprise sans duplication | livré en simulation | Tests `test_manager`, `test_protocol` ; parcours JSON documenté | Vérifier un parcours complet en jeu. |
 | E4 | Mémoire du monde persistante, interrogeable hors jeu | livré en simulation | SQLite `reports/worlds.sqlite3`, commande `memory` | Alimenter depuis des observations réelles sans mod ; écarts mémoire/observation en jeu. |
-| E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Capture GDI de la fenêtre ; détection de fenêtre indépendante du titre (simulation) ; lecture de l’état transcrite par un opérateur ; [proposition d’interface](../observation-ecran.md) en attente de validation | **Chantier principal** : lecture automatique de l’écran (F3, interfaces, inventaires), gestion de `reducedDebugInfo`, qualification par variante. |
+| E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Capture GDI de la fenêtre ; détection de fenêtre indépendante du titre (simulation) ; lecture de l’état transcrite par un opérateur ; [interface validée](../observation-ecran.md), non codée | **Chantier principal** : lecture automatique de l’écran (F3, interfaces, inventaires), gestion de `reducedDebugInfo`, qualification par variante. |
 | E6 | Exécution d’actions sans mod, même circuit de validation pour toutes les origines | partiel | `SendInput` à codes physiques, arrêt d’urgence et relâchement testés en simulation | S’adapter aux raccourcis et réglages du client et garantir l’absence de clic gauche hors interface (voir Dette) ; brancher l’observation automatique, qualifier pas, visée, ouverture, transfert, sommeil sur l’instance vanilla. |
 | E7 | Catalogue de capacités reflétant backend, qualification et autorisations | partiel | Catalogue simulation ; catalogue Forge vide | Catalogue du backend écran ; retrait motivé des capacités non observables sur serveur. |
 | E8 | Fabrication et cuisson (mission ferme à fer) | à faire | Spécifiées dans [control-windows.md](../control-windows.md#capacités-de-collecte) | Implémenter après l’observation des interfaces. |
@@ -27,8 +27,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Obtenir les réponses du joueur aux questions Q1–Q10 de la [proposition d’observation par écran](../observation-ecran.md), puis l’amender et la passer au statut « validée ».
-2. Coder le lot 0 de cette proposition (interfaces figées, générateur de trames de test), seul, puis les lots parallèles L1–L7 selon son découpage.
+1. Coder le lot 0 de l’[interface d’observation validée](../observation-ecran.md) (interfaces figées, générateur de trames de test), seul.
+2. Lancer ensuite les lots L1, L2 et L6 en parallèle, puis L3–L5, L7, L8 et L9 selon le découpage de la section 8.3. Avant L3 : faire valider au joueur l’installation de numpy (version épinglée dans `requirements.txt`).
 3. Qualifier la détection de fenêtre (processus Java, classe `GLFW30`, lecture de l’exécutable) sur l’instance vanilla FTB, sans envoyer d’entrée.
 4. Qualifier la capture et la lecture F3 sur l’instance vanilla de l’application FTB, dans le [monde de qualification](../monde-qualification.md) restauré. Installer d’abord le décor de test (coffres, lit) et figer une nouvelle référence.
 5. Brancher l’exécution sur ce backend et qualifier les actions une par une.
@@ -43,6 +43,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | 2026-12-11 | Toute nouvelle dépendance et toute modification technique importante se discutent avec le joueur avant d’être engagées. | Le joueur est ingénieur de développement et veut valider ces choix. |
 | 2026-12-11 | Ruff 0.17.7 (dépendance de développement, `requirements-dev.txt`) fait partie des vérifications ; règles `E`, `F`, `I`, `B`, `UP`, lignes de 120 caractères, sans `ruff format` pour l’instant. Tout sous-agent le lance avant son compte rendu. | Accord du joueur : détecter noms non définis, imports inutiles et pièges courants que `compileall` ne voit pas. |
 | 2026-12-11 | Fenêtre du jeu détectée par processus Java et classe de fenêtre, jamais par le titre ; priorité `--hwnd` > clé facultative `window` de la configuration > défauts ; ambiguïté = échec listant les candidats. La sortie de `status` remplace `verified_java`/`requires_hwnd` par `games`, `unverifiable`, `rejected`, `criteria`. | Accord du joueur sur une clé de configuration purement additive ; aucun client ni titre codé en dur. |
+| 2026-12-11 | Interface d’observation par écran validée ([décisions Q1–Q10](../observation-ecran.md)) : lecture par gabarits de police et empreintes avec numpy (pas d’OCR) ; ressources du client lues en lecture seule ; F3 ouvert par l’outil après vérification ; phase jour/nuit par déduction visuelle recoupée avec un compteur depuis le dernier réveil ; `options.txt` illisible ou `reducedDebugInfo` = observation seule ; garde du clic gauche (≤ 250 ms, 2 trames) ; pas de transfert par touche numérique ; ajouts additifs `context.observation` et `metadata.provenance` sans migration ; liste blanche configurable de titres de menus de plugin. | Réponses du joueur aux questions de la proposition. |
 | 2026-12-11 | Règles des agents centralisées dans AGENTS.md, importées par CLAUDE.md. | Une seule source pour Codex, Claude Code et les autres agents. |
 
 ## Dette et anomalies connues
@@ -57,4 +58,4 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Questions Q1–Q10 de [observation-ecran.md](../observation-ecran.md) (section 8.1) : stratégie de lecture et dépendances éventuelles, lecture des ressources du client, activation de F3, phase jour/nuit, `options.txt` illisible, `reducedDebugInfo`, seuils de la garde du clic gauche, transfert par touche numérique, ajouts additifs au protocole v1 et à la mémoire, menus de plugin. Aucun code d’observation avant ces réponses.
+- Installation de numpy à confirmer au moment du lot L3 (choix de la dépendance déjà accepté, version à présenter).
