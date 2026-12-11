@@ -45,13 +45,13 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | 2026-12-11 | Ruff 0.17.7 (dépendance de développement, `requirements-dev.txt`) fait partie des vérifications ; règles `E`, `F`, `I`, `B`, `UP`, lignes de 120 caractères, sans `ruff format` pour l’instant. Tout sous-agent le lance avant son compte rendu. | Accord du joueur : détecter noms non définis, imports inutiles et pièges courants que `compileall` ne voit pas. |
 | 2026-12-11 | Fenêtre du jeu détectée par processus Java et classe de fenêtre, jamais par le titre ; priorité `--hwnd` > clé facultative `window` de la configuration > défauts ; ambiguïté = échec listant les candidats. La sortie de `status` remplace `verified_java`/`requires_hwnd` par `games`, `unverifiable`, `rejected`, `criteria`. | Accord du joueur sur une clé de configuration purement additive ; aucun client ni titre codé en dur. |
 | 2026-12-11 | Interface d’observation par écran validée ([décisions Q1–Q10](../observation-ecran.md)) : lecture par gabarits de police et empreintes avec numpy (pas d’OCR) ; ressources du client lues en lecture seule ; F3 ouvert par l’outil après vérification ; phase jour/nuit par déduction visuelle recoupée avec un compteur depuis le dernier réveil ; `options.txt` illisible ou `reducedDebugInfo` = observation seule ; garde du clic gauche (≤ 250 ms, 2 trames) ; pas de transfert par touche numérique ; ajouts additifs `context.observation` et `metadata.provenance` sans migration ; liste blanche configurable de titres de menus de plugin. | Réponses du joueur aux questions de la proposition. |
+| 2026-12-11 | Backend écran non exposé aux commandes `json`/`mcp`/`memory` avant E6 ; première qualification en lecture seule (`mc.py observe`) sur l’instance vanilla FTB autorisée. | Décisions du joueur après L8. |
 | 2026-12-11 | Règles des agents centralisées dans AGENTS.md, importées par CLAUDE.md. | Une seule source pour Codex, Claude Code et les autres agents. |
 
 ## Dette et anomalies connues
 
 - Détection de fenêtre (`src/minecraftia/window_selection.py`) vérifiée seulement avec des fenêtres simulées : la classe `GLFW30` et la lecture de l’exécutable du processus de l’instance FTB restent à qualifier ; les clients d’une autre bibliothèque de fenêtrage exigent la clé `window`.
 - Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.
-- Les commandes `json`/`mcp` et `memory --backend` n’exposent pas encore le backend écran (décision du joueur attendue).
 - Assemblage (L7) : géométrie de la barre rapide, lignes F3 `facing`/`type` du coffre, rendu de la surbrillance au survol, `PARK_OFFSET`, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier ; garde du clic : résiduel d’un contenu qui change puis revient entre deux trames.
 - Interfaces (L4) et icônes (L5) : couleurs du biseau et du fond, positions des cases, écart de 13 px, écrans sans cases, curseur système en jeu, zones de quantité et de durabilité, stabilité des icônes 3D et du reflet, infobulles, noms ambigus du fichier de langue : à qualifier sur 1.20.6. Objets enchantés non identifiables.
 - Lecture F3 (L3) : couleurs, présence de l’ombre, formats des lignes, géométrie, lignes masquées par `reducedDebugInfo` et portée de 6 blocs à qualifier sur 1.20.6 ; `target_chest_partner` non produit (coffre visé refusé).
@@ -65,5 +65,4 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Exposer le backend écran en lecture seule aux commandes `json`/`mcp` (et `memory --backend screen`) avant E6, ou attendre E6.
-- Autoriser une première session de qualification en lecture seule sur l’instance vanilla FTB.
+- Aucune pour l’instant.
