@@ -16,7 +16,7 @@ Moteur de missions généraliste pour **Minecraft Java sous Windows**. Le joueur
 | Moteur, validation des actions, missions et reprise (JSON/MCP v1) | Livré et testé en simulation. |
 | Mémoire du monde SQLite | Livrée, interrogeable hors jeu. |
 | Installation et profil du modèle local (Ollama) | Livrés, mesurés avec des poids réels sur la mission simulée. |
-| Observation et exécution sans mod (capture, lecture de l’écran, `SendInput`) | Partielle : capture et entrées Win32 disponibles, lecture de l’état assistée par un opérateur. Lecture automatique de l’écran à construire et à qualifier sur client vanilla, moddé et serveur. |
+| Observation et exécution sans mod (capture, lecture de l’écran, `SendInput`) | Partielle : capture et entrées Win32 disponibles ; lecture automatique de l’écran codée et testée en simulation, accessible en **lecture seule** par `scripts/mc.py observe` (aucune action en jeu par ce chemin tant que l’exécution n’est pas branchée). Lecture de l’état encore assistée par un opérateur pour les sessions d’action. À qualifier sur client vanilla, moddé et serveur. |
 | Adaptateur Forge (`--telemetry`) | Facultatif, lié à Direwolf20 1.20.1. Ne doit pas devenir une condition d’une capacité. |
 
 Les qualifications en jeu se font dans l’instance **vanilla** de l’application FTB, sur le monde figé `MinecraftIA-Qualification` (Paisible), restauré avant chaque essai : [monde de qualification](docs/monde-qualification.md). Les mondes existants ne sont jamais modifiés sans autorisation explicite.
@@ -123,6 +123,38 @@ La fenêtre du jeu est détectée **sans dépendre de son titre** : fenêtre vis
 
 Les trois champs sont facultatifs ; sans la clé `window`, les valeurs par défaut ci-dessus s’appliquent et les configurations existantes restent valides. `title_pattern` (expression régulière, recherche partielle) est un critère complémentaire, jamais requis. Un `--hwnd` explicite doit désigner une fenêtre visible de premier niveau mais n’est pas recoupé avec les critères : à vous de le vérifier. `capture` attend cinq secondes par défaut pour vous laisser passer au jeu. Cette commande reste disponible après un arrêt et n’envoie aucune entrée. Utilisez un client en mode fenêtré, entièrement visible, sans superposition ni changement de résolution pendant les actions.
 
+## Observer l’écran (lecture seule)
+
+`observe` lit l’écran du jeu sans aucun mod, commande ni droit d’opérateur et **n’envoie aucune entrée clavier ou souris** : il capture la fenêtre choisie, lit F3, l’interface ouverte et les cases visibles, puis affiche en JSON le rapport d’observation, le verdict du moteur, le masque des capacités (offertes ou retirées, avec le motif et ce qui les rétablit) et le contexte. Les fichiers du client (`options.txt`, police, langue) sont lus, jamais écrits. Placez le jeu au premier plan pendant `--wait` secondes (5 par défaut, comme `capture`) ; la fenêtre est choisie comme pour `status` (`--hwnd`, clé `window`, défauts).
+
+```powershell
+& $python .\scripts\mc.py observe --config .\config.local.json --hwnd $hwnd --wait 5
+```
+
+La configuration (`--config`) porte la clé facultative **`screen`**. Elle s’ajoute à `window` sans modifier les configurations existantes, qui restent valides (sans `screen`, seule la commande `observe` la réclame). Tous ses champs sont facultatifs et inconnus tant qu’ils ne sont pas fournis (jamais supposés) ; les clés inconnues sont refusées. Exemple avec des valeurs **fictives** :
+
+```json
+"screen": {
+  "instance_dir": "C:/Chemin/Fictif/instance",
+  "version": "1.20.6", "loader": "vanilla",
+  "font_path": "C:/Chemin/Fictif/client.jar", "font_member": "assets/minecraft/textures/font/ascii.png",
+  "assets_dir": "C:/Chemin/Fictif/assets", "assets_index": "17",
+  "plugin_titles": ["Boutique du serveur"]
+}
+```
+
+| Champ | Rôle |
+| --- | --- |
+| `instance_dir` | Dossier d’instance contenant `options.txt` (ou un sous-dossier `.minecraft` ou `minecraft`) : raccourcis, échelle d’interface, langue, `reducedDebugInfo`. Absent ou illisible : motif `unknown_keys`, observation seule. Requis par `observe`. |
+| `version`, `loader` | Version et chargeur déclarés, car `options.txt` ne les contient pas. Sans `version` : motif `unknown_format` et pas de lecture de F3. |
+| `font_path`, `font_member` | Feuille de glyphes `ascii.png` du client (fichier, ou entrée `font_member` d’une archive : jar, pack de ressources). Requise pour lire le texte. |
+| `lang_path`, `lang_member` ou `assets_dir`, `assets_index` | Fichier de langue du client (fichier ou entrée d’archive), ou dossier d’actifs du lanceur d’où la langue de `options.txt` est lue. Les titres de coffre (`container.chest`, `container.chestDouble`) en sont dérivés. |
+| `plugin_titles` | Liste blanche de titres de menus de plugin (au plus 64). Un titre listé n’est accepté que si la géométrie est celle d’un conteneur standard ; tout autre menu inconnu est refusé. |
+
+Les chemins ne sont ni détectés ni codés en dur : la position du jar, des actifs et de la police dépend du lanceur. Si la langue n’est pas lisible, les titres de coffre retombent sur un **repli** (anglais et français), signalé par un problème `policy.standard_titles` dans `context.resources`. Une calibration d’icônes locale éventuelle est lue sous `reports/screen/` (jamais versionnée).
+
+Garde-fous de ce stade : aucune action en jeu n’est exécutée par l’écran (l’exécution viendra avec `ScreenControl`) ; la phase jour/nuit n’est pas encore lue, donc le moteur refuse `to_engine` tant que cette lecture n’existe pas (champ `engine` du rapport) ; les objets enchantés ne sont pas identifiés (leurs transferts seront bloqués) ; sur un serveur avec `reducedDebugInfo`, ou si `options.txt` est illisible, seule l’observation reste disponible. Résultats obtenus **en simulation uniquement** ; rien n’est qualifié dans Minecraft. [Interface d’observation](docs/observation-ecran.md), [détails techniques](docs/control-windows.md#observation-par-écran-lecture-seule)
+
 ## Préparer une zone et une session
 
 1. Sur une **instance de qualification distincte**, relevez dans F3 les coordonnées `XYZ` du point de départ. Copiez [config.example.json](config.example.json) vers `config.local.json` et remplacez toutes les coordonnées fictives. `base_min` et `base_max` délimitent un volume rectangulaire inspecté entièrement dans la base. `radius` est un rayon **3D** limité à 20 blocs autour de `origin`. `max_travel` réserve une marge pour le pas et l’inertie, à qualifier sur ce terrain. Renseignez les coordonnées entières du lit et de chaque coffre autorisé, telles qu’affichées dans `Targeted Block`. Pour un double coffre, renseignez les deux moitiés si elles peuvent être visées.
@@ -184,7 +216,7 @@ Un PNG par observation figure dans `captures/session-…/`. Le journal JSONL de 
 
 Les tests simulent les entrées, la perte de focus, la libération partielle et les lectures. La [qualification Win32 et Minecraft](docs/control-windows.md#qualification-hors-du-monde-réel) s’effectue sur une fenêtre témoin, puis dans un monde de test isolé : instance vanilla de référence, puis chaque client moddé ou serveur ciblé. Les commandes `act` brutes ont été retirées des points d’entrée.
 
-La lecture des coordonnées, de l’heure et des objets nécessite un opérateur. Si un menu masque F3 ou si les coordonnées ne peuvent être obtenues de manière fiable, la session s’arrête. Le volume, les vérifications avant/après et les marges bornent les **intentions de déplacement** sous les conditions qualifiées. Des forces du jeu, le lag, une interface moddée inattendue ou un changement entre deux captures peuvent produire un effet impossible à intercepter côté Windows. La lecture automatique de l’écran doit réduire la part de l’opérateur sans mod ; sur un serveur avec `reducedDebugInfo`, les coordonnées F3 sont masquées et les capacités qui en dépendent sont retirées du catalogue.
+La lecture des coordonnées, de l’heure et des objets nécessite encore un opérateur pour les sessions d’action (la lecture automatique de l’écran est en lecture seule, voir `observe`). Si un menu masque F3 ou si les coordonnées ne peuvent être obtenues de manière fiable, la session s’arrête. Le volume, les vérifications avant/après et les marges bornent les **intentions de déplacement** sous les conditions qualifiées. Des forces du jeu, le lag, une interface moddée inattendue ou un changement entre deux captures peuvent produire un effet impossible à intercepter côté Windows. La lecture automatique de l’écran doit réduire la part de l’opérateur sans mod ; sur un serveur avec `reducedDebugInfo`, les coordonnées F3 sont masquées et les capacités qui en dépendent sont retirées du catalogue.
 
 L’adaptateur Forge facultatif (`json --telemetry`) publie des observations sur une instance Direwolf20 sans ouvrir de capacités de jeu ; il sert de référence de qualification et n’est requis par aucune capacité. Le mode assisté de qualification lie chaque action offerte à un reçu établi dans la connexion courante. [Guide Forge](docs/forge-telemetry.md)
 

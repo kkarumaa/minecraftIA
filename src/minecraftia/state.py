@@ -38,6 +38,76 @@ class Zone:
                         for value, low, high in zip(point, self.low, self.high, strict=False)))
 
 
+SCREEN_KEYS = ("instance_dir", "plugin_titles", "version", "loader", "font_path", "font_member", "lang_path",
+               "lang_member", "assets_dir", "assets_index")
+
+
+@dataclass(frozen=True)
+class ScreenConfig:
+    """Clé facultative ``screen`` de la configuration : ressources du client lues en lecture seule par le backend
+    d'observation par écran (jamais écrites) et réglages propres à la session. Tout est facultatif ; ce qui manque
+    est signalé à la manageuse (motif ``unknown_keys``, ``unknown_format``…), jamais supposé.
+
+    ``instance_dir`` : dossier d'instance (``options.txt``). ``plugin_titles`` : liste blanche de titres de menus de
+    plugin (Q10). ``version``, ``loader`` : déclarés, car ``options.txt`` ne les contient pas. ``font_path`` (+
+    ``font_member`` si c'est une archive) : feuille de glyphes ``ascii.png``. ``lang_path`` (+ ``lang_member``) :
+    fichier de langue, ou ``assets_dir`` (+ ``assets_index``) : dossier d'actifs du lanceur, d'où la langue de
+    ``options.txt`` est lue. Les chemins relatifs s'entendent depuis le dossier de lancement."""
+
+    instance_dir: str | None = None
+    plugin_titles: tuple = ()
+    version: str | None = None
+    loader: str | None = None
+    font_path: str | None = None
+    font_member: str | None = None
+    lang_path: str | None = None
+    lang_member: str | None = None
+    assets_dir: str | None = None
+    assets_index: str | None = None
+
+
+def _screen_text(data, key, limit):
+    value = data.get(key)
+    if value is None:
+        return None
+    if (not isinstance(value, str) or not value.strip() or value != value.strip() or len(value) > limit
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise Uncertain(f"screen.{key} doit être un texte non vide, sans espace de bord ni caractère de contrôle.")
+    return value
+
+
+def parse_screen_config(data):
+    """Valide la clé facultative ``screen`` ; ``None`` (clé absente) donne ``None`` : le backend écran n'est pas
+    configuré. Les clés inconnues, les types invalides et les combinaisons incohérentes sont refusés."""
+    if data is None:
+        return None
+    if not isinstance(data, dict) or set(data) - set(SCREEN_KEYS):
+        raise Uncertain("screen : clés admises " + ", ".join(SCREEN_KEYS) + ".")
+    titles = data.get("plugin_titles", [])
+    if (not isinstance(titles, list) or len(titles) > 64
+            or any(not isinstance(title, str) or not title.strip() or len(title) > 256 for title in titles)):
+        raise Uncertain("screen.plugin_titles doit être une liste d'au plus 64 titres (textes non vides).")
+    values = {key: _screen_text(data, key, 1024 if key.endswith(("_dir", "_path")) else 128)
+              for key in SCREEN_KEYS if key != "plugin_titles"}
+    for member, path in (("font_member", "font_path"), ("lang_member", "lang_path"), ("assets_index", "assets_dir")):
+        if values[member] is not None and values[path] is None:
+            raise Uncertain(f"screen.{member} exige screen.{path}.")
+    if values["lang_path"] is not None and values["assets_dir"] is not None:
+        raise Uncertain("screen : indiquer lang_path ou assets_dir, pas les deux.")
+    return ScreenConfig(plugin_titles=tuple(dict.fromkeys(titles)), **values)
+
+
+def load_screen_config(path):
+    """Lit uniquement la clé ``screen`` d'un fichier de configuration (sans valider la zone), comme
+    ``load_window_criteria`` ; ``None`` si le fichier ou la clé est absent."""
+    if path is None:
+        return None
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise Uncertain("Configuration JSON invalide.")
+    return parse_screen_config(data.get("screen"))
+
+
 @dataclass(frozen=True)
 class Config:
     zone: Zone
@@ -82,6 +152,9 @@ class Config:
             window = parse_window_criteria(data.get("window"))
         except WindowConfigError as exc:
             raise Uncertain(str(exc)) from exc
+        # La clé ``screen`` est validée ici mais n'entre pas dans ``Config`` : ``asdict(config)`` figure dans le
+        # contexte de la manageuse et dans les reçus de qualification, qui ne doivent ni changer ni exposer de chemins.
+        parse_screen_config(data.get("screen"))
         return cls(zone, dimension, bed, chests, window)
 
 

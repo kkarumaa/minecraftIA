@@ -6,8 +6,8 @@ refusent (aucune entrée n'est envoyée sans accord explicite). Les seuils sont 
 restent réglables dans ``ScreenPolicy`` ; ils sont à qualifier en jeu.
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .engine import RULES
@@ -17,6 +17,7 @@ from .screen_observation import (
     UNSUPPORTED_SCREENS,
     Interface,
     MenuReading,
+    Problem,
     Quality,
     ScreenObservation,
 )
@@ -28,6 +29,12 @@ from .state import Uncertain
 CONTAINER_GAP = 13
 
 UNSUPPORTED_INTERFACES = UNSUPPORTED_SCREENS
+
+# Repli : titres de coffre en anglais et en français, utilisés SEULEMENT quand le fichier de langue du client n'est pas
+# lisible (``policy_from_language`` le signale par un ``Problem``). Ils ne décrivent ni la langue ni le pack réels du
+# client : en fonctionnement normal, les titres viennent de ``container.chest`` et ``container.chestDouble``.
+FALLBACK_STANDARD_TITLES = frozenset({"Chest", "Large Chest", "Coffre", "Grand coffre"})
+LANG_CHEST_KEYS = ("container.chest", "container.chestDouble")
 
 
 class CapabilityReason(StrEnum):
@@ -80,9 +87,10 @@ class ScreenPolicy:
     max_hold: float = 0.080  # s, maintien d'un appui ; relâchement garanti par l'appelant
     world_click_allowed: bool = False  # aucun clic gauche dans le monde sans capacité de destruction
     expected_interface: Interface = Interface.CHEST
-    # Titres des conteneurs standard (dépendent de la langue : L8 les dérivera du profil).
-    standard_titles: frozenset[str] = frozenset({"Chest", "Large Chest", "Coffre", "Grand coffre"})
-    # Q10 : titres de menus de plugin acceptés (clé de configuration ajoutée en L8) ; vide = refus par défaut.
+    # Titres des conteneurs standard : dépendent de la langue du client (``policy_from_language``) ; la valeur par
+    # défaut n'est que le repli ``FALLBACK_STANDARD_TITLES``.
+    standard_titles: frozenset[str] = FALLBACK_STANDARD_TITLES
+    # Q10 : titres de menus de plugin acceptés (clé facultative ``screen.plugin_titles``) ; vide = refus par défaut.
     plugin_title_allowlist: frozenset[str] = frozenset()
     # Faille « lecture garée / survol » (L7) : exige une relecture curseur garé, intercalée entre deux trames
     # survolées, identique à la lecture. ``False`` par défaut seulement pour la compatibilité des appelants
@@ -102,6 +110,44 @@ class ScreenPolicy:
     def strict(cls, **changes):
         """Politique du chemin réel : la relecture curseur garé est exigée avant tout clic de case."""
         return cls(**{**changes, "require_parked_recheck": True})
+
+
+def standard_titles_from_lang(lang: Mapping) -> frozenset:
+    """Titres de coffre simple et double dans la langue du client (``container.chest``, ``container.chestDouble``).
+
+    ``Uncertain`` si le fichier de langue n'est pas un objet de chaînes ou ne porte pas ces clés : un titre n'est jamais
+    reconstitué ni traduit.
+    """
+    if not isinstance(lang, Mapping):
+        raise Uncertain("Fichier de langue : un objet de chaînes est attendu.")
+    titles = []
+    for key in LANG_CHEST_KEYS:
+        value = lang.get(key)
+        if not isinstance(value, str) or not value.strip() or "%" in value:
+            raise Uncertain(f"Fichier de langue : clé {key} absente ou inutilisable.")
+        titles.append(value.strip())
+    return frozenset(titles)
+
+
+def policy_from_language(lang, *, plugin_titles=(), base=None):
+    """``(politique, problèmes)`` : ``base`` (``ScreenPolicy.strict()`` par défaut) dont les titres standard viennent du
+    fichier de langue ``lang`` (mapping, ou ``None`` si la langue n'est pas lisible) et dont la liste blanche de
+    plugins est ``plugin_titles``. Sans langue exploitable, les titres sont ``FALLBACK_STANDARD_TITLES`` et un
+    ``Problem`` ``policy.standard_titles`` le signale (``masked`` si aucune langue n'est disponible, ``unreadable`` si
+    elle l'est mais inutilisable) ; la politique reste utilisable, la garde du clic et ses exigences sont inchangées.
+    """
+    base = ScreenPolicy.strict() if base is None else base
+    problems = ()
+    try:
+        if lang is None:
+            raise Uncertain("aucun fichier de langue lisible")
+        titles = standard_titles_from_lang(lang)
+    except Uncertain as error:
+        titles = FALLBACK_STANDARD_TITLES
+        code = "masked" if lang is None else "unreadable"
+        problems = (Problem(code, "policy.standard_titles",
+                            f"titres de coffre de repli (anglais, français) : {error}"),)
+    return replace(base, standard_titles=titles, plugin_title_allowlist=frozenset(plugin_titles)), problems
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -168,7 +214,7 @@ def capability_mask(observation, profile, names=None):
 
 
 def observation_context(removals, names=None):
-    """Valeur destinée à ``context.observation`` (L8 l'ajoutera au protocole, sans modification ici)."""
+    """Valeur de ``context.observation`` du protocole v1 (additive, présente seulement avec le backend écran)."""
     names = tuple(RULES) if names is None else tuple(names)
     removed = {r.name for r in removals}
     available = [name for name in names if name not in removed]

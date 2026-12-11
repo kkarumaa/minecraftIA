@@ -68,6 +68,62 @@ def serve_backend(args, config, backend):
     serve(engine, sys.stdin, sys.stdout, agent, managed)
 
 
+def observe_screen_config(args):
+    """Clé ``screen`` de la configuration, vérifiée avant tout accès aux fenêtres (aucun effet de bord)."""
+    from minecraftia.state import load_screen_config
+
+    if not 0 <= args.wait <= 30:
+        raise ValueError("Utiliser --wait entre 0 et 30.")
+    screen = load_screen_config(args.config)
+    if screen is None or screen.instance_dir is None:
+        raise ValueError("La configuration doit porter la clé « screen » avec au moins instance_dir (voir le README).")
+    return screen
+
+
+def observe_screen(args, screen, desktop, target, *, build=None, make_api=None, make_layout=None, sleep=time.sleep,
+                   clock=time.monotonic):
+    """Une observation par écran en **lecture seule** : capture de la fenêtre choisie, lecture, rapport.
+
+    Aucune entrée clavier ou souris n'est envoyée (pas de ``parker``), rien n'est écrit dans l'instance du jeu
+    (``options.txt``, police et langue sont lus). Le jeu doit déjà être au premier plan. Les dépendances de plateforme
+    se remplacent pour les tests : ``build`` (``build_screen_observer``), ``make_api`` (``DesktopApi``) et
+    ``make_layout`` (disposition clavier Windows).
+    """
+    from minecraftia.engine import MAX_AGE, VERSION
+    from minecraftia.screen_observation import ScreenUncertain, jsonable
+
+    if build is None:
+        from runtime.screen_observer import build_screen_observer as build
+    if make_api is None:
+        from runtime.screen_source import DesktopApi as make_api
+    if make_layout is None:
+        def make_layout(hwnd):
+            from runtime.client_files import WindowsKeyboardLayout
+
+            try:
+                return WindowsKeyboardLayout(hwnd)
+            except OSError:
+                return None
+    hwnd = target["hwnd"]
+    print(f"Placez Minecraft au premier plan dans les {args.wait:g} secondes.", file=sys.stderr)
+    sleep(args.wait)
+    observer = build(hwnd, screen=screen, api=make_api(desktop), layout=make_layout(hwnd),
+                     calibration_dir=ROOT / "reports" / "screen")
+    read = observer.observe_report()
+    try:
+        read.observation.to_engine(now=clock(), max_age=MAX_AGE)
+        verdict = {"accepted": True}
+    except ScreenUncertain as error:
+        verdict = {"accepted": False, "code": error.code, "message": str(error)}
+    context = observer.context()
+    return {
+        "version": VERSION, "hwnd": hwnd, "read_only": True, "inputs_sent": 0,
+        "report": jsonable(read.observation), "engine": verdict,
+        "capabilities": {"mode": context["mode"], "available": context["available"], "removed": context["removed"]},
+        "needs_parking": read.needs_parking, "context": context,
+    }
+
+
 def memory_query(args):
     from minecraftia.memory import WorldMemory
 
@@ -119,6 +175,11 @@ def main():
     capture.add_argument("--capture", type=Path, required=True)
     capture.add_argument("--max-width", type=int, default=7680)
     capture.add_argument("--wait", type=float, default=5)
+    observe = commands.add_parser("observe", help="Lire l’écran du jeu sans aucune entrée (lecture seule).")
+    observe.add_argument("--config", type=Path, required=True,
+                         help="Configuration avec la clé « screen » (et, facultative, « window »).")
+    observe.add_argument("--hwnd", type=int)
+    observe.add_argument("--wait", type=float, default=5)
     guarded = commands.add_parser("session")
     guarded.add_argument("--hwnd", type=int)
     guarded.add_argument("--config", type=Path, required=True)
@@ -206,6 +267,7 @@ def main():
     if args.command == "stop":
         STOP_FILE.touch()
         return {"stopped": True}
+    screen = observe_screen_config(args) if args.command == "observe" else None
     desktop = Windows()
     if args.command == "status":
         from minecraftia.window_selection import classify, process_name
@@ -224,6 +286,8 @@ def main():
             STOP_FILE.unlink(missing_ok=True)
             return {"stopped": False}
         target = desktop.choose(args.hwnd, load_window_criteria(args.config))
+        if args.command == "observe":
+            return observe_screen(args, screen, desktop, target)
         if args.command == "capture":
             if args.capture.suffix.lower() != ".png":
                 raise ValueError("La destination de capture doit porter l’extension .png.")

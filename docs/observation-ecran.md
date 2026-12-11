@@ -196,6 +196,14 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - Dérivations : `open_chest` depuis le bloc visé (immobile, ≤ 5 s), `empty_hands` en menu depuis la dernière vue de jeu, `target_chest_partner` depuis les propriétés `facing`/`type` de F3 (hypothèse à qualifier). Rupture de continuité ⇒ nouvelle époque de session.
 - Phase : `PhaseSource` injectée ; sans elle, `to_engine` refuse jusqu'à L9.
 
+### 1.12 Précisions apportées par le lot L8 (simulation)
+
+- Configuration : clé facultative `screen` (`instance_dir`, `plugin_titles`, `version`, `loader`, chemins de police et de langue, `assets_dir`/`assets_index`), validée par `Config.load` mais hors de `Config` pour que `asdict(config)`, `context.permissions` et les reçus Forge restent identiques ; chaque consommateur la lit par `load_screen_config`.
+- Titres standard de coffre lus dans le fichier de langue (`container.chest`, `container.chestDouble`) ; valeurs codées en dur réduites à un repli `FALLBACK_STANDARD_TITLES` signalé par un `Problem`.
+- Protocole v1 : `context.observation` présent seulement si le backend fournit `observation_context()` (backend écran) ; simulation et Forge inchangés. Avant toute lecture : `observed: false`, `observe_only`.
+- Mémoire : `metadata.provenance` validé à l'enregistrement s'il est présent ; anciens instantanés relus sans changement.
+- CLI : `mc.py observe --config … [--hwnd] [--wait]` en lecture seule (`read_only: true`, `inputs_sent: 0`). Calibration d'icônes lue sous `reports/screen/`. Sans source de phase (L9), toutes les capacités restent retirées.
+
 ## 2. Découpage capture → lecture → état
 
 ```

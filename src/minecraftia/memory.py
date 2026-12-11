@@ -91,6 +91,21 @@ def _inventory(owner, slots, block=None):
             "items": counts(slots), "slots": slots}
 
 
+def _check_provenance(metadata):
+    """``metadata.provenance`` (ajout additif, absent des anciens instantanés) : ``{champ: [source, confiance]}``,
+    confiances finies entre 0 et 1. Une provenance mal formée est refusée plutôt que stockée."""
+    if not isinstance(metadata, dict) or "provenance" not in metadata:
+        return
+    provenance = metadata["provenance"]
+    if not isinstance(provenance, dict) or len(provenance) > 256:
+        raise Uncertain("Provenance de l’observation invalide pour la mémoire.")
+    for name, entry in provenance.items():
+        if (not isinstance(name, str) or not name or not isinstance(entry, (list, tuple)) or len(entry) != 2
+                or not isinstance(entry[0], str) or not entry[0]
+                or type(entry[1]) not in (int, float) or not math.isfinite(entry[1]) or not 0 <= entry[1] <= 1):
+            raise Uncertain("Provenance de l’observation invalide pour la mémoire.")
+
+
 def _facts(observation, payload):
     reading = observation.reading
     records = {("observation", observation.session_id): payload}
@@ -259,6 +274,7 @@ class WorldMemory:
         captured_unix = self.capture_epoch + observation.captured_at
         if not math.isfinite(captured_unix) or not 0 <= age or not 0 <= captured_unix:
             raise Uncertain("Heure de capture invalide pour la mémoire.")
+        _check_provenance(observation.metadata)
         payload = _json(observation.public())
         facts = _facts(observation, payload)
 

@@ -27,6 +27,14 @@ Pour la position, lire la ligne `XYZ` de F3 et relever les angles dans `Facing`.
 
 Le mode assisté demande une heure fournie par l’opérateur à partir d’un indicateur fiable du monde. La luminosité varie avec la météo, la dimension et l’éclairage de la base. Si l’heure est inconnue, attendre une observation fiable. Pour le sommeil, vérifier d’abord le lit ciblé et ensuite l’état endormi. Pour un coffre, vérifier la cible avant interaction, l’interface effectivement ouverte et les quantités avant et après chaque transfert autorisé. Une image ambiguë du coffre ou d’un emplacement d’inventaire impose une nouvelle observation.
 
+## Observation par écran (lecture seule)
+
+La commande `scripts/mc.py observe --config <fichier> [--hwnd <hwnd>] [--wait <s>]` assemble le backend d’observation par écran (`runtime/screen_observer.py`, `build_screen_observer`) sur la fenêtre choisie comme pour `status`, capture une rafale de deux trames et affiche : `report` (la `ScreenObservation` complète avec ses problèmes), `engine` (accepté, ou code de refus de `to_engine`), `capabilities` (mode, capacités offertes, capacités retirées avec observation manquante, motif et remède), `needs_parking` et `context` (profil client, titres de menu acceptés, problèmes de calibration et de ressources). `read_only` vaut `true` et `inputs_sent` vaut 0 : aucune entrée n’est émise (pas de rappel de stationnement du curseur) et rien n’est écrit dans l’instance. La fenêtre doit être au premier plan et l’arrêt d’urgence est vérifié avant chaque capture.
+
+Ressources lues, toujours en lecture seule, désignées par la clé facultative `screen` de la configuration ([README](../README.md#observer-lécran-lecture-seule)) : `options.txt` (raccourcis par position physique, échelle d’interface, langue, `reducedDebugInfo`), la feuille de glyphes et le fichier de langue du client. Les titres standard de coffre viennent de `container.chest` et `container.chestDouble` de ce fichier ; `FALLBACK_STANDARD_TITLES` (anglais et français) n’est qu’un repli signalé quand la langue n’est pas lisible. Les menus de plugin sont refusés sauf si leur titre figure dans `screen.plugin_titles` **et** que leur géométrie est celle d’un conteneur standard (Q10).
+
+Limites actuelles : la phase jour/nuit n’est pas lue (le moteur refuse l’observation jusqu’au lot L9), aucune capacité n’est exécutable par ce backend (`execute` refuse ; `ScreenControl` reste à construire), les objets enchantés ne sont pas identifiés, et toutes les valeurs de lecture (F3, gabarits, géométrie) sont des hypothèses à qualifier sur 1.20.6. La commande n’a été exécutée qu’avec des dépendances simulées.
+
 ## Qualification hors du monde réel
 
 1. Exécuter les tests automatisés avec des observations et des entrées simulées. Vérifier les interruptions, la perte de focus, la position inconnue, les limites de la base et la comparaison avant/après.

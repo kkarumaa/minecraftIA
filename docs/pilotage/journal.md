@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Lot L8 de l’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (L8), Haiku (vérifications).
+- **Objectif de la session :** rendre l’observation par écran utilisable depuis l’entrée publique, en lecture seule, par des changements additifs.
+- **Réalisé :** clé de configuration `screen` (`state.py`), titres standard depuis la langue (`screen_policy.py`, `screen_adapter.py`, `runtime/screen_observer.py`, `read_configured_lang` dans `runtime/client_files.py`), `context.observation` (`manager.py`), validation de `metadata.provenance` (`memory.py`), commande `mc.py observe` en lecture seule, `tests/test_screen_integration.py` (34 tests), README, `docs/control-windows.md`, `docs/manager.md`. Précisions dans la section 1.12 de `docs/observation-ecran.md`.
+- **Vérifications :** simulation uniquement. `ruff check` OK ; `unittest` 610 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK ; clés v1 du contexte inchangées hors mode écran ; parcours JSON par `protocol.serve` avec dépendances simulées.
+- **Décisions :** `screen` hors de `Config` pour ne pas exposer de chemins dans `context.permissions` ; aucune option écran ajoutée à `json`/`mcp` sans décision du joueur.
+- **Non terminé / blocages :** voir « Blocages et décisions en attente du joueur » d’etat.md.
+- **Passation :** obtenir les deux décisions, puis qualifier en lecture seule ou lancer L9.
+
 ## 2026-12-11 — Lot L7 de l’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (L7), Haiku (vérifications).

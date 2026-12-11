@@ -25,6 +25,21 @@ Le transport JSON reçoit une requête par ligne. `version` vaut 1, `op` désign
 5. Examinez le résultat, puis relisez l’état avant de continuer. Chaque requête d’action porte un `request_id`. Après une réponse perdue, renvoyez la même requête avec le même identifiant ou consultez `request_status`.
 6. Contrôlez les critères de la dernière révision avec `mission_verify`. Les contrôles renvoient `confirmed`, `unmet` ou `unavailable`. `mission_status` renvoie les opérations, la vérification enregistrée et le travail restant. Une vérification donne le résultat au moment indiqué, pour la révision indiquée.
 
+### Clé `context.observation` (backend d’observation par écran)
+
+Quand la session s’appuie sur le backend d’observation par écran, la réponse de `context` porte en plus la clé `observation` ; elle est **absente** avec la simulation et avec Forge, dont la réponse ne change pas. Les clés existantes (`world`, `dimension`, `backend`, `permissions`, `capabilities`, `criteria_schema`, `local_profile`, `pending`) restent inchangées. `observation` décrit ce que l’écran permet aujourd’hui et se recalcule à chaque `state` :
+
+| Champ | Contenu |
+| --- | --- |
+| `observed` | `false` tant qu’aucune lecture n’a eu lieu (alors `mode` vaut `observe_only` et `available` est vide) : lire `state` d’abord. |
+| `mode` | `actions` si au moins une capacité est offerte, sinon `observe_only`. |
+| `available`, `removed` | Capacités offertes ; capacités retirées avec `name`, `missing` (observations manquantes), `reason` (`reduced_debug_info`, `f3_closed`, `unreadable_scale`, `unknown_keys`, `unknown_format`, `unsupported_interface`, `masked`…) et `restores` (ce qui la rétablirait). |
+| `profile`, `session_id`, `interface`, `problems`, `cursor_parking` | Profil du client (version, langue, échelle, motifs), session, interface lue, problèmes de la dernière lecture. |
+| `menu_titles` | Titres de coffre standard acceptés, liste blanche de menus de plugin et `source` (`language`, `fallback` ou `explicit`). |
+| `calibration`, `resources` | Problèmes de calibration d’icônes et de ressources du client (langue illisible : titres de repli). |
+
+Ajout additif, sans migration : un client v1 qui ignore la clé `observation` continue de fonctionner. Les observations stockées dans la mémoire portent aussi `metadata.provenance` (`{champ: [source, confiance]}`, confiance entre 0 et 1) ; les anciens instantanés, qui n’en ont pas, restent lisibles. `mode: actions` décrit les conditions d’observation ; le backend écran n’exécute encore aucune action.
+
 ### Critères vérifiables
 
 | Type | Champs en plus de `id` et `kind` | Preuve |

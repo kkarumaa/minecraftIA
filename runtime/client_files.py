@@ -323,3 +323,14 @@ def read_lang_from_assets(assets_dir, language, index_id=None):
     if hashlib.sha1(data).hexdigest() != entry:
         raise Uncertain("Fichier de langue : somme de contrôle différente de l'index.")
     return parse_lang(data)
+
+
+def read_configured_lang(language, *, lang_path=None, lang_member=None, assets_dir=None, assets_index=None):
+    """Fichier de langue du client d'après la configuration ``screen`` (lecture seule) : ``lang_path`` (+
+    ``lang_member`` d'une archive), sinon le dossier d'actifs ``assets_dir`` (+ ``assets_index``) pour la ``language``
+    d'``options.txt``. ``Uncertain`` si rien n'est configuré, ou si le fichier est absent ou invalide."""
+    if lang_path is not None:
+        return read_lang(lang_path, lang_member)
+    if assets_dir is not None:
+        return read_lang_from_assets(assets_dir, language, assets_index)
+    raise Uncertain("Aucune source de langue configurée (screen.lang_path ou screen.assets_dir).")

@@ -113,16 +113,26 @@ class ScreenAdapter:
         self._publish(read)
         return read
 
+    def observation_context(self):
+        """Crochet lu par ``ManagedSession.context`` : valeur de ``context.observation`` (protocole v1, additif)."""
+        return self.context()
+
     def context(self):
         """Valeur additive de ``context.observation`` : mode, capacités offertes et retirées avec leur motif, profil,
         problèmes de la dernière lecture. Sérialisable en JSON."""
         context = observation_context(self._removals, self.names)
         read = self.last_read
+        context["observed"] = read is not None
+        if read is None:  # aucune lecture : aucune capacité n'est offerte (comme ``capabilities``), jamais « actions »
+            context["mode"], context["available"] = "observe_only", []
         profile = self.profile
         context["profile"] = {
             "fingerprint": profile.fingerprint,
             "version": profile.version.value, "language": profile.language.value,
             "gui_scale": profile.gui_scale.value, "reasons": [str(reason) for reason in profile.reasons]}
+        policy = self.config.policy
+        context["menu_titles"] = {"standard": sorted(policy.standard_titles),
+                                  "plugin_allowlist": sorted(policy.plugin_title_allowlist)}
         if read is not None:
             observation = read.observation
             context["session_id"] = observation.session_id

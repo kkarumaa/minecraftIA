@@ -68,7 +68,7 @@ class ManagedSession:
 
     def context(self):
         profile_report = getattr(self.agent, "profile_report", None)
-        return {
+        context = {
             "world": self.world, "dimension": self.dimension, "backend": self.source,
             "permissions": asdict(self.engine.config),
             "capabilities": self.engine.capabilities(),
@@ -76,6 +76,12 @@ class ManagedSession:
             "local_profile": profile_report() if profile_report is not None else None,
             "pending": self.memory.pending(*self.scope),
         }
+        # Ajout additif du protocole v1 : seul le backend d'observation par écran décrit ses capacités retirées, ses
+        # motifs et ce qui les rétablirait. Sans lui, la clé est absente et la réponse reste celle d'avant.
+        describe = getattr(self.engine.backend, "observation_context", None)
+        if callable(describe):
+            context["observation"] = describe()
+        return context
 
     def mission(self, mission_id):
         record = self.memory.get_mission(*self.scope, mission_id)

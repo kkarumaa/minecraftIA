@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-11.
-Dernière vérification : 2026-12-11, sur `3c4ea92` augmenté du lot L7 (commité avec cette mise à jour) : `ruff check` OK ; `unittest` 576 tests OK, 1 sauté (fenêtre témoin, `MINECRAFTIA_WINDOW_TESTS`) ; `compileall` OK ; `pip check` OK. Simulation uniquement.
+Dernière vérification : 2026-12-11, sur `83e2b8a` augmenté du lot L8 (commité avec cette mise à jour) : `ruff check` OK ; `unittest` 610 tests OK, 1 sauté (fenêtre témoin, `MINECRAFTIA_WINDOW_TESTS`) ; `compileall` OK ; `pip check` OK. Simulation uniquement.
 
 ## Exigences et état de livraison
 
@@ -19,7 +19,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | E2 | Moteur d’inférence et modèle interchangeables, profil exploitable par la manageuse | partiel | Contrat `LocalAgent`, table de fabriques `engines`, `recommended_granularity` | Qualifier un second moteur ; granularité recommandée mesurée seulement en simulation. |
 | E3 | Pilotage des missions par une manageuse externe (JSON/MCP v1), délégation, reprise sans duplication | livré en simulation | Tests `test_manager`, `test_protocol` ; parcours JSON documenté | Vérifier un parcours complet en jeu. |
 | E4 | Mémoire du monde persistante, interrogeable hors jeu | livré en simulation | SQLite `reports/worlds.sqlite3`, commande `memory` | Alimenter depuis des observations réelles sans mod ; écarts mémoire/observation en jeu. |
-| E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Capture GDI de la fenêtre ; détection de fenêtre indépendante du titre (simulation) ; lecture de l’état transcrite par un opérateur ; [interface validée](../observation-ecran.md) ; lots 0, L1 (trames Win32), L2 (profil client), L3 (glyphes, lecture F3), L4 (interfaces, cases, quantités), L5 (icônes), L6 (politique, garde du clic) et L7 (assemblage, adaptateur moteur, test de bout en bout) codés et testés en simulation ; non branché sur `scripts/mc.py` ni sur la manageuse (L8) | **Chantier principal** : lecture automatique de l’écran (F3, interfaces, inventaires), gestion de `reducedDebugInfo`, qualification par variante. |
+| E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Capture GDI de la fenêtre ; détection de fenêtre indépendante du titre (simulation) ; lecture de l’état transcrite par un opérateur ; [interface validée](../observation-ecran.md) ; lots 0, L1 (trames Win32), L2 (profil client), L3 (glyphes, lecture F3), L4 (interfaces, cases, quantités), L5 (icônes), L6 (politique, garde du clic) et L7 (assemblage, adaptateur moteur, test de bout en bout) codés et testés en simulation  ; L8 : commande `mc.py observe` en lecture seule, clé de configuration `screen`, `context.observation` dans le protocole v1 (non exposé par les commandes `json`/`mcp`) | **Chantier principal** : lecture automatique de l’écran (F3, interfaces, inventaires), gestion de `reducedDebugInfo`, qualification par variante. |
 | E6 | Exécution d’actions sans mod, même circuit de validation pour toutes les origines | partiel | `SendInput` à codes physiques, arrêt d’urgence et relâchement testés en simulation | S’adapter aux raccourcis et réglages du client et garantir l’absence de clic gauche hors interface (voir Dette) ; brancher l’observation automatique, qualifier pas, visée, ouverture, transfert, sommeil sur l’instance vanilla. |
 | E7 | Catalogue de capacités reflétant backend, qualification et autorisations | partiel | Catalogue simulation ; catalogue Forge vide | Catalogue du backend écran ; retrait motivé des capacités non observables sur serveur. |
 | E8 | Fabrication et cuisson (mission ferme à fer) | à faire | Spécifiées dans [control-windows.md](../control-windows.md#capacités-de-collecte) | Implémenter après l’observation des interfaces. |
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Lot L8 de l’[interface d’observation](../observation-ecran.md) (intégration : `scripts/mc.py`, `context.observation` dans le protocole v1, `metadata.provenance` avec tests de compatibilité, clé de configuration de la liste blanche de titres, titres standard dérivés du fichier de langue, README et `docs/control-windows.md`).
+1. Première session en jeu sur l’instance vanilla FTB (monde de qualification restauré) : `mc.py observe` en lecture seule pour qualifier détection de fenêtre, profil client, police, F3, interfaces et icônes (voir la dette), avec l’accord du joueur.
 2. Lot L9 (phase jour/nuit et assouplissement de `check_state`), puis E6 (`ScreenControl` : exécution des entrées sur ce backend, séquence de la garde du clic, stationnement du curseur).
 3. Dès qu’une session en jeu est possible, qualifier en priorité la lecture F3 (ombre du texte, couleurs, formats des lignes, géométrie) : toutes les valeurs par défaut de L3 sont des hypothèses. Trancher en L7 le code de refus des écrans sans menu (pause, mort, chat : `inconsistent` aujourd’hui, `masked` ou code dédié proposé). Avant L3 : faire valider au joueur l’installation de numpy (version épinglée dans `requirements.txt`).
 3. Qualifier la détection de fenêtre (processus Java, classe `GLFW30`, lecture de l’exécutable) sur l’instance vanilla FTB, sans envoyer d’entrée.
@@ -50,7 +50,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 ## Dette et anomalies connues
 
 - Détection de fenêtre (`src/minecraftia/window_selection.py`) vérifiée seulement avec des fenêtres simulées : la classe `GLFW30` et la lecture de l’exécutable du processus de l’instance FTB restent à qualifier ; les clients d’une autre bibliothèque de fenêtrage exigent la clé `window`.
-- Titres standard de coffre codés par défaut en anglais et en français dans `screen_policy.py` : à dériver du fichier de langue du client en L8.
+- Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.
+- Les commandes `json`/`mcp` et `memory --backend` n’exposent pas encore le backend écran (décision du joueur attendue).
 - Assemblage (L7) : géométrie de la barre rapide, lignes F3 `facing`/`type` du coffre, rendu de la surbrillance au survol, `PARK_OFFSET`, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier ; garde du clic : résiduel d’un contenu qui change puis revient entre deux trames.
 - Interfaces (L4) et icônes (L5) : couleurs du biseau et du fond, positions des cases, écart de 13 px, écrans sans cases, curseur système en jeu, zones de quantité et de durabilité, stabilité des icônes 3D et du reflet, infobulles, noms ambigus du fichier de langue : à qualifier sur 1.20.6. Objets enchantés non identifiables.
 - Lecture F3 (L3) : couleurs, présence de l’ombre, formats des lignes, géométrie, lignes masquées par `reducedDebugInfo` et portée de 6 blocs à qualifier sur 1.20.6 ; `target_chest_partner` non produit (coffre visé refusé).
@@ -64,4 +65,5 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Aucune pour l’instant.
+- Exposer le backend écran en lecture seule aux commandes `json`/`mcp` (et `memory --backend screen`) avant E6, ou attendre E6.
+- Autoriser une première session de qualification en lecture seule sur l’instance vanilla FTB.
