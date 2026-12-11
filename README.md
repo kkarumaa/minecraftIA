@@ -115,7 +115,13 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 Utilisez Python 3.12. Si nécessaire, créez l’environnement avec `py -3.12 -m venv .venv` ou avec le chemin de votre installation Python. La bibliothèque standard suffit pour la capture GDI et l’encodage PNG. Pour développer, installez aussi les outils de vérification (Ruff, linter) avec `& $python -m pip install -r requirements-dev.txt`.
 
-Attribuez à `$hwnd` la valeur du champ `hwnd` de la fenêtre voulue dans `status`. Avec une seule fenêtre Java vérifiée, `--hwnd` est facultatif. Si Windows refuse de lire l’exécutable et que `requires_hwnd` vaut `true`, vérifiez le titre et la classe GLFW, puis indiquez explicitement le handle. La détection automatique reconnaît aujourd’hui les titres commençant par `Minecraft` et celui de Direwolf20 ; pour un autre lanceur ou modpack, passez `--hwnd`. `capture` attend cinq secondes par défaut pour vous laisser passer au jeu. Cette commande reste disponible après un arrêt et n’envoie aucune entrée. Utilisez un client en mode fenêtré, entièrement visible, sans superposition ni changement de résolution pendant les actions.
+La fenêtre du jeu est détectée **sans dépendre de son titre** : fenêtre visible de premier niveau, processus Java (`javaw.exe` ou `java.exe`) et classe de fenêtre `GLFW30` (clients LWJGL3 récents). Priorité : `--hwnd` explicite, puis critères de la clé facultative `window` de la configuration (`--config`, acceptée par `status` et `capture`), puis critères par défaut. `status` liste les fenêtres correspondantes (`games`), celles dont l’exécutable est inaccessible (`unverifiable`, jamais choisies automatiquement) et les fenêtres proches rejetées. S’il y a zéro ou plusieurs correspondances, la commande échoue en listant les candidats (hwnd, pid, processus, classe, titre) sans en choisir un : relevez alors le `hwnd` voulu dans `status` et passez `--hwnd`, ou précisez `window`. Pour un client d’une autre classe ou d’un autre processus (ou pour départager plusieurs instances), ajoutez à la configuration :
+
+```json
+"window": {"processes": ["javaw.exe", "java.exe"], "classes": ["GLFW30"], "title_pattern": "^Mon modpack"}
+```
+
+Les trois champs sont facultatifs ; sans la clé `window`, les valeurs par défaut ci-dessus s’appliquent et les configurations existantes restent valides. `title_pattern` (expression régulière, recherche partielle) est un critère complémentaire, jamais requis. Un `--hwnd` explicite doit désigner une fenêtre visible de premier niveau mais n’est pas recoupé avec les critères : à vous de le vérifier. `capture` attend cinq secondes par défaut pour vous laisser passer au jeu. Cette commande reste disponible après un arrêt et n’envoie aucune entrée. Utilisez un client en mode fenêtré, entièrement visible, sans superposition ni changement de résolution pendant les actions.
 
 ## Préparer une zone et une session
 

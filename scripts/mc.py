@@ -1,20 +1,22 @@
 """MinecraftIA Windows entry point for observation and guarded actions."""
 
 import argparse
-from contextlib import nullcontext
 import json
 import multiprocessing
-from pathlib import Path
 import sys
 import time
+from contextlib import nullcontext
+from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
+from runtime.minecraft_control import STOP_FILE, ControlError, Windows, run_action
+
 from minecraftia.session import session
 from minecraftia.state import Config
-from runtime.minecraft_control import ControlError, STOP_FILE, Windows, run_action
+from minecraftia.window_selection import load_window_criteria
 
 
 def structured(args):
@@ -36,7 +38,7 @@ def structured(args):
 
 
 def serve_backend(args, config, backend):
-    from minecraftia.engine import Engine, VERSION
+    from minecraftia.engine import VERSION, Engine
 
     engine = Engine(config, backend)
     if args.command == "demo":
@@ -106,9 +108,12 @@ def benchmark(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("status", "stop", "reset-stop"):
+    status = commands.add_parser("status")
+    status.add_argument("--config", type=Path, help="Clé facultative « window » pour les critères de fenêtre.")
+    for name in ("stop", "reset-stop"):
         commands.add_parser(name)
     capture = commands.add_parser("capture")
+    capture.add_argument("--config", type=Path, help="Clé facultative « window » pour les critères de fenêtre.")
     capture.add_argument("--hwnd", type=int)
     capture.add_argument("--focus", action="store_true")
     capture.add_argument("--capture", type=Path, required=True)
@@ -203,16 +208,22 @@ def main():
         return {"stopped": True}
     desktop = Windows()
     if args.command == "status":
-        candidates = desktop.candidates()
-        games = [item for item in candidates if item["verified_java"] or item["requires_hwnd"]]
-        return {"games": games, "rejected": [item for item in candidates if item not in games],
-                "stop_requested": STOP_FILE.exists()}
+        from minecraftia.window_selection import classify, process_name
+
+        criteria = load_window_criteria(args.config)
+        games, unverifiable, rejected = classify(desktop.candidates(), criteria)
+        # Seules les fenêtres d'un processus Java ou de la classe voulue sont détaillées (pas les autres applications).
+        relevant = {name.lower() for name in criteria.processes}
+        rejected = [item for item in rejected if process_name(item["executable"]) in relevant
+                    or item["class_name"].lower() in {name.lower() for name in criteria.classes}]
+        return {"games": games, "unverifiable": unverifiable, "rejected": rejected,
+                "criteria": criteria.describe(), "stop_requested": STOP_FILE.exists()}
     lock = desktop.lock()
     try:
         if args.command == "reset-stop":
             STOP_FILE.unlink(missing_ok=True)
             return {"stopped": False}
-        target = desktop.choose(args.hwnd)
+        target = desktop.choose(args.hwnd, load_window_criteria(args.config))
         if args.command == "capture":
             if args.capture.suffix.lower() != ".png":
                 raise ValueError("La destination de capture doit porter l’extension .png.")

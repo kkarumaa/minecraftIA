@@ -1,10 +1,10 @@
+import json
+import sys
+import unittest
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import json
 from pathlib import Path
-import sys
 from threading import Thread
-import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from minecraftia.engine import Engine
 from minecraftia.inference import InferenceError, load_agent, make_agent
-
+from minecraftia.state import Config
 
 EXAMPLE = ROOT / "config.inference.example.json"
 CATALOG = [{"name": "transfer_exact", "parameters": {"type": "object"}}]
@@ -178,7 +178,8 @@ class OllamaHTTPTests(unittest.TestCase):
 
     def test_checks_catalog_parameter_constraints_before_returning_action(self):
         backend = type("Backend", (), {"capabilities": ("transfer_exact",)})()
-        catalogue = Engine(None, backend).capabilities()
+        config = Config.load(ROOT / "config.example.json")
+        catalogue = Engine(config, backend).capabilities()
         args = {"quantity": 3, "direction": "take", "item": "minecraft:iron_ingot"}
         for invalid in ({"quantity": True}, {"quantity": 2400}, {"direction": "drop"}, {"item": 2}):
             with self.subTest(invalid=invalid), self.assertRaises(InferenceError):

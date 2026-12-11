@@ -3,18 +3,20 @@
 
 """Bounded Windows input adapter for a foreground Minecraft game. Python 3.8+."""
 import ctypes as C
-from ctypes import wintypes as W
 import math
 import multiprocessing as MP
 import os
-from pathlib import Path
 import sys
 import time
+from ctypes import wintypes as W
+from pathlib import Path
 
 if __name__ == '__main__':
     sys.exit('Use scripts/mc.py. Raw input actions are disabled.')
 
 from runtime.win_capture import ScreenCapture
+
+from minecraftia.window_selection import WindowCriteria, WindowSelectionError, classify, select_window
 
 ROOT = Path(__file__).resolve().parent
 STOP_FILE = ROOT / '.minecraft-control-stop'
@@ -160,37 +162,26 @@ class Windows:
                 'minimized': bool(self.u.IsIconic(hwnd))}
 
     def candidates(self):
+        """Toutes les fenêtres visibles de premier niveau (sans filtre sur le titre)."""
         found = []
         def visit(hwnd, _):
             if self.u.IsWindowVisible(hwnd):
-                length = self.u.GetWindowTextLengthW(hwnd)
-                title = C.create_unicode_buffer(length + 1)
-                self.u.GetWindowTextW(hwnd, title, length + 1)
-                if (title.value.startswith('Minecraft') or title.value.startswith('FTB Presents Direwolf20 1.20.1')) and 'Launcher' not in title.value:
-                    item = self.describe(hwnd)
-                    item['verified_java'] = (Path(item['executable']).name.lower() in ('javaw.exe', 'java.exe')
-                                             and item['class_name'] == 'GLFW30')
-                    item['requires_hwnd'] = (not item['executable'] and item['class_name'] == 'GLFW30'
-                                             and item['title'] == 'FTB Presents Direwolf20 1.20.1')
-                    found.append(item)
+                found.append(self.describe(hwnd))
             return True
         callback = self.enum_cb(visit)
         if not self.u.EnumWindows(callback, 0):
             raise ControlError('Unable to enumerate game windows.')
         return found
 
-    def games(self):
-        return [item for item in self.candidates() if item['verified_java'] or item['requires_hwnd']]
+    def games(self, criteria=None):
+        return classify(self.candidates(), criteria or WindowCriteria())[0]
 
-    def choose(self, hwnd=None):
-        candidates = self.games()
-        if hwnd is not None:
-            candidates = [w for w in candidates if w['hwnd'] == hwnd]
-        elif any(w['requires_hwnd'] for w in candidates):
-            raise ControlError('Executable unavailable for the FTB window. Confirm it visually and pass --hwnd from status.')
-        if len(candidates) != 1:
-            raise ControlError('Expected exactly one Minecraft game window; found %d. Use status and --hwnd.' % len(candidates))
-        return candidates[0]
+    def choose(self, hwnd=None, criteria=None):
+        """Priorité : hwnd explicite, critères configurés, critères par défaut (voir window_selection)."""
+        try:
+            return select_window(self.candidates(), criteria, hwnd)
+        except WindowSelectionError as exc:
+            raise ControlError(str(exc)) from exc
 
     def focus(self, target):
         if target['minimized']:
@@ -247,7 +238,9 @@ class Windows:
     def _send(self, event):
         C.set_last_error(0)
         if self.u.SendInput(1, C.byref(event), C.sizeof(INPUT)) != 1:
-            raise ControlError('SendInput failed (Win32 error %d); game may have a different privilege level.' % C.get_last_error())
+            raise ControlError(
+                f'SendInput failed (Win32 error {C.get_last_error()}); '
+                'game may have a different privilege level.')
 
     def key(self, name, pressed):
         scan, _, extended = KEYS[name]
@@ -318,7 +311,8 @@ class Windows:
 
     def client_box(self, target):
         rect, point = W.RECT(), W.POINT(0, 0)
-        if not self.u.GetClientRect(target['hwnd'], C.byref(rect)) or not self.u.ClientToScreen(target['hwnd'], C.byref(point)):
+        if (not self.u.GetClientRect(target['hwnd'], C.byref(rect))
+                or not self.u.ClientToScreen(target['hwnd'], C.byref(point))):
             raise ControlError('Unable to locate the game client rectangle.')
         if rect.right <= 0 or rect.bottom <= 0:
             raise ControlError('The game client rectangle is empty.')

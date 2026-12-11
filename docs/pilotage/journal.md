@@ -18,6 +18,23 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Test corrigé, détection de fenêtre, proposition d’observation
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agents Sonnet (test, détection de fenêtre, proposition, constats Ruff) et Haiku (vérifications).
+- **Objectif de la session :** reprise du pilotage, puis les trois premières « Prochaines étapes » validées par le joueur.
+- **Réalisé :**
+  - Reprise : pilotage cohérent avec git ; seul écart, le commit `1a9ee3b` cité par l’entrée « Recentrage » n’est sur aucune branche (fusionné dans `613148f`, voir correction ci-dessous).
+  - Test en échec corrigé dans `tests/test_inference.py` : le test construisait `Engine(None, …)` ; il charge désormais `config.example.json`, moteur inchangé.
+  - Détection de fenêtre par processus Java et classe `GLFW30`, sans titre ni Direwolf20 codé en dur : `src/minecraftia/window_selection.py` (nouveau), `runtime/minecraft_control.py`, `src/minecraftia/state.py` (clé facultative `window`), `scripts/mc.py` (`--config` pour `status` et `capture`), `tests/test_window_detection.py` (15 tests), README et `docs/control-windows.md`.
+  - Proposition `docs/observation-ecran.md` (statut « à valider ») : contrat d’observation, frontière runtime/src, cas serveur, garde du clic gauche, options de lecture avec et sans dépendance, plan de tests, questions Q1–Q10, découpage en lots.
+  - Constats Ruff des fichiers ci-dessus corrigés (style seulement).
+- **Vérifications :** simulation uniquement. `ruff check` OK ; `unittest` 87 tests OK ; `compileall` OK ; `pip check` OK. `mc.py status` lancé en lecture seule sans fenêtre de jeu ouverte : 0 candidat, message attendu. Rien en Minecraft.
+- **Décisions :** voir etat.md (détection de fenêtre et sortie de `status`).
+- **Non terminé / blocages :** réponses du joueur à Q1–Q10 ; détection non qualifiée sur un vrai client.
+- **Passation :** faire trancher Q1–Q10, amender la proposition, puis lancer le lot 0.
+
+**Correction (2026-12-11) de l’entrée « Recentrage sur un moteur indépendant du client » :** le commit `1a9ee3b` qu’elle cite a été fusionné dans `613148f` et n’est plus accessible depuis aucune branche ; lire `613148f`.
+
 ## 2026-12-11 — Ajout de Ruff aux vérifications
 
 - **Agent / modèle :** Claude Code (Opus 5.5).

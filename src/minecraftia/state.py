@@ -1,10 +1,12 @@
 """Configuration and manually verified readings from native client captures."""
 
-from dataclasses import dataclass
 import json
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
+
+from .window_selection import WindowConfigError, WindowCriteria, parse_window_criteria
 
 
 class Uncertain(ValueError):
@@ -30,9 +32,10 @@ class Zone:
     travel: float
 
     def contains(self, point, margin=0.0):
+        # strict=False : comportement historique conservé, longueurs non garanties égales.
         return (math.dist(point, self.origin) <= self.radius - margin
                 and all(low + margin <= value <= high - margin
-                        for value, low, high in zip(point, self.low, self.high)))
+                        for value, low, high in zip(point, self.low, self.high, strict=False)))
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,7 @@ class Config:
     dimension: str
     bed: tuple | None
     chests: tuple
+    window: WindowCriteria = WindowCriteria()
 
     @classmethod
     def load(cls, path):
@@ -74,7 +78,11 @@ class Config:
                        or not zone.contains(tuple(value + 0.5 for value in block))
                        for block in (bed, *chests) if block is not None)):
             raise Uncertain("Lit et coffres distincts, en coordonnées entières dans la zone.")
-        return cls(zone, dimension, bed, chests)
+        try:
+            window = parse_window_criteria(data.get("window"))
+        except WindowConfigError as exc:
+            raise Uncertain(str(exc)) from exc
+        return cls(zone, dimension, bed, chests, window)
 
 
 @dataclass(frozen=True)
