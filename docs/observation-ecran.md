@@ -1,6 +1,6 @@
 # Backend d'observation par écran — proposition d'interface
 
-**Statut : Validée par le joueur le 2026-12-11** (décisions Q1–Q10 en section 8.1). Aucun code n'est écrit. Les blocs Python sont des esquisses de contrats, pas des modules. Ce document prépare l'exigence E5 (observation sans mod) et sert ensuite à E6 (exécution) et E7 (catalogue). Date : 2026-12-11.
+**Statut : Validée par le joueur le 2026-12-11** (décisions Q1–Q10 en section 8.1). **Lot 0 livré (simulation)** : les contrats sont figés dans `src/minecraftia/` (modules en 8.3) ; les blocs Python ci-dessous les décrivent, le code fait foi en cas d'écart. Les lots L1–L9 ne sont pas commencés. Ce document prépare l'exigence E5 (observation sans mod) et sert ensuite à E6 (exécution) et E7 (catalogue). Date : 2026-12-11.
 
 Principe directeur : l'écran du client est la seule source du chemin principal ([AGENTS.md](../AGENTS.md#indépendance-vis-à-vis-du-client-et-du-serveur)). Chaque valeur transmise au moteur porte sa source et son niveau de confiance. **Une valeur non validée n'est jamais devinée** : elle devient inconnue, et le moteur refuse l'action qui en dépend.
 
@@ -72,7 +72,7 @@ class FrameSource(Protocol):             # runtime/ : seule couche qui touche Wi
 
 ```python
 class Interface(Enum):
-    WORLD; INVENTORY; CHEST; FURNACE; CRAFTING; BED; PAUSE; CHAT; OTHER_SCREEN; UNKNOWN
+    WORLD; INVENTORY; CHEST; FURNACE; CRAFTING; BED; PAUSE; CHAT; OTHER_SCREEN; UNKNOWN   # défini dans screen_observation.py
 
 @dataclass(frozen=True)
 class SlotReading:
@@ -85,10 +85,12 @@ class SlotReading:
 class MenuReading:
     kind: Field[Interface]               # géométrie d'abord, titre en recoupement (voir 2.2)
     title: Field[str | None]
-    slots: tuple[SlotReading, ...]
+    slots: tuple[SlotReading, ...]       # conteneur d'abord, puis 36 cases du joueur, indices contigus
     cursor_empty: Field[bool]
     progress: Field[float | None] = None # four : flèche et flamme
     fingerprint: str = ""                # type + géométrie + échelle, stable tant que le même menu reste ouvert
+    open_chest: Field[tuple[int, int, int] | None] = NOT_READ          # DERIVED, déduit de F3 (2.3)
+    open_chest_partner: Field[tuple[int, int, int] | None] = NOT_READ  # DERIVED ; None valide = coffre simple
 
 @dataclass(frozen=True)
 class WorldReading:                      # F3 et HUD
@@ -101,6 +103,7 @@ class WorldReading:                      # F3 et HUD
     empty_hands: Field[bool]             # DERIVED : case sélectionnée de la barre rapide + case de la main secondaire
     phase: Field[str]                    # "jour" | "nuit" | inconnue (voir 1.6)
     day_tick: Field[int | None]       # DERIVED : estimation par compteur (voir 1.6), jamais lu à l'écran
+    target_chest_partner: Field[tuple[int, int, int] | None]   # DERIVED de F3 ; None valide = coffre simple
 
 @dataclass(frozen=True)
 class ScreenObservation:
@@ -112,7 +115,8 @@ class ScreenObservation:
     world: WorldReading
     menu: MenuReading | None
     problems: tuple[Problem, ...]        # (code, champ, détail) lisibles par la manageuse
-    def to_engine(self) -> "engine.Observation": ...   # voir 2.3
+    interface: Field[Interface]          # interface ouverte, y compris WORLD (vue de jeu)
+    def to_engine(self, *, now=None, max_age=MAX_AGE) -> "engine.Observation": ...   # voir 2.3 et 1.7
 ```
 
 ### 1.4 Lien fenêtre / session / monde / dimension
@@ -144,6 +148,19 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - **Causes de dérive à documenter** : TPS du serveur < 20, autres joueurs qui dorment, commandes `/time`, orage qui permet de dormir.
 - **Règle avant de dormir** : estimation **et** observation visuelle doivent concorder ; sinon la phase est inconnue et aucune tentative n'a lieu. Un clic droit sur un lit de jour déplace le point de réapparition : interdit « pour voir ».
 - **Phase inconnue autorisée** pour les actions qui n'en dépendent pas. Cela exige d'assouplir `check_state` (`engine.py`/`navigation.py`), qui exige aujourd'hui la phase pour toute action : modification d'un composant existant, confiée à un lot dédié (L9, section 8.3), avec tests de non-régression. Rien n'est codé à ce stade.
+
+### 1.7 Règles figées par le lot 0 (`ScreenObservation.to_engine`)
+
+`to_engine` lève `ScreenUncertain` (sous-classe d'`Uncertain`, avec `code` ∈ {`unreadable`, `masked`, `stale`, `inconsistent`} et `names`) ; le code est celui du pire champ (gravité : `inconsistent` > `stale` > `unreadable` > `masked`). Tout `Problem` de code `inconsistent` ou `stale` bloque d'emblée.
+
+- **Interface et menu** : `interface` est exigé `OK` et différent d'`UNKNOWN`. `WORLD` exige `menu=None` ; `CHEST` exige un menu ; `MenuReading.kind` doit concorder avec `interface`, sinon refus `inconsistent`. Les autres interfaces avec menu (inventaire, four, établi, lit) sont acceptées avec `screen = "autre"` (`"lit"` pour `BED`) et `chest_slots`/`player_slots` à `None`.
+- **Refus voulu des écrans sans menu** : toute interface autre que `WORLD` sans menu (pause, mort, chat…) est refusée par `to_engine` : aucune action n'a lieu dans ces écrans. Le code de refus actuel est `inconsistent` (présence du menu incohérente avec l'interface). Il décrit mal ce cas, qui n'est pas une incohérence de lecture mais un écran non pris en charge ; `masked` ou un code dédié serait plus parlant pour la manageuse. À trancher en L7 ; le refus, lui, ne change pas.
+- **Découpe des cases (`CHEST`)** : indices contigus `0..n-1`, 27 ou 54 cases de conteneur puis 36 cases du joueur ; sinon `inconsistent`. Centres entiers, distincts, dans la fenêtre. Une case non validée rend tout son groupe `None` (jamais une case `None` isolée).
+- **Piles** : pile non annotée (aucune quantité affichée) ⇒ `count = 1` (à respecter par L4) ; case vide ⇒ `item = None` et `count` `None` ou 0.
+- **Coffre** : `open_chest`/`open_chest_partner` (qualité `DERIVED`) inconnus ⇒ `open_chest = None` (le moteur n'offre pas `transfer_exact`), sans refus. Taille du menu incompatible avec la présence d'un partenaire (27 ≠ simple, 54 ≠ double) ⇒ `inconsistent`. Coffre **visé** (`target_type == "chest"`) dont `target_chest_partner` n'est pas validé ⇒ refus `masked`.
+- **Phase** : `to_engine` exige `jour` ou `nuit`, comme `check_state` ; phase inconnue ⇒ refus. L'assouplissement est celui de L9.
+- **Métadonnées** : `menu_revision` vaut 0 (constant) quand un menu est ouvert ; `integrated` est toujours `False` ; `cursor_empty` inconnu ⇒ `False` ; `provenance = {champ: [source, confiance]}` (clés triées, sans âge ni horodatage). `day_tick` hors `0..23999` ou non entier est ignoré (`None`).
+- **Péremption** : champ dont `captured_at` précède celui de l'observation ⇒ `stale` ; âge > `max_age` (si `now` est fourni) ⇒ `stale` ; fenêtre réduite ⇒ `masked`.
 
 ## 2. Découpage capture → lecture → état
 
@@ -183,10 +200,10 @@ runtime/ (Win32, rien de spécifique à Minecraft)         src/minecraftia/ (pur
 
 | Contrat existant | Comment l'écran le remplit |
 | --- | --- |
-| `state.Reading` (`position`, `yaw`, `pitch`, `dimension`, `phase`, `screen`, `stationary`, `empty_hands`, `target`, `day_tick`) | Valeurs `OK` copiées ; `screen` ∈ {`jeu`, `coffre`, `lit`} (`autre` comme dans l'adaptateur Forge pour les interfaces non prises en charge). Un champ non `OK` fait lever `Uncertain` dans `observe()`. |
+| `state.Reading` (`position`, `yaw`, `pitch`, `dimension`, `phase`, `screen`, `stationary`, `empty_hands`, `target`, `day_tick`) | Valeurs `OK` copiées ; `screen` ∈ {`jeu`, `coffre`, `lit`} (`autre` comme dans l'adaptateur Forge pour les interfaces non prises en charge ; règles exactes en 1.7). Un champ non `OK` fait lever `Uncertain` dans `observe()`. |
 | `engine.Observation` (`session_id`, `tick`, `captured_at`, `size`, `target_type`, `open_chest`, `chest_slots`, `player_slots`, `cursor_empty`, `metadata`) | `tick` = `seq` ; `size` = taille client ; `chest_slots`/`player_slots` = `None` si une case est illisible (le moteur lève « emplacements inconnus » via `counts`) ; `cursor_empty` = `False` si inconnu (le sens sûr). |
 | `Observation.metadata` (clés lues par `same_evidence` et `verify_observed`) | `window`, `focused`, `hwnd`, `pid`, `integrated=False` (non applicable), `menu_id` et `menu_revision` dérivés de `MenuReading.fingerprint` (stables tant que le même menu reste ouvert), `menu_slot_centers` (réutilisé tel quel par la logique de clic de `forge_control.transfer_slot`), `target_chest_partner`, `open_chest_partner`. **Nouvelle clé additive** : `provenance` (`{champ: [source, confiance]}`), ignorée par le moteur actuel ; elle doit être **déterministe pour un tick donné** et JSON-sérialisable (pas d'âge ni de flottant non fini : voir la vérification de `memory.py` ci-dessous). |
-| `open_chest` (exigé par `transfer_exact`) | **Non lisible à l'écran** (le titre dit « Coffre », pas où). `DERIVED` : bloc visé lu dans F3 juste avant l'ouverture, conservé tant que le même menu reste ouvert, joueur immobile. Moitié d'un double coffre : propriétés du bloc visé dans F3 (à qualifier). Sans F3 lisible, `open_chest` est inconnu et `transfer_exact` n'est pas offert. |
+| `open_chest` (exigé par `transfer_exact`) ; champs `MenuReading.open_chest`/`open_chest_partner` et `WorldReading.target_chest_partner` | **Non lisible à l'écran** (le titre dit « Coffre », pas où). `DERIVED` : bloc visé lu dans F3 juste avant l'ouverture, conservé tant que le même menu reste ouvert, joueur immobile. Moitié d'un double coffre : propriétés du bloc visé dans F3 (à qualifier). Sans F3 lisible, `open_chest` est inconnu et `transfer_exact` n'est pas offert. |
 | `server_inventory_tick` (preuve serveur Forge) | Sans équivalent. Remplacé par une preuve de stabilité (section 4.2). |
 | Backend `Engine` : `capabilities`, `capability_limits`, `qualification`, `observe`, `guard`, `validate`, `execute` | `ScreenObserver` fournit `observe`/`guard` et `capabilities` comme **propriété dynamique** : `Engine.permits` la relit à chaque appel, donc **aucun changement du moteur** pour le retrait de capacités. `qualification = "screen_unqualified"` jusqu'à qualification. `execute` revient à `ScreenControl` (E6), sur le modèle de `ForgeControl(reader, desktop, target)`. |
 | `manager.context()` | Ajout **additif** d'une clé `observation` : profil client (empreinte, version, langue, échelle), qualité courante par champ, capacités retirées et motif. Aucun champ existant ne change (protocole v1) ; additif accepté sans migration (Q9), sous réserve de tests de compatibilité avec d'anciens clients dans le lot qui l'introduit. |
@@ -352,7 +369,7 @@ Niveau de preuve visé pour ces tests : **simulation**. Aucun résultat Minecraf
 | Q9. Ajouts additifs | Acceptés sans migration : `context.observation` (JSON/MCP v1) et `metadata.provenance` (mémoire), sous réserve de tests de compatibilité (anciens clients, bases existantes) dans le lot qui les introduit. `memory.py` vérifié : additif (section 2.3). |
 | Q10. Menus de plugin | Refus par défaut ; **liste blanche configurable de titres** (clé facultative, additive) ; un titre listé n'est accepté que si la géométrie est celle d'un conteneur standard reconnu. |
 
-### 8.2 Interfaces à figer d'abord (lot 0, séquentiel, une seule main)
+### 8.2 Interfaces figées par le lot 0 (livré, simulation)
 
 1. `FrameLike`, `WindowIdentity`, `CursorState`, `CapturedFrame`, `FrameSource` (frontière runtime/src).
 2. `Source`, `Quality`, `Field`, `ScreenObservation`, `to_engine()` et les clés `metadata`.
@@ -360,19 +377,35 @@ Niveau de preuve visé pour ces tests : **simulation**. Aucun résultat Minecraf
 4. `GlyphReader`, `IconReader`, modèle de régions (`LayoutModel`). Aucune dépendance n'y est requise ; `numpy` n'entre qu'avec le premier lot qui l'utilise (L3).
 5. Générateur de trames fictives (`tests/screen_fixtures.py`), pour que tous les lots testent contre les mêmes données.
 
+Niveau de preuve : simulation (`tests/test_screen_contracts.py`). Les écarts du code par rapport aux esquisses de la section 1 sont consignés en 1.7 et dans les blocs de la section 1.3.
+
+**Fixtures déjà fournies** : `f3_*` (nominal aux échelles 1, 2 et 3, signe négatif, glyphe ambigu, `reduced_debug`, `closed`, `partially_covered`, `block_mismatch`, `facing_mismatch`, `f3_layout_b` pour `f3_version_variants`), `chest_27_s2`, `chest_54_s3`, `chest_slot_unreadable`, `chest_title_unknown`, `chest_cursor_holding`, `hud_frame` (cas `hud_hand_*` par paramètres), `pause_menu`, `window_black`, `frozen_pair`, `moved_window_pair`, `window(minimized=True)`, `FakeClock`, `ScriptedFrameSource`.
+
+**Fixtures non encore couvertes** (section 7) et lot qui les ajoute :
+
+| Fixture | Lot |
+| --- | --- |
+| `furnace_progress_0_50_100`, `crafting_3x3`, `inventory_2x2`, `bed_screen` | L4 (géométrie des interfaces) ; four et établi servent aussi E8 |
+| `death_screen`, `chat_open` | L4 (reconnaissance d'interface), vérifiées par L6 (garde du clic) |
+| `seq_dimension_switch`, `seq_teleport_jump`, `seq_stationary_burst` | L7 (assemblage et continuité entre observations) |
+| `phase_counter_*` | L9 |
+| `options_*.txt` (dont `options_missing` et `options_truncated.txt`) | L2 |
+
 ### 8.3 Lots parallélisables ensuite
 
 | Lot | Contenu | Fichiers (nouveaux) | Dépend de |
 | --- | --- | --- | --- |
-| L1 | Source de trames Win32 : identité, DPI, curseur, barrière, arrêt | `runtime/screen_source.py`, tests avec fenêtre Tkinter | lot 0 (1) |
-| L2 | Profil client, parseur d'options, échelle effective, table touches → codes | `src/minecraftia/client_profile.py` (+ lecture disque `runtime/client_files.py`) | lot 0 (3) |
-| L3 | Gabarits de glyphes (premier usage de numpy : épinglage dans `requirements.txt`, version qualifiée sur Python 3.12, après accord d'installation), parseur et recoupements F3, ouverture de F3 par une touche | `screen_text.py`, `screen_f3.py` | lot 0 (4, 5) ; L2 pour la touche F3 |
-| L4 | Géométrie des interfaces, cases, curseur, quantités | `screen_layout.py`, `screen_menus.py` | L3 (protocole) |
-| L5 | Identification d'icônes par empreintes (A3) | `screen_icons.py` | L3 |
-| L6 | Politique : masque de capacités, motifs (`unknown_keys`, `reduced_debug_info`…), garde du clic, liste blanche de titres | `screen_policy.py` | lot 0 (2) |
+| L1 | Source de trames Win32 : identité, DPI, curseur, barrière, arrêt ; implémente `FrameSource` | `runtime/screen_source.py`, tests avec fenêtre Tkinter | lot 0 (`screen_contracts.py`) |
+| L2 | Parseur d'options (produit `OptionsReading`), échelle effective, table touches → codes, calcul de `ClientProfile` | ajouts à `screen_profile.py` ou nouveau `src/minecraftia/client_profile.py` qui réexporte ses types (+ lecture disque `runtime/client_files.py`) | lot 0 (`screen_profile.py`) |
+| L3 | Gabarits de glyphes (implémente `GlyphReader` ; premier usage de numpy : épinglage dans `requirements.txt`, version qualifiée sur Python 3.12, après accord d'installation), parseur et recoupements F3, ouverture de F3 par une touche | `screen_text.py`, `screen_f3.py` | lot 0 (`screen_reading.py`, fixtures) ; L2 pour la touche F3 |
+| L4 | Géométrie des interfaces, cases, curseur, quantités (implémente `LayoutModel` ; respecte les règles de 1.7 : indices contigus, pile non annotée = 1) ; fixtures restantes de 8.2 | `screen_layout.py`, `screen_menus.py` | L3 (protocole) |
+| L5 | Identification d'icônes par empreintes (A3) ; implémente `IconReader` | `screen_icons.py` | L3 |
+| L6 | Politique : masque de capacités, motifs (`ProfileReason` et `reduced_debug_info`…), garde du clic, liste blanche de titres | `screen_policy.py` | lot 0 (`screen_observation.py`, `screen_profile.py`) |
 | L7 | Assemblage : lecteur, adaptateur, `ScreenObserver`, test moteur de bout en bout | `screen_reader.py`, `screen_adapter.py`, `runtime/screen_observer.py` | L1–L4, L6 |
 | L8 | Intégration (hors lots parallèles) : `scripts/mc.py`, `manager.context` (`observation`), `metadata.provenance` avec tests de compatibilité, README, `docs/control-windows.md`, état | fichiers existants | L7, **après** les agents qui modifient aujourd'hui `engine.py`, la configuration, README et `control-windows.md` |
 | L9 | Phase et compteur jour/nuit (section 1.6) **et** assouplissement de `check_state` (phase inconnue autorisée pour les actions qui n'en dépendent pas) ; modifie `engine.py`/`navigation.py` : séquentiel, après les agents qui y travaillent, tests de non-régression | `screen_phase.py` ; `engine.py`, `navigation.py` | L7 (lecture), qualification du ciel |
+
+Modules du lot 0 : `screen_contracts.py` (`FrameLike`, `Rect`, `region`, `frame_ok`, `WindowIdentity`, `CursorState`, `CapturedFrame`, `FrameSource`), `screen_observation.py` (`Source`, `Quality`, `Field`, `Problem`, `Interface`, `SlotReading`, `MenuReading`, `WorldReading`, `ScreenObservation`, `ScreenUncertain`, `METADATA_KEYS`, `jsonable`), `screen_profile.py` (`ClientProfile`, `OptionsReading`, `ProfileReason`), `screen_reading.py` (`GlyphReader`, `IconReader`, `LayoutModel`, `FixedLayout`), fixtures dans `tests/screen_fixtures.py`. La section 2 présente l'architecture cible ; les noms de fichiers de ses schémas (`client_profile`, `screen_text`, etc.) sont ceux des lots à venir.
 
 Hors périmètre de ce document : `ScreenControl` (E6) et les actions `fabrication`/`four` (E8). Ils consomment les interfaces ci-dessus (`menu_slot_centers`, `click_permission`) et se planifient après L7.
 

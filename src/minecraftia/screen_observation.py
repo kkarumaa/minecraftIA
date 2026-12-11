@@ -1,0 +1,353 @@
+"""Contrat d'observation par écran (lot 0, section 1 de docs/observation-ecran.md).
+
+Chaque valeur porte sa source et sa qualité. Une valeur non validée devient inconnue (``value=None``) :
+``to_engine`` ne la devine jamais et lève ``ScreenUncertain``.
+"""
+
+import math
+import re
+from dataclasses import dataclass, fields, is_dataclass
+from enum import Enum
+
+from .engine import ITEM, MAX_AGE, Observation
+from .screen_contracts import WindowIdentity
+from .state import Reading, Uncertain, vector
+
+DIMENSION = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
+DAY_LENGTH = 24000
+PLAYER_SLOTS = 36
+CHEST_SIZES = (27, 54)
+
+
+class Source(Enum):
+    SCREEN = "screen"  # lu directement à l'écran
+    DERIVED = "derived"  # calculé : écart entre deux lectures, recoupement, continuité d'interface
+    CONFIG = "config"  # options.txt (lecture seule) ou configuration de session
+    OPERATOR = "operator"  # saisi par le joueur (mode assisté)
+    UNKNOWN = "unknown"
+
+
+class Quality(Enum):
+    OK = "ok"
+    UNREADABLE = "unreadable"  # pixels présents, lecture non validée
+    MASKED = "masked"  # information absente de l'écran
+    STALE = "stale"  # trop ancienne, ou trame antérieure à la barrière demandée
+    INCONSISTENT = "inconsistent"  # recoupement ou continuité en échec
+
+
+# Gravité décroissante : le code de ScreenUncertain est celui du pire champ.
+SEVERITY = (Quality.INCONSISTENT, Quality.STALE, Quality.UNREADABLE, Quality.MASKED)
+BLOCKING_PROBLEMS = frozenset({"inconsistent", "stale"})
+
+
+class Interface(Enum):
+    WORLD = "world"
+    INVENTORY = "inventory"
+    CHEST = "chest"
+    FURNACE = "furnace"
+    CRAFTING = "crafting"
+    BED = "bed"
+    PAUSE = "pause"
+    CHAT = "chat"
+    OTHER_SCREEN = "other_screen"
+    UNKNOWN = "unknown"
+
+
+SCREEN_NAME = {Interface.WORLD: "jeu", Interface.CHEST: "coffre", Interface.BED: "lit"}
+OTHER_SCREENS = frozenset({Interface.INVENTORY, Interface.FURNACE, Interface.CRAFTING, Interface.PAUSE,
+                           Interface.CHAT, Interface.OTHER_SCREEN})
+
+# Clés de Observation.metadata produites par to_engine. Les clés lues par engine.same_evidence et
+# verify_observed y figurent ; ``provenance`` est l'ajout additif de la section 2.3 (ignoré du moteur).
+METADATA_KEYS = ("window", "focused", "hwnd", "pid", "integrated", "menu_id", "menu_revision",
+                 "menu_slot_centers", "target_chest_partner", "open_chest_partner", "provenance")
+
+
+class ScreenUncertain(Uncertain):
+    """Observation par écran inexploitable ; ``code`` ∈ {unreadable, masked, stale, inconsistent}."""
+
+    def __init__(self, code, message, names=()):
+        super().__init__(message)
+        self.code = code
+        self.names = tuple(names)
+
+
+@dataclass(frozen=True)
+class Field[T]:
+    value: T | None  # None dès que quality != OK
+    quality: Quality
+    source: Source
+    confidence: float  # 0..1 ; 1.0 réservé à une correspondance exacte validée par recoupement
+    captured_at: float | None  # time.monotonic() de la trame d'origine (None pour CONFIG)
+    evidence: str = ""  # règle et région utilisées, pour le journal (jamais de coordonnées réelles)
+
+    def __post_init__(self):
+        if not isinstance(self.quality, Quality) or not isinstance(self.source, Source):
+            raise Uncertain("Champ : qualité ou source invalide.")
+        if (type(self.confidence) not in (int, float) or not math.isfinite(self.confidence)
+                or not 0 <= self.confidence <= 1):
+            raise Uncertain("Champ : confiance hors de 0..1.")
+        if self.captured_at is not None and (
+                type(self.captured_at) not in (int, float) or not math.isfinite(self.captured_at)):
+            raise Uncertain("Champ : horodatage invalide.")
+        if self.quality is not Quality.OK and self.value is not None:
+            raise Uncertain("Champ : une valeur non validée doit rester inconnue.")
+        if self.quality is Quality.OK and self.source is Source.UNKNOWN:
+            raise Uncertain("Champ : une valeur validée exige une source.")
+
+    @property
+    def ok(self):
+        return self.quality is Quality.OK
+
+    @classmethod
+    def valid(cls, value, source, confidence, captured_at, evidence=""):
+        return cls(value, Quality.OK, source, confidence, captured_at, evidence)
+
+    @classmethod
+    def unknown(cls, quality=Quality.UNREADABLE, captured_at=None, evidence="", source=Source.SCREEN):
+        if quality is Quality.OK:
+            raise Uncertain("Un champ inconnu ne peut pas avoir la qualité OK.")
+        return cls(None, quality, source, 0.0, captured_at, evidence)
+
+
+NOT_READ = Field.unknown(Quality.MASKED, evidence="non lu", source=Source.UNKNOWN)
+
+
+@dataclass(frozen=True)
+class Problem:
+    code: str  # unreadable, masked, stale, inconsistent, ou motif de capacité (reduced_debug_info…)
+    field: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class SlotReading:
+    index: int
+    center: tuple[int, int]  # pixels client, pour le clic (E6)
+    item: Field[str | None]  # "minecraft:..." ; None valide = case vide
+    count: Field[int | None]  # None (ou 0) valide = case vide ; 1 pour une pile non annotée
+
+
+@dataclass(frozen=True)
+class MenuReading:
+    kind: Field[Interface]
+    title: Field[str | None]
+    slots: tuple[SlotReading, ...]  # conteneur d'abord, puis 36 cases du joueur
+    cursor_empty: Field[bool]
+    progress: Field[float | None] = NOT_READ
+    fingerprint: str = ""  # type + géométrie + échelle, stable tant que le même menu reste ouvert
+    # Ajouts au document (nécessaires à to_engine, section 2.3) : identité du coffre ouvert, DERIVED.
+    open_chest: Field[tuple[int, int, int] | None] = NOT_READ
+    open_chest_partner: Field[tuple[int, int, int] | None] = NOT_READ
+
+
+@dataclass(frozen=True)
+class WorldReading:
+    position: Field[tuple[float, float, float]]
+    yaw: Field[float]
+    pitch: Field[float]
+    dimension: Field[str]
+    target_block: Field[tuple[int, int, int] | None]
+    target_type: Field[str | None]
+    stationary: Field[bool]
+    empty_hands: Field[bool]
+    phase: Field[str]  # "jour" | "nuit" ; inconnue = qualité non OK
+    day_tick: Field[int | None] = NOT_READ  # DERIVED, jamais lu à l'écran
+    target_chest_partner: Field[tuple[int, int, int] | None] = NOT_READ  # ajout au document (2.3)
+
+
+@dataclass(frozen=True)
+class ScreenObservation:
+    session_id: str
+    seq: int  # devient Observation.tick
+    captured_at: float  # trame la plus ancienne dont dépend un champ de sécurité
+    window: WindowIdentity
+    profile_fingerprint: str
+    world: WorldReading
+    menu: MenuReading | None
+    problems: tuple[Problem, ...] = ()
+    interface: Field[Interface] = NOT_READ  # ajout au document : interface ouverte, y compris la vue de jeu
+
+    def to_dict(self):
+        return jsonable(self)
+
+    def to_engine(self, *, now=None, max_age=MAX_AGE):
+        """``Observation`` du moteur, ou ``ScreenUncertain`` ; ne devine aucune valeur."""
+        if (not isinstance(self.session_id, str) or not self.session_id or type(self.seq) is not int
+                or self.seq < 0 or not isinstance(self.profile_fingerprint, str)
+                or type(self.captured_at) not in (int, float) or not math.isfinite(self.captured_at)):
+            raise ScreenUncertain("unreadable", "Observation par écran : identité ou horodatage invalide.")
+        blocking = [p for p in self.problems if p.code in BLOCKING_PROBLEMS]
+        if blocking:
+            first = blocking[0]
+            message = f"Observation par écran inutilisable : {first.field} {first.detail}".strip()
+            raise ScreenUncertain(first.code, message, [p.field for p in blocking])
+        if self.window.minimized:
+            raise ScreenUncertain("masked", "La fenêtre de jeu est réduite.", ["window"])
+        if now is not None and now - self.captured_at > max_age:
+            raise ScreenUncertain("stale", "Observation par écran périmée.", ["captured_at"])
+        width, height = self.window.size
+        if width <= 0 or height <= 0:
+            raise ScreenUncertain("inconsistent", "Rectangle client invalide.", ["window"])
+
+        world, menu = self.world, self.menu
+        needed = {"interface": self.interface, "position": world.position, "yaw": world.yaw,
+                  "pitch": world.pitch, "dimension": world.dimension, "target_block": world.target_block,
+                  "target_type": world.target_type, "stationary": world.stationary,
+                  "empty_hands": world.empty_hands, "phase": world.phase}
+        if menu is not None:
+            needed["menu.kind"] = menu.kind
+        _require(needed)
+        stale = [name for name, item in needed.items()
+                 if item.captured_at is not None and item.captured_at < self.captured_at]
+        if stale:
+            raise ScreenUncertain("stale", "Un champ provient d'une trame antérieure à l'observation.", stale)
+
+        interface = _valid(self.interface, "interface",
+                           lambda v: isinstance(v, Interface) and v is not Interface.UNKNOWN)
+        if menu is not None and menu.kind.value is not interface:
+            raise ScreenUncertain("inconsistent", "Le type de menu contredit l'interface.", ["menu.kind"])
+        if (menu is not None) == (interface is Interface.WORLD) or menu is None and interface is Interface.CHEST:
+            raise ScreenUncertain("inconsistent", "Présence du menu incohérente avec l'interface.", ["menu"])
+        position = tuple(float(v) for v in _valid(world.position, "position", lambda v: vector(v, 3)))
+        yaw = float(_valid(world.yaw, "yaw", _angle(180)))
+        pitch = float(_valid(world.pitch, "pitch", _angle(90)))
+        dimension = _valid(world.dimension, "dimension", lambda v: isinstance(v, str) and DIMENSION.fullmatch(v))
+        phase = _valid(world.phase, "phase", lambda v: v in ("jour", "nuit"))
+        stationary = _valid(world.stationary, "stationary", _boolean)
+        hands = _valid(world.empty_hands, "empty_hands", _boolean)
+        target = _valid(world.target_block, "target_block", _optional(_block))
+        target = None if target is None else tuple(target)
+        target_type = _valid(world.target_type, "target_type", _optional(lambda v: isinstance(v, str) and v != ""))
+        target_partner = None
+        if target_type == "chest":
+            _require({"target_chest_partner": world.target_chest_partner})
+            target_partner = _valid(world.target_chest_partner, "target_chest_partner", _optional(_block))
+            target_partner = None if target_partner is None else tuple(target_partner)
+        day_tick = world.day_tick.value if (world.day_tick.ok and type(world.day_tick.value) is int
+                                            and 0 <= world.day_tick.value < DAY_LENGTH) else None
+        reading = Reading(position, yaw, pitch, dimension,
+                          phase, SCREEN_NAME.get(interface, "autre"), stationary, hands, target, day_tick)
+
+        chest = player = centers = open_chest = open_partner = None
+        cursor_empty = False  # inconnu : le sens sûr
+        menu_id = None
+        used = dict(needed)
+        if menu is not None:
+            cursor_empty = menu.cursor_empty.value if menu.cursor_empty.ok and type(menu.cursor_empty.value) is bool \
+                else False
+            used["menu.cursor_empty"] = menu.cursor_empty
+            menu_id = menu.fingerprint or None
+            if interface is Interface.CHEST:
+                if not menu_id:
+                    raise ScreenUncertain("inconsistent", "Menu sans empreinte.", ["menu.fingerprint"])
+                chest, player, centers = _split_slots(menu.slots, width, height)
+                open_chest, open_partner = _open_chest(menu, chest)
+                used["menu.open_chest"] = menu.open_chest
+
+        metadata = {
+            "window": self.window.title, "focused": self.window.foreground and not self.window.minimized,
+            "hwnd": self.window.hwnd, "pid": self.window.pid, "integrated": False,
+            "menu_id": menu_id, "menu_revision": 0 if menu_id else None,
+            "menu_slot_centers": centers, "target_chest_partner": target_partner,
+            "open_chest_partner": open_partner,
+            "provenance": {name: [item.source.value, item.confidence] for name, item in sorted(used.items())},
+        }
+        return Observation(session_id=self.session_id, tick=self.seq, reading=reading,
+                           captured_at=self.captured_at, size=(width, height), target_type=target_type,
+                           open_chest=open_chest, chest_slots=chest, player_slots=player,
+                           cursor_empty=cursor_empty, metadata=metadata)
+
+
+def _require(named):
+    bad = [(name, item) for name, item in named.items() if not item.ok]
+    if bad:
+        worst = min(bad, key=lambda pair: SEVERITY.index(pair[1].quality))[1].quality
+        names = [name for name, item in bad]
+        raise ScreenUncertain(worst.value, f"Champs non validés ({worst.value}) : {', '.join(names)}.", names)
+
+
+def _valid(item, name, check):
+    """Valeur d'un champ OK après validation de format ; sinon ScreenUncertain (jamais de correction)."""
+    try:
+        good = item.ok and bool(check(item.value))
+    except Uncertain:
+        good = False
+    if not good:
+        raise ScreenUncertain("unreadable", f"Valeur illisible ou hors format : {name}.", [name])
+    return item.value
+
+
+def _boolean(value):
+    return type(value) is bool
+
+
+def _angle(limit):
+    def check(value):
+        return type(value) in (int, float) and math.isfinite(value) and -limit <= value <= limit
+    return check
+
+
+def _block(value):
+    return isinstance(value, (tuple, list)) and len(value) == 3 and all(type(v) is int for v in value)
+
+
+def _optional(check):
+    return lambda value: value is None or check(value)
+
+
+def _stack(slot):
+    """(item, nombre), None si vide, ``False`` si la case n'est pas validée."""
+    if not (slot.item.ok and slot.count.ok):
+        return False
+    item, count = slot.item.value, slot.count.value
+    if item is None:
+        return None if count in (None, 0) else False
+    if not isinstance(item, str) or not ITEM.fullmatch(item) or type(count) is not int or count <= 0:
+        return False
+    return item, count
+
+
+def _split_slots(slots, width, height):
+    total = len(slots)
+    size = total - PLAYER_SLOTS
+    if size not in CHEST_SIZES or [slot.index for slot in slots] != list(range(total)):
+        raise ScreenUncertain("inconsistent", "Cases du menu : nombre ou indices incohérents.", ["menu.slots"])
+    centers = tuple(tuple(slot.center) for slot in slots)
+    if (len(set(centers)) != total or any(len(c) != 2 or type(c[0]) is not int or type(c[1]) is not int
+                                          or not 3 <= c[0] <= width - 4 or not 3 <= c[1] <= height - 4
+                                          for c in centers)):
+        raise ScreenUncertain("inconsistent", "Centres de cases dupliqués ou hors fenêtre.", ["menu.slots"])
+    stacks = [_stack(slot) for slot in slots]
+    # Une case illisible rend tout le groupe inconnu : jamais None pour une case (ce serait « vide »).
+    chest = None if any(s is False for s in stacks[:size]) else tuple(stacks[:size])
+    player = None if any(s is False for s in stacks[size:]) else tuple(stacks[size:])
+    return chest, player, centers
+
+
+def _open_chest(menu, chest):
+    chest_field, partner_field = menu.open_chest, menu.open_chest_partner
+    if not (chest_field.ok and chest_field.value is not None and partner_field.ok):
+        return None, None  # identité inconnue : le moteur n'offre pas transfer_exact
+    block, partner = chest_field.value, partner_field.value
+    if not _block(block) or partner is not None and not _block(partner):
+        raise ScreenUncertain("unreadable", "Identité du coffre ouvert hors format.", ["menu.open_chest"])
+    if chest is not None and len(chest) != (54 if partner is not None else 27):
+        raise ScreenUncertain("inconsistent", "La taille du coffre ne correspond pas au menu.", ["menu.open_chest"])
+    return tuple(block), None if partner is None else tuple(partner)
+
+
+def jsonable(value):
+    """Représentation JSON stable (enums par valeur, tuples en listes) ; flottants non finis refusés."""
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: jsonable(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, dict):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise Uncertain("Valeur non finie, non sérialisable.")
+    return value
+

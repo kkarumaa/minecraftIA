@@ -1,0 +1,385 @@
+"""Trames fictives du backend d'observation par écran (lot 0, section 7 de docs/observation-ecran.md).
+
+Tout est produit par du code, de façon déterministe : police fictive (motifs 5x7 tirés d'une graine par
+caractère), thème fictif, icônes fictives dérivées de l'identifiant. Aucun actif Minecraft, aucun fichier
+binaire, bibliothèque standard seulement. Les formats de lignes F3 ci-dessous sont FICTIFS : ils ne
+documentent pas ceux du jeu (à qualifier).
+"""
+
+import hashlib
+import random
+from dataclasses import dataclass, field, replace
+
+from minecraftia.screen_contracts import CapturedFrame, CursorState, Rect, WindowIdentity
+
+GLYPH_W, GLYPH_H, ADVANCE = 5, 7, 6
+ALPHABET = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;/()-+_@#xX"
+            "|[]=<>")  # tout ce que les fixtures dessinent
+TEXT = (235, 235, 235)
+SHADOW = (56, 56, 56)
+BACKGROUND = (34, 46, 40)
+PANEL = (198, 198, 198)
+SLOT_DARK, SLOT_LIGHT, SLOT_FILL = (55, 55, 55), (255, 255, 255), (139, 139, 139)
+
+
+def _build_font():
+    glyphs = {}
+    for char in ALPHABET:
+        if char == " ":
+            glyphs[char] = (0,) * (GLYPH_W * GLYPH_H)
+            continue
+        seed = 0
+        while True:
+            rng = random.Random(f"fictive-font:{ord(char)}:{seed}")
+            pattern = tuple(1 if rng.random() < 0.5 else 0 for _ in range(GLYPH_W * GLYPH_H))
+            if all(sum(a != b for a, b in zip(pattern, other, strict=True)) >= 8 for other in glyphs.values()) \
+                    and 10 <= sum(pattern) <= 25:
+                glyphs[char] = pattern
+                break
+            seed += 1
+    return glyphs
+
+
+FONT = _build_font()  # chaque paire de glyphes diffère d'au moins 8 pixels sur 35
+
+
+class Canvas:
+    def __init__(self, width, height, color=BACKGROUND):
+        self.width, self.height = width, height
+        self.pixels = bytearray(bytes(color) * (width * height))
+
+    def rect(self, x, y, w, h, color):
+        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, self.width), min(y + h, self.height)
+        if x1 > x0:
+            row = bytes(color) * (x1 - x0)
+            for yy in range(y0, y1):
+                start = (yy * self.width + x0) * 3
+                self.pixels[start:start + len(row)] = row
+
+    def glyph(self, x, y, char, scale, color):
+        for index, on in enumerate(FONT[char]):
+            if on:
+                self.rect(x + (index % GLYPH_W) * scale, y + (index // GLYPH_W) * scale, scale, scale, color)
+
+    def text(self, x, y, text, scale, color=TEXT, shadow=True):
+        for position, char in enumerate(text):
+            if shadow:
+                self.glyph(x + position * ADVANCE * scale + scale, y + scale, char, scale, SHADOW)
+            self.glyph(x + position * ADVANCE * scale, y, char, scale, color)
+
+    def freeze(self):
+        return FakeFrame(self.width, self.height, bytes(self.pixels))
+
+
+@dataclass(frozen=True)
+class FakeFrame:
+    """Satisfait ``FrameLike`` sans dépendre de ``runtime/``."""
+
+    width: int
+    height: int
+    rgb: bytes
+
+
+def text_width(text, scale):
+    return (len(text) * ADVANCE - 1) * scale
+
+
+# ---------------------------------------------------------------------------------------------------
+# F3 fictif
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class F3Spec:
+    position: tuple = (12.345, 64.0, -7.25)
+    block: tuple | None = None  # None : plancher de la position ; sinon valeur forcée (incohérence)
+    yaw: float = 180.0
+    pitch: float = 12.5
+    facing: str | None = None  # None : déduit du lacet ; sinon valeur forcée (incohérence)
+    dimension: str = "minecraft:overworld"
+    target: tuple | None = (3, 64, -5)
+    target_type: str | None = "minecraft:chest"
+    layout: str = "a"  # "a" ou "b" : deux dispositions de lignes fictives (profils par version)
+    omit: tuple = ()  # clés de lignes absentes (reduced_debug_info)
+    closed: bool = False  # aucune surcouche F3
+    cover: tuple = ()  # clés de lignes recouvertes par un rectangle d'une autre fenêtre
+    alter: str | None = None  # clé d'une ligne dont un glyphe est altéré (ambigu)
+    version: str = "FictiveCraft 0.0 (fictive/none)"
+
+
+def facing_for(yaw):
+    yaw = (yaw + 180) % 360 - 180
+    for limit, name in ((-135, "north"), (-45, "east"), (45, "south"), (135, "west")):
+        if yaw < limit:
+            return name
+    return "north"
+
+
+def f3_lines(spec):
+    """Lignes (clé, texte) du F3 fictif selon la disposition."""
+    x, y, z = spec.position
+    block = spec.block or tuple(int(v // 1) for v in spec.position)
+    facing = spec.facing or facing_for(spec.yaw)
+    lines = {
+        "version": spec.version,
+        "xyz": f"XYZ: {x:.3f} / {y:.5f} / {z:.3f}",
+        "block": f"Block: {block[0]} {block[1]} {block[2]}",
+        "facing": f"Facing: {facing} ({spec.yaw:.1f} / {spec.pitch:.1f})",
+        "dimension": f"Dimension: {spec.dimension}",
+    }
+    if spec.target is not None:
+        lines["target"] = f"Targeted Block: {spec.target[0]}, {spec.target[1]}, {spec.target[2]}"
+        lines["target_type"] = spec.target_type or "minecraft:air"
+    order = {"a": ("version", "xyz", "block", "facing", "dimension", "target", "target_type"),
+             "b": ("version", "dimension", "facing", "xyz", "block", "target", "target_type")}[spec.layout]
+    return [(key, lines[key]) for key in order if key in lines and key not in spec.omit]
+
+
+@dataclass(frozen=True)
+class Fixture:
+    """Trame fictive et sa vérité terrain, pour comparer ce que les lecteurs doivent produire."""
+
+    name: str
+    frame: FakeFrame
+    scale: int
+    truth: dict = field(default_factory=dict)
+    rects: dict = field(default_factory=dict)  # nom -> Rect (lignes, cases…)
+
+
+def gui_scale(width, height, maximum=0):
+    scale = 1
+    while width // (scale + 1) >= 320 and height // (scale + 1) >= 240 and (maximum == 0 or scale < maximum):
+        scale += 1
+    return scale
+
+
+def f3_frame(width=1280, height=720, scale=None, spec=None, name="f3"):
+    spec = spec or F3Spec()
+    scale = scale or gui_scale(width, height)
+    canvas = Canvas(width, height)
+    rects, truth = {}, {"spec": spec, "scale": scale}
+    if not spec.closed:
+        y = 2 * scale
+        for key, text in f3_lines(spec):
+            canvas.rect(scale, y - scale, text_width(text, scale) + 2 * scale, (GLYPH_H + 2) * scale, (20, 20, 20))
+            canvas.text(2 * scale, y, text, scale)
+            rects[key] = Rect(2 * scale, y, text_width(text, scale) + scale, GLYPH_H * scale + scale)
+            truth[key] = text
+            y += (GLYPH_H + 2) * scale
+        if spec.alter in rects:
+            rect = rects[spec.alter]  # inverse les 12 premiers pixels du premier glyphe de la ligne
+            for index in range(12):
+                gx, gy = rect.x + (index % GLYPH_W) * scale, rect.y + (index // GLYPH_W) * scale
+                for dy in range(scale):
+                    for dx in range(scale):
+                        offset = ((gy + dy) * width + gx + dx) * 3
+                        canvas.pixels[offset:offset + 3] = bytes(255 - v for v in canvas.pixels[offset:offset + 3])
+        for key in spec.cover:
+            if key in rects:
+                rect = rects[key]
+                canvas.rect(rect.x + 4 * scale, rect.y - scale, rect.width // 2, rect.height + 2 * scale, (90, 20, 120))
+    return Fixture(name, canvas.freeze(), scale, truth, rects)
+
+
+def f3_variants(width=1280, height=720):
+    """Les cas de F3 de la section 7, par nom."""
+    base = F3Spec()
+    return {
+        "f3_nominal_s2": f3_frame(1280, 720, 2, base, "f3_nominal_s2"),
+        "f3_nominal_s3_1080p": f3_frame(1920, 1080, 3, base, "f3_nominal_s3_1080p"),
+        "f3_nominal_s1_small": f3_frame(854, 480, 1, base, "f3_nominal_s1_small"),
+        "f3_negative_sign": f3_frame(width, height, None, replace(base, position=(-12.5, 64.0, -7.25)),
+                                     "f3_negative_sign"),
+        "f3_ambiguous_glyph": f3_frame(width, height, None, replace(base, alter="xyz"), "f3_ambiguous_glyph"),
+        "f3_reduced_debug": f3_frame(width, height, None, replace(base, omit=("xyz", "block", "target", "target_type")),
+                                     "f3_reduced_debug"),
+        "f3_closed": f3_frame(width, height, None, replace(base, closed=True), "f3_closed"),
+        "f3_partially_covered": f3_frame(width, height, None, replace(base, cover=("xyz",)), "f3_partially_covered"),
+        "f3_block_mismatch": f3_frame(width, height, None, replace(base, block=(99, 64, -8)), "f3_block_mismatch"),
+        "f3_facing_mismatch": f3_frame(width, height, None, replace(base, facing="north", yaw=0.0),
+                                       "f3_facing_mismatch"),
+        "f3_layout_b": f3_frame(width, height, None, replace(base, layout="b"), "f3_layout_b"),
+    }
+
+
+# ---------------------------------------------------------------------------------------------------
+# Coffre fictif
+# ---------------------------------------------------------------------------------------------------
+
+def icon_color(item):
+    digest = hashlib.sha256(item.encode()).digest()
+    return tuple(60 + digest[i] % 160 for i in range(3)), tuple(60 + digest[3 + i] % 160 for i in range(3))
+
+
+def draw_slot(canvas, x, y, scale):
+    size = 18 * scale
+    canvas.rect(x, y, size, size, SLOT_FILL)
+    canvas.rect(x, y, size, scale, SLOT_DARK)
+    canvas.rect(x, y, scale, size, SLOT_DARK)
+    canvas.rect(x + scale, y + size - scale, size - scale, scale, SLOT_LIGHT)
+    canvas.rect(x + size - scale, y + scale, scale, size - scale, SLOT_LIGHT)
+
+
+def draw_stack(canvas, x, y, scale, item, count):
+    """Icône fictive 16x16 (deux couleurs dérivées de l'identifiant) et quantité en bas à droite."""
+    main, edge = icon_color(item)
+    canvas.rect(x + scale, y + scale, 16 * scale, 16 * scale, main)
+    canvas.rect(x + scale, y + scale, 16 * scale, 3 * scale, edge)
+    if count > 1:
+        label = str(count)
+        canvas.text(x + 17 * scale - text_width(label, scale), y + 17 * scale - GLYPH_H * scale, label, scale)
+
+
+def chest_frame(rows=3, scale=2, width=1280, height=720, slots=None, title="Chest", cover_slot=None,
+                cursor_item=None, name=None):
+    """Interface de coffre fictive. ``slots`` : liste de (item, count) ou None (vide) de longueur
+    rows*9 + 36 ; par défaut quelques piles. ``cover_slot`` : indice recouvert par une infobulle."""
+    total = rows * 9 + 36
+    if slots is None:
+        slots = [None] * total
+        slots[0], slots[1], slots[rows * 9] = ("minecraft:cobblestone", 64), ("minecraft:iron_ingot", 12), \
+            ("minecraft:torch", 1)
+    if len(slots) != total:
+        raise ValueError("nombre de cases incorrect")
+    canvas = Canvas(width, height)
+    gui_w, gui_h = 176 * scale, (114 + rows * 18) * scale
+    left, top = (width - gui_w) // 2, (height - gui_h) // 2
+    canvas.rect(left, top, gui_w, gui_h, PANEL)
+    canvas.text(left + 8 * scale, top + 6 * scale, title, scale, (64, 64, 64), shadow=False)
+    origins = [(left + (8 + 18 * (i % 9)) * scale, top + (18 + 18 * (i // 9)) * scale) for i in range(rows * 9)]
+    inv_top = 18 + rows * 18 + 14
+    origins += [(left + (8 + 18 * (i % 9)) * scale, top + (inv_top + 18 * (i // 9)) * scale) for i in range(27)]
+    origins += [(left + (8 + 18 * i) * scale, top + (inv_top + 58) * scale) for i in range(9)]
+    centers = []
+    for (x, y), stack in zip(origins, slots, strict=True):
+        draw_slot(canvas, x, y, scale)
+        if stack is not None:
+            draw_stack(canvas, x, y, scale, *stack)
+        centers.append((x + 9 * scale, y + 9 * scale))
+    if cover_slot is not None:
+        x, y = origins[cover_slot]
+        canvas.rect(x - 2 * scale, y - 2 * scale, 90 * scale, 24 * scale, (16, 0, 16))
+    if cursor_item is not None:
+        draw_stack(canvas, width // 2 + 40 * scale, top + gui_h + 4 * scale, scale, *cursor_item)
+    rects = {"container": Rect(left, top, gui_w, gui_h), "title": Rect(left + 8 * scale, top + 6 * scale,
+                                                                       text_width(title, scale), GLYPH_H * scale)}
+    rects.update({f"slot_{i}": Rect(x, y, 18 * scale, 18 * scale) for i, (x, y) in enumerate(origins)})
+    truth = {"rows": rows, "title": title, "slots": tuple(slots), "centers": tuple(centers), "scale": scale,
+             "cursor_item": cursor_item, "cover_slot": cover_slot}
+    return Fixture(name or f"chest_{rows * 9}_s{scale}", canvas.freeze(), scale, truth, rects)
+
+
+def chest_variants():
+    return {
+        "chest_27_s2": chest_frame(3, 2),
+        "chest_54_s3": chest_frame(6, 3, 1920, 1080),
+        "chest_slot_unreadable": chest_frame(3, 2, cover_slot=1, name="chest_slot_unreadable"),
+        "chest_title_unknown": chest_frame(3, 2, title="Shop", name="chest_title_unknown"),
+        "chest_cursor_holding": chest_frame(3, 2, cursor_item=("minecraft:iron_ingot", 5),
+                                            name="chest_cursor_holding"),
+    }
+
+
+# ---------------------------------------------------------------------------------------------------
+# Barre rapide, menu de pause, trames dégradées
+# ---------------------------------------------------------------------------------------------------
+
+def hud_frame(scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=None, name="hud"):
+    """Barre rapide fictive de 9 cases au bas de l'écran ; ``hotbar`` : 9 entrées (item, count) ou None."""
+    hotbar = hotbar or [None] * 9
+    canvas = Canvas(width, height)
+    left, top = (width - 182 * scale) // 2, height - 23 * scale
+    rects = {}
+    for i in range(9):
+        x, y = left + (1 + 20 * i) * scale, top + scale
+        draw_slot(canvas, x, y, scale)
+        if hotbar[i] is not None:
+            draw_stack(canvas, x, y, scale, *hotbar[i])
+        rects[f"hotbar_{i}"] = Rect(x, y, 18 * scale, 18 * scale)
+    sx = left + (20 * selected) * scale
+    canvas.rect(sx, top - scale, 22 * scale, scale, (255, 255, 255))
+    canvas.rect(sx, top + 21 * scale, 22 * scale, scale, (255, 255, 255))
+    ox = left - 29 * scale
+    draw_slot(canvas, ox, top + scale, scale)
+    if offhand is not None:
+        draw_stack(canvas, ox, top + scale, scale, *offhand)
+    rects["offhand"] = Rect(ox, top + scale, 18 * scale, 18 * scale)
+    truth = {"hotbar": tuple(hotbar), "selected": selected, "offhand": offhand,
+             "empty_hands": hotbar[selected] is None and offhand is None}
+    return Fixture(name, canvas.freeze(), scale, truth, rects)
+
+
+def pause_frame(scale=2, width=1280, height=720):
+    """Écran avec curseur et boutons dangereux : ne doit jamais être pris pour un inventaire."""
+    canvas = Canvas(width, height, (20, 26, 22))
+    rects = {}
+    for i, label in enumerate(("Back", "Options", "Quit")):
+        rect = Rect((width - 200 * scale) // 2, (height // 2) + (i * 24 - 30) * scale, 200 * scale, 20 * scale)
+        canvas.rect(rect.x, rect.y, rect.width, rect.height, (110, 110, 110))
+        canvas.text(rect.x + 8 * scale, rect.y + 6 * scale, label, scale)
+        rects[f"button_{label.lower()}"] = rect
+    return Fixture("pause_menu", canvas.freeze(), scale, {}, rects)
+
+
+def black_frame(width=1280, height=720):
+    return Fixture("window_black", Canvas(width, height, (0, 0, 0)).freeze(), gui_scale(width, height))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Trames capturées (fenêtre, curseur, horloge simulée)
+# ---------------------------------------------------------------------------------------------------
+
+def window(width=1280, height=720, *, hwnd=1001, pid=4242, title="Fictive client", foreground=True,
+           minimized=False, origin=(100, 80), dpi=96):
+    return WindowIdentity(hwnd, pid, title, (origin[0], origin[1], origin[0] + width, origin[1] + height),
+                          dpi, foreground, minimized)
+
+
+def captured(fixture, seq=1, at=100.0, *, win=None, cursor=None):
+    """Enveloppe une trame fictive en ``CapturedFrame`` à l'instant simulé ``at`` (monotonic fictif)."""
+    frame = fixture.frame if isinstance(fixture, Fixture) else fixture
+    return CapturedFrame(seq=seq, frame=frame, window=win or window(frame.width, frame.height),
+                         cursor=cursor or CursorState(False, None), captured_at=at, captured_wall=1_800_000_000.0 + at)
+
+
+def frozen_pair(fixture, first=100.0, second=100.2):
+    """Deux captures de la même image à des instants distincts (fenêtre figée)."""
+    return captured(fixture, 1, first), captured(fixture, 2, second)
+
+
+def moved_window_pair(fixture):
+    """Même image, rectangle client déplacé entre les deux captures."""
+    first = captured(fixture, 1, 100.0)
+    second = captured(fixture, 2, 100.2, win=window(fixture.frame.width, fixture.frame.height, origin=(300, 200)))
+    return first, second
+
+
+class FakeClock:
+    """Horloge monotone simulée : aucun appel au temps réel."""
+
+    def __init__(self, start=100.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+        return self.now
+
+
+class ScriptedFrameSource:
+    """``FrameSource`` scriptée pour les tests : rejoue des ``CapturedFrame`` et applique la barrière."""
+
+    def __init__(self, frames):
+        self.frames, self.guards = list(frames), 0
+
+    def grab(self, *, not_before=0.0):
+        from minecraftia.state import Uncertain
+        while self.frames:
+            frame = self.frames.pop(0)
+            if frame.captured_at >= not_before:
+                return frame
+        raise Uncertain("Aucune trame postérieure à la barrière.")
+
+    def guard(self):
+        self.guards += 1

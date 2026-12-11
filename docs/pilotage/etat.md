@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-11.
-Dernière vérification : 2026-12-11, sur `b3ef4cd` augmenté des changements de la session « Test corrigé, détection de fenêtre, proposition d’observation » (commités avec cette mise à jour) : `ruff check` OK ; `unittest` 87 tests OK ; `compileall` OK ; `pip check` OK. Simulation uniquement.
+Dernière vérification : 2026-12-11, sur `346671d` augmenté du lot 0 de l’observation par écran (commité avec cette mise à jour) : `ruff check` OK ; `unittest` 125 tests OK ; `compileall` OK ; `pip check` OK. Simulation uniquement.
 
 ## Exigences et état de livraison
 
@@ -19,7 +19,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | E2 | Moteur d’inférence et modèle interchangeables, profil exploitable par la manageuse | partiel | Contrat `LocalAgent`, table de fabriques `engines`, `recommended_granularity` | Qualifier un second moteur ; granularité recommandée mesurée seulement en simulation. |
 | E3 | Pilotage des missions par une manageuse externe (JSON/MCP v1), délégation, reprise sans duplication | livré en simulation | Tests `test_manager`, `test_protocol` ; parcours JSON documenté | Vérifier un parcours complet en jeu. |
 | E4 | Mémoire du monde persistante, interrogeable hors jeu | livré en simulation | SQLite `reports/worlds.sqlite3`, commande `memory` | Alimenter depuis des observations réelles sans mod ; écarts mémoire/observation en jeu. |
-| E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Capture GDI de la fenêtre ; détection de fenêtre indépendante du titre (simulation) ; lecture de l’état transcrite par un opérateur ; [interface validée](../observation-ecran.md), non codée | **Chantier principal** : lecture automatique de l’écran (F3, interfaces, inventaires), gestion de `reducedDebugInfo`, qualification par variante. |
+| E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Capture GDI de la fenêtre ; détection de fenêtre indépendante du titre (simulation) ; lecture de l’état transcrite par un opérateur ; [interface validée](../observation-ecran.md) ; contrats du lot 0 codés et testés (simulation) | **Chantier principal** : lecture automatique de l’écran (F3, interfaces, inventaires), gestion de `reducedDebugInfo`, qualification par variante. |
 | E6 | Exécution d’actions sans mod, même circuit de validation pour toutes les origines | partiel | `SendInput` à codes physiques, arrêt d’urgence et relâchement testés en simulation | S’adapter aux raccourcis et réglages du client et garantir l’absence de clic gauche hors interface (voir Dette) ; brancher l’observation automatique, qualifier pas, visée, ouverture, transfert, sommeil sur l’instance vanilla. |
 | E7 | Catalogue de capacités reflétant backend, qualification et autorisations | partiel | Catalogue simulation ; catalogue Forge vide | Catalogue du backend écran ; retrait motivé des capacités non observables sur serveur. |
 | E8 | Fabrication et cuisson (mission ferme à fer) | à faire | Spécifiées dans [control-windows.md](../control-windows.md#capacités-de-collecte) | Implémenter après l’observation des interfaces. |
@@ -27,8 +27,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Coder le lot 0 de l’[interface d’observation validée](../observation-ecran.md) (interfaces figées, générateur de trames de test), seul.
-2. Lancer ensuite les lots L1, L2 et L6 en parallèle, puis L3–L5, L7, L8 et L9 selon le découpage de la section 8.3. Avant L3 : faire valider au joueur l’installation de numpy (version épinglée dans `requirements.txt`).
+1. Lancer en parallèle les lots L1 (source de trames Win32), L2 (profil client, `options.txt`) et L6 (politique, garde du clic, liste blanche) de l’[interface d’observation](../observation-ecran.md), contre les contrats du lot 0 (`src/minecraftia/screen_*.py`, `tests/screen_fixtures.py`).
+2. Puis L3–L5, L7, L8 et L9 selon le découpage de la section 8.3. Trancher en L7 le code de refus des écrans sans menu (pause, mort, chat : `inconsistent` aujourd’hui, `masked` ou code dédié proposé). Avant L3 : faire valider au joueur l’installation de numpy (version épinglée dans `requirements.txt`).
 3. Qualifier la détection de fenêtre (processus Java, classe `GLFW30`, lecture de l’exécutable) sur l’instance vanilla FTB, sans envoyer d’entrée.
 4. Qualifier la capture et la lecture F3 sur l’instance vanilla de l’application FTB, dans le [monde de qualification](../monde-qualification.md) restauré. Installer d’abord le décor de test (coffres, lit) et figer une nouvelle référence.
 5. Brancher l’exécution sur ce backend et qualifier les actions une par une.

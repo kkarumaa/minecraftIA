@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-11 — Lot 0 de l’observation par écran
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agents Sonnet (lot 0, alignement du document) et Haiku (vérifications).
+- **Objectif de la session :** figer en code les interfaces partagées du backend d’observation par écran.
+- **Réalisé :** nouveaux modules `src/minecraftia/screen_contracts.py` (frontière runtime/src : `FrameLike`, `WindowIdentity`, `CursorState`, `CapturedFrame`, `FrameSource`), `screen_observation.py` (`Field`, `Source`, `Quality`, `ScreenObservation.to_engine()`, `ScreenUncertain`), `screen_profile.py` (`ClientProfile`, `OptionsReading`), `screen_reading.py` (`GlyphReader`, `IconReader`, `LayoutModel`) ; `tests/screen_fixtures.py` (trames générées, police fictive, sans actif Minecraft) ; `tests/test_screen_contracts.py` (38 tests). Aucun fichier existant modifié. `docs/observation-ecran.md` aligné sur ces contrats (section 1.7, tableau des lots).
+- **Vérifications :** simulation uniquement. `ruff check` OK ; `unittest` 125 tests OK ; `compileall` OK ; `pip check` OK ; aucun import de `runtime/` depuis `src/`.
+- **Décisions :** contrats précisés par le lot 0 (interface explicite, partenaire de coffre, découpe des cases) : voir section 1.7 du document.
+- **Non terminé / blocages :** lots L1–L9 non commencés ; code de refus des écrans sans menu à trancher en L7 ; numpy à confirmer avant L3.
+- **Passation :** lancer L1, L2 et L6 en parallèle.
+
 ## 2026-12-11 — Validation de l’interface d’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (amendement du document).
