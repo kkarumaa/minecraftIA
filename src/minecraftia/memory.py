@@ -1,0 +1,518 @@
+"""Local planning evidence and a durable journal for mutation requests."""
+
+from contextlib import contextmanager
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import time
+
+from .engine import Observation, counts
+from .state import Uncertain
+
+
+_SCHEMA = (
+    """CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, dimension TEXT NOT NULL,
+        source TEXT NOT NULL
+    )""",
+    """CREATE TABLE snapshots (
+        snapshot_id INTEGER PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(session_id), tick INTEGER NOT NULL,
+        captured_unix REAL NOT NULL, observation TEXT NOT NULL,
+        UNIQUE (session_id, tick)
+    )""",
+    """CREATE TABLE facts (
+        snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id),
+        kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+        PRIMARY KEY (snapshot_id, kind, key)
+    )""",
+    "CREATE INDEX session_scope ON sessions(world_id, dimension)",
+    """CREATE TABLE requests (
+        sequence INTEGER PRIMARY KEY,
+        world_id TEXT NOT NULL, dimension TEXT NOT NULL,
+        request_id TEXT NOT NULL, session_id TEXT NOT NULL, mission_id TEXT,
+        request TEXT NOT NULL, status TEXT NOT NULL, result TEXT, prepared TEXT,
+        started_at REAL NOT NULL, updated_at REAL NOT NULL,
+        UNIQUE (world_id, dimension, request_id)
+    )""",
+    """CREATE INDEX mission_requests ON requests(world_id, dimension, mission_id, sequence)""",
+    """CREATE UNIQUE INDEX one_unresolved_per_scope ON requests(world_id, dimension)
+         WHERE status IN ('pending', 'uncertain')""",
+    """CREATE TABLE missions (
+        world_id TEXT NOT NULL, dimension TEXT NOT NULL, mission_id TEXT NOT NULL,
+        mission TEXT NOT NULL, created_at REAL NOT NULL,
+        PRIMARY KEY (world_id, dimension, mission_id)
+    )""",
+)
+
+_UNSET = object()
+_CRITERIA_SCHEMA = """CREATE TABLE mission_criteria (
+    world_id TEXT NOT NULL, dimension TEXT NOT NULL, mission_id TEXT NOT NULL,
+    revision INTEGER NOT NULL, criteria TEXT NOT NULL, verification TEXT,
+    PRIMARY KEY (world_id, dimension, mission_id, revision),
+    FOREIGN KEY (world_id, dimension, mission_id) REFERENCES missions(world_id,dimension,mission_id)
+)"""
+
+
+def _identifier(value, label):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value.strip() != value
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise Uncertain(f"Identifiant de mémoire invalide : {label}.")
+    return value
+
+
+def _scope(world_id, dimension):
+    return _identifier(world_id, "monde"), _identifier(dimension, "dimension")
+
+
+def _json(value):
+    try:
+        return json.dumps(value, ensure_ascii=True, sort_keys=True, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise Uncertain("Données de mémoire non sérialisables en JSON.") from exc
+
+
+def _required_object(value):
+    if not isinstance(value, dict):
+        raise Uncertain("Un objet JSON est nécessaire dans le journal.")
+    return _json(value)
+
+
+def _block_key(block):
+    if (not isinstance(block, (tuple, list)) or len(block) != 3
+            or not all(type(coord) is int for coord in block)):
+        raise Uncertain("Coordonnées de bloc invalides pour la mémoire.")
+    return ",".join(str(coord) for coord in block)
+
+
+def _inventory(owner, slots, block=None):
+    return {"owner": owner, "block": block, "status": "observed",
+            "items": counts(slots), "slots": slots}
+
+
+def _facts(observation, payload):
+    reading = observation.reading
+    records = {("observation", observation.session_id): payload}
+    if reading.target is not None and observation.target_type is not None:
+        position = _block_key(reading.target)
+        records["place", position] = _json({
+            "block": reading.target, "type": observation.target_type, "evidence": "target",
+        })
+        if observation.target_type != "chest":
+            records["inventory", f"chest:{position}"] = _json({
+                "owner": "chest", "block": reading.target, "status": "invalidated",
+                "observed_block_type": observation.target_type,
+            })
+    if observation.open_chest is not None:
+        if reading.screen != "coffre":
+            raise Uncertain("Le coffre observé ne correspond pas à l’écran.")
+        position = _block_key(observation.open_chest)
+        records["place", position] = _json({
+            "block": observation.open_chest, "type": "chest", "evidence": "opened",
+        })
+        if observation.chest_slots is not None:
+            records["inventory", f"chest:{position}"] = _json(
+                _inventory("chest", observation.chest_slots, observation.open_chest)
+            )
+    if observation.player_slots is not None:
+        records["inventory", f"player:{observation.session_id}"] = _json(
+            _inventory("player", observation.player_slots)
+        )
+    return [(kind, key, value) for (kind, key), value in records.items()]
+
+
+def _request_record(row):
+    if row is None:
+        return None
+    fields = ("request_id", "session_id", "status", "started_at", "updated_at")
+    return {**{field: row[field] for field in fields},
+            "request": json.loads(row["request"]),
+            "prepared": None if row["prepared"] is None else json.loads(row["prepared"]),
+            "result": None if row["result"] is None else json.loads(row["result"])}
+
+
+def _mission_record(row):
+    if row is None:
+        return None
+    mission = json.loads(row["mission"])
+    mission.pop("initial_transfer", None)
+    return {"mission_id": row["mission_id"], "mission": mission, "created_at": row["created_at"]}
+
+
+def _request(db, scope, request_id):
+    return db.execute(
+        "SELECT * FROM requests WHERE world_id = ? AND dimension = ? AND request_id = ?",
+        (*scope, request_id),
+    ).fetchone()
+
+
+def _mission(db, scope, mission_id):
+    return db.execute(
+        "SELECT * FROM missions WHERE world_id = ? AND dimension = ? AND mission_id = ?",
+        (*scope, mission_id),
+    ).fetchone()
+
+
+def _pending(db, scope):
+    return db.execute(
+        """SELECT * FROM requests WHERE world_id = ? AND dimension = ?
+           AND status IN ('pending', 'uncertain')""",
+        scope,
+    ).fetchone()
+
+
+def _criteria(db, scope, mission_id):
+    row = db.execute(
+        """SELECT revision, criteria, verification FROM mission_criteria
+           WHERE world_id = ? AND dimension = ? AND mission_id = ?
+           ORDER BY revision DESC LIMIT 1""", (*scope, mission_id),
+    ).fetchone()
+    if row is None:
+        return {"revision": 0, "criteria": [], "verification": None}
+    return {"revision": row["revision"], "criteria": json.loads(row["criteria"]),
+            "verification": json.loads(row["verification"]) if row["verification"] else None}
+
+
+def _limit(value):
+    if type(value) is not int or not 1 <= value <= 1000:
+        raise Uncertain("La limite de mémoire doit être comprise entre 1 et 1000.")
+    return value
+
+
+class WorldMemory:
+    """Persist observations for planning only, with explicit world and dimension scope."""
+
+    def __init__(self, path, *, wall_clock=time.time, monotonic=time.monotonic):
+        self.path = Path(path).resolve()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.wall_clock = wall_clock
+        self.monotonic = monotonic
+        self.capture_epoch = wall_clock() - monotonic()
+        with self._connect(write=True) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                for statement in _SCHEMA:
+                    db.execute(statement)
+            elif version == 1:
+                db.execute("ALTER TABLE requests ADD COLUMN prepared TEXT")
+                db.execute("UPDATE requests SET prepared = '{}' WHERE status IN ('pending', 'uncertain')")
+            elif version not in (2, 3):
+                raise Uncertain("Version de mémoire SQLite inconnue.")
+            if version < 3:
+                db.execute(_CRITERIA_SCHEMA)
+                db.execute("PRAGMA user_version = 3")
+
+    @contextmanager
+    def exclusive_effect(self):
+        """Serialize sending and recovery across processes, with release on process exit."""
+        with self.path.with_name(self.path.name + ".lock").open("a+b") as lock:
+            lock.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                def set_lock(acquire):
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK if acquire else msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                def set_lock(acquire):
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB if acquire else fcntl.LOCK_UN)
+            try:
+                set_lock(True)
+            except OSError as exc:
+                raise Uncertain("Une action ou une réconciliation est en cours dans cette mémoire.") from exc
+            try:
+                yield
+            finally:
+                set_lock(False)
+
+    @contextmanager
+    def _connect(self, *, write=False):
+        try:
+            db = sqlite3.connect(self.path, timeout=5)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys = ON")
+                with db:
+                    if write:
+                        db.execute("BEGIN IMMEDIATE")
+                    yield db
+            finally:
+                db.close()
+        except sqlite3.Error as exc:
+            raise Uncertain(f"Mémoire SQLite indisponible : {exc}") from exc
+
+    def remember(self, world_id, observation: Observation, source: str):
+        """Record one observation and its available facts without refreshing a replay."""
+        if not isinstance(observation, Observation):
+            raise Uncertain("Une observation du moteur est nécessaire pour la mémoire.")
+        world_id, dimension = _scope(world_id, observation.reading.dimension)
+        source = _identifier(source, "source")
+        session_id = _identifier(observation.session_id, "session")
+        tick = observation.tick
+        if type(tick) is not int or not 0 <= tick < 2**63:
+            raise Uncertain("Tick invalide pour la mémoire.")
+        if type(observation.captured_at) not in (int, float):
+            raise Uncertain("Heure de capture invalide pour la mémoire.")
+        age = self.monotonic() - observation.captured_at
+        captured_unix = self.capture_epoch + observation.captured_at
+        if not math.isfinite(captured_unix) or not 0 <= age or not 0 <= captured_unix:
+            raise Uncertain("Heure de capture invalide pour la mémoire.")
+        payload = _json(observation.public())
+        facts = _facts(observation, payload)
+
+        with self._connect(write=True) as db:
+            context = db.execute(
+                "SELECT world_id, dimension, source FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if context is None:
+                db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                           (session_id, world_id, dimension, source))
+            elif tuple(context) != (world_id, dimension, source):
+                raise Uncertain("Cette session d’observation appartient déjà à un autre contexte.")
+            previous = db.execute(
+                """SELECT tick, captured_unix, observation FROM snapshots
+                   WHERE session_id = ? ORDER BY tick DESC LIMIT 1""", (session_id,),
+            ).fetchone()
+            if previous is not None:
+                if tick < previous["tick"]:
+                    raise Uncertain("Retour en arrière du tick dans la mémoire.")
+                if tick == previous["tick"]:
+                    if previous["observation"] != payload:
+                        raise Uncertain("Observation modifiée pour le même tick de mémoire.")
+                    return
+                if captured_unix < previous["captured_unix"]:
+                    # Windows wall-clock resolution can shift the epoch slightly on restart.
+                    if previous["captured_unix"] - captured_unix > 0.032:
+                        raise Uncertain("Horloge incohérente pour les observations de cette session.")
+                    captured_unix = previous["captured_unix"]
+            insert = db.execute(
+                "INSERT INTO snapshots(session_id, tick, captured_unix, observation) VALUES (?, ?, ?, ?)",
+                (session_id, tick, captured_unix, payload),
+            )
+            db.executemany("INSERT INTO facts VALUES (?, ?, ?, ?)",
+                           [(insert.lastrowid, *fact) for fact in facts])
+
+    def query(self, world_id, dimension, *, kind=None, session_id=None,
+              max_age=None, limit=100, history=False):
+        """Return recent facts and their source. Ages use seconds and Unix wall time."""
+        args = list(_scope(world_id, dimension))
+        where = ["world_id = ?", "dimension = ?"]
+        if kind is not None:
+            if kind not in ("observation", "place", "inventory"):
+                raise Uncertain("Type de fait inconnu dans la mémoire.")
+            where.append("kind = ?")
+            args.append(kind)
+        if session_id is not None:
+            where.append("session_id = ?")
+            args.append(_identifier(session_id, "session"))
+        now = self.capture_epoch + self.monotonic()
+        if max_age is not None:
+            if type(max_age) not in (int, float) or not 0 <= max_age < math.inf:
+                raise Uncertain("L’âge maximal des faits doit être positif ou nul et fini.")
+            where.append("captured_unix BETWEEN ? AND ?")
+            args.extend((now - max_age, now))
+        if type(history) is not bool:
+            raise Uncertain("Le filtre d’historique doit être booléen.")
+        fields = "kind, key, value, session_id, tick, captured_unix, source"
+        # Filters run before ranking so a requested session has its own planning view.
+        statement = f"""WITH candidates AS (
+             SELECT {fields}, snapshot_id, ROW_NUMBER() OVER (
+                  PARTITION BY kind, key ORDER BY captured_unix DESC, snapshot_id DESC
+             ) AS rank
+             FROM facts JOIN snapshots USING(snapshot_id) JOIN sessions USING(session_id)
+             WHERE {' AND '.join(where)}
+        )
+        SELECT {fields} FROM candidates {'WHERE rank = 1' if not history else ''}
+        ORDER BY captured_unix DESC, snapshot_id DESC, kind, key LIMIT ?"""
+        with self._connect() as db:
+            facts = []
+            for row in db.execute(statement, (*args, _limit(limit))):
+                fact = dict(row)
+                fact["value"] = json.loads(fact["value"])
+                age = now - fact["captured_unix"]
+                fact["age_seconds"] = age if age >= 0 else None
+                facts.append(fact)
+            return facts
+
+    def begin(self, world_id, dimension, request_id, request, *, session_id,
+              expected_mission_request=_UNSET):
+        """Reserve a mutation before execution. A committed reservation survives a crash."""
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        session_id = _identifier(session_id, "session")
+        payload = _required_object(request)
+        mission_id = request.get("mission_id")
+        if mission_id is not None:
+            mission_id = _identifier(mission_id, "mission")
+        with self._connect(write=True) as db:
+            existing = _request(db, scope, request_id)
+            if existing is not None:
+                if existing["request"] != payload:
+                    raise Uncertain("Identifiant de requête déjà utilisé avec un contenu différent.")
+                return False, _request_record(existing)
+            pending = _pending(db, scope)
+            if pending is not None:
+                raise Uncertain(f"Réconcilier la requête {pending['request_id']} avant toute autre action.")
+            if mission_id is not None and _mission(db, scope, mission_id) is None:
+                raise Uncertain("La mission doit être enregistrée avant toute action associée.")
+            if expected_mission_request is not _UNSET:
+                if mission_id is None:
+                    raise Uncertain("Le contrôle de progression exige une mission.")
+                last = db.execute(
+                    """SELECT request_id FROM requests
+                       WHERE world_id = ? AND dimension = ? AND mission_id = ?
+                       ORDER BY sequence DESC LIMIT 1""",
+                    (*scope, mission_id),
+                ).fetchone()
+                if (last["request_id"] if last else None) != expected_mission_request:
+                    raise Uncertain("Le journal de la mission a progressé. Relire le suivi avant d’agir.")
+            now = self.wall_clock()
+            db.execute(
+                """INSERT INTO requests(world_id, dimension, request_id, session_id, mission_id,
+                                        request, status, started_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (*scope, request_id, session_id, mission_id, payload, now, now),
+            )
+            return True, _request_record(_request(db, scope, request_id))
+
+    def get(self, world_id, dimension, request_id):
+        with self._connect() as db:
+            return _request_record(_request(db, _scope(world_id, dimension),
+                                            _identifier(request_id, "requête")))
+
+    def pending(self, world_id, dimension):
+        with self._connect() as db:
+            return _request_record(_pending(db, _scope(world_id, dimension)))
+
+    def prepare(self, world_id, dimension, request_id, evidence):
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        payload = _required_object(evidence)
+        with self._connect(write=True) as db:
+            updated = db.execute(
+                """UPDATE requests SET prepared = ? WHERE world_id = ? AND dimension = ?
+                   AND request_id = ? AND status = 'pending' AND prepared IS NULL""",
+                (payload, *scope, request_id),
+            )
+            if updated.rowcount != 1:
+                raise Uncertain("La requête ne peut plus être préparée.")
+
+    def finish(self, world_id, dimension, request_id, result, *, status="finished", reconcile=False):
+        """Store a result. An uncertain effect requires explicit reconciliation."""
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        payload = _required_object(result)
+        if status not in ("finished", "uncertain") or type(reconcile) is not bool:
+            raise Uncertain("État final de requête invalide.")
+        with self._connect(write=True) as db:
+            existing = _request(db, scope, request_id)
+            if existing is None:
+                raise Uncertain("Requête à terminer introuvable.")
+            if existing["status"] == status and existing["result"] == payload:
+                return _request_record(existing)
+            if (existing["status"] == "finished"
+                    or existing["status"] == "uncertain" and not (reconcile and status == "finished")):
+                raise Uncertain("Ce résultat est déjà enregistré ou exige une réconciliation.")
+            db.execute(
+                """UPDATE requests SET result = ?, status = ?, updated_at = ?
+                   WHERE world_id = ? AND dimension = ? AND request_id = ?""",
+                (payload, status, self.wall_clock(), *scope, request_id),
+            )
+            return _request_record(_request(db, scope, request_id))
+
+    def progress(self, world_id, dimension, *, session_id=None, limit=100):
+        args = _scope(world_id, dimension)
+        where = "world_id = ? AND dimension = ?"
+        if session_id is not None:
+            where += " AND session_id = ?"
+            args += (_identifier(session_id, "session"),)
+        with self._connect() as db:
+            return [_request_record(row) for row in db.execute(
+                f"SELECT * FROM requests WHERE {where} ORDER BY sequence DESC LIMIT ?",
+                (*args, _limit(limit)),
+            )]
+
+    def list_requests(self, world_id, dimension, mission_id):
+        with self._connect() as db:
+            return [_request_record(row) for row in db.execute(
+                """SELECT * FROM requests WHERE world_id = ? AND dimension = ? AND mission_id = ?
+                   ORDER BY sequence""",
+                (*_scope(world_id, dimension), _identifier(mission_id, "mission")),
+            )]
+
+    def save_mission(self, world_id, dimension, mission_id, mission):
+        scope = _scope(world_id, dimension)
+        mission_id = _identifier(mission_id, "mission")
+        payload = _required_object(mission)
+        with self._connect(write=True) as db:
+            existing = _mission(db, scope, mission_id)
+            if existing is not None:
+                initial = json.loads(existing["mission"])
+                if "initial_transfer" in initial:
+                    initial["transfer"] = initial.pop("initial_transfer")
+                if _json(initial) != payload:
+                    raise Uncertain("Identifiant de mission déjà utilisé avec un contenu différent.")
+                return _mission_record(existing)
+            db.execute("INSERT INTO missions VALUES (?, ?, ?, ?, ?)",
+                       (*scope, mission_id, payload, self.wall_clock()))
+            return _mission_record(_mission(db, scope, mission_id))
+
+    def get_mission(self, world_id, dimension, mission_id):
+        with self._connect() as db:
+            return _mission_record(_mission(db, _scope(world_id, dimension),
+                                            _identifier(mission_id, "mission")))
+
+    def set_transfer(self, world_id, dimension, mission_id, transfer):
+        scope = _scope(world_id, dimension)
+        mission_id = _identifier(mission_id, "mission")
+        with self._connect(write=True) as db:
+            row = _mission(db, scope, mission_id)
+            if row is None:
+                raise Uncertain("Mission inconnue dans ce monde et cette dimension.")
+            mission = json.loads(row["mission"])
+            if mission["transfer"] is not None and mission["transfer"] != transfer:
+                raise Uncertain("Le transfert est déjà fixé. Consulter les effets confirmés avant de traiter un reliquat.")
+            mission.setdefault("initial_transfer", mission["transfer"])
+            mission["transfer"] = transfer
+            db.execute(
+                "UPDATE missions SET mission = ? WHERE world_id = ? AND dimension = ? AND mission_id = ?",
+                (_json(mission), *scope, mission_id),
+            )
+            return _mission_record(_mission(db, scope, mission_id))
+
+    def criteria(self, world_id, dimension, mission_id):
+        scope, mission_id = _scope(world_id, dimension), _identifier(mission_id, "mission")
+        with self._connect() as db:
+            return _criteria(db, scope, mission_id)
+
+    def define_criteria(self, world_id, dimension, mission_id, revision, criteria):
+        scope, mission_id = _scope(world_id, dimension), _identifier(mission_id, "mission")
+        if type(revision) is not int or not 1 <= revision < 2**63:
+            raise Uncertain("Numéro de révision invalide.")
+        payload = _json(criteria)
+        with self._connect(write=True) as db:
+            if _mission(db, scope, mission_id) is None:
+                raise Uncertain("Mission inconnue dans ce monde et cette dimension.")
+            latest = _criteria(db, scope, mission_id)
+            if revision == latest["revision"] and criteria == latest["criteria"]:
+                return latest
+            if revision != latest["revision"] + 1:
+                raise Uncertain("La définition doit suivre la dernière révision de la mission.")
+            db.execute("INSERT INTO mission_criteria VALUES (?, ?, ?, ?, ?, NULL)",
+                       (*scope, mission_id, revision, payload))
+            return _criteria(db, scope, mission_id)
+
+    def verify_criteria(self, world_id, dimension, mission_id, revision, verification):
+        scope, mission_id = _scope(world_id, dimension), _identifier(mission_id, "mission")
+        with self._connect(write=True) as db:
+            if _criteria(db, scope, mission_id)["revision"] != revision:
+                raise Uncertain("Les critères ont changé pendant leur vérification.")
+            db.execute(
+                """UPDATE mission_criteria SET verification = ? WHERE world_id = ?
+                   AND dimension = ? AND mission_id = ? AND revision = ?""",
+                (_required_object(verification), *scope, mission_id, revision),
+            )
+            return _criteria(db, scope, mission_id)

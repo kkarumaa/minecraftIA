@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "default_profile": "qwen35-4b",
+  "profiles": {
+    "qwen35-4b": {
+      "engine": "ollama",
+      "model": "qwen3.5:4b",
+      "hardware": "gpu_large",
+      "context_tokens": 4096,
+      "max_output_tokens": 256,
+      "timeout_seconds": 120,
+      "think": false
+    },
+    "qwen35-9b": {
+      "engine": "ollama",
+      "model": "qwen3.5:9b",
+      "hardware": "gpu_large",
+      "context_tokens": 4096,
+      "max_output_tokens": 256,
+      "timeout_seconds": 120,
+      "think": false
+    },
+    "qwen38-27b": {
+      "engine": "ollama",
+      "model": "qwen3.8:27b",
+      "hardware": "gpu_large",
+      "context_tokens": 4096,
+      "max_output_tokens": 256,
+      "timeout_seconds": 120,
+      "think": false
+    }
+  }
+}

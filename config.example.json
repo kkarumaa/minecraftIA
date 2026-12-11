@@ -1,0 +1,10 @@
+{
+  "origin": [100.5, 65.0, 100.5],
+  "base_min": [93, 62, 93],
+  "base_max": [112, 70, 112],
+  "radius": 20,
+  "max_travel": 2,
+  "dimension": "minecraft:overworld",
+  "bed": [104, 65, 103],
+  "chests": [[102, 65, 100], [106, 65, 100]]
+}

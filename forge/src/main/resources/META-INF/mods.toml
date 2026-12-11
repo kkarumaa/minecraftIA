@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="[47,48)"
+license="Apache-2.0"
+
+[[mods]]
+modId="minecraftia_telemetry"
+version="0.1.0"
+displayName="MinecraftIA Telemetry"
+displayTest="IGNORE_ALL_VERSION"
+description="Read-only local snapshots for MinecraftIA"
+
+[[dependencies.minecraftia_telemetry]]
+modId="forge"
+mandatory=true
+versionRange="[47.4.16]"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.minecraftia_telemetry]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="CLIENT"

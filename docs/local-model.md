@@ -1,0 +1,96 @@
+# Installer et qualifier un modèle local
+
+MinecraftIA utilise Python 3.12 et un service d’inférence accessible sur la boucle locale. Le profil de modèle est indépendant de la géométrie du monde. Les poids restent dans le stockage du moteur. L’installateur du moteur, les rapports et la configuration active sont des données locales.
+
+## Préparer Windows
+
+Depuis la racine, créer l’environnement Python si nécessaire.
+
+```powershell
+py -3.12 -m venv .venv
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $python -m pip check
+```
+
+Une installation Ollama existante peut être réutilisée. Pour reproduire la version Windows x64 essayée, préparer la distribution portable 0.40.21 dans le stockage local du compte. Le hash est publié avec la version. AMD et Windows ARM disposent aussi de distributions officielles. [Version et sommes de contrôle](https://github.com/ollama/ollama/releases/tag/v0.40.21), [installation Windows](https://docs.ollama.com/windows).
+
+```powershell
+$ollamaRoot = Join-Path $env:LOCALAPPDATA 'MinecraftIA'
+$archive = Join-Path $ollamaRoot 'ollama-windows-amd64-0.40.21.zip'
+$ollamaDir = Join-Path $ollamaRoot 'ollama-0.40.21'
+New-Item -ItemType Directory -Force -Path $ollamaRoot | Out-Null
+if (!(Test-Path -LiteralPath $archive)) {
+    Invoke-WebRequest -Uri 'https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-windows-amd64.zip' -OutFile $archive
+}
+$expected = 'FA72024C5EFEA1161A595D09838E045F2A100FEB8AB0C01F4D5B3C9D92C64130'
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Archive Ollama de somme SHA256 inattendue.'
+}
+Expand-Archive -LiteralPath $archive -DestinationPath $ollamaDir -Force
+$ollama = Join-Path $ollamaDir 'ollama.exe'
+if ((Get-AuthenticodeSignature -LiteralPath $ollama).Status -ne 'Valid') {
+    throw 'Signature de l’exécutable Ollama invalide.'
+}
+$env:OLLAMA_HOST = '127.0.0.1:11434'
+$env:OLLAMA_MODELS = Join-Path $ollamaRoot 'models'
+$env:OLLAMA_NO_CLOUD = '1'
+$env:OLLAMA_MAX_LOADED_MODELS = '1'
+$env:OLLAMA_NUM_PARALLEL = '1'
+$env:OLLAMA_KEEP_ALIVE = '2m'
+& $ollama serve
+```
+
+Gardez ce terminal ouvert pendant l’inférence. Les variables demandent un seul modèle, un seul traitement à la fois et le déchargement après deux minutes d’inactivité. Le stockage des poids peut occuper plusieurs gigaoctets.
+
+## Choisir et confirmer dans un autre terminal
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $python .\scripts\mc.py setup-local
+& $python .\scripts\mc.py setup-local --confirm
+# Si les poids choisis manquent et que vous acceptez leur téléchargement
+& $python .\scripts\mc.py setup-local --profile gpu-limite --confirm --pull
+```
+
+La prévisualisation lit le nombre de processeurs, la RAM totale et libre sous Windows et, si `nvidia-smi` est disponible, la VRAM totale et libre par carte. L’espace disque mesuré est celui du chemin `OLLAMA_MODELS` du terminal, ou du chemin par défaut quand cette variable est absente. Les options `--minecraft-ram-gib` et `--minecraft-vram-gib` réservent par défaut 8 et 4 Gio sur les ressources libres observées. Adaptez-les à l’allocation Java et au rendu prévu. Une mesure VRAM indisponible laisse les profils GPU au choix explicite. La recommandation est une estimation de capacité mémoire et reste prudente quand le jeu consomme déjà une partie de la mémoire.
+
+| Profil fourni | Modèle | Contexte | Estimation minimale après réserve, RAM / VRAM |
+| --- | --- | ---: | --- |
+| `cpu` | `qwen2.5:1.5b` | 4 096 | 3 / 0 Gio |
+| `gpu-limite` | `qwen3.5:4b` | 4 096 | 4 / 5 Gio |
+| `gpu-standard` | `qwen3.5:9b` | 4 096 | 5 / 9 Gio |
+| `gpu-plus` | `gemma4:12b` | 8 192 | 6 / 13 Gio |
+
+`--profile` choisit un profil. `--profiles` lit un autre fichier v1, par exemple pour changer le tag local ou le port. Le service doit rester sur `127.0.0.1` ou `::1`. Une recommandation seule ne contacte aucun service et ne modifie aucun fichier. `--confirm` démarre la qualification avec les poids installés et conserve les résultats dans `reports/inference.local.json` par défaut. `--pull` autorise le service local à télécharger les poids manquants.
+
+```powershell
+& $python .\scripts\mc.py setup-local --profiles .\reports\inference.local.json --profile gpu-limite --confirm
+& $python .\scripts\mc.py json --agent-config .\reports\inference.local.json
+& $python .\scripts\mc.py benchmark --agent-config .\reports\inference.local.json --profile gpu-limite --trials 2
+```
+
+La première commande actualise le profil choisi et conserve les autres profils présents dans le fichier. Le second processus reçoit les demandes JSON de la manageuse. Le benchmark mesure la composition d’actions sur les coffres fictifs et conserve la trace des décisions, refus, reprises et variations de stock.
+
+## Interpréter le profil
+
+- `qualification.evidence.identity` contient la version du moteur, le digest de manifeste et la taille des poids. Un changement d’identité, de réglages ou des consignes système d’inférence invalide le rapport actif. Une connexion indisponible conserve les mesures historiques avec le statut `unavailable`. Relancez la qualification pour actualiser les résultats.
+- `placement` donne le contexte et la mémoire occupée observés par l’API du moteur. `loaded_before_first_probe` distingue un premier essai avec ou sans chargement préalable. Les latences incluent l’aller-retour par le moteur. Le premier délai inclut éventuellement le chargement des poids et l’initialisation GPU. [Modèles en mémoire](https://docs.ollama.com/api/ps).
+- `probes.qualified` liste les cas qui réussissent à chaque essai. Les cas couvrent la visée, le prochain pas, l’ouverture, la prise et le dépôt, la fermeture à la nuit, le lit et l’abstention. Pour chaque décision, le code contrôle le schéma et le moteur simulé vérifie l’effet attendu. `valid_structured_responses` compte aussi les propositions au bon format dont le choix est incorrect. [Sorties structurées](https://docs.ollama.com/capabilities/structured-outputs).
+- `recommended_granularity` indique à la manageuse les types d’objectifs et le budget vérifiés. Déléguez une étape courte avec un critère observable et un cas qualifié. Les calculs de quantités, les bornes et les règles de validation restent dans le moteur. Les résultats décrivent les poids utilisés avec l’état simulé. Le partage réel des ressources avec le modpack et la composition des missions exigent leurs propres mesures.
+
+Le contrat Python `LocalAgent` accepte un objectif, une observation et le catalogue actif. `load_agent(..., engines=...)` accepte une table de fabriques pour sélectionner un autre moteur par la clé `engine`. L’adaptateur Ollama fourni expose aussi l’identité et le placement de ses poids pour la procédure de qualification.
+
+## Mesures du 11 décembre 2026
+
+Deux essais par cas dans le simulateur avec les poids locaux, Ollama 0.40.21 et une RTX 4090, en contexte de 4 096 jetons. Minecraft était fermé. Le premier essai de chaque profil comprenait le chargement du modèle. La médiane porte sur les quinze réponses suivantes.
+
+| Profil | Sorties structurées | Cas réussis aux deux essais | Premier essai | Médiane des suivants | VRAM rapportée |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `gpu-limite` | 16/16 | 6/8 | 71,38 s | 0,48 s | 2,93 Gio |
+| `gpu-standard` | 16/16 | 8/8 | 68,55 s | 0,69 s | 5,22 Gio |
+
+Le 4B a échoué aux cas de fermeture du coffre à la nuit et de sommeil. Le 9B a confirmé les huit cas bornés. Le profil actif de cette machine est `gpu-standard`. Les profils `cpu` et `gpu-plus` conservent leurs estimations.
+
+Dans le benchmark qui laisse au modèle le choix des actions sur toute la mission fictive, les deux profils ont épuisé un budget de 40 décisions sans transfert. Le 4B a répété des visées et le 9B des pas refusés après deux déplacements confirmés. La politique de référence a validé le scénario, y compris le sommeil, en 17 actions.
+
+Le parcours JSON avec le 9B a chargé le profil mesuré et délégué une visée avec critère explicite. La répétition du même identifiant a renvoyé le résultat enregistré. Le moteur a ensuite confirmé les cinq lingots pris et déposés dans la mission fictive avec un reliquat nul. La simulation vérifie la chaîne de contrôle. Les mesures de cohabitation avec le modpack restent à effectuer.

@@ -1,0 +1,138 @@
+"""Verifiable mission criteria shared by management clients."""
+
+import math
+
+from .engine import BLOCK, ITEM, RULES, counts, parameters
+from .state import Uncertain, vector
+
+
+def action_spec(action):
+    if not isinstance(action, dict) or set(action) != {"name", "args"}:
+        raise Uncertain("Attendu : un nom de capacité et ses arguments.")
+    name = action["name"]
+    if not isinstance(name, str) or name not in RULES:
+        raise Uncertain("Capacité inconnue.")
+    return {"name": name, "args": parameters(name, action["args"])}
+
+
+def identifier(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 128 and value == value.strip()
+            and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+
+def block(value):
+    return isinstance(value, list) and len(value) == 3 and all(type(axis) is int for axis in vector(value, 3))
+
+
+STATE_FIELDS = {
+    "screen": lambda value: value in ("jeu", "coffre", "lit", "autre"),
+    "phase": lambda value: value in ("jour", "nuit"),
+    "target": block,
+    "open_chest": lambda value: value is None or block(value),
+}
+
+
+def schema_object(properties):
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
+ACTION_SCHEMA = schema_object({"name": IDENTIFIER, "args": {"type": "object"}})
+CRITERIA_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 64, "items": {"oneOf": [
+    schema_object({"id": IDENTIFIER, "kind": {"const": "action_effect"},
+                   "request_id": IDENTIFIER, "action": ACTION_SCHEMA}),
+    schema_object({"id": IDENTIFIER, "kind": {"const": "state"}, "field": {"enum": list(STATE_FIELDS)},
+                   "equals": {"anyOf": [{"type": "string"}, BLOCK, {"type": "null"}]}}),
+    schema_object({"id": IDENTIFIER, "kind": {"const": "position"},
+                   "center": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+                   "radius": {"type": "number", "minimum": 0, "maximum": 20}}),
+    schema_object({"id": IDENTIFIER, "kind": {"const": "inventory"}, "owner": {"enum": ["chest", "player"]},
+                   "chest": {"anyOf": [BLOCK, {"type": "null"}]},
+                   "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
+                   "min": {"type": "integer", "minimum": 0},
+                   "max": {"type": ["integer", "null"], "minimum": 0}}),
+]}}
+
+
+def validate_criteria(criteria):
+    if not isinstance(criteria, list) or not 1 <= len(criteria) <= 64:
+        raise Uncertain("La mission doit avoir entre 1 et 64 critères.")
+    seen = set()
+    common = {"id", "kind"}
+    for criterion in criteria:
+        if not isinstance(criterion, dict) or not identifier(criterion.get("id")):
+            raise Uncertain("Chaque critère doit porter un identifiant.")
+        if criterion["id"] in seen:
+            raise Uncertain("Les identifiants de critères doivent être distincts.")
+        seen.add(criterion["id"])
+        kind = criterion.get("kind")
+        if kind == "action_effect" and criterion.keys() == common | {"request_id", "action"}:
+            if identifier(criterion["request_id"]):
+                action_spec(criterion["action"])
+                continue
+        elif kind == "state" and criterion.keys() == common | {"field", "equals"}:
+            field = criterion["field"]
+            if isinstance(field, str) and field in STATE_FIELDS and STATE_FIELDS[field](criterion["equals"]):
+                continue
+        elif kind == "position" and criterion.keys() == common | {"center", "radius"}:
+            vector(criterion["center"], 3)
+            radius = criterion["radius"]
+            if type(radius) in (int, float) and 0 <= radius <= 20:
+                continue
+        elif kind == "inventory" and criterion.keys() == common | {"owner", "chest", "item", "min", "max"}:
+            owner, chest, item = (criterion[key] for key in ("owner", "chest", "item"))
+            minimum, maximum = criterion["min"], criterion["max"]
+            if ((owner == "player" and chest is None or owner == "chest" and block(chest))
+                    and isinstance(item, str) and ITEM.fullmatch(item) and type(minimum) is int
+                    and minimum >= 0 and (maximum is None or type(maximum) is int and maximum >= minimum)):
+                continue
+        raise Uncertain(f"Critère invalide ou non pris en charge : {criterion['id']}.")
+    return criteria
+
+
+def evaluate(criterion, observation, journal, observation_error):
+    kind = criterion["kind"]
+    try:
+        if kind == "action_effect":
+            record = journal.get(criterion["request_id"])
+            if record is None or record["result"] is None or record["status"] == "uncertain":
+                raise Uncertain("L’effet de la requête n’a pas été confirmé.")
+            result = record["result"]
+            confirmed = result["status"] == "confirmed" and result["action"] == criterion["action"]
+            evidence = {"request_id": record["request_id"], "result_status": result["status"],
+                        "action": result["action"]}
+        else:
+            if observation is None:
+                raise Uncertain(observation_error)
+            if kind == "state":
+                field = criterion["field"]
+                actual = observation.open_chest if field == "open_chest" else getattr(observation.reading, field)
+                if isinstance(actual, tuple):
+                    actual = list(actual)
+                if (field == "target" and actual is None
+                        or field == "open_chest" and actual is None and observation.reading.screen not in {"jeu", "lit"}
+                        or field == "phase" and actual not in {"jour", "nuit"}):
+                    raise Uncertain("Ce champ n’est pas établi par l’observation.")
+                confirmed = actual == criterion["equals"]
+                evidence = {"value": actual}
+            elif kind == "position":
+                position = observation.reading.position
+                distance = math.dist(position, criterion["center"])
+                confirmed = distance <= criterion["radius"]
+                evidence = {"position": position, "distance": distance}
+            else:
+                if criterion["owner"] == "chest":
+                    if observation.open_chest != tuple(criterion["chest"]):
+                        raise Uncertain("Le coffre demandé doit être effectivement ouvert et identifié.")
+                    slots = observation.chest_slots
+                else:
+                    slots = observation.player_slots
+                actual = counts(slots).get(criterion["item"], 0)
+                maximum = criterion["max"]
+                confirmed = actual >= criterion["min"] and (maximum is None or actual <= maximum)
+                evidence = {"count": actual}
+            evidence.update({"session_id": observation.session_id, "tick": observation.tick})
+    except Uncertain as exc:
+        return {"id": criterion["id"], "status": "unavailable", "reason": str(exc)}
+    return {"id": criterion["id"], "status": "confirmed" if confirmed else "unmet", "evidence": evidence}

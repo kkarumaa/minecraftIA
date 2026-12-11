@@ -1,0 +1,397 @@
+"""Durable, bounded operations shared by JSON Lines and MCP."""
+
+from dataclasses import asdict
+import json
+from time import monotonic
+
+from .engine import MAX_AGE, Observation, counts, same_evidence, verify_observed
+from .navigation import Action
+from .objectives import CRITERIA_SCHEMA, action_spec, evaluate, validate_criteria
+from .simulation import Simulation, approach, validate_mission
+from .state import Reading, Uncertain
+
+
+MANAGED_OPERATIONS = {
+    "context": (),
+    "memory": ("dimension", "filters"),
+    "mission_create": ("mission_id", "objective", "transfer"),
+    "mission_plan": ("mission_id", "transfer"),
+    "mission_define": ("mission_id", "revision", "criteria"),
+    "mission_verify": ("mission_id", "revision"),
+    "mission_status": ("mission_id",),
+    "mission_advance": ("mission_id", "request_id"),
+    "mission_execute": ("mission_id", "request_id", "action", "observation"),
+    "delegate": ("mission_id", "request_id", "objective", "criteria"),
+    "execute": ("request_id", "action", "observation"),
+    "request_status": ("request_id",),
+    "request_reconcile": ("request_id",),
+}
+
+
+def transfer_entries(plan):
+    instructions = plan.get("transfers") if isinstance(plan, dict) and plan.keys() == {"transfers"} else [plan]
+    if not isinstance(instructions, list) or not 1 <= len(instructions) <= 64:
+        raise Uncertain("Le plan exige entre 1 et 64 objectifs de transfert.")
+    return instructions
+
+
+class ManagedSession:
+    def __init__(self, engine, memory, world_id, source, agent=None):
+        self.engine = engine
+        self.memory = memory
+        if not isinstance(world_id, str) or not 1 <= len(world_id) <= 100 or world_id != world_id.strip():
+            raise Uncertain("Identifiant de monde invalide.")
+        self.world = f"{source}.{world_id}"
+        self.dimension = engine.config.dimension
+        self.source = source
+        self.agent = agent
+
+    @property
+    def scope(self):
+        return self.world, self.dimension
+
+    def remember(self):
+        observation = self.engine.latest
+        self.memory.remember(self.world, observation, self.source)
+        return observation
+
+    def observe(self):
+        self.engine.observe()
+        return self.remember()
+
+    def state(self):
+        state = self.engine.state()
+        self.remember()
+        pending = self.memory.pending(*self.scope)
+        state["suspended"] = state["suspended"] or pending is not None
+        state["pending_request_id"] = pending["request_id"] if pending else None
+        return state
+
+    def context(self):
+        profile_report = getattr(self.agent, "profile_report", None)
+        return {
+            "world": self.world, "dimension": self.dimension, "backend": self.source,
+            "permissions": asdict(self.engine.config),
+            "capabilities": self.engine.capabilities(),
+            "criteria_schema": CRITERIA_SCHEMA,
+            "local_profile": profile_report() if profile_report is not None else None,
+            "pending": self.memory.pending(*self.scope),
+        }
+
+    def mission(self, mission_id):
+        record = self.memory.get_mission(*self.scope, mission_id)
+        if record is None:
+            raise Uncertain("Mission inconnue dans ce monde et cette dimension.")
+        return record
+
+    def mission_create(self, mission_id, objective, transfer):
+        self.text_objective(objective)
+        if transfer is not None:
+            for entry in transfer_entries(transfer):
+                validate_mission(self.engine.config, entry)
+        return self.memory.save_mission(*self.scope, mission_id, {
+            "objective": objective, "transfer": transfer,
+        })
+
+    def mission_plan(self, mission_id, transfer):
+        for entry in transfer_entries(transfer):
+            validate_mission(self.engine.config, entry)
+        return self.memory.set_transfer(*self.scope, mission_id, transfer)
+
+    @staticmethod
+    def text_objective(objective):
+        if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 2000:
+            raise Uncertain("Un objectif en langage naturel de 1 à 2 000 caractères est requis.")
+
+    def progress(self, mission_id):
+        records = self.memory.list_requests(*self.scope, mission_id)
+        plan = self.mission(mission_id)
+        transfer = plan["mission"]["transfer"]
+        stages = [{**entry, "taken_confirmed": 0, "deposited_confirmed": 0, "status": "in_progress"}
+                  for entry in transfer_entries(transfer)] if transfer else []
+        last_action = None
+        for record in records:
+            result = record["result"]
+            if not result or result["status"] != "confirmed" or record["request"]["op"] != "mission_advance":
+                continue
+            role = result.get("role")
+            if role in {"take", "deposit"}:
+                stage = stages[result.get("stage", 0)]
+                tally = "taken_confirmed" if role == "take" else "deposited_confirmed"
+                stage[tally] += result["action"]["args"]["quantity"]
+                last_action = record
+            elif role == "cleanup":
+                stages[result.get("stage", 0)]["status"] = "confirmed"
+        pending = self.memory.pending(*self.scope)
+        complete = bool(stages) and all(stage["status"] == "confirmed" for stage in stages)
+        return records, plan, last_action, {
+            "status": "confirmed" if complete else "suspended" if pending else "in_progress",
+            "taken_confirmed": sum(stage["taken_confirmed"] for stage in stages),
+            "deposited_confirmed": sum(stage["deposited_confirmed"] for stage in stages),
+            "remaining": sum(stage["quantity"] - stage["deposited_confirmed"] for stage in stages)
+            if stages else None,
+            "objectives": stages,
+            "pending_request_id": pending["request_id"] if pending else None,
+        }
+
+    def mission_status(self, mission_id):
+        records, plan, _, progress = self.progress(mission_id)
+        criteria = self.memory.criteria(*self.scope, mission_id)
+        status = progress["status"]
+        if criteria["revision"] and status != "suspended":
+            verification = criteria["verification"]
+            status = verification["status"] if verification else "awaiting_verification"
+            if verification and records and verification["checked_through"] != records[-1]["request_id"]:
+                status = "awaiting_verification"
+        return {**plan, **progress, "status": status, "transfer_status": progress["status"],
+                "goals": criteria, "requests": records}
+
+    def mission_define(self, mission_id, revision, criteria):
+        return self.memory.define_criteria(*self.scope, mission_id, revision, validate_criteria(criteria))
+
+    def mission_verify(self, mission_id, revision):
+        if type(revision) is not int or revision < 1:
+            raise Uncertain("Une révision de critères est requise.")
+        with self.memory.exclusive_effect():
+            self.mission(mission_id)
+            plan = self.memory.criteria(*self.scope, mission_id)
+            if plan["revision"] != revision:
+                raise Uncertain("La demande doit utiliser la dernière révision de la mission.")
+            if self.memory.pending(*self.scope) is not None:
+                raise Uncertain("Réconcilier la requête en attente avant de vérifier la mission.")
+            observation = None
+            observation_error = ""
+            if any(criterion["kind"] != "action_effect" for criterion in plan["criteria"]):
+                try:
+                    observation = self.observe()
+                    if observation.reading.dimension != self.dimension:
+                        raise Uncertain("L’observation concerne une autre dimension.")
+                except (ValueError, RuntimeError, OSError) as exc:
+                    observation = None
+                    observation_error = str(exc)
+            journal = {row["request_id"]: row for row in self.memory.list_requests(*self.scope, mission_id)}
+            checks = [evaluate(criterion, observation, journal, observation_error) for criterion in plan["criteria"]]
+            remaining = [row["id"] for row in checks if row["status"] != "confirmed"]
+            verification = {
+                "status": "in_progress" if remaining else "confirmed",
+                "checks": checks, "remaining_criteria": remaining,
+                "verified_unix": self.memory.wall_clock(),
+                "checked_through": next(reversed(journal), None),
+            }
+            return self.memory.verify_criteria(*self.scope, mission_id, revision, verification)
+
+    def replay(self, request_id, request):
+        previous = self.memory.get(*self.scope, request_id)
+        if previous is not None and previous["request"] != request:
+            raise Uncertain("Cet identifiant désigne déjà une autre requête.")
+        return previous
+
+    def perform(self, request_id, request, before, action, *, role=None, stage=0, journal=None, result=None):
+        if before.reading.dimension != self.dimension:
+            raise Uncertain("La dimension observée ne correspond pas à celle de la session.")
+        expectation = {} if journal is None else {
+            "expected_mission_request": journal[-1]["request_id"] if journal else None,
+        }
+        def persist_evidence(observation, planned):
+            self.memory.prepare(*self.scope, request_id, {
+                "before": observation.public(), "planned": asdict(planned),
+                "config": asdict(self.engine.config), "action": action, "role": role, "stage": stage,
+            })
+
+        with self.memory.exclusive_effect():
+            created, record = self.memory.begin(
+                *self.scope, request_id, request, session_id=before.session_id, **expectation,
+            )
+            if not created:
+                return record
+            if action is not None:
+                result = self.engine.propose(action["name"], action["args"], before, before_execute=persist_evidence)
+            return self.finish(request_id, result, action, role, stage)
+
+    def finish(self, request_id, result, action, role, stage=0, *, reconcile=False):
+        result = {**result, "action": action, "role": role, "stage": stage}
+        status = "uncertain" if result["status"] == "uncertain" else "finished"
+        record = self.memory.finish(*self.scope, request_id, result, status=status, reconcile=reconcile)
+        if "observation" in result:
+            self.memory.remember(self.world, self.engine.latest, self.source)
+        return record
+
+    def execute(self, request_id, action, observation):
+        return self.direct_action(request_id, action, observation, {"op": "execute"})
+
+    def mission_execute(self, mission_id, request_id, action, observation):
+        self.mission(mission_id)
+        return self.direct_action(request_id, action, observation, {
+            "op": "mission_execute", "mission_id": mission_id,
+        })
+
+    def direct_action(self, request_id, action, observation, operation):
+        action = action_spec(action)
+        request = {**operation, "action": action, "observation": observation}
+        previous = self.replay(request_id, request)
+        if previous is not None:
+            return previous
+        before = self.engine.latest
+        if (before is None or not isinstance(observation, dict) or type(observation.get("tick")) is not int
+                or observation != {"session_id": before.session_id, "tick": before.tick}):
+            raise Uncertain("Une référence à la dernière observation est requise.")
+        return self.perform(request_id, request, before, action)
+
+    def request_status(self, request_id):
+        record = self.memory.get(*self.scope, request_id)
+        if record is None:
+            raise Uncertain("Requête inconnue dans ce monde et cette dimension.")
+        return record
+
+    def request_reconcile(self, request_id):
+        with self.memory.exclusive_effect():
+            record = self.request_status(request_id)
+            if record["status"] == "finished":
+                return record
+            proof = record["prepared"]
+            if proof is None:
+                return self.finish(request_id, {"status": "refused", "reason": "Aucun envoi préparé."},
+                                   None, None, reconcile=True)
+            config = json.loads(json.dumps(asdict(self.engine.config)))
+            if proof.get("config") != config:
+                raise Uncertain("La configuration enregistrée avant l’action est indisponible ou a changé.")
+            if self.engine.pending is not None:
+                result = self.engine.reconcile()
+                if result["status"] == "uncertain" and record["status"] == "uncertain":
+                    return record
+            else:
+                result = self.verify_persisted_effect(proof)
+            return self.finish(request_id, result, proof["action"], proof["role"], proof.get("stage", 0),
+                               reconcile=True)
+
+    def verify_persisted_effect(self, proof):
+        stored = proof["before"]
+        live = self.engine.backend.observe()
+        if (not isinstance(live, Observation) or live.session_id != stored["session_id"]
+                or type(live.tick) is not int or live.tick <= stored["tick"]
+                or not 0 <= monotonic() - live.captured_at <= MAX_AGE):
+            raise Uncertain("Une lecture fraîche d’un tick ultérieur de la même session est requise.")
+        reading = dict(stored["reading"])
+        for field in ("position", "target"):
+            if reading[field] is not None:
+                reading[field] = tuple(reading[field])
+        before = Observation(
+            stored["session_id"], stored["tick"], Reading(**reading), 0,
+            size=tuple(stored["size"]), target_type=stored["target_type"],
+            open_chest=tuple(stored["open_chest"]) if stored["open_chest"] is not None else None,
+            chest_slots=stored["chest_slots"], player_slots=stored["player_slots"],
+            cursor_empty=stored["cursor_empty"], metadata=stored["metadata"],
+        )
+        action = dict(proof["planned"])
+        for field in ("keys", "buttons", "delta", "point", "target"):
+            if action[field] is not None:
+                action[field] = tuple(action[field])
+        verify_observed(self.engine.config, before, live, Action(**action))
+        self.memory.remember(self.world, live, self.source)
+        self.engine.latest = live
+        return {"status": "confirmed", "observation": live.public()}
+
+    def mission_advance(self, mission_id, request_id):
+        request = {"op": "mission_advance", "mission_id": mission_id}
+        previous = self.replay(request_id, request)
+        if previous is not None:
+            return previous
+        records, plan, last_action, progress = self.progress(mission_id)
+        transfer = plan["mission"]["transfer"]
+        if transfer is None:
+            raise Uncertain("La manageuse doit définir un transfert vérifiable ou déléguer une action.")
+        if progress["status"] == "confirmed":
+            return self.mission_status(mission_id)
+        stage_index, stage = next((index, stage) for index, stage in enumerate(progress["objectives"])
+                                  if stage["status"] != "confirmed")
+        source, destination, item, quantity = validate_mission(self.engine.config, transfer_entries(transfer)[stage_index])
+        missing = sorted(set(Simulation.capabilities) - {cap["name"] for cap in self.engine.capabilities()})
+        if missing:
+            return {**progress, "status": "refused", "missing_capabilities": missing}
+        if progress["pending_request_id"]:
+            raise Uncertain("La requête en attente doit être réconciliée.")
+        before = self.observe()
+        reading = before.reading
+        if last_action is not None:
+            evidence = last_action["result"]["observation"]
+            if (evidence["session_id"] != before.session_id
+                    or counts(evidence["player_slots"]) != counts(before.player_slots)):
+                raise Uncertain("La session ou l’inventaire a changé depuis le transfert confirmé.")
+        taken = stage["taken_confirmed"]
+        deposited = stage["deposited_confirmed"]
+        role = None
+        result = None
+        if reading.screen == "lit":
+            name, args = None, {}
+            result = {"status": "paused", "reason": "Attendre le réveil."}
+        elif reading.phase == "nuit":
+            name, args = ("close", {}) if reading.screen == "coffre" else approach(
+                before, self.engine.config.bed, "bed",
+            )
+        elif deposited == quantity:
+            role = "cleanup"
+            name, args = ("close", {}) if reading.screen == "coffre" else (None, {})
+            if name is None:
+                if reading.screen != "jeu":
+                    raise Uncertain("Quitter l’interface avant de terminer la mission.")
+                result = {"status": "confirmed", "observation": before.public()}
+        else:
+            taking = taken == 0
+            chest = source if taking else destination
+            if reading.screen == "jeu":
+                name, args = approach(before, chest, "chest")
+            elif before.open_chest != chest:
+                name, args = "close", {}
+            else:
+                role = "take" if taking else "deposit"
+                name, args = "transfer_exact", {"direction": role, "item": item, "quantity": quantity}
+        action = {"name": name, "args": args} if name else None
+        return self.perform(request_id, request, before, action, role=role, stage=stage_index,
+                            journal=records, result=result)
+
+    def delegate(self, mission_id, request_id, objective, criteria):
+        self.text_objective(objective)
+        if isinstance(criteria, dict) and criteria.keys() == {"any_of"}:
+            choices = criteria["any_of"]
+            if not isinstance(choices, list) or not 1 <= len(choices) <= 8:
+                raise Uncertain("Déléguer entre une et huit actions candidates.")
+        else:
+            choices = [criteria]
+        choices = [action_spec(choice) for choice in choices]
+        criteria = {"any_of": choices}
+        request = {"op": "delegate", "mission_id": mission_id, "objective": objective, "criteria": criteria}
+        previous = self.replay(request_id, request)
+        if previous is not None:
+            return previous
+        self.mission(mission_id)
+        if self.agent is None:
+            raise Uncertain("Aucun agent local configuré.")
+        records = self.memory.list_requests(*self.scope, mission_id)
+        state = self.state()
+        if state["suspended"]:
+            raise Uncertain("La requête en attente doit être réconciliée.")
+        before = self.engine.latest
+        allowed = {choice["name"] for choice in choices}
+        capabilities = [cap for cap in self.engine.capabilities() if cap["name"] in allowed]
+        if {cap["name"] for cap in capabilities} != allowed:
+            raise Uncertain("Une capacité requise n’est pas disponible.")
+        state["memory"] = self.memory.query(self.world, before.reading.dimension, kind="place", limit=8)
+        decision = self.agent.decide({"objective": objective, "permitted_actions": choices}, state, capabilities)
+        if decision.get("kind") == "no_decision":
+            return self.perform(request_id, request, before, None, journal=records,
+                                result={"status": "refused", "reason": decision["reason"]})
+        selected = next((choice for choice in choices if decision == {"kind": "action", **choice}), None)
+        if selected is None:
+            raise Uncertain("La décision locale ne correspond pas au critère de réussite.")
+        live = self.observe()
+        if not same_evidence(before, live):
+            raise Uncertain("L’état a changé pendant l’inférence.")
+        return self.perform(request_id, request, live, selected, journal=records)
+
+    def dispatch(self, operation, args):
+        if operation == "memory":
+            filters = args["filters"]
+            if not isinstance(filters, dict) or filters.keys() - {"kind", "session_id", "max_age", "limit", "history"}:
+                raise Uncertain("Filtres de mémoire inconnus.")
+            return {"facts": self.memory.query(self.world, args["dimension"], **filters)}
+        return getattr(self, operation)(**args)

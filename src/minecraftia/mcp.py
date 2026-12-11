@@ -1,0 +1,144 @@
+"""MCP stdio adapter for clients using the 2025-11-25 handshake."""
+
+import json
+
+from .engine import BLOCK, ITEM, VERSION, integer
+from .objectives import ACTION_SCHEMA, CRITERIA_SCHEMA, schema_object as object_schema
+from .protocol import dispatch, reject_constant, unique_object
+
+MCP_VERSION = "2025-11-25"
+
+
+REFERENCE = object_schema({"session_id": {"type": "string"}, "tick": {"type": "integer", "minimum": 0}})
+MISSION = object_schema({"source": BLOCK, "destination": BLOCK, "item": {"type": "string",
+                        "pattern": f"^{ITEM.pattern}$"}, "quantity": integer(1, 2304)})
+TRANSFER_PLAN = {"anyOf": [MISSION, object_schema({
+    "transfers": {"type": "array", "items": MISSION, "minItems": 1, "maxItems": 64},
+})]}
+OBJECTIVE = {"anyOf": [{"type": "object"}, {"type": "string", "minLength": 1}]}
+TEXT = {"type": "string", "minLength": 1}
+ACTION = ACTION_SCHEMA
+CRITERIA = {"anyOf": [ACTION, object_schema({
+    "any_of": {"type": "array", "items": ACTION, "minItems": 1, "maxItems": 8},
+})]}
+REQUEST = {"request_id": TEXT}
+TRACKED = {"mission_id": TEXT, **REQUEST}
+
+
+def tools_for(engine, agent, managed=None):
+    tools = {"state": ("Lire l’observation récente et l’état de suspension.", {})}
+    capabilities = engine.capabilities()
+    if managed is not None:
+        tools.update({
+            "context": ("Lire les permissions, le catalogue et le profil local.", {}),
+            "memory": ("Consulter les faits persistants du monde.", {
+                "dimension": TEXT, "filters": {"type": "object"},
+            }),
+            "mission_create": ("Enregistrer une demande et, si défini, un objectif de transfert précis.", {
+                "mission_id": TEXT, "objective": TEXT, "transfer": {"anyOf": [*TRANSFER_PLAN["anyOf"], {"type": "null"}]},
+            }),
+            "mission_plan": ("Fixer le transfert d’une mission dont l’objectif était encore à préciser.", {
+                "mission_id": TEXT, "transfer": TRANSFER_PLAN,
+            }),
+            "mission_define": ("Enregistrer une révision de critères vérifiables.", {
+                "mission_id": TEXT, "revision": {"type": "integer", "minimum": 1},
+                "criteria": CRITERIA_SCHEMA,
+            }),
+            "mission_verify": ("Contrôler la révision actuelle contre les effets et observations du moteur.", {
+                "mission_id": TEXT, "revision": {"type": "integer", "minimum": 1},
+            }),
+            "mission_status": ("Lire l’objectif, les preuves et les résultats enregistrés.", {"mission_id": TEXT}),
+            "mission_advance": ("Avancer d’au plus une action vers l’objectif enregistré.", TRACKED),
+            "mission_execute": ("Associer une action validée au journal de la mission.", {
+                **TRACKED, "action": ACTION, "observation": REFERENCE,
+            }),
+            "delegate": ("Déléguer une action bornée au modèle local avec son critère de succès.", {
+                **TRACKED, "objective": TEXT, "criteria": CRITERIA,
+            }),
+            "execute": ("Exécuter une action validée avec une référence d’observation.", {
+                **REQUEST, "action": ACTION, "observation": REFERENCE,
+            }),
+            "request_status": ("Lire le résultat d’une requête durable.", REQUEST),
+            "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
+        })
+    elif capabilities:
+        tools["reconcile"] = ("Vérifier l’effet d’une action suspendue.", {})
+        tools["mission"] = ("Exécuter une mission de transfert entre deux coffres connus.", {"mission": MISSION})
+    if agent is not None:
+        tools["decide"] = ("Demander une proposition au modèle local.", {"objective": OBJECTIVE})
+        if capabilities and managed is None:
+            tools["step"] = ("Décider puis valider au plus une action.", {"objective": OBJECTIVE})
+    if managed is None:
+        for capability in capabilities:
+            tools[capability["name"]] = (capability["description"], {
+                "observation": REFERENCE, "args": capability["parameters"],
+            })
+    return {
+        f"minecraftia_{name}": {"name": f"minecraftia_{name}", "description": description,
+                               "inputSchema": object_schema(properties)}
+        for name, (description, properties) in tools.items()
+    }
+
+
+def tool_result(engine, agent, tools, params, managed=None):
+    name = params.get("name")
+    if not isinstance(name, str) or name not in tools:
+        return {"error": {"code": -32602, "message": "Outil MCP inconnu."}}
+    args = params.get("arguments", {})
+    try:
+        if not isinstance(args, dict) or args.keys() != tools[name]["inputSchema"]["properties"].keys():
+            raise ValueError("Arguments MCP invalides.")
+        name = name.removeprefix("minecraftia_")
+        if managed is None and "observation" in args:
+            request = {"version": VERSION, "op": "propose", "name": name, **args}
+        else:
+            request = {"version": VERSION, "op": name, **args}
+        result = dispatch(engine, request, agent, managed)
+        return {"result": {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                           "structuredContent": result}}
+    except (ValueError, RuntimeError, OSError, RecursionError) as exc:
+        return {"result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]}}
+
+
+def serve(engine, source, destination, agent=None, managed=None):
+    tools = tools_for(engine, agent, managed)
+    negotiated = ready = False
+
+    def reply(request_id, **message):
+        response = {"jsonrpc": "2.0", "id": request_id, **message}
+        print(json.dumps(response, ensure_ascii=True, allow_nan=False), file=destination, flush=True)
+
+    for line in source:
+        try:
+            request = json.loads(line, parse_constant=reject_constant, object_pairs_hook=unique_object)
+        except (ValueError, RecursionError):
+            reply(None, error={"code": -32700, "message": "JSON invalide."})
+            continue
+        if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)
+                or ("id" in request and type(request["id"]) not in {str, int})):
+            reply(None, error={"code": -32600, "message": "Requête JSON-RPC invalide."})
+            continue
+        method = request["method"]
+        if "id" not in request:
+            if method == "notifications/initialized" and negotiated:
+                ready = True
+            continue
+        params = request.get("params", {})
+        if not isinstance(params, dict):
+            message = {"error": {"code": -32602, "message": "Paramètres JSON-RPC invalides."}}
+        elif method == "initialize" and not negotiated and isinstance(params.get("protocolVersion"), str):
+            negotiated = True
+            message = {"result": {"protocolVersion": MCP_VERSION, "capabilities": {"tools": {}},
+                                  "serverInfo": {"name": "MinecraftIA", "version": "0.1.0"}}}
+        elif method == "ping":
+            message = {"result": {}}
+        elif not ready:
+            message = {"error": {"code": -32000, "message": "Initialisation MCP requise."}}
+        elif method == "tools/list":
+            message = {"result": {"tools": list(tools.values())}}
+        elif method == "tools/call":
+            message = tool_result(engine, agent, tools, params, managed)
+        else:
+            message = {"error": {"code": -32601, "message": "Méthode MCP inconnue."}}
+        reply(request["id"], **message)

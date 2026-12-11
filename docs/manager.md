@@ -1,0 +1,65 @@
+# Piloter MinecraftIA avec une manageuse externe
+
+La manageuse reçoit la demande du joueur, choisit les critères qui expriment sa réussite et les vérifie au fil des observations. Elle peut appeler le moteur directement ou demander au modèle local de choisir une action bornée. Le moteur valide l’autorisation, exécute l’action et vérifie son effet. Il compare les coordonnées et décompte les objets lui-même.
+
+## Connexion
+
+Depuis la racine avec Python 3.12 installé et un environnement `.venv` créé comme indiqué dans le README.
+
+```powershell
+$python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $python .\scripts\mc.py json --world qualification
+& $python .\scripts\mc.py mcp --world qualification --agent-config .\reports\inference.local.json
+```
+
+Le défaut est un simulateur dont l’état du jeu est recréé à chaque lancement. Avec le même identifiant de monde et la même base de données, les observations et les résultats antérieurs restent consultables. Pour un nouvel essai du simulateur, choisissez un autre identifiant de monde. Utilisez `--telemetry <chemin>` pour lire une connexion Forge. Le préfixe `simulation.` ou `forge.` isole les données de chaque backend. Pour Forge, choisissez un identifiant stable par monde distinct.
+
+Le transport JSON reçoit une requête par ligne. `version` vaut 1, `op` désigne l’opération et `id` est un identifiant de transport facultatif répercuté dans la réponse. Le transport MCP stdio expose les mêmes opérations sous le préfixe `minecraftia_`. Paramétrez le client pour démarrer la commande `mcp` ci-dessus avec des chemins absolus depuis le répertoire du projet. Les sorties de protocole sont des objets JSON.
+
+## Conduite d’une mission
+
+1. Lisez `context` pour voir les limites de session, les capacités et leurs preuves, le profil local et le schéma des critères. Lisez `state` pour obtenir l’observation récente et l’état de suspension. `memory` renseigne les faits historiques utiles au plan.
+2. Enregistrez le texte du joueur avec `mission_create`. Attribuez un `mission_id` stable. Le champ `transfer` vaut `null` pour préparer une mission libre.
+3. Envoyez `mission_define` avec une liste de critères et `revision: 1`. Une nouvelle définition conserve l’objectif initial et le journal. Augmentez `revision` lorsque des observations imposent de réviser les critères conformément à la demande du joueur.
+4. Appelez `mission_execute` pour une action liée à la mission. Copiez `session_id` et `tick` de la dernière observation sous `observation`. Pour déléguer, appelez `delegate` avec un objectif court et les critères de cette action. Utilisez `execute` pour une action indépendante.
+5. Examinez le résultat, puis relisez l’état avant de continuer. Chaque requête d’action porte un `request_id`. Après une réponse perdue, renvoyez la même requête avec le même identifiant ou consultez `request_status`.
+6. Contrôlez les critères de la dernière révision avec `mission_verify`. Les contrôles renvoient `confirmed`, `unmet` ou `unavailable`. `mission_status` renvoie les opérations, la vérification enregistrée et le travail restant. Une vérification donne le résultat au moment indiqué, pour la révision indiquée.
+
+### Critères vérifiables
+
+| Type | Champs en plus de `id` et `kind` | Preuve |
+| --- | --- | --- |
+| `action_effect` | `request_id`, `action` avec `name` et `args` | Effet exact vérifié dans le journal de la mission. Fonctionne hors jeu. |
+| `state` | `field`, `equals` | Égalité avec l’observation récente. Champs disponibles `screen`, `phase`, `target` et `open_chest`. |
+| `position` | `center` avec trois coordonnées et `radius` | Distance 3D calculée depuis la position observée. |
+| `inventory` | `owner`, `chest`, `item`, `min`, `max` | Compte des emplacements observés du joueur ou du coffre ouvert et identifié. `chest` vaut `null` pour `player`. `max: null` omet le maximum. |
+
+Une sous-mission locale comporte une action attendue ou `{"any_of":[...]}` avec plusieurs actions candidates. Chaque option porte `name` et `args`. Le moteur recueille les observations nécessaires à la validation, fournit au modèle des lieux mémorisés avec leur provenance, puis confirme ou refuse l’action sélectionnée. L’abstention et une précondition manquante figurent dans les résultats. Utilisez le budget du profil local pour calibrer les décisions. [Profil du modèle](local-model.md)
+
+### Vérification depuis l’entrée publique
+
+Cet exemple technique utilise la configuration fictive par défaut. Il cible un coffre et vérifie la visée après l’action. Gardez le flux ouvert. La valeur de `session_id` est calculée au lancement.
+
+```json
+{"version":1,"id":1,"op":"mission_create","mission_id":"repere","objective":"Vérifier la visée du coffre source","transfer":null}
+{"version":1,"id":2,"op":"mission_define","mission_id":"repere","revision":1,"criteria":[{"id":"cible","kind":"state","field":"target","equals":[102,65,100]},{"id":"action","kind":"action_effect","request_id":"viser","action":{"name":"target","args":{"target":[102,65,100]}}}]}
+{"version":1,"id":3,"op":"state"}
+{"version":1,"id":4,"op":"mission_execute","mission_id":"repere","request_id":"viser","action":{"name":"target","args":{"target":[102,65,100]}},"observation":{"session_id":"ID_LU","tick":1}}
+{"version":1,"id":5,"op":"mission_verify","mission_id":"repere","revision":1}
+```
+
+Pour la composition déterministe des transferts, `transfer` accepte la structure de [transfer.example.json](../missions/transfer.example.json) ou un objet `{"transfers":[...]}` portant des transferts ordonnés. `mission_plan` fixe le plan d’une mission dont `transfer` est encore nul. `mission_advance` exécute au plus une action par identifiant de requête et `mission_status` décompte les quantités confirmées pour chaque transfert. Une modification extérieure de l’inventaire après prise suspend la progression. Le simulateur effectue les détours nécessaires pour dormir et attend le réveil si la nuit interrompt la mission.
+
+## Mémoire, interruptions et reprise
+
+```powershell
+& $python .\scripts\mc.py memory --backend simulation --world qualification --kind inventory
+```
+
+`--memory` sélectionne le fichier SQLite. Le défaut est `reports/worlds.sqlite3`. La mémoire inclut la provenance, la session, le tick et l’âge du fait en secondes. `--history` montre les versions précédentes. Un inventaire aperçu sans identité de coffre est conservé dans l’observation brute. Avec `memory` par JSON ou MCP, passez `dimension` et un objet `filters` acceptant `kind`, `session_id`, `history`, `max_age` et `limit`.
+
+Une requête persistante comprend le statut du journal et, si disponible, le résultat de l’action. `pending` signale un résultat absent. `uncertain` signale un effet vérifié comme indéterminé. `finished` signale un résultat enregistré, y compris un refus avant entrée. Un refus peut être corrigé sous un nouvel identifiant quand la précondition est satisfaite.
+
+Si une action est indéterminée, utilisez `request_reconcile`. Le moteur relit l’effet attendu sans renvoyer d’entrée. Il exige un tick ultérieur de la même session et conserve le blocage si une variation partielle ou un changement de connexion empêche la preuve. Une réinstallation du client, une session redémarrée ou une réinitialisation du simulateur peut rendre cette preuve indisponible. Traitez alors le journal et l’état de jeu observé comme des données distinctes à examiner avant toute nouvelle intervention.
+
+`stop` depuis un autre terminal demande l’arrêt. Fermez l’ancienne session et examinez l’effet éventuel de la dernière action avant `reset-stop`. Conservez ensemble la base SQLite et ses fichiers de verrouillage dans le même répertoire local. Les coordonnées et journaux doivent rester dans des emplacements ignorés.

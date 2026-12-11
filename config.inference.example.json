@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "default_profile": "gpu-standard",
+  "profiles": {
+    "cpu": {
+      "engine": "ollama",
+      "endpoint": "http://127.0.0.1:11434",
+      "model": "qwen2.5:1.5b",
+      "hardware": "cpu",
+      "timeout_seconds": 90,
+      "context_tokens": 4096,
+      "max_output_tokens": 256
+    },
+    "gpu-limite": {
+      "engine": "ollama",
+      "endpoint": "http://127.0.0.1:11434",
+      "model": "qwen3.5:4b",
+      "hardware": "gpu_limited",
+      "timeout_seconds": 120,
+      "context_tokens": 4096,
+      "max_output_tokens": 256,
+      "think": false
+    },
+    "gpu-standard": {
+      "engine": "ollama",
+      "endpoint": "http://127.0.0.1:11434",
+      "model": "qwen3.5:9b",
+      "hardware": "gpu_large",
+      "timeout_seconds": 120,
+      "context_tokens": 4096,
+      "max_output_tokens": 256,
+      "think": false
+    },
+    "gpu-plus": {
+      "engine": "ollama",
+      "endpoint": "http://127.0.0.1:11434",
+      "model": "gemma4:12b",
+      "hardware": "gpu_large",
+      "timeout_seconds": 120,
+      "context_tokens": 8192,
+      "max_output_tokens": 384,
+      "think": false
+    }
+  }
+}

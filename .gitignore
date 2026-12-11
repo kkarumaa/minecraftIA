@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+runtime/.minecraft-control-stop
+captures/*
+!captures/.gitkeep
+reports/*
+!reports/.gitkeep
+config.local.json
