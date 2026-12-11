@@ -12,7 +12,7 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 & $python .\scripts\mc.py mcp --world qualification --agent-config .\reports\inference.local.json
 ```
 
-Le défaut est un simulateur dont l’état du jeu est recréé à chaque lancement. Avec le même identifiant de monde et la même base de données, les observations et les résultats antérieurs restent consultables. Pour un nouvel essai du simulateur, choisissez un autre identifiant de monde. Utilisez `--telemetry <chemin>` pour lire une connexion Forge. Le préfixe `simulation.` ou `forge.` isole les données de chaque backend. Pour Forge, choisissez un identifiant stable par monde distinct.
+Le défaut est un simulateur dont l’état du jeu est recréé à chaque lancement. Avec le même identifiant de monde et la même base de données, les observations et les résultats antérieurs restent consultables. Pour un nouvel essai du simulateur, choisissez un autre identifiant de monde. Utilisez `--telemetry <chemin>` pour lire la connexion de l’adaptateur Forge facultatif, réservé à la qualification. Le préfixe `simulation.` ou `forge.` isole les données de chaque backend. Pour Forge, choisissez un identifiant stable par monde distinct.
 
 Le transport JSON reçoit une requête par ligne. `version` vaut 1, `op` désigne l’opération et `id` est un identifiant de transport facultatif répercuté dans la réponse. Le transport MCP stdio expose les mêmes opérations sous le préfixe `minecraftia_`. Paramétrez le client pour démarrer la commande `mcp` ci-dessus avec des chemins absolus depuis le répertoire du projet. Les sorties de protocole sont des objets JSON.
 

@@ -10,6 +10,12 @@
 - Déposer le tout dans le double coffre placé près des lits.
 - Dormir dès la nuit et noter les matériaux encore manquants.
 
+## Garde-fous à appliquer
+
+- Conserver le point de départ, le rayon maximal de 20 blocs, le périmètre intérieur autorisé et une marge de mouvement dans la configuration de session.
+- Préserver l’interdiction de casser des blocs et la priorité au sommeil dès la nuit.
+- Vérifier la cible et l’interface avant un clic, puis le résultat du transfert ou du coucher.
+
 ## État
 
 Checklist des quantités à préciser à partir du plan validé avant les transferts. Les captures et observations de la partie doivent déterminer le contenu réel des coffres.

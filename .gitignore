@@ -7,3 +7,5 @@ captures/*
 reports/*
 !reports/.gitkeep
 config.local.json
+worlds/*
+!worlds/.gitkeep

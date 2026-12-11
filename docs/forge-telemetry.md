@@ -1,4 +1,6 @@
-# Télémétrie Forge
+# Télémétrie Forge (facultative)
+
+> Ce module date de la première version du projet. MinecraftIA doit fonctionner sur tout client Java sans mod ; ce backend sert uniquement de référence de qualification sur une instance Direwolf20 et aucune capacité ne doit l’exiger.
 
 Le module cible **FTB Presents Direwolf20 1.20 v1.17.1**, avec **Minecraft Java 1.20.1 et Forge 47.4.16**, versions relevées dans le manifeste FTB installé. Il publie un fichier local en lecture seule pour MinecraftIA. Le catalogue des actions de ce backend est vide.
 

@@ -1,10 +1,25 @@
 # MinecraftIA
 
-Moteur de missions pour **Minecraft Java sous Windows**, ciblant **FTB Presents Direwolf20 1.20.1**. Une IA manageuse externe peut traduire la demande du joueur en critères de réussite, consulter l’état et la mémoire du monde, puis piloter le moteur ou déléguer des actions à un modèle local. Le catalogue et les preuves disponibles dépendent du backend.
+Moteur de missions généraliste pour **Minecraft Java sous Windows**. Le joueur confie une mission en langage naturel à une **IA manageuse externe** (via JSON ou MCP). Elle la traduit en critères vérifiables, consulte les capacités, les autorisations de la session, le profil du modèle local, la mémoire du monde et l’état courant, puis pilote le moteur ou délègue des sous-missions bornées à un **agent local** jusqu’à l’accomplissement vérifié ou à un blocage identifié.
+
+**Objectif : fonctionner sur n’importe quel client Minecraft Java**, vanilla ou moddé, en solo comme sur un serveur, sans mod, plugin, commande de triche ni droit d’opérateur. L’observation repose sur ce que le client affiche et l’exécution sur les entrées clavier et souris de Windows. Les règles de travail des agents (Codex, Claude Code…) sont dans [AGENTS.md](AGENTS.md). L’avancement du développement, les prochaines étapes et l’historique des sessions sont tenus dans [docs/pilotage](docs/pilotage/etat.md).
 
 - [Connexion de la manageuse, suivi des missions et reprise](docs/manager.md)
 - [Installation et mesure du modèle local](docs/local-model.md)
-- [Qualification Windows](docs/control-windows.md) et [adaptateur Forge](docs/forge-telemetry.md)
+- [Contrôle et qualification Windows](docs/control-windows.md)
+- [Adaptateur Forge facultatif](docs/forge-telemetry.md), hérité de la première version
+
+## État de livraison
+
+| Composant | État |
+| --- | --- |
+| Moteur, validation des actions, missions et reprise (JSON/MCP v1) | Livré et testé en simulation. |
+| Mémoire du monde SQLite | Livrée, interrogeable hors jeu. |
+| Installation et profil du modèle local (Ollama) | Livrés, mesurés avec des poids réels sur la mission simulée. |
+| Observation et exécution sans mod (capture, lecture de l’écran, `SendInput`) | Partielle : capture et entrées Win32 disponibles, lecture de l’état assistée par un opérateur. Lecture automatique de l’écran à construire et à qualifier sur client vanilla, moddé et serveur. |
+| Adaptateur Forge (`--telemetry`) | Facultatif, lié à Direwolf20 1.20.1. Ne doit pas devenir une condition d’une capacité. |
+
+Les qualifications en jeu se font dans l’instance **vanilla** de l’application FTB, sur le monde figé `MinecraftIA-Qualification` (Paisible), restauré avant chaque essai : [monde de qualification](docs/monde-qualification.md). Les mondes existants ne sont jamais modifiés sans autorisation explicite.
 
 ## Mission simulée
 
@@ -100,12 +115,12 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 Utilisez Python 3.12. Si nécessaire, créez l’environnement avec `py -3.12 -m venv .venv` ou avec le chemin de votre installation Python. La bibliothèque standard suffit pour la capture GDI et l’encodage PNG.
 
-Attribuez à `$hwnd` la valeur du champ `hwnd` de la fenêtre voulue dans `status`. Avec une seule fenêtre Java vérifiée, `--hwnd` est facultatif. Si Windows refuse de lire l’exécutable et que `requires_hwnd` vaut `true`, vérifiez le titre FTB et la classe GLFW, puis indiquez explicitement le handle. `capture` attend cinq secondes par défaut pour vous laisser passer au jeu. Cette commande reste disponible après un arrêt et n’envoie aucune entrée. Utilisez un client en mode fenêtré, entièrement visible, sans superposition ni changement de résolution pendant les actions.
+Attribuez à `$hwnd` la valeur du champ `hwnd` de la fenêtre voulue dans `status`. Avec une seule fenêtre Java vérifiée, `--hwnd` est facultatif. Si Windows refuse de lire l’exécutable et que `requires_hwnd` vaut `true`, vérifiez le titre et la classe GLFW, puis indiquez explicitement le handle. La détection automatique reconnaît aujourd’hui les titres commençant par `Minecraft` et celui de Direwolf20 ; pour un autre lanceur ou modpack, passez `--hwnd`. `capture` attend cinq secondes par défaut pour vous laisser passer au jeu. Cette commande reste disponible après un arrêt et n’envoie aucune entrée. Utilisez un client en mode fenêtré, entièrement visible, sans superposition ni changement de résolution pendant les actions.
 
 ## Préparer une zone et une session
 
 1. Sur une **instance de qualification distincte**, relevez dans F3 les coordonnées `XYZ` du point de départ. Copiez [config.example.json](config.example.json) vers `config.local.json` et remplacez toutes les coordonnées fictives. `base_min` et `base_max` délimitent un volume rectangulaire inspecté entièrement dans la base. `radius` est un rayon **3D** limité à 20 blocs autour de `origin`. `max_travel` réserve une marge pour le pas et l’inertie, à qualifier sur ce terrain. Renseignez les coordonnées entières du lit et de chaque coffre autorisé, telles qu’affichées dans `Targeted Block`. Pour un double coffre, renseignez les deux moitiés si elles peuvent être visées.
-2. Sur ce profil, désaffectez **Attaque/Détruire**, désactivez l’entrée brute de la souris et l’inversion de la souris, puis vérifiez que la touche physique à l’emplacement **W** d’un clavier QWERTY correspond à Avancer, que **clic droit** correspond à Utiliser et que **Maj + clic gauche** transfère une pile dans un coffre standard. Vérifiez aussi l’absence de conflits avec les raccourcis Forge et réservez **F8** et **F9**. Le jeu doit rester dans la même vue quand vous basculez vers le terminal, ce qui peut nécessiter de désactiver manuellement la pause à la perte de focus sur le profil de test.
+2. **Limite actuelle**, appelée à disparaître : le contrôleur envoie des touches physiques fixes et suppose les raccourcis par défaut. L’objectif est qu’il s’adapte aux réglages du client sans les modifier (voir l’[état du projet](docs/pilotage/etat.md)). En attendant, sur ce profil, désaffectez **Attaque/Détruire**, désactivez l’entrée brute de la souris et l’inversion de la souris, puis vérifiez que la touche physique à l’emplacement **W** d’un clavier QWERTY correspond à Avancer, que **clic droit** correspond à Utiliser et que **Maj + clic gauche** transfère une pile dans un coffre standard. Vérifiez aussi l’absence de conflits avec les raccourcis des mods éventuels et réservez **F8** et **F9**. Le jeu doit rester dans la même vue quand vous basculez vers le terminal, ce qui peut nécessiter de désactiver manuellement la pause à la perte de focus sur le profil de test.
 3. Choisissez un trajet plat, sec, dégagé, sans portes de sortie, portails, rebords, eau, glace, convoyeurs, mobs ni autres causes de mouvement imprévu. Gardez une case de barre rapide vide et la main secondaire vide pour l’ouverture et le lit. Vérifiez que F3 reste lisible sur les écrans dont vous avez besoin et disposez d’un indicateur fiable du jour et de la nuit. Utilisez la procédure de [qualification](docs/control-windows.md#qualification-hors-du-monde-réel) avant tout emploi dans la base.
 4. Lancez la session, confirmez les réglages avec `ARMER`, puis suivez les invitations du terminal.
 
@@ -123,7 +138,7 @@ Pour observer, rendez le jeu actif et appuyez puis relâchez **F9**. Consultez l
 100.500 65.000 100.500 0.0 0.0 minecraft:overworld jour jeu immobile vides 102 65 100
 ```
 
-Si le monde affiche un tick du cycle horaire, vous pouvez l’enregistrer sous la forme `jour@6000`. La capture passive du client Direwolf20 montre deux indications horaires sous la minicarte. Identifiez sur deux captures celle qui suit le temps du monde et utilisez-la pour la phase. Les coordonnées entières de la minicarte servent au repérage. Relevez les coordonnées décimales et les angles dans F3. Le compteur `Day` de F3 donne le numéro du jour. Tapez `?` si une donnée indispensable est illisible ou incertaine.
+Si le monde affiche un tick du cycle horaire, vous pouvez l’enregistrer sous la forme `jour@6000`. Certains modpacks ajoutent une minicarte ou une horloge : identifiez sur deux captures l’indication qui suit le temps du monde avant de l’utiliser pour la phase. Sur un client vanilla, utilisez un indicateur fiable du monde (ciel, horloge en main). Relevez les coordonnées décimales et les angles dans F3. Le compteur `Day` de F3 donne le numéro du jour. Tapez `?` si une donnée indispensable est illisible ou incertaine.
 
 Saisissez une commande dans le terminal. Revenez au jeu puis pressez **F9 uniquement si l’observation est toujours exacte**, y compris la phase, l’immobilité, la vue et le chemin. Le contrôleur recapture, limite la validité de la confirmation et envoie l’action. Gardez le jeu au premier plan, sans toucher à la souris ni au clavier jusqu’à la capture après action. Transcrivez le résultat au terminal pour débloquer la commande suivante.
 
@@ -160,11 +175,11 @@ Un PNG par observation figure dans `captures/session-…/`. Le journal JSONL de 
 & $python -m pip check
 ```
 
-Les tests simulent les entrées, la perte de focus, la libération partielle et les lectures. La [qualification Win32 et Minecraft](docs/control-windows.md#qualification-hors-du-monde-réel) s’effectue sur une fenêtre témoin, puis dans un monde de test isolé avec le modpack exact. Les commandes `act` brutes ont été retirées des points d’entrée.
+Les tests simulent les entrées, la perte de focus, la libération partielle et les lectures. La [qualification Win32 et Minecraft](docs/control-windows.md#qualification-hors-du-monde-réel) s’effectue sur une fenêtre témoin, puis dans un monde de test isolé : instance vanilla de référence, puis chaque client moddé ou serveur ciblé. Les commandes `act` brutes ont été retirées des points d’entrée.
 
-La lecture des coordonnées, de l’heure et des objets nécessite un opérateur. Si un menu masque F3 ou si les coordonnées ne peuvent être obtenues de manière fiable, la session s’arrête. Le volume, les vérifications avant/après et les marges bornent les **intentions de déplacement** sous les conditions qualifiées. Des forces du jeu, le lag, une interface Forge inattendue ou un changement entre deux captures peuvent produire un effet impossible à intercepter côté Windows. Une garantie continue de confinement ou une collecte autonome nécessite une intégration instrumentée côté Minecraft.
+La lecture des coordonnées, de l’heure et des objets nécessite un opérateur. Si un menu masque F3 ou si les coordonnées ne peuvent être obtenues de manière fiable, la session s’arrête. Le volume, les vérifications avant/après et les marges bornent les **intentions de déplacement** sous les conditions qualifiées. Des forces du jeu, le lag, une interface moddée inattendue ou un changement entre deux captures peuvent produire un effet impossible à intercepter côté Windows. La lecture automatique de l’écran doit réduire la part de l’opérateur sans mod ; sur un serveur avec `reducedDebugInfo`, les coordonnées F3 sont masquées et les capacités qui en dépendent sont retirées du catalogue.
 
-La lecture Forge par `json --telemetry` publie des observations sans ouvrir de capacités de jeu. Le mode assisté de qualification lie chaque action offerte à un reçu établi dans la connexion courante. [Guide Forge](docs/forge-telemetry.md)
+L’adaptateur Forge facultatif (`json --telemetry`) publie des observations sur une instance Direwolf20 sans ouvrir de capacités de jeu ; il sert de référence de qualification et n’est requis par aucune capacité. Le mode assisté de qualification lie chaque action offerte à un reçu établi dans la connexion courante. [Guide Forge](docs/forge-telemetry.md)
 
 ## Provenance
 
