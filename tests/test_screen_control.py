@@ -1194,6 +1194,153 @@ class TestClickSlot(ClickCase):
         self.assertEqual(self.control.capabilities, ())
 
 
+class StackCase(unittest.TestCase):
+    """Prise et pose avec ``ScreenControl`` sur un coffre simulé (``ChestGame``), horloge simulée : mêmes entrées que la
+    garde du clic, plus le stationnement et la preuve par lecture distincte."""
+
+    def build(self, *, mode="normal", **options):
+        from minecraftia.screen_adapter import ScreenAdapter
+
+        self.clock, self.log, self.tripped = fx.FakeClock(100.0), [], []
+        self.source = fx.HoverSource(self.clock, SPEC, log=self.log)
+        self.game = fx.ChestGame(self.source, mode=mode, world=False)
+        self.source.cursor = CursorState(True, self.source.centers[13])
+        adapter = ScreenAdapter(self.source, QWERTY, fx.reader_config(QWERTY), clock=self.clock,
+                                sleep=self.clock.advance, burst_gap=0.002, session_prefix="scr-stack")
+        self.desktop = fx.FakeDesktop(self.clock, log=self.log)
+        self.desktop.on_input = self.game
+        inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, sleep=self.clock.advance,
+                              wall=self.clock, trip_stop=lambda: self.tripped.append(True))
+        self.control = ScreenControl(adapter, inputs, **options)
+        return self.control
+
+    def left_presses(self):
+        return [e for e in self.log if e == ("button", LEFT_BUTTON, True)]
+
+
+class TestStack(StackCase):
+    def test_pickup_then_place_are_proven_by_distinct_readings_after_parking(self):
+        self.build()
+        taken = self.control.pickup_slot(1)
+        self.assertEqual((taken.status, taken.reason, taken.effect), ("done", "pickup_done", "expected"))
+        self.assertEqual(self.control.carried, ("minecraft:cobblestone", 64))
+        self.assertIsNone(self.control.stack_pending)
+        placed = self.control.place_slot(5)
+        self.assertEqual((placed.status, placed.reason), ("done", "place_done"))
+        self.assertIsNone(self.control.carried)
+        self.assertEqual(self.game.effects, [("pickup", 1, ("minecraft:cobblestone", 64)),
+                                             ("place", 5, ("minecraft:cobblestone", 64))])
+        self.assertEqual(len(self.left_presses()), 2)
+        self.assertEqual(self.desktop.down, set())
+        self.assertIs(self.control.last_stack, placed)
+        # La preuve vient d'une lecture postérieure au clic : jamais du clic lui-même.
+        proof = [e for e in self.control.journal if e.kind == "verification" and e.action == "pickup_stack"]
+        self.assertEqual([e.effect for e in proof], ["expected"])
+
+    def test_the_carried_stack_given_by_the_caller_is_checked_not_assumed(self):
+        self.build()
+        self.source.carried = ("minecraft:cobblestone", 64)  # pile déjà portée avant la session, objet non lisible
+        self.source.slots[1] = None
+        self.source.cursor = CursorState(True, self.source.park)
+        refused = self.control.place_slot(5)
+        self.assertEqual((refused.status, refused.reason), ("refused", "stack_precondition"))
+        self.assertEqual(self.left_presses(), [])
+        done = self.control.place_slot(5, carried=("minecraft:cobblestone", 64))
+        self.assertEqual((done.status, done.reason), ("done", "place_done"))
+
+    def test_a_precondition_failure_sends_nothing(self):
+        self.build()
+        for call in (lambda: self.control.pickup_slot(2), lambda: self.control.place_slot(5)):
+            result = call()
+            self.assertEqual((result.status, result.reason), ("refused", "stack_precondition"))
+        self.assertEqual([e for e in self.log if e[0] in ("button", "key", "move")], [])
+
+    def test_the_guard_refusal_is_a_result_without_input_and_leaves_nothing_pending(self):
+        self.build()
+        self.source.hide_in_world = False  # le curseur reste visible : seul le motif « interface fermée » est testé
+        # le menu se ferme après le stationnement de la garde, avant la dernière trame de survol
+        self.source.on_grab = lambda source, n: setattr(
+            source, "world", len([e for e in self.log if e[0] == "point"]) >= 3)
+        result = self.control.pickup_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "interface_closed"))
+        self.assertEqual(self.left_presses(), [])
+        self.assertIsNone(self.control.stack_pending)
+
+    def test_a_click_without_effect_is_absent_after_two_readings_and_never_repeated(self):
+        self.build(mode="ignore")
+        result = self.control.pickup_slot(1)
+        self.assertEqual((result.status, result.reason, result.effect), ("absent", "pickup_absent", "absent"))
+        self.assertEqual(len(self.left_presses()), 1)
+        self.assertIsNotNone(self.control.suspended)
+        self.assertEqual(self.control.pickup_slot(1).status, "suspended")
+        self.assertEqual(len(self.left_presses()), 1)
+        self.control.resume_maintenance()  # l'opérateur tranche : la tentative reste consommée, sans preuve attendue
+        self.assertIsNone(self.control.stack_pending)
+
+    def test_another_state_suspends_without_a_second_click(self):
+        self.build(mode="swap")
+        result = self.control.pickup_slot(1)
+        self.assertEqual((result.status, result.reason), ("suspended", "other_state"))
+        self.assertEqual(len(self.left_presses()), 1)
+        self.assertEqual(self.control.carried, None)
+
+    def test_a_proof_that_never_settles_stays_pending_and_reconcile_only_reads(self):
+        self.build(max_rereads=1)
+        self.source.on_grab = None
+        real = self.control._read_for_maintenance
+        self.control._read_for_maintenance = lambda: None  # lecture impossible après le clic
+        result = self.control.pickup_slot(1)
+        self.assertEqual(result.status, "refused")  # avant le clic : aucune lecture, donc aucune entrée
+        self.assertEqual(self.left_presses(), [])
+        self.control._read_for_maintenance = real
+        calls = []
+
+        def unreadable_after_the_click():
+            if self.left_presses():
+                calls.append(True)
+                return None
+            return real()
+        self.control._read_for_maintenance = unreadable_after_the_click
+        result = self.control.pickup_slot(1)
+        self.assertEqual(result.status, "unresolved")
+        self.assertIsNotNone(self.control.stack_pending)
+        self.assertEqual(self.control.pickup_slot(1).reason, "pending")
+        self.control._read_for_maintenance = real
+        clicks = len(self.left_presses())
+        done = self.control.reconcile_stack()
+        self.assertEqual((done.status, done.reason), ("done", "pickup_done"))
+        self.assertEqual(len(self.left_presses()), clicks)  # relu seulement, jamais recliqué
+        self.assertEqual(self.control.reconcile_stack().status, "none")
+
+    def test_f8_during_the_click_leaves_the_proof_pending(self):
+        self.build()
+
+        def stop_on_press(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.desktop.stop_file = True
+        self.desktop.on_input = stop_on_press
+        with self.assertRaises(InputStopped) as caught:
+            self.control.pickup_slot(1)
+        self.assertTrue(caught.exception.emitted)
+        self.assertEqual(self.desktop.down, set())
+        self.assertIsNotNone(self.control.stack_pending)
+        self.assertEqual(self.control.stack_pending.expectation.action, "pickup_stack")
+
+    def test_the_default_planner_runs_only_the_qualified_actions(self):
+        self.build(qualified={"close"})
+        escape = SimpleNamespace(label="close")
+        self.control.validate(escape, None)
+        with self.assertRaises(InputRefused) as caught:
+            self.control.validate(SimpleNamespace(label="open"), None)
+        self.assertEqual(caught.exception.code, "not_qualified")
+        with self.assertRaises(InputRefused):
+            self.control.execute(SimpleNamespace(label="open"), None)
+        self.assertEqual([e for e in self.log if e[0] in ("button", "key")], [])
+        self.control.execute(escape, None)
+        self.assertEqual([e for e in self.log if e[0] == "key"], [("key", ESCAPE, True), ("key", ESCAPE, False)])
+
+
 class LookCase(unittest.TestCase):
     """Regard par impulsions vérifiées : la caméra simulée tourne avec le gain réel ``gain`` (degrés par count)."""
 
@@ -1433,9 +1580,14 @@ class TestArchitecture(unittest.TestCase):
         self.assertEqual(offenders, [])
 
     def test_the_public_commands_do_not_expose_execution_yet(self):
+        """``json``, ``mcp`` et ``memory`` (N11) n'ouvrent pas ``ScreenControl`` : seul ``screen-session`` y accède."""
         text = (ROOT / "scripts" / "mc.py").read_text(encoding="utf-8")
-        self.assertNotIn("screen_control", text)
-        self.assertNotIn("ScreenControl", text)
+        tree = ast.parse(text)
+        users = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                 and any(word in ast.get_source_segment(text, node) for word in ("screen_control", "ScreenControl"))}
+        self.assertEqual(users, {"screen_session_command"})
+        for name in ("structured", "serve_backend", "memory_query"):
+            self.assertNotIn(name, users)
 
     def test_the_runtime_module_holds_no_decision_rule(self):
         tree = ast.parse((ROOT / "runtime" / "screen_control.py").read_text(encoding="utf-8"))

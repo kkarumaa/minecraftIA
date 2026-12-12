@@ -6,17 +6,22 @@ monotone réelle, car ``Engine.observe`` compare ``captured_at`` à ``time.monot
 import dataclasses
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from runtime.screen_control import InputAborted, ScreenControl, ScreenInputs
+
 import screen_fixtures as fx
-from minecraftia.engine import Engine, Stopped, plan_observed, verify_observed
+from minecraftia.engine import Engine, Stopped, plan_observed, refused_before_input, verify_observed
 from minecraftia.screen_adapter import ScreenAdapter
 from minecraftia.screen_contracts import CursorState
+from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON, InputRefused
 from minecraftia.screen_menus import read_interface
 from minecraftia.screen_observation import Field, ScreenUncertain, Source
 from minecraftia.screen_policy import ClickMotif, ScreenPolicy, click_permission
@@ -385,6 +390,192 @@ class TestClickGuardThroughTheAdapter(EngineCase):
     def test_cell_swapped_between_hover_and_recheck_is_refused(self):
         decide, _ = self.prepare(None, recheck_slots=OTHER)
         self.assertFalse(decide(ScreenPolicy.strict())[0])
+
+
+TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
+ESCAPE = 0x01
+
+
+class ExecutionCase(unittest.TestCase):
+    """``Engine`` de bout en bout sur ``ScreenControl`` : un coffre simulé (``ChestGame``) réagit aux entrées reçues par
+    un bureau simulé. Horloge **réelle** (``Engine.observe`` compare les trames à ``time.monotonic``). Résultats en
+    simulation : aucune fenêtre Minecraft, aucune entrée envoyée au système."""
+
+    def setUp(self):
+        self.config = Config.load(ROOT / "config.example.json")
+        self.profile = fx.options_profile("options_default_qwerty.txt")
+        self.log, self.tripped = [], []
+        self.source = fx.LiveHoverSource(fx.RealClock(), SPEC, log=self.log)
+        self.game = fx.ChestGame(self.source, world=True)
+        self.desktop = fx.FakeDesktop(time.monotonic, log=self.log)
+        self.desktop.on_input = self.game
+        adapter = ScreenAdapter(self.source, self.profile, fx.reader_config(self.profile), burst_gap=0.002,
+                                session_prefix="scr-exec")
+        inputs = ScreenInputs(self.desktop, TARGET, self.source, trip_stop=lambda: self.tripped.append(True))
+        self.control = ScreenControl(adapter, inputs, qualified={"open", "close"}, reread_delay=0.01)
+        self.engine = Engine(self.config, self.control)
+
+    def presses(self, code):
+        return [event for event in self.log if event[0] in ("button", "key") and event[1:] == (code, True)]
+
+    def propose(self, name):
+        return self.engine.propose(name, {}, self.engine.observe())
+
+
+class TestExecutionEndToEnd(ExecutionCase):
+    def test_open_take_place_close_each_proven_by_a_distinct_reading(self):
+        offered = {item["name"] for item in self.engine.capabilities()}
+        self.assertEqual(offered, set())  # rien n'est offert avant la première lecture
+        self.engine.observe()
+        self.assertEqual({item["name"] for item in self.engine.capabilities()}, {"open", "close"})
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        self.assertEqual(tuple(opened["observation"]["open_chest"]), (102, 65, 100))
+        taken = self.control.pickup_slot(1)
+        self.assertEqual((taken.status, taken.reason, taken.effect), ("done", "pickup_done", "expected"), taken)
+        self.assertEqual(self.control.carried, ("minecraft:cobblestone", 64))
+        placed = self.control.place_slot(5)
+        self.assertEqual((placed.status, placed.reason), ("done", "place_done"), placed)
+        self.assertIsNone(self.control.carried)
+        closed = self.propose("close")
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertEqual(self.game.effects, ["open", ("pickup", 1, ("minecraft:cobblestone", 64)),
+                                             ("place", 5, ("minecraft:cobblestone", 64)), "close"])
+        # Une seule entrée par action : jamais de renvoi, tout est relâché, rien n'est resté en attente.
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 2)
+        self.assertEqual(len(self.presses(ESCAPE)), 1)
+        self.assertEqual(self.desktop.down, set())
+        self.assertIsNone(self.engine.pending)
+        self.assertIsNone(self.control.stack_pending)
+        proofs = [(e.action, e.reason, e.effect) for e in self.control.journal if e.kind == "verification"]
+        self.assertIn(("pickup_stack", "pickup_done", "expected"), proofs)
+        self.assertIn(("place_stack", "place_done", "expected"), proofs)
+
+    def test_the_pointer_is_parked_before_the_click_and_again_to_read_its_effect(self):
+        self.engine.observe()
+        self.propose("open")
+        self.assertEqual([event for event in self.log if event[0] == "point"], [])  # l'ouverture ne garde rien
+        self.source.cursor = CursorState(True, self.source.centers[1])  # pointeur sur la case à prendre
+        result = self.control.pickup_slot(1)
+        self.assertEqual(result.status, "done", result)
+        self.assertEqual({event[0] for event in self.log if event[0] in ("point", "move")}, {"point"})
+        kinds = [(e.kind, e.action) for e in self.control.journal]
+        parks = [i for i, kind in enumerate(kinds) if kind == ("input", "park")]
+        click = kinds.index(("input", "pickup_stack"))
+        proof = kinds.index(("verification", "pickup_stack"))
+        self.assertEqual(len(parks), 2)
+        self.assertLess(parks[0], click)  # lecture garée avant le clic
+        self.assertLess(click, parks[1])  # puis stationnement pour relire les cases
+        self.assertLess(parks[1], proof)
+
+    def test_a_refusal_before_any_input_is_a_refusal_without_uncertainty(self):
+        self.engine.observe()
+        self.desktop.modifiers = [0x10]  # une touche de modification est tenue : refus de l'exécuteur avant l'entrée
+        result = self.propose("open")
+        self.assertEqual((result["status"], result["code"]), ("refused", "precondition"), result)
+        self.assertIsNone(self.engine.pending)
+        self.assertEqual([e for e in self.log if e[0] in ("key", "button", "move", "point")], [])
+        self.assertEqual(self.game.effects, [])
+        self.desktop.modifiers = []
+        retry = self.propose("open")  # aucun état en attente : la même action est de nouveau permise
+        self.assertEqual(retry["status"], "confirmed", retry)
+        self.assertEqual(self.game.effects, ["open"])
+
+    def test_a_stop_before_the_first_input_is_a_refusal_with_the_stop_code(self):
+        self.engine.observe()
+        self.desktop.stop_file = True
+        result = self.propose("open")
+        self.assertEqual((result["status"], result["code"]), ("refused", "stopped"), result)
+        self.assertIsNone(self.engine.pending)
+        self.assertEqual(self.game.effects, [])
+
+    def test_an_interrupted_input_is_uncertain_then_reconciled_without_resending(self):
+        self.engine.observe()
+        self.desktop.fail_on = 1  # le relâchement du bouton droit échoue : ouverture faite, entrée partielle
+        result = self.propose("open")
+        self.assertEqual((result["status"], result["code"]), ("uncertain", "effect_unverified"), result)
+        self.assertIsNotNone(self.engine.pending)
+        self.assertEqual(self.desktop.down, set())  # tout relâché malgré l'échec
+        blocked = self.engine.propose("close", {}, self.engine.observe())
+        self.assertEqual(blocked["status"], "refused")  # aucune autre action tant que l'effet n'est pas réconcilié
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
+        reconciled = self.engine.reconcile()
+        self.assertEqual(reconciled["status"], "confirmed", reconciled)
+        self.assertIsNone(self.engine.pending)
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)  # jamais renvoyé
+        self.assertEqual(self.game.effects, ["open"])
+
+    def test_an_absent_effect_stays_uncertain_and_the_input_is_never_resent(self):
+        self.engine.observe()
+        self.game.use_button = RIGHT_BUTTON + 5  # le jeu ignore ce bouton : l'entrée part, rien ne se passe
+        result = self.propose("open")
+        self.assertEqual((result["status"], result["code"]), ("uncertain", "effect_unverified"), result)
+        for _ in range(2):
+            self.assertEqual(self.engine.reconcile()["status"], "uncertain")
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
+        self.assertEqual(self.game.effects, [])
+
+    def test_a_click_without_effect_is_proven_absent_and_never_resent(self):
+        self.engine.observe()
+        self.propose("open")
+        self.game.mode = "ignore"
+        result = self.control.pickup_slot(1)
+        self.assertEqual((result.status, result.effect), ("absent", "absent"), result)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+        self.assertIsNotNone(self.control.suspended)
+        again = self.control.pickup_slot(1)
+        self.assertEqual((again.status, again.reason), ("suspended", self.control.suspended))
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+
+    def test_an_interrupted_click_keeps_the_proof_pending_and_reconcile_reads_without_clicking(self):
+        self.engine.observe()
+        self.propose("open")
+        self.desktop.on_input = self.game
+        clicks = []
+        original = self.game
+
+        def drop_the_release(event):
+            original(event)
+            if event == ("button", LEFT_BUTTON, True):
+                clicks.append(event)
+                self.desktop.fail_on = self.desktop.calls  # le prochain appel (relâchement) échoue
+                self.desktop.failed = False
+        self.desktop.on_input = drop_the_release
+        with self.assertRaises(InputAborted) as caught:
+            self.control.pickup_slot(1)
+        self.assertTrue(caught.exception.emitted)
+        self.assertIsNotNone(self.control.stack_pending)
+        self.assertEqual(self.desktop.down, set())
+        refused = self.control.place_slot(5)
+        self.assertEqual((refused.status, refused.reason), ("refused", "pending"))
+        self.desktop.on_input = self.game
+        done = self.control.reconcile_stack()
+        self.assertEqual((done.status, done.reason), ("done", "pickup_done"), done)
+        self.assertIsNone(self.control.stack_pending)
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+
+    def test_the_stack_actions_refuse_without_input_when_the_preconditions_fail(self):
+        self.engine.observe()
+        self.propose("open")
+        empty = self.control.pickup_slot(2)  # case vide
+        self.assertEqual((empty.status, empty.reason), ("refused", "stack_precondition"))
+        nothing = self.control.place_slot(5)  # curseur vide : rien à poser
+        self.assertEqual((nothing.status, nothing.reason), ("refused", "stack_precondition"))
+        self.assertEqual(self.presses(LEFT_BUTTON), [])
+        self.assertEqual(self.game.effects, ["open"])
+
+
+class TestRefusedBeforeInput(unittest.TestCase):
+    def test_only_a_refusal_that_proves_no_input_is_a_clean_refusal(self):
+        self.assertTrue(refused_before_input(InputRefused("invalid_plan", "plan")))
+        self.assertTrue(refused_before_input(InputAborted("stale_input", "vieux", emitted=False, completed=0,
+                                                          ended_at=1.0)))
+        self.assertFalse(refused_before_input(InputAborted("send_failed", "partiel", emitted=True, completed=1,
+                                                           ended_at=1.0)))
+        self.assertFalse(refused_before_input(Uncertain("effet incertain")))
+        self.assertFalse(refused_before_input(RuntimeError("autre")))
 
 
 if __name__ == "__main__":

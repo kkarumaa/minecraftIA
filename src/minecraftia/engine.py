@@ -58,6 +58,18 @@ class Stopped(Uncertain):
     """The backend stop latch is set."""
 
 
+def refused_before_input(error):
+    """Vrai si ``error`` (levée par ``backend.execute``) prouve qu'**aucune entrée n'a été émise** : un refus de plan ou
+    de garde (``InputRefused``) ou un plan interrompu avant sa première entrée (``InputAborted`` dont ``emitted`` est
+    faux). L'action est alors refusée, sans incertitude ni état en attente. Une entrée émise, même partiellement
+    (``emitted`` vrai), reste incertaine : l'effet possible est réconcilié par une observation distincte.
+
+    Import tardif : ``screen_input`` importe ce module."""
+    from .screen_input import InputRefused
+
+    return isinstance(error, InputRefused) and getattr(error, "emitted", False) is False
+
+
 @dataclass(frozen=True)
 class Observation:
     session_id: str
@@ -327,10 +339,18 @@ class Engine:
                 raise Uncertain("La lecture a expiré avant l’envoi.")
             return before, action
 
+        refusals = []
+
         def execute(prepared):
             before, action = prepared
             self.pending = prepared
-            self.backend.execute(action, before)
+            try:
+                self.backend.execute(action, before)
+            except Exception as error:
+                if refused_before_input(error):  # rien n'a été émis : ni incertitude ni état en attente
+                    self.pending = None
+                    refusals.append(error)
+                raise
 
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
         if outcome.status == "confirmed":
@@ -338,6 +358,9 @@ class Engine:
             return {"status": "confirmed", "observation": outcome.value}
         if isinstance(outcome.error, KeyboardInterrupt):
             raise outcome.error
+        if outcome.status == "uncertain" and any(outcome.error is error for error in refusals):
+            return {"status": "refused", "reason": str(outcome.error),
+                    "code": "stopped" if isinstance(outcome.error, Stopped) else "precondition"}
         return {"status": outcome.status, "reason": str(outcome.error),
                 "code": "stopped" if isinstance(outcome.error, Stopped) else
                 "effect_unverified" if outcome.status == "uncertain" else "precondition"}

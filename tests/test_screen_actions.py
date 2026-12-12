@@ -17,17 +17,23 @@ from minecraftia.screen_actions import (
     Expectation,
     MaintenanceState,
     Next,
+    StackExpectation,
     action_limits,
     after_input,
+    arm_stack,
     decide_f3_open,
     decide_park,
     decide_pause_exit,
+    make_planner,
     observe_state,
     plan_for,
+    prepare_stack,
     reconcile,
     verify_f3_open,
     verify_parked,
     verify_pause_exit,
+    verify_pickup,
+    verify_place,
 )
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_f3 import F3State
@@ -581,6 +587,190 @@ class TestReconcile(unittest.TestCase):
     def test_interface_enum_is_the_one_of_the_observation_contract(self):
         self.assertEqual(Interface.PAUSE.value, "pause")
         self.assertEqual(EXTENDED_FLAG, 0xE000)
+
+
+COBBLE, COAL = ("minecraft:cobblestone", 64), ("minecraft:coal", 3)
+
+
+def slots_with(**changes):
+    """Les cases du coffre fictif par défaut (cobblestone 64 en 1, lingots en 27, torche en 54), modifiées."""
+    slots = [None] * 63
+    slots[1], slots[27], slots[54] = COBBLE, ("minecraft:iron_ingot", 12), ("minecraft:torch", 1)
+    for key, value in changes.items():
+        slots[int(key.removeprefix("s"))] = value
+    return slots
+
+
+def chest_scene(slots=None, carried=None):
+    """Coffre curseur garé ; ``carried`` : pile dessinée au point de stationnement."""
+    park = CHEST.truth["park"]
+    options = {} if carried is None else {"carried": carried, "cursor": park}
+    return fx.menu_scene(fx.menu_frame("chest27", slots=slots, **options), SPEC), CursorState(True, park)
+
+
+class TestStackProof(Bench):
+    """Prise et pose d'une pile : préconditions, preuve par une lecture distincte, aucune issue ne renvoie un clic."""
+
+    def before(self, slots=None, carried=None):
+        scene, cursor = chest_scene(slots, carried)
+        bench = self.bench(scene, cursor)
+        return bench, bench.read()
+
+    def armed(self, bench, read, name, index, **kwargs):
+        prepared = prepare_stack(name, read, index, **kwargs)
+        return arm_stack(prepared, Expectation(name, read.observation.seq, bench.clock()))
+
+    def after(self, bench, slots=None, carried=None, cursor=None):
+        scene, parked = chest_scene(slots, carried)
+        return bench.read(scene, cursor or parked)
+
+    # -- préconditions -----------------------------------------------------------------------------------
+
+    def test_a_pickup_needs_an_occupied_source_and_an_empty_cursor(self):
+        bench, read = self.before()
+        prepared = prepare_stack("pickup_stack", read, 1)
+        self.assertIsInstance(prepared, StackExpectation)
+        self.assertEqual((prepared.slot, prepared.item, prepared.count), (1, "minecraft:cobblestone", 64))
+        self.assertEqual(prepared.before[1], COBBLE)
+        refused(self, "stack_precondition", prepare_stack, "pickup_stack", read, 2)  # case vide
+        refused(self, "stack_precondition", prepare_stack, "pickup_stack", read, 99)  # hors du menu
+        refused(self, "stack_precondition", prepare_stack, "transfer_exact", read, 1)
+        carrying = self.before(slots_with(s1=None), COBBLE)[1]
+        refused(self, "stack_precondition", prepare_stack, "pickup_stack", carrying, 27)  # curseur non vide
+
+    def test_a_placement_needs_a_known_carried_stack_and_an_empty_destination(self):
+        bench, read = self.before(slots_with(s1=None), COBBLE)
+        refused(self, "stack_precondition", prepare_stack, "place_stack", read, 5)  # objet porté inconnu de la lecture
+        prepared = prepare_stack("place_stack", read, 5, fallback=COBBLE)
+        self.assertEqual((prepared.item, prepared.count), COBBLE)
+        explicit = prepare_stack("place_stack", read, 5, carried=("minecraft:coal", 64))
+        self.assertEqual(explicit.item, "minecraft:coal")
+        refused(self, "stack_precondition", prepare_stack, "place_stack", read, 27, fallback=COBBLE)  # occupée
+        refused(self, "stack_precondition", prepare_stack, "place_stack", read, 5, fallback=("minecraft:coal", 0))
+        empty = self.before()[1]
+        refused(self, "stack_precondition", prepare_stack, "place_stack", empty, 5, fallback=COBBLE)  # curseur vide
+
+    def test_an_unreadable_or_absent_menu_gives_no_precondition(self):
+        bench = self.bench(WORLD, HIDDEN)
+        refused(self, "stack_precondition", prepare_stack, "pickup_stack", bench.read(), 1)
+
+    # -- prise ---------------------------------------------------------------------------------------------
+
+    def test_pickup_is_proven_by_an_empty_source_a_carried_stack_and_unchanged_others(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        check = verify_pickup(expectation, self.after(bench, slots_with(s1=None), COBBLE))
+        self.assertEqual((check.effect, check.code, check.next), (Effect.EXPECTED, "pickup_done", Next.CONTINUE))
+
+    def test_pickup_that_changed_nothing_is_absent_and_never_resent(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        check = verify_pickup(expectation, self.after(bench))
+        self.assertEqual((check.effect, check.code, check.next), (Effect.ABSENT, "pickup_absent", Next.REREAD))
+        again = verify_pickup(expectation, self.after(bench))
+        self.assertEqual(reconcile([check, again]).next, Next.SUSPEND)
+        self.assertEqual(reconcile([check, again]).effect, Effect.ABSENT)
+
+    def test_pickup_with_another_state_suspends(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        swapped = verify_pickup(expectation, self.after(bench, slots_with(s1=COAL), COBBLE))
+        self.assertEqual((swapped.effect, swapped.code, swapped.next), (Effect.AMBIGUOUS, "other_state", Next.SUSPEND))
+        stranger = verify_pickup(expectation, self.after(bench, slots_with(s1=None, s27=None), COBBLE))
+        self.assertEqual(stranger.code, "other_state")  # une autre case a changé : ce n'est pas notre effet
+
+    def test_a_carried_quantity_that_differs_from_the_stack_taken_suspends(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        check = verify_pickup(expectation, self.after(bench, slots_with(s1=None), ("minecraft:cobblestone", 10)))
+        self.assertEqual((check.code, check.next), ("carried_mismatch", Next.SUSPEND))
+
+    def test_a_reading_that_is_not_distinct_or_not_parked_proves_nothing(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        stale = dataclasses.replace(expectation, not_before=bench.clock() + 100.0)
+        check = verify_pickup(stale, self.after(bench, slots_with(s1=None), COBBLE))
+        self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "not_distinct", Next.REREAD))
+        covered = self.after(bench, slots_with(s1=None), COBBLE, cursor=OVER_SLOT)
+        self.assertTrue(covered.needs_parking)
+        check = verify_pickup(expectation, covered)
+        self.assertEqual((check.code, check.next), ("not_parked", Next.REREAD))
+
+    def test_a_menu_that_closed_after_the_click_suspends(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        check = verify_pickup(expectation, bench.read(WORLD, HIDDEN))
+        self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "menu_changed", Next.SUSPEND))
+
+    def test_a_proof_of_the_other_action_or_a_foreign_object_is_invalid(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        after = self.after(bench, slots_with(s1=None), COBBLE)
+        self.assertEqual(verify_place(expectation, after).code, "invalid")
+        self.assertEqual(verify_pickup(Expectation("pickup_stack", 0, 0.0), after).code, "invalid")
+        refused(self, "invalid_check", arm_stack, "preuve", expectation)
+
+    def test_a_late_proof_is_the_expected_effect_after_an_absent_reading(self):
+        bench, read = self.before()
+        expectation = self.armed(bench, read, "pickup_stack", 1)
+        early = verify_pickup(expectation, self.after(bench))
+        late = verify_pickup(expectation, self.after(bench, slots_with(s1=None), COBBLE))
+        self.assertEqual(reconcile([early, late]).effect, Effect.EXPECTED)
+
+    # -- pose ----------------------------------------------------------------------------------------------
+
+    def test_a_placement_is_proven_by_the_destination_an_empty_cursor_and_unchanged_others(self):
+        bench, read = self.before(slots_with(s1=None), COBBLE)
+        expectation = self.armed(bench, read, "place_stack", 5, fallback=COBBLE)
+        done = verify_place(expectation, self.after(bench, slots_with(s1=None, s5=COBBLE)))
+        self.assertEqual((done.effect, done.code, done.next), (Effect.EXPECTED, "place_done", Next.CONTINUE))
+        absent = verify_place(expectation, self.after(bench, slots_with(s1=None), COBBLE))
+        self.assertEqual((absent.effect, absent.code), (Effect.ABSENT, "place_absent"))
+        other = verify_place(expectation, self.after(bench, slots_with(s1=None, s5=COAL)))
+        self.assertEqual((other.code, other.next), ("other_state", Next.SUSPEND))
+        wrong = verify_place(expectation, self.after(bench, slots_with(s1=None, s5=("minecraft:cobblestone", 63))))
+        self.assertEqual(wrong.code, "other_state")  # la mauvaise quantité n'est pas la pile posée
+
+    def test_the_slots_hidden_by_the_parked_stack_are_a_bounded_residual(self):
+        bench, read = self.before(slots_with(s1=None), COBBLE)
+        self.assertTrue(any(content is False for content in prepare_stack(
+            "place_stack", read, 5, fallback=COBBLE).before))  # la pile stationnée recouvre le cadre d'une case
+        expectation = self.armed(bench, read, "place_stack", 5, fallback=COBBLE)
+        done = verify_place(expectation, self.after(bench, slots_with(s1=None, s5=COBBLE)))
+        self.assertEqual(done.effect, Effect.EXPECTED)
+        self.assertIn("non lue", done.detail)
+
+
+class TestMakePlanner(unittest.TestCase):
+    def test_open_close_and_look_follow_the_profile(self):
+        planner = make_planner(QWERTY)
+        opened = planner(plan_observed_action("open"), None)
+        self.assertEqual((opened.label, opened.steps[0].kind), ("open", StepKind.BUTTON_DOWN))
+        self.assertEqual(opened.steps[0].code, RIGHT_BUTTON)
+        closed = planner(plan_observed_action("close"), None)
+        self.assertEqual((closed.label, closed.steps[0].code), ("close", 0x01))
+        looked = planner(dataclasses.replace(plan_observed_action("look"), delta=(3, -2)), None)
+        self.assertEqual(looked.label, "look")
+        self.assertEqual(sum(step.dx for step in looked.steps), 3)
+        self.assertEqual(sum(step.dy for step in looked.steps), -2)
+
+    def test_the_profile_is_read_at_each_call_and_inventory_closes_by_the_profile_key(self):
+        profiles = [QWERTY, AZERTY]
+        planner = make_planner(lambda: profiles[0], close_via="inventory")
+        closed = planner(plan_observed_action("close"), None)
+        self.assertEqual(closed.label, "close")
+        self.assertNotEqual(closed.steps[0].code, 0x01)
+
+    def test_other_actions_are_refused_before_any_input(self):
+        planner = make_planner(QWERTY)
+        for name in ("transfer_exact", "walk", "sleep"):
+            with self.subTest(name):
+                refused(self, "unknown_action", planner, plan_observed_action(name), None)
+
+
+def plan_observed_action(name):
+    from minecraftia.navigation import Action
+    return Action(name)
 
 
 if __name__ == "__main__":

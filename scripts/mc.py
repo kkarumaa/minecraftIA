@@ -124,6 +124,38 @@ def observe_screen(args, screen, desktop, target, *, build=None, make_api=None, 
     }
 
 
+def screen_session_command(args, *, desktop=None, build=None, session=None, make_layout=None, reports=None):
+    """Session interactive d'opérateur par écran (E6.4) : lecture et entrées Windows seulement, armée par saisie
+    explicite, hors des commandes ``json``/``mcp``. Les dépendances de plateforme se remplacent pour les tests."""
+    from runtime.screen_control import SESSION_QUALIFIED, build_screen_control, screen_session
+
+    from minecraftia.state import load_screen_config
+
+    screen = load_screen_config(args.config)
+    if screen is None or screen.instance_dir is None:
+        raise ValueError("La configuration doit porter la clé « screen » avec au moins instance_dir (voir le README).")
+    config = Config.load(args.config)
+    desktop = Windows() if desktop is None else desktop
+    build = build_screen_control if build is None else build
+    session = screen_session if session is None else session
+    if make_layout is None:
+        def make_layout(hwnd):
+            from runtime.client_files import WindowsKeyboardLayout
+
+            try:
+                return WindowsKeyboardLayout(hwnd)
+            except OSError:
+                return None
+    reports = ROOT / "reports" if reports is None else Path(reports)
+    target = desktop.choose(args.hwnd, load_window_criteria(args.config))
+    hwnd = target["hwnd"]
+    control = build(hwnd, desktop=desktop, target=target, screen=screen, layout=make_layout(hwnd),
+                    calibration_dir=reports / "screen", aim_path=reports / "screen" / "aim.json",
+                    qualified=SESSION_QUALIFIED, start=False)
+    with control:  # verrou d'entrées unique de la session et moniteur de relâchement
+        return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus)
+
+
 def memory_query(args):
     from minecraftia.memory import WorldMemory
 
@@ -180,6 +212,13 @@ def main():
                          help="Configuration avec la clé « screen » (et, facultative, « window »).")
     observe.add_argument("--hwnd", type=int)
     observe.add_argument("--wait", type=float, default=5)
+    screen_session = commands.add_parser(
+        "screen-session", help="Session interactive d’opérateur par écran, armée par saisie explicite (essais en jeu).")
+    screen_session.add_argument("--config", type=Path, required=True,
+                                help="Configuration avec la clé « screen » (et, facultative, « window »).")
+    screen_session.add_argument("--hwnd", type=int)
+    screen_session.add_argument("--focus", action="store_true",
+                                help="Donner le premier plan au jeu avant chaque commande (aucune entrée de jeu).")
     guarded = commands.add_parser("session")
     guarded.add_argument("--hwnd", type=int)
     guarded.add_argument("--config", type=Path, required=True)
@@ -246,6 +285,8 @@ def main():
 
         return qualify_game(config=Config.load(args.config), telemetry=args.telemetry,
                             session_id=args.session_id, hwnd=args.hwnd, reports=ROOT / "reports")
+    if args.command == "screen-session":
+        return screen_session_command(args)
     if args.command == "benchmark":
         if not 1 <= args.trials <= 20 or not 1 <= args.max_decisions <= 150:
             parser.error("--trials doit être entre 1 et 20 et --max-decisions entre 1 et 150")

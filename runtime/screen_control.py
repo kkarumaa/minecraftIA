@@ -18,8 +18,10 @@ Couche de plateforme du backend ``ScreenControl`` : elle rejoue sous garde les `
   lot, ``execute`` et ``maintain`` n'exécutent que des plans fournis ; ``maintain_once`` (E6.2) y ajoute la boucle
   d'entretien interne (pause, F3, stationnement) et son journal en mémoire. E6.3 y ajoute ``click_slot`` (garde du
   clic de menu par ``ClickSequencer``, non exposé comme capacité) et ``look_by`` (regard par impulsions vérifiées par
-  F3, calibration ``AimCalibration`` enregistrable dans un profil local ignoré). ``ScreenObserver.execute`` refuse
-  toujours :
+  F3, calibration ``AimCalibration`` enregistrable dans un profil local ignoré). E6.4 y ajoute ``open``, ``close`` et
+  ``look`` par le planificateur du profil (``make_planner``, actions de ``qualified``), ainsi que ``pickup_slot`` et
+  ``place_slot`` : clic gardé, stationnement du pointeur, puis preuve par lectures distinctes (``verify_pickup``,
+  ``verify_place``, ``reconcile``), sans jamais de renvoi. ``ScreenObserver.execute`` refuse toujours :
   ``mc.py observe`` est inchangé.
 
 Une entrée émise, même partiellement, appelle ``after_input(..., ended_at=fin réelle)`` (``maintain``) : la tentative
@@ -36,12 +38,13 @@ from collections import deque
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
-from minecraftia.engine import Stopped
+from minecraftia.engine import Engine, Stopped
 from minecraftia.navigation import angle_difference
 from minecraftia.screen_actions import (
     Decision,
@@ -50,14 +53,19 @@ from minecraftia.screen_actions import (
     Next,
     action_limits,
     after_input,
+    arm_stack,
     decide_f3_open,
     decide_park,
     decide_pause_exit,
+    make_planner,
     observe_state,
+    prepare_stack,
     reconcile,
     verify_f3_open,
     verify_parked,
     verify_pause_exit,
+    verify_pickup,
+    verify_place,
 )
 from minecraftia.screen_aim import (
     DEFAULT_AIM_LIMITS,
@@ -80,6 +88,7 @@ from minecraftia.screen_input import (
     require_fresh,
     validate_plan,
 )
+from minecraftia.screen_observation import jsonable
 from minecraftia.state import Uncertain
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
@@ -95,6 +104,16 @@ NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : 
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
 F8_VK = 0x77
+SESSION_QUALIFIED = ("open", "close")  # actions du moteur que la session d'opérateur exécute (essai opérateur)
+ARM_WORD = "ARMER"
+SESSION_QUALIFICATION = {
+    "maintain": "qualifiée en direct (pause, F3, stationnement : sections 10 et 10.1 de docs/execution-ecran.md)",
+    "look": "qualifié en direct (section 10.2)",
+    "pickup": "clic gardé qualifié en direct (10.3) ; preuve d'effet par relecture : simulation seulement",
+    "place": "clic gardé qualifié en direct (10.3) ; preuve d'effet par relecture : simulation seulement",
+    "open": "simulation seulement : à qualifier en direct",
+    "close": "simulation seulement : à qualifier en direct",
+}
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
 
 _DOWNS = {StepKind.KEY_DOWN, StepKind.BUTTON_DOWN}
@@ -188,6 +207,30 @@ class LookResult:
     remaining: tuple | None = None  # (lacet, tangage) restant, degrés
     rotations: tuple = ()  # rotation observée après chaque impulsion
     gain: str = ""  # estimated | measured
+
+
+@dataclass(frozen=True)
+class StackResult:
+    """Issue de ``pickup_slot``, ``place_slot`` et ``reconcile_stack`` : ``done`` (effet prouvé par une lecture
+    distincte, curseur garé), ``refused`` (aucune entrée : précondition ou garde), ``absent`` (l'état d'avant est
+    relu deux fois : le clic n'a rien produit, jamais renvoyé), ``suspended`` (état autre ou divergent : l'opérateur
+    tranche), ``unresolved`` (preuve non concluante dans la borne de relectures : ``reconcile_stack`` relit, sans
+    entrée) ou ``none`` (rien en attente). Une entrée interrompue lève ``InputAborted`` et laisse la tentative en
+    attente."""
+
+    status: str
+    reason: str
+    action: str = ""
+    slot: int | None = None
+    effect: str | None = None
+    rereads: int = 0
+
+
+class StackPending:
+    """Dernier clic de case émis et sa preuve : tant qu'il n'est pas prouvé, aucun autre clic (jamais de renvoi)."""
+
+    def __init__(self, expectation):
+        self.expectation, self.checks = expectation, []
 
 
 @dataclass(frozen=True)
@@ -591,8 +634,12 @@ class ScreenControl:
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
         self.observer, self.inputs, self.qualified = observer, inputs, frozenset(qualified)
-        self.planner, self.limits, self.settle = planner, limits, settle
+        self.limits, self.settle = limits, settle
         self.fixed, self.policy = fixed, policy
+        # Sans planificateur fourni : ``open``, ``close`` et ``look`` selon le profil courant du client (E6.4) ; seules
+        # les actions de ``qualified`` s'exécutent.
+        self.planner = planner if planner is not None else make_planner(
+            lambda: self.observer.profile, fixed=fixed, limits=limits)
         self.max_rereads, self.reread_delay = max_rereads, reread_delay
         self.maintenance = MaintenanceState()
         self.last_input = None
@@ -603,6 +650,9 @@ class ScreenControl:
         self.aim, self.aim_limits, self.aim_path, self.look_settle = aim, aim_limits, aim_path, look_settle
         self.last_click = None  # ``ClickRecord`` du dernier clic émis
         self.last_look = None  # ``LookResult`` du dernier regard
+        self.stack_pending = None  # ``StackPending`` : clic de case émis dont l'effet n'est pas encore prouvé
+        self.carried = None  # ``(objet, quantité)`` de la dernière pile dont la prise est prouvée, jusqu'à sa pose
+        self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -647,7 +697,7 @@ class ScreenControl:
 
     def capability_limits(self, name):
         limits = dict(self.observer.capability_limits(name))
-        limits["execution"] = "ScreenControl : plans fournis (lot E6.1)"
+        limits["execution"] = "ScreenControl : plans d'entrées du profil ; prise et pose par clic gardé (lot E6.4)"
         limits["executable"] = name in self.qualified
         limits.update(action_limits(name))
         return limits
@@ -804,6 +854,10 @@ class ScreenControl:
         tentatives consommées restent consommées : aucune touche n'est renvoyée pour la même apparition."""
         previous, self.suspended = self.suspended, None
         self._checks.clear()
+        if self.stack_pending is not None:  # l'opérateur a tranché : le clic n'est ni rejoué ni attendu
+            self._journal("resumed", self.stack_pending.expectation.action, "stack_dropped",
+                          "Clic de case laissé sans preuve : aucune preuve ne sera plus attendue.")
+            self.stack_pending = None
         self._journal("resumed", "", "resumed", f"Suspension levée ({previous})." if previous else "Aucune suspension.")
 
     def journal_dicts(self):
@@ -941,6 +995,129 @@ class ScreenControl:
     def _press(self, plan, *, frames, confirm):
         return self.inputs.run(plan, frames=frames, confirm=confirm)
 
+    # -- prise et pose d'une pile avec preuve d'effet (E6.4) ---------------------------------------------
+
+    def pickup_slot(self, index):
+        """Prend la pile de la case ``index`` (clic gauche gardé) puis la prouve : pointeur garé, lecture distincte
+        postérieure au clic, case source vide, pile portée prouvée, somme des cases diminuée (``verify_pickup``,
+        ``reconcile``). Aucun renvoi : une entrée émise consomme la tentative, jamais un second clic."""
+        return self._stack("pickup_stack", index)
+
+    def place_slot(self, index, *, carried=None):
+        """Pose la pile portée dans la case **vide** ``index`` (clic gauche gardé) puis la prouve (``verify_place``).
+        ``carried`` : ``(objet, quantité)`` si la lecture de l'objet porté ne le donne pas ; à défaut, la pile dont la
+        prise a été prouvée."""
+        return self._stack("place_stack", index, carried)
+
+    def reconcile_stack(self):
+        """Relit sans rien cliquer l'effet du dernier clic de case resté sans preuve (après une interruption ou une
+        preuve non concluante). Un pointeur resté sur une case est d'abord garé (un déplacement, aucun bouton)."""
+        if self.stack_pending is None:
+            return self._stacked(StackResult("none", "nothing_pending"))
+        action, slot = self.stack_pending.expectation.action, self.stack_pending.expectation.slot
+        why = self._ensure_parked()
+        if why is not None:
+            return self._stacked(StackResult("unresolved", why, action, slot))
+        return self._prove_stack()
+
+    def _stack(self, name, index, carried=None):
+        if self.suspended is not None:
+            return self._stacked(StackResult("suspended", self.suspended, name, index))
+        if self.stack_pending is not None:
+            return self._stacked(StackResult("refused", "pending", name, index))
+        read, why = self._parked_read()
+        if read is None:
+            return self._stacked(StackResult("refused", why, name, index))
+        try:
+            prepared = prepare_stack(name, read, index, carried=carried, fallback=self.carried)
+        except InputRefused as error:
+            self._journal("decision", name, error.code, str(error), act=False, read_seq=read.observation.seq)
+            return self._stacked(StackResult("refused", error.code, name, index))
+        self._journal("decision", name, "slot_guarded", f"{prepared.item} x{prepared.count}", act=True,
+                      read_seq=read.observation.seq)
+        try:
+            outcome = self.click_slot(read, index)
+        except InputRefused as error:
+            attempt = getattr(error, "attempt", None)
+            if getattr(error, "emitted", False) and attempt is not None:  # entrée émise : preuve en attente
+                self.stack_pending = StackPending(arm_stack(prepared, attempt.expectation(self.settle)))
+                self._journal("aborted", name, error.code, f"entrée émise : True ; {error}")
+                raise
+            self._journal("aborted", name, error.code, f"entrée émise : False ; {error}")
+            return self._stacked(StackResult("refused", error.code, name, index))
+        self.stack_pending = StackPending(arm_stack(prepared, outcome.attempt.expectation(self.settle)))
+        self._journal("input", name, "slot_clicked", f"case {index}", at=outcome.report.ended_at)
+        why = self._ensure_parked()
+        if why is not None:
+            return self._stacked(StackResult("unresolved", why, name, index))
+        return self._prove_stack()
+
+    def _parked_read(self):
+        """Lecture complète curseur garé, en garant le pointeur au besoin ; ``(lecture, motif de refus)``."""
+        read = self._read_for_maintenance()
+        if read is None:
+            return None, "read_failed"
+        if read.needs_parking:
+            cycle = self.maintain_once(only="park")
+            if cycle.status != "resolved":
+                return None, f"park_{cycle.status}"
+            read = self._read_for_maintenance()
+            if read is None or read.needs_parking:
+                return None, "not_parked"
+        return read, None
+
+    def _ensure_parked(self):
+        """Gare le pointeur resté sur la case cliquée (la case n'est pas lisible dessous) ; ``None`` si c'est fait,
+        sinon le motif. Un seul déplacement, jamais de bouton : une pile portée reste attachée au pointeur."""
+        read = self._read_for_maintenance()
+        if read is None:
+            return "read_failed"
+        if not read.needs_parking:
+            return None
+        cycle = self.maintain_once(only="park")
+        return None if cycle.status == "resolved" else f"park_{cycle.status}"
+
+    def _prove_stack(self):
+        """Relectures distinctes, curseur garé, jusqu'à ``max_rereads`` : ``verify_*`` puis ``reconcile``. Aucune
+        entrée n'est émise ici. Un effet prouvé libère l'attente ; état autre, divergent ou absent deux fois suspend."""
+        pending = self.stack_pending
+        expectation = pending.expectation
+        verify = verify_pickup if expectation.action == "pickup_stack" else verify_place
+        last = None
+        for count in range(1, self.max_rereads + 1):
+            delay = self.reread_delay if count > 1 else 0.0
+            clock = getattr(self.observer, "clock", None)
+            if clock is not None:  # attendre l'instant exigé par la preuve (fin de l'entrée + stabilisation)
+                delay = max(delay, expectation.not_before - clock() + NOT_BEFORE_MARGIN)
+            self._pause(delay)
+            read = self._read_for_maintenance()
+            if read is None:
+                continue
+            check = verify(expectation, read)
+            self._journal("verification", expectation.action, check.code, check.detail,
+                          read_seq=read.observation.seq, effect=check.effect.value, next=check.next.value)
+            if check.code != "not_distinct":
+                pending.checks.append(check)
+            verdict = reconcile(pending.checks) if pending.checks else check
+            last = verdict
+            if verdict.effect is Effect.EXPECTED:
+                self.stack_pending = None
+                self.carried = (expectation.item, expectation.count) if expectation.action == "pickup_stack" else None
+                return self._stacked(StackResult("done", verdict.code, expectation.action, expectation.slot,
+                                                 verdict.effect.value, count))
+            if verdict.next is Next.SUSPEND:
+                self._suspend(expectation.action, verdict.code, verdict.detail)
+                status = "absent" if verdict.effect is Effect.ABSENT else "suspended"
+                return self._stacked(StackResult(status, verdict.code, expectation.action, expectation.slot,
+                                                 verdict.effect.value, count))
+        return self._stacked(StackResult("unresolved", "no_proof" if last is None else last.code, expectation.action,
+                                         expectation.slot, None if last is None else last.effect.value,
+                                         self.max_rereads))
+
+    def _stacked(self, result):
+        self.last_stack = result
+        return result
+
     # -- regard par impulsions vérifiées (E6.3) ----------------------------------------------------------
 
     def calibration(self):
@@ -1043,10 +1220,10 @@ class ScreenControl:
     def _plan(self, action, before):
         name = getattr(action, "label", None)
         if self.planner is None or name not in self.qualified:
-            raise Uncertain(f"Aucune exécution qualifiée pour l'action {name} (ScreenControl, lot E6.1).")
+            raise InputRefused("not_qualified", f"Aucune exécution qualifiée pour l'action {name} (ScreenControl).")
         plan = self.planner(action, before)
         if not isinstance(plan, InputPlan):
-            raise Uncertain("Le plan d'entrées de l'action est invalide.")
+            raise InputRefused("invalid_plan", "Le plan d'entrées de l'action est invalide.")
         return validate_plan(plan, self.limits)
 
     def _settle(self):
@@ -1094,8 +1271,165 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
     return control.start() if start else control
 
 
+# ---------------------------------------------------------------------------------------------------
+# Session interactive d'opérateur (E6.4, ligne E1 de la section 5.1 de docs/execution-ecran.md)
+# ---------------------------------------------------------------------------------------------------
+
+SESSION_HELP = (
+    "maintain [pause_exit|f3_open|park]   un cycle d'entretien (au plus une entrée), relecture et preuve",
+    "look <lacet°> <tangage°>             regard par impulsions bornées, chacune prouvée par F3",
+    "open | close                         coffre visé / fermeture, par Engine.propose (même circuit de validation)",
+    "pickup <case>                        prise de la pile de la case (clic gardé), preuve par relecture garée",
+    "place <case> [<objet> <quantité>]    pose de la pile portée dans la case vide, preuve par relecture garée",
+    "reconcile                            relit sans entrée l'effet resté sans preuve",
+    "resume                               lève la suspension (décision de l'opérateur)",
+    "observe | status | help | quit       lecture seule, état, aide, fin",
+)
+_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place"}
+
+
+def _plain(value):
+    try:
+        return jsonable(value)
+    except Uncertain:
+        return str(value)
+
+
+def _journal_line(log, event):
+    log.write(json.dumps(event, ensure_ascii=True, allow_nan=False, default=str) + "\n")
+    log.flush()
+
+
+def _number(text):
+    value = float(text)
+    if value != value or abs(value) > 360:
+        raise ValueError("Degrés finis attendus.")
+    return value
+
+
+def screen_session(control, config, *, reports, hwnd=None, focus=False, read_line=input, write=print,
+                   arm_word=ARM_WORD):
+    """Session interactive journalisée pour l'opérateur, sur le modèle de ``qualify_game`` : **armée par saisie
+    explicite** (aucune lecture ni entrée avant), une commande = une action bornée, arrêt par F8 ou fichier d'arrêt
+    (vérifiés avant chaque commande, puis avant chaque étape par l'exécuteur), journal JSON dans ``reports``.
+
+    ``control`` : ``ScreenControl`` démarré (verrou d'entrées pris, moniteur actif) ; ``config`` : ``Config`` de la
+    session (zone, coffres) pour ``Engine`` ; ``focus`` : donne le premier plan avant chaque commande (aucune entrée
+    de jeu). ``open`` et ``close`` passent par ``Engine.propose`` ; entretien, regard, prise et pose appellent le
+    backend directement. Tant qu'un effet reste sans preuve (``Engine.pending``, ``stack_pending``), seules la
+    réconciliation, la levée de suspension, la lecture et l'état sont acceptés : jamais de renvoi."""
+    write("Session d'opérateur MinecraftIA (essais en jeu, monde de qualification isolé et restauré).")
+    write("Qualification : " + "; ".join(f"{name} {text}" for name, text in SESSION_QUALIFICATION.items()))
+    write("Vérifiez : monde isolé restauré, F8 à portée de main, aucun autre joueur ni autre fenêtre à saisir.")
+    if read_line(f"Saisir {arm_word} pour armer cette session > ").strip() != arm_word:
+        raise Uncertain("Session annulée avant toute entrée.")
+    reports = Path(reports)
+    reports.mkdir(parents=True, exist_ok=True)
+    path = reports / f"screen-session-{uuid4().hex}.jsonl"
+    engine, desktop = Engine(config, control), control.inputs.desktop
+    sent = 0
+    write(f"Journal de session {path}")
+    write("Commandes : " + " | ".join(SESSION_HELP))
+    with path.open("x", encoding="utf-8") as log:
+        _journal_line(log, {"event": "start", "version": 1, "hwnd": hwnd, "focus": focus,
+                            "qualified": sorted(control.qualified), "qualification": SESSION_QUALIFICATION,
+                            "at": time.time()})
+
+        def finish(status, **extra):
+            _journal_line(log, {"event": "closed", "status": status, "at": time.time(), **extra})
+            return {"receipt": str(path), "status": status, **extra}
+
+        def run(name, rest):
+            if name == "help":
+                return {"status": "info", "commands": list(SESSION_HELP)}
+            if name == "status":
+                return {"status": "info", "capabilities": list(control.capabilities), "suspended": control.suspended,
+                        "engine_pending": engine.pending is not None,
+                        "stack_pending": control.stack_pending is not None, "carried": control.carried}
+            if name == "observe":
+                read = control.observe_report(False)
+                return {"status": "info", "interface": _plain(read.observation.interface),
+                        "needs_parking": read.needs_parking,
+                        "problems": [problem.code for problem in read.observation.problems]}
+            if name == "resume":
+                control.resume_maintenance()
+                return {"status": "info", "suspended": control.suspended}
+            if name == "reconcile":
+                if engine.pending is not None:
+                    return _plain(engine.reconcile())
+                if control.stack_pending is not None:
+                    return _plain(control.reconcile_stack())
+                return {"status": "refused", "reason": "Aucun effet en attente."}
+            if name not in _ACTIONS:
+                return {"status": "refused", "reason": f"Commande inconnue : {name} (help)."}
+            if engine.pending is not None or control.stack_pending is not None:
+                return {"status": "refused", "reason": "Un effet reste sans preuve : reconcile d'abord (aucun renvoi)."}
+            if name == "maintain":  # donne lui-même le premier plan (``focus``) avant sa lecture
+                return _plain(control.maintain_once(rest[0] if rest else None, focus=focus))
+            if focus:  # N10 : le premier plan se donne avant la lecture, jamais pendant un plan d'entrées
+                _, refusal = control.focus_before_read()
+                if refusal is not None:
+                    return _plain(refusal)
+            if name == "look":
+                if len(rest) != 2:
+                    return {"status": "refused", "reason": "look <lacet°> <tangage°>"}
+                return _plain(control.look_by(_number(rest[0]), _number(rest[1])))
+            if name in ("open", "close"):
+                return _plain(engine.propose(name, {}, engine.observe()))
+            if not rest or not rest[0].isdigit():
+                return {"status": "refused", "reason": f"{name} <case> : indice entier attendu."}
+            if name == "pickup":
+                return _plain(control.pickup_slot(int(rest[0])))
+            carried = None
+            if len(rest) == 3 and rest[2].isdigit():
+                carried = (rest[1], int(rest[2]))
+            elif len(rest) != 1:
+                return {"status": "refused", "reason": "place <case> [<objet> <quantité>]"}
+            return _plain(control.place_slot(int(rest[0]), carried=carried))
+
+        while True:
+            try:
+                desktop.check_stop()
+            except ControlError as error:  # F8 ou fichier d'arrêt : fin de session, rien n'est envoyé
+                write(str(error))
+                return finish("stopped", reason=str(error))
+            try:
+                line = read_line("Commande > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return finish("closed", reason="input_closed")
+            if not line:
+                continue
+            name, *rest = line.split()
+            if name == "quit":
+                return finish("closed", reason="quit")
+            event = {"event": "command", "line": line, "at": time.time()}
+            try:
+                result = run(name, rest)
+            except Stopped as error:  # F8 pendant la commande : relâché par l'exécuteur, fin de session
+                event["result"] = {"status": "stopped", "reason": str(error)}
+                event["journal"] = [e for e in control.journal_dicts() if e["index"] > sent]
+                _journal_line(log, event)
+                write(str(error))
+                return finish("stopped", reason=str(error))
+            except InputAborted as error:  # entrée interrompue : l'effet possible reste à prouver (reconcile)
+                result = {"status": "interrupted", "code": error.code, "reason": str(error),
+                          "emitted": error.emitted, "released": list(error.released),
+                          "release_errors": list(error.release_errors)}
+            except (ValueError, OSError, ControlError) as error:  # refus, lecture impossible, commande mal formée
+                result = {"status": "error", "reason": str(error) or type(error).__name__}
+            entries = [entry for entry in control.journal_dicts() if entry["index"] > sent]
+            sent = max([sent, *(entry["index"] for entry in entries)])
+            event["result"], event["journal"] = result, entries
+            _journal_line(log, event)
+            write(json.dumps({key: result[key] for key in ("status", "reason", "code", "effect") if key in result},
+                             ensure_ascii=True, default=str))
+            if result.get("code") == "stopped":  # arrêt d'urgence rendu par Engine : fin de session
+                return finish("stopped", reason=str(result.get("reason", "")))
+
+
 __all__ = [
-    "ClickRecord", "Holds", "InputAborted", "InputReport", "InputStopped", "LookResult", "MaintenanceCycle",
-    "MaintenanceEntry", "MaintenanceResult", "ScreenControl", "ScreenInputs", "SessionMonitor",
-    "build_screen_control", "load_aim", "monitor_loop", "release_codes", "run_monitor", "save_aim",
+    "ARM_WORD", "SESSION_QUALIFICATION", "SESSION_QUALIFIED", "ClickRecord", "Holds", "InputAborted", "InputReport",
+    "InputStopped", "LookResult", "MaintenanceCycle", "MaintenanceEntry", "MaintenanceResult", "ScreenControl",
+    "ScreenInputs", "SessionMonitor", "StackPending", "StackResult", "build_screen_control", "load_aim",
+    "monitor_loop", "release_codes", "run_monitor", "save_aim", "screen_session",
 ]

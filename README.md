@@ -155,6 +155,27 @@ Les chemins ne sont ni détectés ni codés en dur : la position du jar, des act
 
 `observe` reste en lecture seule jusqu’à `ScreenControl` (E6). Une capture ponctuelle ne dispose pas d’un réveil de référence, donc la phase reste inconnue. Le champ `engine` peut accepter une observation de phase inconnue si les autres contrôles passent. Le sommeil nécessite une nuit confirmée par le ciel et le compteur. Les objets enchantés restent non identifiés. Avec `reducedDebugInfo` ou `options.txt` illisible, seule l’observation reste disponible. La détection de fenêtre, le profil, F3 et la barre d’objets avec les mains vides ont été confrontés à Minecraft 1.20.6 vanilla en solo (FTB). La phase est testée en simulation. [Interface et bilan de qualification](docs/observation-ecran.md#113-première-qualification-en-jeu-minecraft-1206-vanilla-solo-instance-ftb-2026-12-12) · [Détails techniques](docs/control-windows.md#observation-par-écran-lecture-seule)
 
+## Session d’opérateur par écran (`screen-session`)
+
+`screen-session` ouvre une **session interactive journalisée** pour l’opérateur, sans mod ni commande de triche : lecture de l’écran et entrées Windows seulement, sur le modèle de `qualify-game`. Elle n’est exposée ni par `json`, ni par `mcp`, ni par `memory`. Elle ne lit rien et n’envoie aucune entrée tant que vous n’avez pas saisi **ARMER** ; une autre saisie annule la session. Utilisez un monde de qualification isolé et restauré, gardez F8 à portée de main (F8 ou le fichier d’arrêt termine la session après relâchement des entrées) et ne touchez pas au clavier ni à la souris pendant une commande.
+
+```powershell
+& $python .\scripts\mc.py screen-session --config .\config.local.json --hwnd $hwnd --focus
+```
+
+La configuration porte la clé `screen` (voir ci-dessus) et la zone des coffres de la session. `--focus` donne le premier plan au jeu avant chaque commande, sans aucune entrée de jeu. Le journal JSON est écrit sous `reports/screen-session-<id>.jsonl` (dossier ignoré par Git) : une ligne par commande avec son résultat, les décisions, entrées et preuves de l’entretien. Une commande exécute une action bornée :
+
+| Commande | Effet |
+| --- | --- |
+| `maintain [pause_exit\|f3_open\|park]` | Un cycle d’entretien : sortie de pause, ouverture de F3 ou stationnement du pointeur (au plus une entrée), puis relecture et preuve. |
+| `look <lacet°> <tangage°>` | Regard par impulsions bornées, chacune prouvée par F3. |
+| `open`, `close` | Ouverture du coffre visé et fermeture (Échap), par le même circuit de validation que les autres origines (`Engine.propose`). |
+| `pickup <case>`, `place <case> [<objet> <quantité>]` | Prise de la pile d’une case, pose de la pile portée dans une case vide, par un clic gauche **gardé** ; le pointeur est garé puis relu pour prouver l’effet (case source vide et pile portée, ou case de destination et curseur vide). |
+| `reconcile`, `resume` | Relit sans entrée un effet resté sans preuve ; lève une suspension après examen. |
+| `observe`, `status`, `help`, `quit` | Lecture seule, état, aide, fin. |
+
+Aucune entrée n’est renvoyée automatiquement : un effet absent, ambigu ou une entrée interrompue bloque toute autre action jusqu’à `reconcile` (ou `resume`). **Qualification** : l’entretien, le regard et le clic gardé de prise et de pose sont qualifiés en direct (sections 10 à 10.3 de [execution-ecran.md](docs/execution-ecran.md)) ; la preuve d’effet par relecture, `open` et `close` ne le sont qu’en simulation et restent à qualifier en direct sur l’instance vanilla.
+
 ## Préparer une zone et une session
 
 1. Sur une **instance de qualification distincte**, relevez dans F3 les coordonnées `XYZ` du point de départ. Copiez [config.example.json](config.example.json) vers `config.local.json` et remplacez toutes les coordonnées fictives. `base_min` et `base_max` délimitent un volume rectangulaire inspecté entièrement dans la base. `radius` est un rayon **3D** limité à 20 blocs autour de `origin`. `max_travel` réserve une marge pour le pas et l’inertie, à qualifier sur ce terrain. Renseignez les coordonnées entières du lit et de chaque coffre autorisé, telles qu’affichées dans `Targeted Block`. Pour un double coffre, renseignez les deux moitiés si elles peuvent être visées.

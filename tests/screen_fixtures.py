@@ -479,6 +479,20 @@ class FakeClock:
         return self.now
 
 
+class RealClock:
+    """Horloge réelle au contrat de ``FakeClock`` (``advance`` attend réellement) : pour les essais de bout en bout avec
+    ``Engine``, qui compare l'âge des trames à ``time.monotonic``."""
+
+    def __call__(self):
+        import time
+        return time.monotonic()
+
+    def advance(self, seconds):
+        import time
+        time.sleep(seconds)
+        return self()
+
+
 class ScriptedFrameSource:
     """``FrameSource`` scriptée pour les tests : rejoue des ``CapturedFrame`` et applique la barrière."""
 
@@ -1062,8 +1076,9 @@ class HoverSource:
     fait avancer l'horloge simulée à chaque capture ; ``age`` vieillit les trames."""
 
     def __init__(self, clock, spec, *, slots=None, title=None, age=0.0, tick=0.01, log=None, hwnd=None, tooltip=None,
-                 veil=True, carried=None):
+                 veil=True, carried=None, hide_in_world=False):
         self.clock, self.spec, self.age, self.tick = clock, spec, age, tick
+        self.hide_in_world = hide_in_world  # vue de jeu : curseur système capturé par le jeu (non visible)
         self.carried = carried  # pile portée au pointeur (``draw_carried``) ; ``None`` : curseur vide
         self.tooltip, self.veil = tooltip, veil  # info-bulle sous le curseur ; ``veil=False`` : survol non surligné
         self.slots, self.title, self.world, self.on_grab = slots, title, False, None
@@ -1115,10 +1130,74 @@ class HoverSource:
         self.clock.advance(self.tick)
         self.seq += 1
         self.log.append(("grab", self.seq))
-        frame = captured(self.fixture(), self.seq, self.clock() - self.age, cursor=self.cursor)
+        cursor = CursorState(False, None) if self.world and self.hide_in_world else self.cursor
+        frame = captured(self.fixture(), self.seq, self.clock() - self.age, cursor=cursor)
         if self.late.get(self.grabs):
             self.clock.advance(self.late[self.grabs])
         return frame
+
+
+class LiveHoverSource(HoverSource):
+    """``HoverSource`` à horloge réelle : la capture attend l'instant demandé (``not_before``), comme une vraie source,
+    car l'horloge monotone de Windows avance par pas de 15,6 ms et deux trames d'une rafale doivent être distinctes."""
+
+    def grab(self, *, not_before=0.0):
+        import time
+        while time.monotonic() - self.age < not_before:
+            time.sleep(0.0005)
+        return super().grab(not_before=not_before)
+
+
+class ChestGame:
+    """Jeu simulé minimal derrière un ``HoverSource`` : les entrées de ``FakeDesktop.on_input`` changent la scène.
+
+    - ``point`` : le curseur système suit (menu ouvert) ;
+    - clic droit en vue de jeu : ouvre le coffre, curseur au centre du coffre ;
+    - Échap dans le menu : ferme (vue de jeu, curseur capturé) ;
+    - clic gauche dans le menu, sur la case survolée : prend la pile (curseur vide) ou la pose (case vide) ;
+    ``mode`` : ``"normal"``, ``"ignore"`` (le clic n'a aucun effet) ou ``"swap"`` (le clic remplace la pile prise par
+    une autre). ``log`` note les effets réels sur le jeu."""
+
+    def __init__(self, source, *, mode="normal", use_button=None, escape=0x01, left=None, world=True):
+        from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
+        self.source, self.mode, self.escape = source, mode, escape
+        self.use_button = RIGHT_BUTTON if use_button is None else use_button
+        self.left = LEFT_BUTTON if left is None else left
+        self.effects = []
+        total = len(menu_frame("chest27").truth["centers"])
+        source.slots = [None] * total
+        source.slots[1], source.slots[27], source.slots[54] = (
+            ("minecraft:cobblestone", 64), ("minecraft:iron_ingot", 12), ("minecraft:torch", 1))
+        source.world, source.hide_in_world = world, True
+
+    def __call__(self, event):
+        source = self.source
+        kind = event[0]
+        if kind == "point" and not source.world:
+            source.cursor = CursorState(True, (event[1], event[2]))
+        elif kind == "button" and event[2] is True and source.world and event[1] == self.use_button:
+            source.world = False
+            source.cursor = CursorState(True, source.centers[13])
+            self.effects.append("open")
+        elif kind == "key" and event[2] is True and event[1] == self.escape and not source.world:
+            source.world, source.carried = True, None
+            self.effects.append("close")
+        elif kind == "button" and event[2] is True and event[1] == self.left and not source.world:
+            self.click()
+
+    def click(self):
+        source = self.source
+        index = source.hovered()
+        if index is None or self.mode == "ignore":
+            return
+        slot = source.slots[index]
+        if source.carried is None and slot is not None:
+            source.carried = slot
+            source.slots[index] = ("minecraft:coal", 3) if self.mode == "swap" else None
+            self.effects.append(("pickup", index, slot))
+        elif source.carried is not None and slot is None:
+            source.slots[index], source.carried = source.carried, None
+            self.effects.append(("place", index, source.slots[index]))
 
 
 class SimCamera:

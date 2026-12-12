@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lot E6.4 : open, close, prise et pose prouvées, `screen-session`
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la vérification, Sonnet au développement.
+- **Objectif de la session** — Livrer le lot E6.4 de [execution-ecran.md](../execution-ecran.md).
+- **Réalisé** — `af828d3` poussé avec l’accord du joueur. `engine.py` : `refused_before_input`, refus sans `pending` ; `screen_actions.py` : `prepare_stack`, `arm_stack`, `verify_pickup`, `verify_place`, `make_planner` ; `runtime/screen_control.py` : `pickup_slot`, `place_slot`, `reconcile_stack`, `screen_session` ; `scripts/mc.py screen-session` ; README ; 50 tests. Section 10.4 de `docs/execution-ecran.md`.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 1092 tests, dont 1 sauté. Protocole v1 inchangé (`refused` / `precondition` existait).
+- **Décisions** — Prise et pose prouvées par le contenu des cases, au plus 4 cases non lues.
+- **Non terminé / blocages** — Qualification en direct d’E6.4 ; abandon du `pending` moteur ; jeu ouvert, monde modifié.
+- **Passation** — Restaurer le monde, qualifier E6.4 par `screen-session`, puis E6.5.
+
 ## 2026-12-12 — Pose qualifiée en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

@@ -222,6 +222,24 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
     raise InputRefused("unknown_action", f"Action hors du premier lot : {name}.")
 
 
+def make_planner(profile, *, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, close_via="escape"):
+    """Planificateur de ``ScreenControl`` (``(action, observation) -> InputPlan``) pour les actions du moteur dont le
+    plan d'entrées est fixé par le profil du client : ``open`` (``key.use``), ``close`` (Échap par défaut, ou
+    ``key.inventory``) et ``look`` (impulsion). ``profile`` est le profil lui-même ou un appel qui le rend (le profil
+    change si la fenêtre est redimensionnée). Toute autre action est refusée avant toute entrée : prise et pose de
+    piles passent par ``ScreenControl.click_slot`` (garde du clic), jamais par ``Engine.propose`` (N3)."""
+    def planner(action, _before=None):
+        name = getattr(action, "label", None)
+        current = profile() if callable(profile) else profile
+        if name == "look":
+            dx, dy = action.delta
+            return plan_for("look", profile=current, fixed=fixed, limits=limits, dx=dx, dy=dy)
+        if name in ("open", "close"):
+            return plan_for(name, profile=current, fixed=fixed, limits=limits, via=close_via)
+        raise InputRefused("unknown_action", f"Aucun plan d'entrées du planificateur pour {name}.")
+    return planner
+
+
 # ---------------------------------------------------------------------------------------------------
 # Sortie de l'écran de pause (3.1)
 # ---------------------------------------------------------------------------------------------------
@@ -433,6 +451,162 @@ def reconcile(checks: Sequence[EffectCheck]):
 
 
 # ---------------------------------------------------------------------------------------------------
+# Prise et pose d'une pile (3.7) : préconditions et preuve d'effet après un clic gardé
+# ---------------------------------------------------------------------------------------------------
+
+MAX_UNREAD_SLOTS = 4  # cases non lues (avant ou après) tolérées : la pile portée stationnée en recouvre le cadre
+
+
+@dataclass(frozen=True)
+class StackExpectation(Expectation):
+    """Preuve attendue d'un clic de case. ``slot`` : case cliquée ; ``item`` et ``count`` : pile prise ou posée ;
+    ``before`` : contenu de chaque case du menu à la lecture garée qui motive le clic (``None`` : vide,
+    ``(objet, quantité)``, ``False`` : non lue)."""
+
+    slot: int = -1
+    item: str = ""
+    count: int = 0
+    before: tuple = ()
+
+
+def _content(slot):
+    """``(objet, quantité)`` d'une case lue, ``None`` si vide, ``False`` si illisible ou incohérente."""
+    if not (slot.item.ok and slot.count.ok):
+        return False
+    item, count = slot.item.value, slot.count.value
+    if item is None:
+        return None if not count else False
+    return (item, count) if type(count) is int and count > 0 else False
+
+
+def slot_contents(menu):
+    """Contenu de chaque case du menu (voir ``StackExpectation.before``)."""
+    return tuple(_content(slot) for slot in menu.slots)
+
+
+def prepare_stack(name, read, index, *, carried=None, fallback=None):
+    """Préconditions d'un clic de case sur la lecture complète curseur garé ``read`` ; rend la ``StackExpectation``
+    **non armée** (``after_seq`` et ``not_before`` sont fixés par ``arm_stack`` après le clic). Refus sans entrée
+    (``InputRefused``, code ``stack_precondition``) si le menu, la case, le curseur ou les quantités ne sont pas lus
+    avec certitude.
+
+    Prise (``pickup_stack``) : case source occupée, curseur vide. Pose (``place_stack``) : pile portée connue
+    (``carried`` ``(objet, quantité)`` fourni, sinon la lecture de l'objet porté, sinon ``fallback`` : la pile que
+    l'appelant a prouvée prise), case de destination **vide** (fusion et échange sortent du premier lot)."""
+    if name not in ("pickup_stack", "place_stack") or type(index) is not int:
+        raise InputRefused("stack_precondition", "Prise ou pose d'une case : action et indice entiers attendus.")
+    observation = read.observation
+    menu = observation.menu
+    if _interface(observation) is not Interface.CHEST or menu is None or not 0 <= index < len(menu.slots):
+        raise InputRefused("stack_precondition", "Aucun menu de coffre lu, ou case hors du menu.")
+    before = slot_contents(menu)
+    if before[index] is False or not menu.cursor_empty.ok or before.count(False) > MAX_UNREAD_SLOTS:
+        raise InputRefused("stack_precondition", "Case, quantités ou curseur non lus avec certitude : aucun clic.")
+    content, cursor_empty = before[index], menu.cursor_empty.value
+    if name == "pickup_stack":
+        if content is None or cursor_empty is not True:
+            raise InputRefused("stack_precondition", "Prise : case source occupée et curseur vide exigés.")
+        item, count = content
+    else:
+        if cursor_empty is not False or content is not None:
+            raise InputRefused("stack_precondition", "Pose : pile portée et case de destination vide exigées.")
+        held = read.interface.held
+        if carried is None and held is not None and held.item.ok and held.count.ok and held.item.value is not None:
+            carried = (held.item.value, held.count.value)
+        if carried is None:
+            carried = fallback
+        if (not isinstance(carried, tuple) or len(carried) != 2 or not isinstance(carried[0], str)
+                or type(carried[1]) is not int or carried[1] <= 0):
+            raise InputRefused("stack_precondition", "Pose : la pile portée n'est pas connue (objet et quantité).")
+        item, count = carried
+    return StackExpectation(name, -1, 0.0, fingerprint=menu.fingerprint, slot=index, item=item, count=count,
+                            before=before)
+
+
+def arm_stack(prepared, expectation):
+    """Arme la preuve préparée avec l'``Expectation`` du clic émis (``ClickAttempt.expectation()``) : lecture
+    postérieure à la trame de garde et à la fin de l'entrée."""
+    if not isinstance(prepared, StackExpectation) or not isinstance(expectation, Expectation):
+        raise InputRefused("invalid_check", "Preuve de clic de case invalide.")
+    return replace(prepared, after_seq=expectation.after_seq, not_before=expectation.not_before,
+                   point=expectation.point)
+
+
+def _verify_stack(expectation, report):
+    observation = report.observation
+    distinct = _distinct(expectation, observation)
+    if distinct is not None:
+        return distinct
+    if observation.window.minimized or any(p.code in BLOCKING_PROBLEMS for p in observation.problems):
+        return EffectCheck(Effect.AMBIGUOUS, "unreadable", "Lecture périmée, incohérente ou fenêtre réduite.",
+                           Next.REREAD)
+    interface, menu = _interface(observation), observation.menu
+    if interface is None:
+        return EffectCheck(Effect.AMBIGUOUS, "interface_uncertain", "Interface non établie après le clic.",
+                           Next.REREAD)
+    if interface is not Interface.CHEST or menu is None or menu.fingerprint != expectation.fingerprint:
+        return EffectCheck(Effect.AMBIGUOUS, "menu_changed", "Le menu cliqué n'est plus le menu lu : aucun renvoi.",
+                           Next.SUSPEND)
+    if report.needs_parking or any(p.code == "cursor_not_parked" for p in observation.problems):
+        return EffectCheck(Effect.AMBIGUOUS, "not_parked", "Curseur sur des cases : garer le pointeur avant de relire.",
+                           Next.REREAD)
+    after = slot_contents(menu)
+    if (len(after) != len(expectation.before) or after[expectation.slot] is False or not menu.cursor_empty.ok):
+        return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", "Case cliquée, quantités ou curseur non lus : relire.",
+                           Next.REREAD)
+    # Les autres cases doivent être celles d'avant le clic ; une case non lue d'un côté ou de l'autre (cadre recouvert
+    # par la pile portée stationnée) ne prouve rien et reste un résiduel borné.
+    unread = [i for i, (old, new) in enumerate(zip(expectation.before, after, strict=True))
+              if i != expectation.slot and (old is False or new is False)]
+    if len(unread) > MAX_UNREAD_SLOTS:
+        return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", f"{len(unread)} cases non lues : relire.", Next.REREAD)
+    others = all(old == new for i, (old, new) in enumerate(zip(expectation.before, after, strict=True))
+                 if i != expectation.slot and i not in unread)
+    content, stack, empty = after[expectation.slot], (expectation.item, expectation.count), menu.cursor_empty.value
+    held = report.interface.held
+    if expectation.action == "pickup_stack":
+        done = content is None and empty is False and others
+        absent = content == stack and empty is True and others
+    else:
+        done = content == stack and empty is True and others
+        absent = content is None and empty is False and others
+    if done:
+        if (expectation.action == "pickup_stack" and held is not None and held.count.ok
+                and held.count.value is not None and held.count.value != expectation.count):
+            return EffectCheck(Effect.AMBIGUOUS, "carried_mismatch",
+                               "La quantité portée lue diffère de la pile prise : suspendre.", Next.SUSPEND)
+        detail = ("Case source vide, pile portée prouvée, autres cases inchangées."
+                  if expectation.action == "pickup_stack" else
+                  "Pile dans la case de destination, curseur vide, autres cases inchangées.")
+        if unread:
+            detail += f" {len(unread)} case(s) non lue(s) avant ou après (résiduel)."
+        return EffectCheck(Effect.EXPECTED, expectation.action.removesuffix("_stack") + "_done", detail,
+                           Next.CONTINUE)
+    if absent:
+        return EffectCheck(Effect.ABSENT, expectation.action.removesuffix("_stack") + "_absent",
+                           "L'état d'avant le clic est relu : ne pas recliquer, relire au-delà de la latence.",
+                           Next.REREAD)
+    return EffectCheck(Effect.AMBIGUOUS, "other_state",
+                       "Ni l'état d'avant ni l'effet attendu : aucun second clic, suspendre.", Next.SUSPEND)
+
+
+def verify_pickup(expectation, report):
+    """Prise : case source vide, pile portée prouvée (``cursor_empty`` faux, quantité lue concordante si lisible),
+    toutes les autres cases lues inchangées (donc la somme des cases lues diminuée de la pile). Absente : état d'avant.
+    Autre : ambigu, suspension."""
+    if not isinstance(expectation, StackExpectation) or expectation.action != "pickup_stack":
+        return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de prise invalide.", Next.SUSPEND)
+    return _verify_stack(expectation, report)
+
+
+def verify_place(expectation, report):
+    """Pose : case de destination ``(objet, quantité)``, curseur vide, autres cases lues inchangées."""
+    if not isinstance(expectation, StackExpectation) or expectation.action != "place_stack":
+        return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de pose invalide.", Next.SUSPEND)
+    return _verify_stack(expectation, report)
+
+
+# ---------------------------------------------------------------------------------------------------
 # Fiches d'actions
 # ---------------------------------------------------------------------------------------------------
 
@@ -550,8 +724,9 @@ def action_limits(name):
 
 __all__ = [
     "PARK_TOLERANCE", "SHEETS", "ActionSheet", "Decision", "Effect", "EffectCheck", "Expectation", "FixedKeys",
-    "MaintenanceState", "Next", "action_limits", "after_input", "decide_f3_open", "decide_park", "decide_pause_exit",
-    "observe_state", "plan_close", "plan_f3_open", "plan_for", "plan_open", "plan_park", "plan_pause_exit",
-    "plan_pickup_stack", "plan_place_stack", "plan_transfer", "reconcile", "verify_f3_open", "verify_parked",
-    "verify_pause_exit",
+    "MAX_UNREAD_SLOTS", "MaintenanceState", "Next", "StackExpectation", "action_limits", "after_input", "arm_stack",
+    "decide_f3_open", "decide_park", "decide_pause_exit", "make_planner", "observe_state", "plan_close",
+    "plan_f3_open", "plan_for", "plan_open", "plan_park", "plan_pause_exit", "plan_pickup_stack", "plan_place_stack",
+    "plan_transfer", "prepare_stack", "reconcile", "slot_contents", "verify_f3_open", "verify_parked",
+    "verify_pause_exit", "verify_pickup", "verify_place",
 ]
