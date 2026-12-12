@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lecture stricte de la case survolée
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux captures en jeu et à la vérification, Sonnet au développement.
+- **Objectif de la session** — Débloquer la garde du clic sur une case survolée.
+- **Réalisé** — `5754660` poussé avec l’accord du joueur. Quatre captures réelles de cases survolées (locales, ignorées) ; une première série perdue, la partie étant en pause et la caméra tournée par le pointeur, vue rétablie. `screen_menus.py` : `veil_pixels`, `hovered_slot_thumbnail`, `hovered_target`, `MenuStyle.hover_alpha` ; `screen_click.py` : preuve stricte de la case survolée ; 18 tests.
+- **Vérifications** — `ruff check`, `compileall`, `git diff --check` OK ; 1015 tests, dont 1 sauté ; rejeu des captures conforme.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Qualifier le clic en direct ; jeu ouvert, monde modifié (charbon, nuit).
+- **Passation** — Qualifier le clic, puis E6.4. L’outil opérateur doit vérifier le menu ouvert avant de déplacer le pointeur.
+
 ## 2026-12-12 — Regard et clic gardé en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux opérations en jeu et au correctif.

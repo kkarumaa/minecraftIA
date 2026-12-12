@@ -19,10 +19,13 @@ from minecraftia.screen_menus import (
     NullIconReader,
     click_target,
     find_buttons,
+    hovered_slot_thumbnail,
+    hovered_target,
     make_confirmation,
     menu_slot_centers,
     read_interface,
     slot_thumbnail,
+    veil_pixels,
 )
 from minecraftia.screen_observation import (
     NOT_READ,
@@ -879,6 +882,91 @@ class TestClickGuard(unittest.TestCase):
         parked = slot_thumbnail(fx.menu_frame("chest27").frame, rect, 2)
         hovered = slot_thumbnail(fx.menu_frame("chest27", hover_slot=1).frame, rect, 2)
         self.assertNotEqual(parked, hovered)
+
+
+class TestHoveredSlotStrictReading(unittest.TestCase):
+    """Lecture stricte de la seule case survolée (voile mesuré sur 1.20.6 : 0x80FFFFFF sur l'intérieur 16 x 16)."""
+
+    FULL = [None, ("minecraft:coal", 16)] + [None] * 61
+
+    def frames(self, slots=None, hovered_slots=None, **options):
+        parked = fx.menu_frame("chest27", slots=slots)
+        hovered = fx.menu_frame("chest27", slots=hovered_slots or slots, hover_slot=1, **options)
+        return parked, hovered, parked.rects["slot_1"]
+
+    def test_measured_veil_formula(self):
+        grey = np.full((2, 2, 3), 139, dtype=np.uint8)
+        self.assertEqual(set(veil_pixels(grey, 128).flatten().tolist()), {197})  # case vide mesurée : 139 -> 197
+        self.assertEqual(set(veil_pixels(np.zeros((1, 1, 3), dtype=np.uint8), 128).flatten().tolist()), {128})
+        self.assertEqual(set(veil_pixels(np.full((1, 1, 3), 255, dtype=np.uint8), 128).flatten().tolist()), {255})
+
+    def test_occupied_hovered_slot_with_same_item_and_count_is_proven(self):
+        parked, hovered, rect = self.frames(self.FULL)
+        self.assertEqual(hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2),
+                         slot_thumbnail(hovered.frame, rect, 2))
+
+    def test_empty_hovered_slot_is_proven(self):
+        parked = fx.menu_frame("chest27")
+        hovered = fx.menu_frame("chest27", hover_slot=3)
+        rect = parked.rects["slot_3"]
+        self.assertEqual(hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2),
+                         slot_thumbnail(hovered.frame, rect, 2))
+
+    def test_tooltip_on_the_frame_of_the_slot_does_not_hide_the_interior(self):
+        parked, hovered, rect = self.frames(self.FULL, tooltip=True)
+        reading = read_interface(hovered.frame, profile(), captured_at=T, cursor=CursorState(True, rect.center),
+                                 contents=False, style=STYLE)
+        self.assertFalse(reading.layout.verified[1])  # le biseau de la case est recouvert : cadre non vérifié
+        self.assertEqual(hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2),
+                         slot_thumbnail(hovered.frame, rect, 2))
+        self.assertEqual(hovered_target(reading, 1, "t").cell, rect)
+
+    def test_different_count_or_item_is_refused(self):
+        for other in (("minecraft:coal", 15), ("minecraft:iron_ingot", 16), ("minecraft:coal", 1)):
+            parked, hovered, rect = self.frames(self.FULL, [None, other] + [None] * 61)
+            with self.assertRaises(Uncertain):
+                hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2)
+        parked, hovered, rect = self.frames(self.FULL, [None] * 63)  # vidé entre-temps
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2)
+
+    def test_tooltip_over_the_interior_is_refused(self):
+        for offset in ((-6, 0), (-12, 4), (-8, 6)):
+            parked, hovered, rect = self.frames(self.FULL, tooltip=offset)
+            with self.assertRaises(Uncertain):
+                hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2)
+
+    def test_a_frame_without_veil_is_refused(self):
+        parked = fx.menu_frame("chest27", slots=self.FULL)
+        rect = parked.rects["slot_1"]
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(fx.menu_frame("chest27", slots=self.FULL).frame, parked.frame, rect, 2)
+        # Un autre voile (opacité 100) ou le voile d'une autre case n'est pas celui de la case visée.
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(fx.menu_frame("chest27", slots=self.FULL, hover_slot=2).frame, parked.frame, rect, 2)
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(parked.frame, parked.frame, rect, 2, style=dataclasses.replace(STYLE, hover_alpha=1))
+
+    def test_an_interior_the_veil_cannot_change_proves_nothing(self):
+        white = fx.menu_frame("chest27")
+        pixels = bytearray(white.frame.rgb)
+        rect = white.rects["slot_1"]
+        for y in range(rect.y + 2, rect.y + 34):
+            start = (y * white.frame.width + rect.x + 2) * 3
+            pixels[start:start + 96] = b"\xff" * 96
+        frame = dataclasses.replace(white.frame, rgb=bytes(pixels))
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(frame, frame, rect, 2)
+
+    def test_invalid_frames_are_refused(self):
+        parked, hovered, rect = self.frames(self.FULL)
+        small = fx.menu_frame("chest27", 2, 1000, 600).frame
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, small, rect, 2)
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, parked.frame, Rect(1270, 710, 36, 36), 2)
+        with self.assertRaises(Uncertain):
+            MenuStyle(hover_alpha=0)
 
 
 class TestPerformance(unittest.TestCase):

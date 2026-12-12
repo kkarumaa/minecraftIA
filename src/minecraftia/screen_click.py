@@ -22,6 +22,7 @@ Garanties, testées en simulation :
 Le module n'importe jamais ``runtime/``.
 """
 
+import dataclasses
 import math
 import time
 from dataclasses import dataclass
@@ -39,11 +40,11 @@ from .screen_input import (
 )
 from .screen_layout import DEFAULT_TEMPLATES
 from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
-from .screen_menus import read_interface
+from .screen_menus import hovered_slot_thumbnail, hovered_target, read_interface
 from .screen_observation import Interface
 from .screen_policy import ClickMotif, ScreenPolicy, click_permission, menu_acceptance
 from .screen_profile import ClientProfile
-from .screen_reader import ScreenRead, click_target_with_parked, hovered_confirmation, parked_confirmation
+from .screen_reader import ScreenRead, hovered_confirmation, parked_confirmation
 from .state import Uncertain
 
 HOVER_SETTLE = 0.02  # s, entre la fin d'un déplacement et la trame qui doit montrer le survol (à qualifier)
@@ -94,10 +95,11 @@ def _refuse(motif, message):
     return InputRefused(code, message)
 
 
-def _require(permission):
+def _require(permission, failures=()):
     allowed, motif = permission
     if allowed is not True or motif is not ClickMotif.ALLOWED:
-        raise _refuse(motif, f"Clic refusé par la garde : {getattr(motif, 'value', motif)}.")
+        detail = f" ({'; '.join(failures)})" if failures else ""
+        raise _refuse(motif, f"Clic refusé par la garde : {getattr(motif, 'value', motif)}{detail}.")
 
 
 class ClickSequencer:
@@ -123,6 +125,7 @@ class ClickSequencer:
         self.grab, self.move, self.press, self.clock = grab, move, press, clock
         self.style, self.templates = style, templates
         self.hover_settle, self.max_read_age = hover_settle, max_read_age
+        self._proof_failures = []
 
     # -- API ---------------------------------------------------------------------------------------------
 
@@ -132,21 +135,24 @@ class ClickSequencer:
         interrompue, avec l'attribut ``attempt``) ; jamais de seconde tentative."""
         cell, center = self._precheck(read, index)
         observation = read.observation
-        confirmations = []
+        self._proof_failures = []
         size = observation.window.size
         hovered = self._look_at(center, cell, size)
-        confirmations.append(hovered_confirmation(hovered, self.profile, index, style=self.style,
-                                                  templates=self.templates))
         away = self._look_at(read.parking_point, cell, size, parked=True)
-        confirmations.append(parked_confirmation(away, self.profile, index, style=self.style,
-                                                 templates=self.templates))
         last = self._look_at(center, cell, size)
-        confirmations.append(hovered_confirmation(last, self.profile, index, style=self.style,
-                                                  templates=self.templates))
+        # Lecture stricte de la seule case survolée : son intérieur doit être celui de la trame garée sous le voile
+        # mesuré (voir ``hovered_slot_thumbnail``). Sinon la vignette reste vide et la garde refuse.
+        if cell.contains(away.cursor.client_xy):  # la référence ne doit jamais être une trame survolée
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "La trame de référence garée a le curseur sur la case.")
+        reference = away.frame
+        first_confirmation = self._hovered(hovered, reference, cell, index)
+        parked_conf = parked_confirmation(away, self.profile, index, style=self.style, templates=self.templates)
+        last_confirmation = self._hovered(last, reference, cell, index)
+        confirmations = [first_confirmation, parked_conf, last_confirmation]
         hovered_reading = read_interface(last.frame, self.profile, captured_at=last.captured_at, cursor=last.cursor,
                                          style=self.style, templates=self.templates, contents=False)
         try:
-            target = click_target_with_parked(hovered_reading, read.interface, read.cursor, index)
+            target = self._target(hovered_reading, read, index, last_confirmation.thumbnail)
         except Uncertain as error:
             motif = self._target_motif(observation, confirmations[-1])
             raise _refuse(motif, f"Case non vérifiable sur la dernière trame : {error}") from error
@@ -154,7 +160,7 @@ class ClickSequencer:
         permission = click_permission(observation, last.cursor, self.clock(), self.policy, profile=self.profile,
                                       current_window=last.window, confirmations=tuple(confirmations), target=target,
                                       hold=hold)
-        _require(permission)
+        _require(permission, self._proof_failures)
         plan = (plan_shift_click(permission, self.fixed, hold, limits=self.limits) if shift
                 else plan_click(permission, hold, limits=self.limits))
         name = label or plan.label
@@ -162,10 +168,10 @@ class ClickSequencer:
 
         def confirm(frame):
             """Dernier contrôle, sur la trame que l'exécuteur prend lui-même juste avant l'appui."""
-            final = hovered_confirmation(frame, self.profile, index, style=self.style, templates=self.templates)
+            final = self._hovered(frame, reference, cell, index)
             _require(click_permission(observation, frame.cursor, self.clock(), self.policy, profile=self.profile,
                                       current_window=frame.window, confirmations=(*confirmations, final),
-                                      target=target, hold=hold))
+                                      target=target, hold=hold), self._proof_failures)
 
         def attempt(report=None, error=None):
             ended = report.ended_at if report is not None else error.ended_at
@@ -213,6 +219,32 @@ class ClickSequencer:
                 or not (0 <= point[0] < observation.window.size[0] and 0 <= point[1] < observation.window.size[1])):
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Point de stationnement absent ou sur la case.")
         return cell, cell.center
+
+    def _hovered(self, captured, reference, cell, index):
+        """Confirmation d'une trame survolée dont la vignette est celle de la case **vérifiée** sous le voile (lecture
+        stricte de la seule case survolée) ; vignette ``None`` si la preuve échoue : la garde refuse alors."""
+        item = hovered_confirmation(captured, self.profile, index, style=self.style, templates=self.templates)
+        try:
+            thumbnail = hovered_slot_thumbnail(captured.frame, reference, cell, self.profile.gui_scale.value,
+                                               style=self.style)
+        except Uncertain as error:
+            self._proof_failures.append(str(error))
+            thumbnail = None
+        return dataclasses.replace(item, thumbnail=thumbnail)
+
+    def _target(self, hovered_reading, read, index, thumbnail):
+        """``ClickTarget`` : vignette survolée vérifiée et vignette de la même case sur la lecture garée de
+        référence. ``Uncertain`` si le menu ou la géométrie diffèrent entre les deux lectures."""
+        target = hovered_target(hovered_reading, index, thumbnail)
+        parked = read.interface
+        if (parked.menu is None or parked.layout is None or parked.menu.fingerprint != hovered_reading.menu.fingerprint
+                or tuple(slot.center for slot in parked.menu.slots)
+                != tuple(slot.center for slot in hovered_reading.menu.slots)):
+            raise Uncertain("La lecture garée et la lecture survolée ne décrivent pas le même menu.")
+        parked_thumbnail = parked.thumbnails.get(index)
+        if parked_thumbnail is None or not parked.layout.verified[index]:
+            raise Uncertain("Case non vérifiée sur la lecture garée : aucun clic ne peut la viser.")
+        return dataclasses.replace(target, parked_thumbnail=parked_thumbnail)
 
     def _target_motif(self, observation, last):
         """Pourquoi la case n'a pu être visée : interface fermée, autre menu, ou case illisible (contenu changé)."""

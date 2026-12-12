@@ -245,6 +245,79 @@ class TestRefusalsWithoutAnyClick(unittest.TestCase):
         self.assertEqual(caught.exception.code, "policy_not_strict")
 
 
+class TestStrictHoveredSlot(unittest.TestCase):
+    """Case survolée : voile blanc mesuré et info-bulle du client, lues strictement (aucun élargissement)."""
+
+    FULL = [None, ("minecraft:coal", 16)] + [None] * 61
+
+    def refused(self, rig, codes, slot=SLOT):
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(rig.read, slot)
+        self.assertIn(caught.exception.code, codes)
+        self.assertEqual(rig.buttons(), [])
+        self.assertFalse(hasattr(caught.exception, "attempt"))
+        return caught.exception
+
+    def test_full_slot_with_tooltip_is_accepted_and_clicked_once(self):
+        rig = Rig(slots=self.FULL, tooltip=True)
+        outcome = rig.sequencer.click(rig.read, SLOT)
+        self.assertEqual(rig.buttons(), [("button_down", LEFT_BUTTON), ("button_up", LEFT_BUTTON)])
+        self.assertEqual((len(rig.plans), outcome.attempt.slot, outcome.permission[0]), (1, SLOT, True))
+        self.assertEqual(rig.kinds(), ["point", "grab", "point", "grab", "point", "grab", "grab", "button_down",
+                                       "button_up"])
+
+    def test_empty_slot_hovered_is_accepted(self):
+        rig = Rig()
+        rig.sequencer.click(rig.read, 3)
+        self.assertEqual(len(rig.buttons()), 2)
+
+    def test_the_tooltip_really_leaves_the_hovered_frame_unverified(self):
+        # Garde-fou de la simulation : sans lecture stricte, ce cas était refusé (``content_changed``).
+        from minecraftia.screen_menus import read_interface
+        rig = Rig(slots=self.FULL, tooltip=True)
+        rig.source.cursor = CursorState(True, rig.read.interface.layout.slots[SLOT].center)
+        frame = rig.source.grab()
+        reading = read_interface(frame.frame, PROFILE, captured_at=frame.captured_at, cursor=frame.cursor,
+                                 contents=False, style=rig.sequencer.style)
+        self.assertFalse(reading.layout.verified[SLOT])
+
+    def test_item_or_count_changed_only_on_the_hovered_frames_is_refused(self):
+        for other in (("minecraft:coal", 15), ("minecraft:iron_ingot", 16)):
+            rig = Rig(slots=self.FULL, tooltip=True)
+            changed = [None, other] + [None] * 61
+            rig.source.on_grab = lambda source, n, changed=changed: setattr(
+                source, "slots", changed if n in (1, 3) else self.FULL)
+            self.refused(rig, ("frames_discordant", "content_changed"))
+
+    def test_tooltip_over_the_hovered_slot_is_refused(self):
+        rig = Rig(slots=self.FULL, tooltip=(-6, 0))
+        error = self.refused(rig, ("frames_discordant",))
+        self.assertIn("recouvrement", str(error))
+
+    def test_a_hovered_frame_without_veil_is_refused(self):
+        rig = Rig(slots=self.FULL, veil=False)
+        self.refused(rig, ("frames_discordant",))
+        rig = Rig(veil=False)  # case vide sans voile : même refus
+        self.refused(rig, ("frames_discordant",), slot=3)
+
+    def test_veil_lost_on_the_press_frame_is_refused_without_a_click(self):
+        rig = Rig(slots=self.FULL, tooltip=True)
+        rig.source.on_grab = lambda source, n: setattr(source, "veil", n < 4)
+        self.refused(rig, ("frames_discordant",))
+        self.assertEqual(len(rig.plans), 1)  # refus sur la trame de l'exécuteur : rien n'est émis
+
+    def test_pointer_outside_the_cell_is_still_refused(self):
+        rig = Rig(slots=self.FULL, tooltip=True, land=False)
+        self.refused(rig, ("cursor_outside_cell",))
+
+    def test_a_parked_reference_frame_with_the_cursor_on_the_cell_is_refused(self):
+        rig = Rig(slots=self.FULL)
+        center = rig.read.interface.layout.slots[SLOT].center
+        rig.sequencer._look_at = lambda point, cell, size, *, parked=False: rig.source.grab() if rig.source.__setattr__(
+            "cursor", CursorState(True, center)) is None else None
+        self.refused(rig, ("parked_recheck_missing",))
+
+
 class TestFailureAfterTheClick(unittest.TestCase):
     def test_an_interrupted_press_carries_the_consumed_attempt_and_is_never_repeated(self):
         rig = Rig(press_fails="stopped")

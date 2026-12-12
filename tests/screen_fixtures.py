@@ -541,22 +541,25 @@ def _menu_layout(kind):
 
 
 def _tint(canvas, x, y, w, h):
-    """Surbrillance d'une case survolée : mélange à 50 % avec du blanc, comme le client."""
+    """Surbrillance d'une case survolée : voile blanc d'opacité 128/255, formule mesurée sur 1.20.6 vanilla
+    (``(c x 127 + 255 x 128 + 127) // 255``, écart nul sur une case occupée ; voir ``veil_pixels``)."""
     for yy in range(max(y, 0), min(y + h, canvas.height)):
         start = (yy * canvas.width + max(x, 0)) * 3
         end = (yy * canvas.width + min(x + w, canvas.width)) * 3
-        canvas.pixels[start:end] = bytes((v + 255) // 2 for v in canvas.pixels[start:end])
+        canvas.pixels[start:end] = bytes((v * 127 + 255 * 128 + 127) // 255 for v in canvas.pixels[start:end])
 
 
 def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, cover_slot=None, cursor=None,
-               held=None, hover_slot=None, progress=None, plain_output=False, name=None):
+               held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None):
     """Interface fictive à cases : ``kind`` ∈ chest27, chest54, inventory, crafting, furnace.
 
     ``slots`` : (item, count) ou None par indice (conteneur d'abord, puis 36 cases du joueur ; inventaire :
     résultat, grille 2x2, armure, main secondaire ; four : entrée, combustible, résultat). ``cursor`` : point
     client du curseur ; ``held`` : pile portée, dessinée à l'emplacement du curseur (en dernier). ``hover_slot`` :
     case survolée (surbrillance). ``cover_slot`` : indice recouvert par une infobulle. ``progress`` : flèche du
-    four (0..1). ``plain_output`` : case de résultat sans biseau (cadre non standard).
+    four (0..1). ``plain_output`` : case de résultat sans biseau (cadre non standard). ``tooltip`` : info-bulle
+    de la case survolée ; ``True`` la pose comme le client (bord gauche contre le bord droit de l'intérieur de la
+    case, au-dessus du curseur, donc sur le biseau droit seulement) ; ``(dx, dy)`` en px GUI décale cette position.
     """
     layout = _menu_layout(kind)
     container, player = layout["container"], layout["player"]
@@ -602,6 +605,11 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     if cover_slot is not None:
         x, y = origins[cover_slot]
         canvas.rect(x - 2 * scale, y - 2 * scale, 90 * scale, 24 * scale, TOOLTIP)
+    if tooltip is not None and tooltip is not False:
+        x, y = origins[hover_slot]
+        dx, dy = (0, 0) if tooltip is True else tooltip
+        # Mesuré (1.20.6, échelle 4) : bord gauche à 8 px GUI à droite du centre de la case, bas à 1 px au-dessus.
+        canvas.rect(x + (9 + 8 + dx) * scale, y + (9 - 16 + dy) * scale - 1, 29 * scale, 16 * scale, TOOLTIP)
     if held is not None and cursor is not None:
         fx, fy = (cursor[0] // scale - 8) * scale, (cursor[1] // scale - 8) * scale
         draw_stack(canvas, fx - scale, fy - scale, scale, *held)
@@ -1036,8 +1044,10 @@ class HoverSource:
     ``on_grab(source, n)`` est appelé avant la ``n``-ième capture : le scénario change alors la scène. ``tick``
     fait avancer l'horloge simulée à chaque capture ; ``age`` vieillit les trames."""
 
-    def __init__(self, clock, spec, *, slots=None, title=None, age=0.0, tick=0.01, log=None, hwnd=None):
+    def __init__(self, clock, spec, *, slots=None, title=None, age=0.0, tick=0.01, log=None, hwnd=None, tooltip=None,
+                 veil=True):
         self.clock, self.spec, self.age, self.tick = clock, spec, age, tick
+        self.tooltip, self.veil = tooltip, veil  # info-bulle sous le curseur ; ``veil=False`` : survol non surligné
         self.slots, self.title, self.world, self.on_grab = slots, title, False, None
         self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
         self.log = [] if log is None else log
@@ -1063,13 +1073,19 @@ class HoverSource:
         return None
 
     def fixture(self):
-        key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world)
+        key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world,
+               self.tooltip, self.veil)
         if key not in self._cache:
             if self.world:
                 self._cache[key] = world_scene(self.spec)
             else:
-                self._cache[key] = menu_scene(menu_frame("chest27", slots=self.slots, title=self.title,
-                                                         hover_slot=self.hovered()), self.spec)
+                hovered = self.hovered()
+                if hovered is None or not self.veil:
+                    options = {"hover_slot": hovered if self.veil else None}
+                else:
+                    options = {"hover_slot": hovered, "tooltip": self.tooltip}
+                self._cache[key] = menu_scene(menu_frame("chest27", slots=self.slots, title=self.title, **options),
+                                              self.spec)
         return self._cache[key]
 
     def grab(self, *, not_before=0.0):

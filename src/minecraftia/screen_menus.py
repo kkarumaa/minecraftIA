@@ -149,6 +149,8 @@ class MenuStyle:
     max_digits: int = 3
     shadow_guard: int = 4  # pixels d'ombre sans texte qui rendent « pile non annotée » douteuse ; 0 = désactivé
     clean_colors: tuple = ()
+    hover_alpha: int = 128  # voile blanc du survol (opacité /255) : mesuré sur 1.20.6 vanilla, 2026-12-12 (0x80FFFFFF)
+    hover_min_changed: float = 0.5  # part minimale de pixels que le voile doit changer pour être décelable
 
     def __post_init__(self):
         if (not isinstance(self.slot, SlotStyle) or not isinstance(self.count, TextStyle)
@@ -159,7 +161,9 @@ class MenuStyle:
                 or not 1 <= self.max_digits <= 4 or type(self.shadow_guard) is not int or self.shadow_guard < 0
                 or type(self.red_ratio) not in (int, float) or self.red_ratio <= 1
                 or not isinstance(self.clean_colors, tuple)
-                or not all(isinstance(c, tuple) and len(c) == 3 for c in self.clean_colors)):
+                or not all(isinstance(c, tuple) and len(c) == 3 for c in self.clean_colors)
+                or type(self.hover_alpha) is not int or not 1 <= self.hover_alpha <= 254
+                or type(self.hover_min_changed) not in (int, float) or not 0 < self.hover_min_changed <= 1):
             raise Uncertain("Style de menu invalide.")
 
     @property
@@ -735,6 +739,54 @@ def click_target(reading: InterfaceReading, index) -> ClickTarget:
     thumbnail = reading.thumbnails.get(index)
     if not layout.verified[index] or thumbnail is None:
         raise Uncertain("Case non vérifiée : aucun clic ne peut la viser.")
+    rect = layout.slots[index]
+    return ClickTarget(slot=index, cell=rect, point=rect.center, thumbnail=thumbnail)
+
+
+def veil_pixels(block, alpha):
+    """Pixels de ``block`` (uint8, hauteur x largeur x 3) sous un voile blanc d'opacité ``alpha``/255.
+
+    Formule mesurée sur 1.20.6 vanilla (surbrillance d'une case, 2026-12-12, écart nul sur 4096 pixels d'une case
+    occupée) : ``(c x (255 - alpha) + 255 x alpha + 127) // 255``, voile appliqué à tout l'intérieur de 16 x 16 px GUI,
+    objet et quantité compris."""
+    wide = block.astype(np.int32)
+    return ((wide * (255 - alpha) + 255 * alpha + 127) // 255).astype(np.uint8)
+
+
+def hovered_slot_thumbnail(hovered, parked, rect, scale, *, style: MenuStyle = DEFAULT_STYLE):
+    """Vignette **vérifiée** de la case ``rect`` sur la trame survolée ``hovered``, comparée à la trame de référence
+    ``parked`` (curseur hors de la case) : lecture stricte de la seule case survolée.
+
+    L'intérieur de la case, sur ``hovered``, doit être **exactement** celui de ``parked`` sous le voile mesuré
+    (``veil_pixels``). Cela prouve à la fois que la case est survolée (voile présent), que son contenu (vide, ou même
+    objet et même quantité) est celui de la référence, et qu'aucune info-bulle ni aucun objet ne la recouvre. Un
+    intérieur que le voile ne change presque pas (quasi blanc) ne prouve rien. ``Uncertain`` au moindre écart ; le
+    cadre de la case, que l'info-bulle peut chevaucher, n'est pas lu. Rend ``slot_thumbnail(hovered, rect, scale)``."""
+    if not frame_ok(hovered) or not frame_ok(parked) or (hovered.width, hovered.height) != (parked.width,
+                                                                                            parked.height):
+        raise Uncertain("Case survolée : trames invalides ou de tailles différentes.")
+    inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
+    if not inner.within(hovered.width, hovered.height):
+        raise Uncertain("Case survolée hors de la trame.")
+    before = pixels_of(parked)[inner.y:inner.bottom, inner.x:inner.right]
+    after = pixels_of(hovered)[inner.y:inner.bottom, inner.x:inner.right]
+    expected = veil_pixels(before, style.hover_alpha)
+    changed = (expected != before).any(axis=2)
+    if float(changed.mean()) < style.hover_min_changed:
+        raise Uncertain("Case survolée : le voile ne change pas assez la référence pour être décelé.")
+    if not np.array_equal(expected, after):
+        raise Uncertain("Case survolée : intérieur différent de la référence sous le voile (pas de voile, contenu "
+                        "modifié ou recouvrement).")
+    return slot_thumbnail(hovered, rect, scale)
+
+
+def hovered_target(reading: InterfaceReading, index, thumbnail) -> ClickTarget:
+    """``ClickTarget`` de la case ``index`` sur une lecture de trame survolée, avec la vignette ``thumbnail`` établie
+    par ``hovered_slot_thumbnail`` (``None`` si elle ne l'a pas été : la garde refusera). Le cadre de la case n'a pas à
+    être vérifié sur cette trame (l'info-bulle peut en couvrir le bord) : la position vient du réseau de cases."""
+    layout = reading.layout
+    if layout is None or reading.menu is None or type(index) is not int or not 0 <= index < len(layout.slots):
+        raise Uncertain("Aucune case à viser dans cette lecture.")
     rect = layout.slots[index]
     return ClickTarget(slot=index, cell=rect, point=rect.center, thumbnail=thumbnail)
 
