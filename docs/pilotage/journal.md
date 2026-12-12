@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Regard et clic gardé en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux opérations en jeu et au correctif.
+- **Objectif de la session** — Qualifier en direct le regard et le clic gardé.
+- **Réalisé** — `4b08c8f` poussé avec l’accord du joueur ; monde restauré. Correctif de `look_by` (`runtime/screen_control.py`) : attente jusqu’à l’instant de preuve avec 20 ms de marge, relectures bornées sur verdict « relire » ; 2 tests. Regard qualifié sur les deux axes, gain mesuré 0,15 °/compte. Clic refusé sans entrée : case survolée illisible. Section 10.2 de `docs/execution-ecran.md`.
+- **Vérifications** — `ruff check`, `compileall`, `git diff --check` OK ; 997 tests, dont 1 sauté.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Lecture d’une case survolée (bloquant pour le clic) ; seuil de distance du bloc visé ; jeu ouvert, monde modifié (charbon).
+- **Passation** — Faire lire la case survolée, requalifier le clic, puis E6.4.
+
 ## 2026-12-12 — Lot E6.3 : clic gardé et regard
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la vérification, Sonnet au développement.

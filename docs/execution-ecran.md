@@ -345,3 +345,12 @@ Même instance, même monde (non restauré entre les deux séries, modifié par 
 - **Premier plan avant lecture** : fenêtre de Claude au premier plan, jeu en pause ; `maintain_once(focus=True)` journalise dans l’ordre focus, décision `pause_exit`, une Échap, vérification « vue de jeu » : effet attendu. `Windows.focus` obtient le premier plan depuis un processus en arrière-plan.
 - **Stationnement** : 16 charbons et une torche donnés par `/give` (opérateur) ; coffre ouvert, pointeur sur la case du charbon ; décision `park` sur `cursor_over_cells`, un déplacement du pointeur, effet attendu en une relecture. Point atteint dans le bandeau du titre du coffre, à droite du titre, comme décidé par le joueur ; aucune touche ni clic.
 
+### 10.2 Regard et clic gardé (2026-12-12, code `4b08c8f` puis correctif)
+
+Monde restauré avant la série, accord du joueur. Le moteur a lui-même sorti la pause et ouvert F3 (`--focus`).
+
+- **Regard, premier essai** : impulsion émise, puis preuve jugée « non distincte » et abandon. Cause : la relecture était horodatée quelques millisecondes avant l’instant exigé (fin de l’entrée + stabilisation), `time.monotonic` avançant par pas de 15,6 ms sous Windows ; et `look_by` abandonnait au lieu de relire. Correctif : attente jusqu’à l’instant exigé avec une marge de 20 ms, relectures bornées sur tout verdict « relire », jamais de renvoi.
+- **Regard après correctif** : 10° vers la droite atteints en 6 impulsions bornées à 12 comptes ; 5° vers le bas en 3 impulsions ; 5° vers le haut en 3 impulsions ; chaque impulsion prouvée par F3. Gain **mesuré** 0,15 °/compte sur les deux axes (≈ 6,7 comptes par degré), égal à la formule ; la note de 4.3 (≈ 7,4) est à corriger.
+- **Cohérence F3** : regard à l’horizontale, le bloc visé à ≈ 18 blocs est jugé incompatible avec la position (`inconsistent`, `target_block`) ; toute lecture est alors bloquée. F3 affiche pourtant un bloc visé jusqu’à ≈ 20 blocs : seuil à revoir.
+- **Clic gardé** : 16 charbons en case d’objets 0, coffre ouvert. Le moteur gare puis survole la case ; la garde refuse sans clic (`content_changed` : case non vérifiable sur la trame survolée). La case survolée est surlignée et une info-bulle apparaît : la lecture d’une case survolée n’est pas encore prise en charge, la garde ne peut donc jamais aboutir. Refus fermé conforme ; clic non qualifié.
+

@@ -91,6 +91,7 @@ MONITOR_START_TIMEOUT = 10.0  # s, démarrage d'un processus spawn
 JOURNAL_MAX = 1000  # entrées conservées en mémoire pour la consultation (les plus anciennes sont oubliées)
 MAX_REREADS = 3  # relectures au plus après une entrée d'entretien (deux absences concordantes suffisent à suspendre)
 REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence mesurée ; à qualifier)
+NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
 F8_VK = 0x77
@@ -963,14 +964,21 @@ class ScreenControl:
             calibration = self.calibration()
         except InputRefused as error:
             return self._looked(LookResult("refused", error.code))
-        pending, target, impulses, rotations = None, None, 0, []
+        pending, target, impulses, rotations, rereads = None, None, 0, [], 0
 
         def result(status, reason, orientation=None, remaining=None):
             return self._looked(LookResult(status, reason, impulses, orientation, remaining, tuple(rotations),
                                            calibration.source.value))
         while True:
             if pending is not None:
-                self._pause(self.look_settle)
+                # Attendre au moins jusqu'à l'instant exigé par la preuve (fin de l'entrée + stabilisation) : une
+                # trame capturée avant ne prouve rien (constaté en direct : relecture quelques ms trop tôt, l'horloge
+                # monotone de Windows avançant par pas de 15,6 ms).
+                delay = self.look_settle if rereads == 0 else self.reread_delay
+                clock = getattr(self.observer, "clock", None)
+                if clock is not None:
+                    delay = max(delay, pending.not_before - clock() + NOT_BEFORE_MARGIN)
+                self._pause(delay)
             read = self._read_for_maintenance()
             if read is None:
                 return result("refused" if pending is None else "unverified", "read_failed")
@@ -978,6 +986,10 @@ class ScreenControl:
                 check = verify_look(pending, read, calibration, profile, limits=limits)
                 self._journal("verification", "look", check.code, check.detail, read_seq=read.observation.seq,
                               effect=check.effect.value, next=check.next.value)
+                if check.next is Next.REREAD and rereads < self.max_rereads:
+                    rereads += 1  # preuve non concluante (non distincte, illisible) : relire, borné, sans renvoi
+                    continue
+                rereads = 0
                 calibration = self.aim = check.calibration
                 self._save_aim(calibration)
                 if check.yaw is not None:

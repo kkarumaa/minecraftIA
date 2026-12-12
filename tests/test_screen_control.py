@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -34,7 +35,7 @@ from runtime.screen_observer import ScreenObserver
 
 import screen_fixtures as fx
 from minecraftia.engine import Stopped
-from minecraftia.screen_actions import decide_pause_exit
+from minecraftia.screen_actions import Effect, Next, decide_pause_exit
 from minecraftia.screen_aim import GainSource
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import (
@@ -1245,6 +1246,33 @@ class TestLook(LookCase):
         measured = round(1.4 / 0.1333)  # reste ~1,4 degré, gain mesuré ~0,133 : 10 ou 11 counts, pas 9 (estimé)
         self.assertIn(second, (measured - 1, measured, measured + 1))
         self.assertGreater(second, 9)
+
+    def test_a_non_distinct_read_is_reread_without_a_second_impulse(self):
+        import runtime.screen_control as module
+
+        from minecraftia.screen_aim import verify_look
+        calls = []
+
+        def first_not_distinct(expectation, report, *args, **kwargs):
+            calls.append(report.observation.seq)
+            if len(calls) == 1:
+                check = verify_look(expectation, report, *args, **kwargs)
+                return type(check)(Effect.AMBIGUOUS, "not_distinct", "simulé", Next.REREAD, check.calibration)
+            return verify_look(expectation, report, *args, **kwargs)
+        self.build()
+        with mock.patch.object(module, "verify_look", first_not_distinct):
+            result = self.control.look_by(1.0, 0.0)
+        self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"))
+        self.assertEqual(result.impulses, 1)
+        self.assertEqual(len(calls), 2)
+        self.assertLess(calls[0], calls[1])
+
+    def test_the_proof_read_waits_until_the_instant_required_by_the_proof(self):
+        self.build(look_settle=0.0)
+        result = self.control.look_by(1.0, 0.0)
+        self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"))
+        codes = [e.reason for e in self.control.journal if e.kind == "verification"]
+        self.assertNotIn("not_distinct", codes)
 
     def test_a_null_rotation_sends_no_input_at_all(self):
         self.build()
