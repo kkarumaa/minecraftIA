@@ -396,3 +396,9 @@ Essai autorisé sur le code `40cfe66`, dans `MinecraftIA-Qualification` restaur�
 - `place` a préparé la pose de la pile, puis la garde a refusé avant clic (`stale_capture`, limite de **250 ms**). La session s’est arrêtée avant `close`. Le coffre reste ouvert et la pile est portée.
 - Sur deux anciennes captures client à l’échelle GUI 4, dix mesures par opération ont donné environ 95 ms de médiane pour la confirmation du survol et 95 ms pour la relecture géométrique supplémentaire. Leur exécution successive a pris 196 ms de médiane et jusqu’à 221 ms hors capture et envoi. Le point exact du dépassement en direct reste à déterminer. Examiner la suppression de la relecture redondante tout en conservant la preuve et la limite Q7, puis restaurer le monde avant un nouvel essai autorisé.
 
+### 10.8 Réutilisation de la lecture géométrique dans la garde du clic
+
+La confirmation du dernier survol et la construction de la cible utilisent la même lecture géométrique, issue de la même trame. Après la lecture complète curseur garé, la garde prend toujours quatre captures distinctes, dont la dernière juste avant l’appui. Elle recoupe la géométrie, le contenu et la fenêtre, puis refuse les trames âgées de plus de 250 ms.
+
+Sur dix rejeux avant et dix après, avec les mêmes captures client de pose à l’échelle GUI 4, le délai médian entre la remise de la trame du dernier survol et la décision de garde est passé de **203 ms à 93 ms**. Le rejeu exclut la capture GDI et l’envoi d’entrées. Le coût total et la séquence opérateur restent à vérifier en jeu.
+

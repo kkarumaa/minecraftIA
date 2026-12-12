@@ -44,14 +44,14 @@ from .screen_menus import (
     carried_zone,
     hovered_slot_thumbnail,
     hovered_target,
-    read_interface,
+    read_confirmation,
     same_stack_rendering,
 )
 from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
 from .screen_observation import Interface
 from .screen_policy import ClickMotif, ScreenPolicy, click_permission, menu_acceptance
 from .screen_profile import ClientProfile
-from .screen_reader import ScreenRead, hovered_confirmation, parked_confirmation
+from .screen_reader import ScreenRead, parked_confirmation
 from .state import Uncertain
 
 HOVER_SETTLE = 0.02  # s, entre la fin d'un déplacement et la trame qui doit montrer le survol (à qualifier)
@@ -156,13 +156,11 @@ class ClickSequencer:
         # Tout le travail sur les trames antérieures précède la dernière capture : en direct, le faire après la
         # vieillissait au-delà de ``max_capture_age`` (312 ms mesurés) et la garde refusait toujours.
         carried = away.cursor.client_xy if self._carries_a_stack(observation) else None
-        first_confirmation = self._hovered(hovered, reference, cell, index, carried)
+        first_confirmation, _ = self._hovered(hovered, reference, cell, index, carried)
         parked_conf = parked_confirmation(away, self.profile, index, style=self.style, templates=self.templates)
         last = self._look_at(center, cell, size)
-        last_confirmation = self._hovered(last, reference, cell, index, carried)
+        last_confirmation, hovered_reading = self._hovered(last, reference, cell, index, carried)
         confirmations = [first_confirmation, parked_conf, last_confirmation]
-        hovered_reading = read_interface(last.frame, self.profile, captured_at=last.captured_at, cursor=last.cursor,
-                                         style=self.style, templates=self.templates, contents=False)
         try:
             target = self._target(hovered_reading, read, index, last_confirmation.thumbnail)
         except Uncertain as error:
@@ -180,7 +178,7 @@ class ClickSequencer:
 
         def confirm(frame):
             """Dernier contrôle, sur la trame que l'exécuteur prend lui-même juste avant l'appui."""
-            final = self._hovered(frame, reference, cell, index, carried)
+            final, _ = self._hovered(frame, reference, cell, index, carried)
             _require(click_permission(observation, frame.cursor, self.clock(), self.policy, profile=self.profile,
                                       current_window=frame.window, confirmations=(*confirmations, final),
                                       target=target, hold=hold), self._proof_failures)
@@ -256,11 +254,11 @@ class ClickSequencer:
             raise _refuse(ClickMotif.CONTENT_CHANGED, "La pile portée a changé depuis la préparation de la pose.")
 
     def _hovered(self, captured, reference, cell, index, carried=None):
-        """Confirmation d'une trame survolée dont la vignette est celle de la case **vérifiée** sous le voile (lecture
-        stricte de la seule case survolée) ; vignette ``None`` si la preuve échoue : la garde refuse alors.
+        """Confirmation et géométrie d'une trame survolée. La vignette est celle de la case **vérifiée** sous le voile
+        (lecture stricte de la seule case survolée) ; vignette ``None`` si la preuve échoue : la garde refuse alors.
         ``carried`` : position client du pointeur sur la référence garée quand une pile est portée (pose : case vide
         recouverte de la pile lue sur la référence, voir ``carried_slot_thumbnail``)."""
-        item = hovered_confirmation(captured, self.profile, index, style=self.style, templates=self.templates)
+        item, reading = read_confirmation(captured, self.profile, index, style=self.style, templates=self.templates)
         try:
             thumbnail = hovered_slot_thumbnail(
                 captured.frame, reference, cell, self.profile.gui_scale.value, style=self.style,
@@ -268,7 +266,7 @@ class ClickSequencer:
         except Uncertain as error:
             self._proof_failures.append(str(error))
             thumbnail = None
-        return dataclasses.replace(item, thumbnail=thumbnail)
+        return dataclasses.replace(item, cursor_xy=captured.cursor.client_xy, thumbnail=thumbnail), reading
 
     def _target(self, hovered_reading, read, index, thumbnail):
         """``ClickTarget`` : vignette survolée vérifiée et vignette de la même case sur la lecture garée de

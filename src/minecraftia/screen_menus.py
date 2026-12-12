@@ -919,6 +919,13 @@ def make_confirmation(captured: CapturedFrame, profile: ClientProfile, index, *,
                       templates=DEFAULT_TEMPLATES) -> ClickConfirmation:
     """``ClickConfirmation`` d'une trame de confirmation : interface et empreinte du menu, centres des cases et
     vignette de la case ``index`` relus sur cette trame (géométrie seule, sans lecture du contenu)."""
+    confirmation, _ = read_confirmation(captured, profile, index, style=style, templates=templates)
+    return confirmation
+
+
+def read_confirmation(captured: CapturedFrame, profile: ClientProfile, index, *, style: MenuStyle = DEFAULT_STYLE,
+                      templates=DEFAULT_TEMPLATES) -> tuple[ClickConfirmation, InterfaceReading]:
+    """Confirmation et lecture géométrique de la même trame, pour construire la cible sans seconde lecture."""
     if not isinstance(captured, CapturedFrame) or not isinstance(captured.window, WindowIdentity):
         raise Uncertain("Confirmation : trame capturée invalide.")
     reading = read_interface(captured.frame, profile, captured_at=captured.captured_at, cursor=captured.cursor,
@@ -927,7 +934,8 @@ def make_confirmation(captured: CapturedFrame, profile: ClientProfile, index, *,
     menu = reading.menu
     centers = menu_slot_centers(menu) if menu is not None else ()
     thumbnail = reading.thumbnails.get(index) if type(index) is int else None
-    return ClickConfirmation(seq=captured.seq, captured_at=captured.captured_at, window=captured.window,
-                             interface=interface, menu_fingerprint=menu.fingerprint if menu is not None else "",
-                             slot_centers=centers, thumbnail=thumbnail)
+    confirmation = ClickConfirmation(seq=captured.seq, captured_at=captured.captured_at, window=captured.window,
+                                     interface=interface, menu_fingerprint=menu.fingerprint if menu is not None else "",
+                                     slot_centers=centers, thumbnail=thumbnail)
+    return confirmation, reading
 

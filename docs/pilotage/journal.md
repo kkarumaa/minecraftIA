@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Suppression de la relecture géométrique Q7
+
+- **Agent / modèle** — Codex à l’intégration, GPT-6.2 Sol au développement, GPT-6 Luna à la vérification indépendante.
+- **Objectif de la session** — Réduire le temps de calcul entre le dernier survol et la décision de la garde de pose.
+- **Réalisé** — La confirmation et la cible réutilisent la géométrie de la même trame (`screen_click.py`, `screen_menus.py`). Régression dans `test_screen_click.py` pour compter une analyse par capture. Sur les mêmes captures client rejouées hors jeu, la médiane de ce calcul est passée de 203 à 93 ms.
+- **Vérifications** — Sur `faf1c67` avec le correctif, 1 107 tests, dont un sauté, sans échec dans la suite complète. Ruff, `compileall`, `pip check` et `git diff --check` réussis. Revue indépendante des gardes et 151 tests ciblés des clics et des menus réussis. Test de budget d’observation isolé à 235 ms après un dépassement à 308 ms pendant les suites parallèles. Séquence de quatre commandes prouvée par `screen-session` en simulation.
+- **Décisions** — La limite Q7 reste de 250 ms. La capture indépendante avant l’appui reste requise.
+- **Non terminé / blocages** — La pose et la fermeture restent à qualifier en jeu. Dernier état connu du monde de qualification : coffre ouvert, pile au curseur.
+- **Passation** — Après autorisation, restaurer `MinecraftIA-Qualification` et rejouer les quatre commandes dans un seul processus sur l’instance FTB vanilla 1.20.6.
+
 ## 2026-12-12 — Ouverture et prise E6.4 confirmées en direct
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu.

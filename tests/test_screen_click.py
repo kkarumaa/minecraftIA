@@ -8,12 +8,14 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import screen_fixtures as fx
+from minecraftia import screen_menus
 from minecraftia.screen_click import ClickAttempt, ClickSequencer, proof_is_distinct
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import (
@@ -350,6 +352,25 @@ class TestCarriedStackPose(unittest.TestCase):
         self.assertEqual((outcome.attempt.slot, outcome.attempt.frames, outcome.permission[0]), (self.TARGET, 4, True))
         last_move = max(index for index, event in enumerate(rig.events) if event[0] == "point")
         self.assertEqual({event[0] for event in rig.events[last_move + 1:]}, {"grab", "button_down", "button_up"})
+
+    def test_pose_checks_the_geometry_once_per_confirmation_frame(self):
+        rig = Rig(carried=self.COAL)
+        original_grab = rig.source.grab
+        frames = []
+
+        def grab(**options):
+            captured = original_grab(**options)
+            # La source peut rendre deux fois la même image ; distinguer les acquisitions pour ce test.
+            frame = dataclasses.replace(captured.frame)
+            frames.append(frame)
+            return dataclasses.replace(captured, frame=frame)
+
+        rig.source.grab = rig.sequencer.grab = grab
+        with mock.patch.object(screen_menus, "measure_layout", wraps=screen_menus.measure_layout) as measure:
+            rig.sequencer.click(rig.read, self.TARGET)
+
+        self.assertEqual(len(frames), 4)
+        self.assertEqual([id(call.args[0]) for call in measure.call_args_list], [id(frame) for frame in frames])
 
     def test_a_pose_on_an_occupied_slot_is_refused_without_a_click(self):
         rig = Rig(carried=self.COAL)  # case 1 : cobblestone dans le coffre simulé
