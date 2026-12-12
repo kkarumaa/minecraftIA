@@ -449,6 +449,25 @@ class TestCursor(unittest.TestCase):
         self.assertTrue(field.ok)
         self.assertIs(field.value, True)
 
+    def test_parked_cursor_with_raster_overlay_is_unknown_even_using_panel_palette(self):
+        fixture = fx.menu_frame("chest27")
+        x, y = fixture.truth["park"]
+        for color in ((106, 174, 237), fx.SLOT_LIGHT):
+            with self.subTest(color=color):
+                shot = paint(fixture, Rect(x + 1, y + 1, 7, 5), color)
+                reading = read(shot)
+                self.assertEqual(reading.menu.cursor_empty.quality, Quality.UNREADABLE)
+                self.assertIsNone(reading.held)
+                self.assertFalse(engine_observation(reading).to_engine().cursor_empty)
+
+    def test_color_intrusion_with_no_icon_or_annotated_quantity_does_not_prove_a_stack(self):
+        fixture = fx.menu_frame("chest27")
+        x, y = fixture.truth["park"]
+        shot = paint(fixture, Rect(x, y, 4, 4), (106, 174, 237))
+        reading = read(shot, icons=None)
+        self.assertEqual(reading.menu.cursor_empty.quality, Quality.UNREADABLE)
+        self.assertIsNone(reading.held)
+
     def test_parked_cursor_holding_a_stack(self):
         base = fx.menu_frame("chest27")
         fixture = fx.menu_frame("chest27", cursor=base.truth["park"], held=("minecraft:iron_ingot", 5))
@@ -460,6 +479,16 @@ class TestCursor(unittest.TestCase):
         # L'ombre de la quantité portée tombe sur le bord supérieur de la dernière case de la première rangée.
         expected_stacks[8] = "?"
         self.assertEqual(stacks(reading), expected_stacks)
+
+    def test_annotated_quantity_proves_a_stack_on_the_panel_even_with_unknown_icon(self):
+        base = fx.menu_frame("chest27")
+        x, y = base.truth["park"]
+        cursor = (x, y - base.scale)
+        fixture = fx.menu_frame("chest27", cursor=cursor, held=("minecraft:iron_ingot", 5))
+        reading = read(fixture, cursor=CursorState(True, cursor), icons=None)
+        self.assertIs(reading.menu.cursor_empty.value, False)
+        self.assertFalse(reading.held.item.ok)
+        self.assertEqual(reading.held.count.value, 5)
 
     def test_held_stack_without_a_label_counts_one(self):
         base = fx.menu_frame("chest27")
@@ -641,6 +670,16 @@ class TestPolicy(unittest.TestCase):
         reading = read(marked)
         self.assertFalse(reading.menu.title.ok)
         self.assertEqual(menu_acceptance(reading.menu, profile(), self.policy), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
+
+    def test_cursor_overlay_blocks_capabilities_requiring_a_readable_cursor(self):
+        fixture = fx.menu_frame("chest27")
+        x, y = fixture.truth["park"]
+        reading = read(paint(fixture, Rect(x + 1, y + 1, 7, 5), fx.SLOT_LIGHT))
+        prof = profile()
+        self.assertEqual(menu_acceptance(reading.menu, prof, self.policy), (True, ClickMotif.ALLOWED))
+        removals = capability_mask(engine_observation(reading), prof, names=("close", "transfer_exact"))
+        self.assertEqual({removal.name for removal in removals}, {"close", "transfer_exact"})
+        self.assertTrue(all("menu.cursor_empty" in removal.missing for removal in removals))
 
     def test_tooltip_cannot_turn_a_plugin_title_prefix_into_a_standard_title(self):
         scale = 2

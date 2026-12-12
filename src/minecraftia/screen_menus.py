@@ -22,8 +22,8 @@ Règles de sûreté (fail-closed) :
 - une case sous le curseur (ou touchée par la zone de l'objet porté) n'est lue que si elle est **vide** : occupée, on
   ne distingue pas son contenu de l'objet porté ni du survol ⇒ inconnue. La lecture complète exige donc un **curseur
   garé** (``InterfaceReading.parking_point``) ; sans curseur lisible, toutes les cases sont inconnues ;
-- ``cursor_empty`` n'est vrai que si la zone de 16 x 16 px GUI de l'objet porté est composée de couleurs du fond, des
-  cases et du titre : sinon faux (objet porté hors case) ou inconnu (ambigu) ;
+- ``cursor_empty`` exige une zone entièrement lisible de 16 x 16 px GUI. Des pixels étrangers hors case ne prouvent
+  une pile portée que si une icône ou une quantité la corrobore ;
 - une pile non annotée vaut 1 seulement si aucune quantité n'est visible **et** que la zone ne contient pas les pixels
   d'ombre d'un texte (``MenuStyle.shadow_guard``) ; un pixel d'icône de la couleur du texte sans ombre rend la case
   illisible ;
@@ -597,6 +597,20 @@ def _read_count(pixels, rect, scale, reader, style, captured_at, *, bevel):
     return Field.unknown(result.quality, captured_at, result.evidence)
 
 
+def _off_gui_grid(block, rect, anchor, scale):
+    """Repère les transitions qui ne suivent ni la grille de la pile, ni celle du panneau.
+
+    Un pointeur ou son halo capturé peut traverser les cellules GUI. Un rendu qui varie à l'intérieur d'une
+    cellule reste ambigu : le contrôle ne présume ni la forme, ni la couleur, ni la provenance du recouvrement.
+    """
+    columns = np.arange(rect.x + 1, rect.right)
+    rows = np.arange(rect.y + 1, rect.bottom)
+    between_columns = (columns % scale != 0) & ((columns - anchor[0]) % scale != 0)
+    between_rows = (rows % scale != 0) & ((rows - anchor[1]) % scale != 0)
+    return bool((block[:, 1:][:, between_columns] != block[:, :-1][:, between_columns]).any()
+                or (block[1:][between_rows] != block[:-1][between_rows]).any())
+
+
 def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at, cursor_ok, float_rect):
     """``cursor_empty`` et, si un objet est porté, ce qu'on en lit (meilleur effort)."""
     if not cursor_ok:
@@ -607,6 +621,9 @@ def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at
         return Field.unknown(Quality.UNREADABLE, captured_at,
                              "curseur hors du fond de l'interface : objet porté non distinguable du décor"), None
     block = pixels[float_rect.y:float_rect.bottom, float_rect.x:float_rect.right]
+    if _off_gui_grid(block, float_rect, layout.anchor, scale):
+        return Field.unknown(Quality.UNREADABLE, captured_at,
+                             "motif hors grille GUI dans la zone de l'objet porté : recouvrement possible"), None
     clean = np.zeros(block.shape[:2], dtype=bool)
     for color in style.palette:
         clean |= color_mask(block, color, style.slot.tolerance)
@@ -625,8 +642,15 @@ def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at
         held_item = icons.identify(frame, float_rect, captured_at=captured_at)
         frame_rect = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
         held_count = _read_count(pixels, frame_rect, scale, reader, style, captured_at, bevel=False)
-        why = "pixels étrangers au fond hors des cases : objet porté"
-        return Field.valid(False, Source.SCREEN, 0.8, captured_at, why), HeldReading(held_item, held_count)
+        count_area = Rect(frame_rect.x, frame_rect.y + style.count_top * scale, frame_rect.width, reader.line_height)
+        icon_proves_stack = held_item.ok and held_item.value is not None
+        count_proves_stack = (held_count.ok and held_count.source is Source.SCREEN and
+                              not any(_intersects(count_area, slot) for slot in layout.slots))
+        if icon_proves_stack or count_proves_stack:
+            why = "pixels étrangers au fond hors des cases et objet ou quantité reconnu"
+            return Field.valid(False, Source.SCREEN, 0.8, captured_at, why), HeldReading(held_item, held_count)
+        return Field.unknown(Quality.UNREADABLE, captured_at,
+                             "pixels étrangers au fond : pile portée non confirmée"), None
     return Field.unknown(Quality.UNREADABLE, captured_at,
                          "zone de l'objet porté sur une case occupée : objet porté ou contenu de la case ?"), None
 

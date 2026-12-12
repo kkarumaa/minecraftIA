@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Pointeur et F3 assombri sur les captures
+
+- **Agent / modèle** — Codex au pilotage et à l’intégration, `gpt-6.2-sol` au développement, `gpt-6-luna` à la vérification indépendante.
+- **Objectif de la session** — Traiter le faux signal de pile portée, le refus géométrique au stationnement et la lecture de F3 derrière les coffres.
+- **Réalisé** — La géométrie conserve sa preuve latérale grâce à une autre bande du panneau. Un recouvrement rend le curseur illisible. Le lecteur de F3 assombri vérifie le gradient, les glyphes et la cohérence des champs. Une rafale rejetée ne peut laisser en mémoire une preuve de mains ou de coffre.
+- **Vérifications** — `ruff check`, `compileall`, `pip check` et `git diff --check` OK. `unittest` a exécuté 700 tests, dont 1 sauté, puis la régression de rafale incohérente renforcée a passé seule. Rejeu des captures Minecraft Java 1.20.6 vanilla en solo sous FTB. Géométrie retrouvée sur 24 trames et F3 relu sur 12 rafales. Diagnostics sous `reports/requalification-coffres/`. Aucun nouvel essai en jeu.
+- **Décisions** — Conserver un état inconnu à défaut de preuve du curseur. L’identité du coffre ouvert requiert une visée préalable cohérente avec les deux trames du menu.
+- **Non terminé / blocages** — Requalification en direct, notamment le curseur vide, une pile réellement portée, la continuité avec la visée préalable et le délai des lectures. Aucun transfert qualifié.
+- **Passation** — Restaurer la référence et obtenir l’autorisation des entrées pour la requalification avant de reprendre E6.
+
 ## 2026-12-12 — Requalification en direct des coffres et de la barre
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6.2-sol` au harnais local et à la relecture, `gpt-6-luna` à la vérification indépendante.

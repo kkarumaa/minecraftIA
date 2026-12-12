@@ -207,6 +207,34 @@ class TestMeasureLayout(unittest.TestCase):
         self.assertIsNone(result.layout)
         self.assertEqual(result.reason, "panel_mismatch")
 
+    def test_chest_with_partially_covered_header_uses_the_intact_side_below(self):
+        scale = 2
+        for kind in ("chest27", "chest54"):
+            fixture = fx.menu_frame(kind, scale, 1280, 800)
+            gui = fixture.rects["gui"]
+            for side, x, slot_index in (("left", gui.x + 5 * scale, 0), ("right", gui.right - 27 * scale, 8)):
+                with self.subTest(kind=kind, side=side):
+                    cover = Rect(x, gui.y + 4 * scale, 22 * scale, 24 * scale)
+                    result = measure(painted(fixture, cover), scale)
+                    self.assertEqual(result.reason, "ok")
+                    self.assertEqual(tuple(rect.center for rect in result.layout.slots), fixture.truth["centers"])
+                    self.assertFalse(result.layout.verified[slot_index])
+
+    def test_chest_with_covered_side_probes_never_substitutes_a_shifted_anchor(self):
+        scale = 2
+        for kind in ("chest27", "chest54"):
+            fixture = fx.menu_frame(kind, scale, 1280, 800)
+            gui = fixture.rects["gui"]
+            for side, x, column in (("left", gui.x + 5 * scale, 0), ("right", gui.right - 7 * scale, 8)):
+                with self.subTest(kind=kind, side=side):
+                    missing = tuple(fixture.rects[f"slot_{i}"] for i in range(column, len(fixture.truth["slots"]), 9))
+                    cleared = painted(fixture, *missing, color=fx.PANEL)
+                    altered = fx.Fixture(fixture.name, cleared, scale, fixture.truth, fixture.rects)
+                    cover = Rect(x, gui.y + 4 * scale, 2 * scale, 32 * scale)
+                    result = measure(painted(altered, cover), scale)
+                    self.assertIsNone(result.layout)
+                    self.assertEqual(result.reason, "panel_mismatch")
+
     def test_output_slot_without_standard_frame_is_still_measured(self):
         fixture = fx.menu_frame("crafting", plain_output=True)
         layout = measure(fixture.frame, 2).layout

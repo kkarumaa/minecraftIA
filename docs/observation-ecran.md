@@ -252,6 +252,15 @@ Essai sur `d7f5e33`, Minecraft Java 1.20.6 vanilla en solo via FTB, sur la réf�
 - **Curseur réel et F3 en coffre** — Les six vues reconnues où le pointeur est dans le panneau signalent à tort une pile portée (`cursor_empty = false`). La flèche et le halo bleu visibles dans les pixels GDI suivent la position Win32 et recouvrent des zones utilisées pour lire le fond et les biseaux. La provenance du halo reste à établir. Dans les 12 vues de coffre, F3 est classé fermé alors que ses lignes assombries sont encore visibles. Le moteur refuse ces vues et le catalogue ne propose aucune action.
 - **Infobulles hors jeu** — Deux séquences annotées avec confirmation opérateur d’un curseur vide et zone d’infobulle repérée à la main permettent d’apprendre `Coal` et `Torch`. La relecture identifie ensuite 12 piles sur 12 dans quatre captures distinctes. La preuve porte sur les glyphes et les empreintes. L’acquisition automatique de la zone et la preuve du curseur vide restent à établir.
 
+### 1.19 Pointeur et F3 assombri sur les captures (2026-12-12)
+
+- **Pointeur** — Un motif qui traverse la grille GUI dans la zone de la pile portée rend le curseur illisible. Des pixels étrangers alignés sur la grille exigent une icône reconnue ou une quantité affichée indépendante des cases avant de confirmer une pile portée. La quantité `1` déduite d’une absence de chiffre ne suffit pas. Le lecteur ne retire aucun pixel de la preuve de curseur vide.
+- **Stationnement** — Quand une marge du bandeau supérieur est recouverte, le lecteur peut la vérifier dans une bande continue plus basse. Il conserve les contrôles du haut du panneau, des deux marges et du réseau des cases. La géométrie est retrouvée sur les 24 trames de coffre avec coordonnées Win32, dont les quatre prises près du stationnement calculé. Les 24 curseurs restent illisibles sur ces trames. Les quatre titres couverts au survol restent masqués.
+- **F3 derrière les coffres** — Une seconde lecture est possible derrière une géométrie de coffre vérifiée. Elle exploite le gradient de gris mesuré sur la hauteur et exige des glyphes complets, un en-tête cohérent avec le profil et le recoupement de `XYZ` par `Block`. La position, la dimension, l’orientation et la visée sont relues sur les 12 rafales de coffre de l’essai. Une ligne de cible absente derrière le panneau reste inconnue.
+- **Identité du coffre** — Une vue de coffre assombrie doit recouper la cible, le partenaire éventuel, la géométrie et la stabilité entre les deux trames avec la visée préalable. Les rafales de l’essai ont été acquises indépendamment. Elles ne prouvent donc pas l’identité du coffre ouvert pour le moteur. Le curseur illisible maintient le refus des actions qui exigent un curseur vide.
+
+Les mesures portent sur le rejeu hors jeu des captures Minecraft 1.20.6 vanilla en solo. La lecture en direct, la preuve d’une pile réellement portée dans une trame native et la tenue du délai de capture restent à qualifier.
+
 ## 2. Découpage capture → lecture → état
 
 ```

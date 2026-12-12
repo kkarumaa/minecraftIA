@@ -367,22 +367,29 @@ def _score(template, anchor, scale, found, pixels, style, min_match):
 
 
 def _chest_panel_sides_ok(pixels, left, top, right, scale, style):
-    """Confirme les deux bords du bandeau au-dessus des cases, même si une partie est couverte.
+    """Confirme les deux bords du panneau, même si une partie du bandeau est couverte.
 
     Chaque marge doit montrer le fond du panneau côté intérieur et une autre couleur juste à l'extérieur.
-    Le motif répété des cases seul ne suffit pas à exclure une ancre décalée d'une colonne.
+    Si le bandeau est masqué, une bande continue dans la marge des premières cases fournit un autre témoin.
+    Le motif répété des cases ne suffit pas à exclure une ancre décalée d'une colonne.
     """
-    start, stop = top + 5 * scale, top + 10 * scale
+    header = slice(5 * scale, 10 * scale)
+    lower = slice(28 * scale, 36 * scale)
+    stop = top + lower.stop
     height, width = pixels.shape[:2]
-    if not (0 < left < right < width and 0 <= start < stop <= height):
+    if not (0 < left < right < width and 0 <= top < stop <= height):
         return False
-    outside_left, outside_right = pixels[start:stop, left - 1:left], pixels[start:stop, right:right + 1]
-    inside_left = pixels[start:stop, left + 5 * scale:left + 7 * scale]
-    inside_right = pixels[start:stop, right - 7 * scale:right - 5 * scale]
+    outside_left, outside_right = pixels[top:stop, left - 1:left], pixels[top:stop, right:right + 1]
+    inside_left = pixels[top:stop, left + 5 * scale:left + 7 * scale]
+    inside_right = pixels[top:stop, right - 7 * scale:right - 5 * scale]
     for inside, outside in ((inside_left, outside_left), (inside_right, outside_right)):
         internal = color_mask(inside, style.panel, style.tolerance).all(axis=1)
         external = color_mask(outside, style.panel, style.tolerance)[:, 0]
-        if np.count_nonzero(internal & ~external) < 2 * scale:
+        edge = internal & ~external
+        if np.count_nonzero(edge[header]) >= 2 * scale:
+            continue
+        # Un fond continu de part et d'autre du bord prévu contredit l'ancre ; le repli suppose un bandeau illisible.
+        if np.count_nonzero(internal[header] & external[header]) >= 2 * scale or not edge[lower].all():
             return False
     return True
 

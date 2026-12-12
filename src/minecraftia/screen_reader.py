@@ -51,6 +51,7 @@ from .screen_f3 import (
     F3State,
     assemble_f3,
     read_f3,
+    scan_dimmed_f3,
     scan_f3,
 )
 from .screen_layout import DEFAULT_TEMPLATES, color_mask, pixels_of
@@ -553,16 +554,26 @@ class _LineCache(TemplateGlyphReader):
         return result
 
 
-def read_f3_cached(config, profile, captured, reader):
-    """``(F3Reading, lignes décodées)`` comme ``read_f3``, mais en réutilisant ``reader`` (``_LineCache``) ; sans trame
-    ou échelle valide, retombe sur ``read_f3`` (champs inconnus et problème expliqué, aucune ligne)."""
+def read_f3_cached(config, profile, captured, reader, panel=None):
+    """Lecture avec le cache de la rafale, éventuellement derrière un panneau de coffre vérifié."""
     frame = captured.frame
     if reader is None or not frame_ok(frame):
-        return _plain_f3(config, profile, captured), {}
+        return _plain_f3(config, profile, captured), {}, False
     scan = scan_f3(frame, reader, config.f3_geometry, captured.captured_at)
+    normal_header = config.f3_format.version.fullmatch(scan.texts.get(("left", 0), ""))
+    if panel is not None and config.f3_style == F3_STYLE and normal_header is None:
+        dim = scan_dimmed_f3(frame, reader, config.f3_geometry, captured.captured_at, panel, config.f3_format, profile)
+        if dim.lines:
+            scan = dim
     state = F3State.CLOSED if scan.lines == 0 else None
     return (assemble_f3(scan, state, profile, captured.captured_at, captured.seq, config.f3_format, config.f3_checks),
-            scan.texts)
+            scan.texts, scan.dimmed)
+
+
+def _chest_panel(reading):
+    if reading.layout is not None and reading.layout.kind is Interface.CHEST:
+        return reading.layout.region("gui")
+    return None
 
 
 def _plain_f3(config, profile, captured):
@@ -596,19 +607,21 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
 
     # -- lectures --------------------------------------------------------------------------------------
     cache = (_LineCache(config.font, scale, style=config.f3_style) if scale is not None else None)
-    f3_first, _ = read_f3_cached(config, profile, first, cache)
-    f3_last, last_texts = read_f3_cached(config, profile, last, cache)
     shallow = read_interface(first.frame, profile, captured_at=first.captured_at, cursor=first.cursor,
                              style=config.menu_style, templates=config.templates, contents=False)
     deep = read_interface(last.frame, profile, captured_at=last.captured_at, cursor=last.cursor, font=config.font,
                           style=config.menu_style, icons=config.icons, templates=config.templates)
+    f3_first, first_texts, first_dimmed = read_f3_cached(config, profile, first, cache, _chest_panel(shallow))
+    f3_last, last_texts, last_dimmed = read_f3_cached(config, profile, last, cache, _chest_panel(deep))
     problems.extend(f3_last.problems)
     problems.extend(deep.problems)
 
     interface_field, menu = deep.interface, deep.menu
     kind = interface_field.value if interface_field.ok else None
     first_kind = shallow.interface.value if shallow.interface.ok else None
-    if first_kind != kind or (shallow.menu and shallow.menu.fingerprint) != (menu.fingerprint if menu else None):
+    same_interface = (first_kind == kind
+                      and (shallow.menu and shallow.menu.fingerprint) == (menu and menu.fingerprint))
+    if not same_interface:
         problems.append(Problem("inconsistent", "interface", "l'interface a changé pendant la rafale"))
 
     # -- menu de conteneur accepté ? (Q10, avant d'exposer les cases) -----------------------------------
@@ -628,11 +641,7 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
         hud = read_hud(last.frame, scale, captured_at=last.captured_at, style=config.hud,
                        ink=(config.f3_style.color,))
         problems.extend(hud.problems)
-    partner = NOT_READ
-    if f3_last.target_type.ok and f3_last.target_type.value == "chest" and f3_last.target_block.ok \
-            and f3_last.target_block.value is not None and scale is not None:
-        partner = chest_partner(last_texts, config.f3_format, config.chest_state, f3_last.target_block.value,
-                                last.captured_at)
+    partner = _f3_partner(config, f3_last, last_texts)
     position = f3_last.position.value if f3_last.position.ok else None
     dimension = f3_last.dimension.value if f3_last.dimension.ok else None
     current = LastSeen(last.seq, last.captured_at, position, dimension, profile.fingerprint,
@@ -643,10 +652,20 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
         problems.append(Problem("session_epoch", "session", reason))
 
     # -- état dérivé : mains vides et identité du coffre en menu ----------------------------------------
-    hands, memory_out = _hands_and_chest(config, memory, kind, menu, hud, f3_last, stationary, partner, position,
-                                         dimension, first, last, problems)
-    menu = memory_out["menu"]
-    memory = dataclasses.replace(memory_out["memory"], last=current)
+    if not burst_ok or not same_interface or profile.resolution != last.window.size or kind is Interface.UNKNOWN:
+        hands = Field.unknown(Quality.MASKED, last.captured_at, "contexte de lecture non confirmé")
+        memory = dataclasses.replace(memory, world=None, menu=None, hands=None)
+    else:
+        dim_chest = None
+        if kind is Interface.CHEST and (first_dimmed or last_dimmed):
+            dim_chest = _dim_chest_evidence(config, first, last, deep, f3_first, f3_last, first_texts, partner,
+                                            stationary) if first_dimmed and last_dimmed else False
+            if not dim_chest:
+                memory = dataclasses.replace(memory, world=None, menu=None, hands=None)
+        hands, memory_out = _hands_and_chest(config, memory, kind, menu, hud, f3_last, stationary, partner, position,
+                                             dimension, first, last, problems, dim_chest=dim_chest)
+        menu, memory = memory_out["menu"], memory_out["memory"]
+    memory = dataclasses.replace(memory, last=current)
 
     session_id = f"{session_prefix}-{memory.epoch}"
     if config.phase is None:
@@ -682,6 +701,37 @@ def _phase_sample(capture, kind, f3):
     return PhaseSample(capture, kind, f3.dimension.value, f3.position.value, bed)
 
 
+def _f3_partner(config, f3, texts):
+    if f3.target_type.ok and f3.target_type.value == "chest" and f3.target_block.ok and f3.target_block.value:
+        return chest_partner(texts, config.f3_format, config.chest_state, f3.target_block.value, f3.captured_at)
+    return NOT_READ
+
+
+def _dim_chest_evidence(config, first, last, deep, f3_first, f3_last, first_texts, partner, stationary):
+    """Recoupe les deux rendus et renvoie la cible courante, ou False si le lien est incertain."""
+    if not stationary.ok or stationary.value is not True:
+        return False
+    fields = ("dimension", "target_block", "target_type")
+    for key in fields:
+        a, b = getattr(f3_first, key), getattr(f3_last, key)
+        if not (a.ok and b.ok and a.value == b.value):
+            return False
+    earlier_partner = _f3_partner(config, f3_first, first_texts)
+    if not (partner.ok and earlier_partner.ok and partner.value == earlier_partner.value
+            and deep.layout.container_size == (27 if partner.value is None else 54)):
+        return False
+    # La première trame est lue sans contenu. Les pixels de sa bande de titre
+    # doivent donc être ceux du titre accepté sur la dernière trame.
+    region = deep.layout.region("title")
+    height = TemplateGlyphReader(config.font, deep.layout.scale, style=config.menu_style.title).line_height
+    if not np.array_equal(
+        pixels_of(first.frame)[region.y:region.y + height, region.x:region.right],
+        pixels_of(last.frame)[region.y:region.y + height, region.x:region.right],
+    ):
+        return False
+    return (f3_last.target_block.value, partner.value)
+
+
 def _unique(problems):
     seen, result = set(), []
     for problem in problems:
@@ -692,7 +742,7 @@ def _unique(problems):
 
 
 def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, position, dimension, first, last,
-                     problems):
+                     problems, *, dim_chest=None):
     """Mains vides, identité du coffre ouvert et mémoire mise à jour (fonction interne de ``read_screen``)."""
     at = last.captured_at
     still = stationary.ok and stationary.value is True
@@ -702,7 +752,7 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
         world = None
         if (still and position is not None and dimension is not None and f3.target_type.ok
                 and f3.target_type.value == "chest" and f3.target_block.ok and f3.target_block.value is not None
-                and partner.ok):
+                and partner.ok and not any(p.code in BLOCKING_PROBLEMS for p in problems)):
             world = WorldMemory(first.captured_at, tuple(position), dimension, tuple(f3.target_block.value),
                                 None if partner.value is None else tuple(partner.value))
         carried = (hands.value, at) if hands.ok else None
@@ -721,6 +771,8 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
             problem = Problem("inconsistent", "menu.open_chest",
                               "position ou dimension modifiée pendant l'ouverture du menu")
             kept = None
+        elif not still or dim_chest is not None and dim_chest != (kept.open_chest, kept.partner):
+            kept = None
         world = memory.world
     else:
         kept, world = None, memory.world
@@ -728,7 +780,8 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
         recent = memory.hands is not None and 0 <= first.captured_at - memory.hands[1] <= config.max_open_gap
         opened = None
         if kind is Interface.CHEST and world is not None and still and world.position == tuple(position) \
-                and world.dimension == dimension and 0 <= first.captured_at - world.captured_at <= config.max_open_gap:
+                and world.dimension == dimension and 0 <= first.captured_at - world.captured_at <= config.max_open_gap \
+                and (dim_chest is None or dim_chest == (world.block, world.partner)):
             opened = (world.block, world.partner)
         kept = MenuMemory(menu.fingerprint, tuple(position), dimension, opened[0] if opened else None,
                           opened[1] if opened else None, memory.hands[0] if recent else None)
@@ -737,7 +790,7 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
         problems.append(problem)
     if kept is None:
         gone = Field.unknown(Quality.MASKED, at, "mains non connues : aucune vue de jeu avant l'ouverture")
-        return gone, {"menu": menu, "memory": dataclasses.replace(memory, menu=None, world=world)}
+        return gone, {"menu": menu, "memory": dataclasses.replace(memory, menu=None, world=None)}
     if kept.empty_hands is None:
         hands = Field.unknown(Quality.MASKED, at, "mains non connues : aucune vue de jeu récente avant l'ouverture")
     else:

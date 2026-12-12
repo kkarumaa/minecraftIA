@@ -222,6 +222,7 @@ class _Scan:
     lines: int = 0
     toasts: tuple = ()  # rectangles des bulles (toasts) reconnues sur la trame
     layout: tuple | None = None  # (largeur, hauteur, échelle, première ligne, pas) : où une ligne absente serait
+    dimmed: bool = False  # derrière un coffre : les lignes manquantes ne prouvent jamais une absence
 
     def unreadable_on(self, side):
         return sum(self.unreadable.values()) if side == "any" else self.unreadable[side]
@@ -288,6 +289,67 @@ def scan_f3(frame, reader, geometry, captured_at):
             elif result.quality is Quality.UNREADABLE:
                 scan.unreadable[side] += 1
                 scan.lines += 1
+    return scan
+
+
+def scan_dimmed_f3(frame, reader, geometry, captured_at, panel, fmt, profile):
+    """Scan de la palette assombrie mesurée derrière un panneau de coffre vérifié.
+
+    Chaque glyphe doit être entier et aligné. Le bord du panneau, s'il coupe la
+    rangée, borne le champ lisible sans autoriser une ligne appuyée sur cette coupure.
+    Une version lue à l'ancre F3 doit correspondre au profil courant.
+    """
+    scale, height = reader.scale, reader.line_height
+    cols = frame.width // scale
+    gap = reader.word_gap
+    scan = _Scan(dimmed=True, toasts=find_toasts(frame, scale))
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8).reshape(frame.height, frame.width, 3)
+    # Voile à gradient vertical mesuré en vanilla : gris neutre 67 en haut,
+    # décroissance d'environ 14 niveaux sur la hauteur. ±1 couvre la quantification.
+    shades = np.rint(67 - 14 * np.arange(frame.height) / frame.height).astype(np.int16)
+    for slot in range(geometry.max_lines):
+        top = (geometry.first_line_y + slot * geometry.pitch) * scale
+        if top + height > frame.height:
+            break
+        row = pixels[top:top + height, :cols * scale]
+        gray = row[:, :, 0]
+        ink = ((gray == row[:, :, 1]) & (gray == row[:, :, 2])
+               & (np.abs(gray - shades[top:top + height, None]) <= 1))
+        blocks = ink.reshape(reader.line_cells, scale, cols, scale)
+        full = blocks.all(axis=(1, 3))
+        partial = blocks.any(axis=(1, 3)) & ~full
+        mid = int(cols * geometry.split)
+        left_end = right_start = mid
+        if panel.y < top + height and top < panel.bottom:
+            left_end = min(left_end, panel.x // scale)
+            right_start = max(right_start, (panel.right + scale - 1) // scale)
+        for side, start, end in (("left", 0, left_end), ("right", right_start, cols)):
+            found = np.flatnonzero(full[:, start:end].any(axis=0))
+            if not found.size:
+                continue
+            x0, x1 = start + int(found[0]), start + int(found[-1]) + 1
+            # La marge et l'avance finale varient d'un pixel suivant le glyphe.
+            if side == "left":
+                anchored = x0 == 2 and end - x1 >= gap
+            else:
+                anchored = cols - x1 in (3, 4) and x0 - start >= gap
+            scan.lines += 1
+            covered = any(bx0 < x1 * scale and x0 * scale < bx1 and by0 < top + height and top < by1
+                          for bx0, by0, bx1, by1 in scan.toasts)
+            if not anchored or covered or partial[:, max(start, x0 - 1):min(end, x1 + 1)].any():
+                scan.unreadable[side] += 1
+                continue
+            result = reader.read_mask(full[:, x0:x1], captured_at=captured_at)
+            if result.ok:
+                scan.texts[side, slot] = result.value
+            else:
+                scan.unreadable[side] += 1
+        if slot == 0:
+            header = fmt.version.fullmatch(scan.texts.get(("left", 0), ""))
+            if (header is None or not profile.version.ok or header["version"] != profile.version.value
+                    or (profile.loader.ok and header["loader"] != profile.loader.value)):
+                scan.texts.clear()
+                break
     return scan
 
 
@@ -387,6 +449,9 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
         return F3Reading(state, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown,
                          tuple(problems), captured_at, seq, scan.lines)
     reduced = "xyz" not in found and "block" not in found and scan.unreadable_on(fmt.position_side) == 0
+    if scan.dimmed:
+        # Le panneau peut masquer entièrement les lignes sans laisser de trace.
+        reduced = reduced and profile.reduced_debug_info.ok and profile.reduced_debug_info.value
     state = F3State.REDUCED if reduced else F3State.OPEN
     if reduced:
         problems.append(Problem("reduced_debug_info", "f3", "lignes de position et de bloc visé absentes de F3"))
@@ -417,7 +482,7 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
         version = loader = fail("version", Quality.UNREADABLE, "ligne de version en double")
 
     # -- position (XYZ recoupé par Block) -------------------------------------------------------------
-    position = _position(one, absent, fail, captured_at)
+    position = _position(one, absent, fail, captured_at, require_block=scan.dimmed)
     # -- orientation (Facing recoupé avec le lacet) ----------------------------------------------------
     yaw, pitch = _orientation(one, absent, fail, captured_at, fmt)
     # -- dimension -----------------------------------------------------------------------------------
@@ -438,7 +503,7 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
                      tuple(problems), captured_at, seq, scan.lines)
 
 
-def _position(one, absent, fail, captured_at):
+def _position(one, absent, fail, captured_at, *, require_block=False):
     side = "left"
     status, xyz = one("xyz")
     block_status, block = one("block")
@@ -452,8 +517,12 @@ def _position(one, absent, fail, captured_at):
             or abs(values[1]) > MAX_Y):
         return fail("position", Quality.UNREADABLE, "coordonnées hors des limites du monde")
     if block_status == "absent":
+        if require_block:
+            return absent("position", side)
         return Field.valid(values, Source.SCREEN, POSITION_NOT_CROSSED, captured_at,
                            "ligne XYZ de F3, sans ligne Block pour la recouper")
+    if require_block and (xyz[0] != side or block[:2] != (side, xyz[1] + 1)):
+        return fail("position", Quality.UNREADABLE, "XYZ et Block ne sont pas alignés dans la colonne de position")
     cells = tuple(int(block[2][axis]) for axis in "xyz")
     if cells != tuple(math.floor(v) for v in values):
         return fail("position", Quality.INCONSISTENT, "le bloc de F3 ne correspond pas à la partie entière de XYZ")
@@ -523,6 +592,9 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
         if scan.unreadable_on(fmt.target_side):
             bad = fail("target_block", Quality.UNREADABLE, "ligne absente, une ligne illisible pourrait être celle-ci")
             return bad, bad
+        if scan.dimmed:
+            bad = fail("target_block", Quality.UNREADABLE, "cible absente ou masquée par l'interface")
+            return bad, bad
         hidden = _absence_hidden(scan, fmt)
         if hidden is not None:
             bad = fail("target_block", Quality.UNREADABLE, hidden)
@@ -530,6 +602,10 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
         return (Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at, "aucune ligne de bloc visé"),
                 Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at, "aucune ligne de bloc visé"))
     side, slot, match = entry
+    if scan.dimmed and not (side == fmt.target_side and checks.target_ray and checks.target_max_distance is not None
+                           and position.ok and yaw.ok and pitch.ok):
+        bad = fail("target_block", Quality.UNREADABLE, "recoupements de visée indisponibles derrière le panneau")
+        return bad, bad
     block = tuple(int(match[axis]) for axis in "xyz")
     if any(abs(c) > MAX_XZ for c in block):
         bad = fail("target_block", Quality.UNREADABLE, "bloc visé hors des limites du monde")
@@ -544,7 +620,10 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
     id_match = fmt.target_id.fullmatch(following) if following else None
     if not id_match:
         reason = "ligne du type de bloc visé absente ou illisible"
-        return target_block, fail("target_type", Quality.UNREADABLE, reason)
+        target_type = fail("target_type", Quality.UNREADABLE, reason)
+        if scan.dimmed:
+            target_block = fail("target_block", Quality.UNREADABLE, reason)
+        return target_block, target_type
     return target_block, Field.valid(fmt.block_type(id_match["id"]), Source.SCREEN, LINE_CONFIDENCE, captured_at,
                                      "identifiant du bloc visé")
 

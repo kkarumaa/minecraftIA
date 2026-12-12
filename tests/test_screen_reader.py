@@ -5,12 +5,14 @@ import time
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import screen_fixtures as fx
 from minecraftia.screen_contracts import CursorState, Rect
-from minecraftia.screen_f3 import DEFAULT_FORMAT
+from minecraftia.screen_f3 import DEFAULT_FORMAT, F3_STYLE, F3State
 from minecraftia.screen_menus import read_interface
 from minecraftia.screen_observation import Interface, Quality, ScreenUncertain, Source
 from minecraftia.screen_policy import (
@@ -712,6 +714,121 @@ class TestMenuAcceptance(unittest.TestCase):
         scene = fx.menu_scene(fx.menu_frame("furnace"), SPEC)
         result = read(scene, cursor=parked(scene))
         self.assertEqual(result.observation.interface.value, Interface.FURNACE)
+
+
+class TestDimmedChestF3(unittest.TestCase):
+    config = dataclasses.replace(CONFIG, f3_style=F3_STYLE)
+    left = ("FictiveCraft 0.0 (fictive/none)", "Dimension: test:cave", "XYZ: 100.500 / 65.00000 / 100.500",
+            "Block: 100 65 100", "Facing: east (-90.0 / 30.0)")
+    right = (None, None, "Targeted Block: 102, 65, 100", "minecraft:chest", "facing: east", "type: single")
+
+    def scene(self, *, left=None, right=None, title="Chest", dimmed=True, in_world=False):
+        blank = world(dataclasses.replace(SPEC, closed=True)) if in_world else fx.menu_frame("chest27", title=title)
+        scale = blank.scale
+        canvas = fx.Canvas(blank.frame.width, blank.frame.height)
+        canvas.pixels = bytearray(blank.frame.rgb)
+        columns = (self.left if left is None else left, self.right if right is None else right)
+        for side, lines in enumerate(columns):
+            for slot, line in enumerate(lines):
+                if line is None:
+                    continue
+                x = (canvas.width - 2 * scale - len(line) * fx.ADVANCE * scale) if side else 2 * scale
+                y = (2 + 9 * slot) * scale
+                canvas.text(x, y, line, scale, color=F3_STYLE.color, shadow=False)
+        if dimmed:
+            data = np.frombuffer(canvas.pixels, np.uint8).reshape(canvas.height, canvas.width, 3)
+            for y, row in enumerate(data):
+                ink = (row == F3_STYLE.color).all(axis=1)
+                row[ink] = round(67 - 14 * y / canvas.height)
+        return dataclasses.replace(blank, frame=canvas.freeze())
+
+    def look(self):
+        return read(self.scene(dimmed=False, in_world=True), config=self.config)
+
+    def check_chest(self, scene, second=None, *, memory=None, seq=3):
+        return read(scene, second, config=self.config, cursor=parked(scene), memory=memory, seq=seq)
+
+    def test_dimmed_lines_recoup_both_frames_and_can_confirm_the_prior_look(self):
+        before = self.look()
+        self.assertIsNotNone(before.memory.world)
+        opened = self.check_chest(self.scene(), memory=before.memory)
+        self.assertEqual(opened.f3.state, F3State.OPEN)
+        self.assertEqual(opened.observation.world.dimension.value, "test:cave")
+        self.assertEqual(opened.observation.world.position.value, (100.5, 65.0, 100.5))
+        self.assertEqual(opened.observation.world.target_block.value, (102, 65, 100))
+        self.assertTrue(opened.observation.world.stationary.value)
+        self.assertEqual(opened.observation.menu.open_chest.value, (102, 65, 100))
+        self.assertEqual(opened.observation.menu.open_chest.source, Source.DERIVED)
+
+    def test_inconsistent_world_burst_cannot_seed_chest_identity(self):
+        first, last = burst(self.scene(dimmed=False, in_world=True))
+        last = dataclasses.replace(last, seq=first.seq)
+        rejected = read_screen(self.config, PROFILE, first, last, session_prefix="scr-test")
+        self.assertIn("inconsistent", {problem.code for problem in rejected.problems})
+        self.assertIsNone(rejected.memory.world)
+        self.assertIsNone(rejected.memory.hands)
+        self.assertFalse(rejected.observation.world.empty_hands.ok)
+        opened = self.check_chest(self.scene(), memory=rejected.memory)
+        self.assertFalse(opened.observation.menu.open_chest.ok)
+
+    def test_closed_f3_and_text_in_the_panel_do_not_supply_world_fields(self):
+        scene = self.scene(left=(), right=())
+        result = self.check_chest(scene, memory=self.look().memory)
+        self.assertEqual(result.f3.state, F3State.CLOSED)
+        self.assertFalse(result.observation.world.position.ok)
+        self.assertFalse(result.observation.menu.open_chest.ok)
+
+    def test_dimmed_reduced_debug_info_does_not_invent_coordinates(self):
+        scene = self.scene(left=self.left[:1], right=())
+        profile = fx.fictive_profile(reduced=True)
+        result = read(scene, config=self.config, profile=profile, cursor=parked(scene))
+        self.assertEqual(result.f3.state, F3State.REDUCED)
+        self.assertEqual(result.f3.position.quality, Quality.MASKED)
+        self.assertEqual(result.f3.target_block.quality, Quality.MASKED)
+
+    def test_missing_or_contradictory_block_and_missing_target_are_unusable(self):
+        for block_line in (None, "Block: 101 65 100"):
+            with self.subTest(block_line=block_line):
+                left = (*self.left[:3], block_line, self.left[4])
+                result = self.check_chest(self.scene(left=left), memory=self.look().memory)
+                self.assertFalse(result.f3.position.ok)
+                self.assertFalse(result.f3.target_block.ok)
+                self.assertFalse(result.observation.menu.open_chest.ok)
+        clipped = (*self.right[:3], None, *self.right[4:])
+        result = self.check_chest(self.scene(right=clipped), memory=self.look().memory)
+        self.assertTrue(result.f3.position.ok)
+        self.assertFalse(result.f3.target_block.ok)
+        self.assertFalse(result.observation.menu.open_chest.ok)
+
+    def test_wrong_title_or_target_attributes_break_the_chest_identity(self):
+        before = self.look()
+        rejected = self.check_chest(self.scene(title="Shop"), memory=before.memory)
+        self.assertIsNone(rejected.observation.menu)
+        self.assertIsNone(rejected.memory.world)
+        for prop in ("type: left", "type: unknown"):
+            with self.subTest(prop=prop):
+                other = self.scene(right=(*self.right[:-1], prop))
+                result = self.check_chest(other, memory=before.memory)
+                self.assertFalse(result.observation.menu.open_chest.ok)
+        after = self.check_chest(self.scene(), memory=rejected.memory)
+        self.assertFalse(after.observation.menu.open_chest.ok)
+
+    def test_transition_or_incompatible_dimension_does_not_restore_identity(self):
+        before = self.look()
+        scene = self.scene()
+        for first in (self.scene(dimmed=False), self.scene(title="Shop"),
+                      self.scene(left=(self.left[0], "Dimension: test:other", *self.left[2:]))):
+            with self.subTest():
+                changed = self.check_chest(first, scene, memory=before.memory)
+                self.assertFalse(changed.observation.menu.open_chest.ok)
+                self.assertIsNone(changed.memory.world)
+        opened = self.check_chest(scene, memory=before.memory)
+        target_hidden = self.scene(right=())
+        obscured = self.check_chest(target_hidden, memory=opened.memory, seq=5)
+        self.assertFalse(obscured.f3.target_block.ok)
+        self.assertFalse(obscured.observation.menu.open_chest.ok)
+        returned = self.check_chest(scene, memory=obscured.memory, seq=7)
+        self.assertFalse(returned.observation.menu.open_chest.ok)
 
 
 class TestParking(unittest.TestCase):

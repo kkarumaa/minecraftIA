@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `63f42cd` augmenté des corrections livrées dans `d7f5e33`. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 687 tests, dont 1 sauté. L’essai Minecraft Java 1.20.6 vanilla (solo, FTB) sur `d7f5e33` confirme en direct les corrections sur la barre et une partie des lectures de coffres. Voir les mesures et les limites en section 1.18 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `2731706` augmenté des corrections enregistrées avec cette mise à jour. `ruff check`, `compileall`, `pip check` et `git diff --check` OK. `unittest` a exécuté 700 tests, dont 1 sauté. Les corrections du pointeur et de F3 assombri sont vérifiées en simulation et en rejeu des captures Minecraft Java 1.20.6 vanilla (solo, FTB). Voir la section 1.19 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Traiter les refus liés au pointeur capturé et à F3 assombri dans les coffres. Les données de l’essai en direct sur la référence restaurée sont disponibles pour une relecture hors jeu (section 1.18 d’[observation-ecran.md](../observation-ecran.md)). Vérifier la distinction entre zone masquée, curseur vide et pile réellement portée avant de qualifier un transfert.
+1. Requalifier le pointeur et la lecture de F3 derrière les coffres sur la référence restaurée après autorisation des entrées. Contrôler le curseur vide et une pile réellement portée, la continuité de la visée jusqu’à l’ouverture et le délai des lectures. Les corrections ont été rejouées sur les captures (section 1.19 d’[observation-ecran.md](../observation-ecran.md)).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -53,8 +53,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 - Phase jour/nuit (L9) : couleurs du ciel, reconnaissance du réveil, interruptions et dérive du compteur à qualifier en jeu. Un ciel masqué (notamment en vue de coffre) maintient la phase inconnue. Le sommeil par le backend écran attend E6 et cette qualification.
 - Barre d’objets : le charbon seul est indéterminé en direct sur le profil qualifié. Les objets dont le rendu se confond avec le fond restent à traiter avant toute qualification d’une action qui exige des mains vides. À l’échelle 1, l’absence d’indice d’occupation laisse la main principale inconnue.
 - Assemblage (L7) : le sens du partenaire a été corrigé et vérifié sur la moitié droite orientée nord observée. Surbrillance au survol, stationnement du pointeur, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier. La garde du clic conserve le résiduel d’un contenu qui change puis revient entre deux trames.
-- Interfaces (L4) et icônes (L5) : 8/12 vues de coffre reconnues en direct, 24/24 quantités lues sur ces vues. Le pointeur et son halo entrent dans la capture et perturbent les biseaux et la preuve de curseur vide. Deux prises près du stationnement calculé échouent à vérifier la géométrie. Les deux icônes sont relues hors jeu avec zones d’infobulle et vérité terrain opérateur. Localisation automatique, autres variantes et objets enchantés restent hors qualification.
-- Lecture F3 (L3) : position, vue, dimension et bloc visé ont été lus sur les captures 1.20.6. Les lignes masquées par `reducedDebugInfo`, la portée de 6 blocs et les autres variantes restent à qualifier. Dans les vues de coffre assombries, le lecteur signale aussi F3 fermé, alors qu’il reste visible sur les captures prises avec F3 affiché.
+- Interfaces (L4) et icônes (L5) : en rejeu des captures, la géométrie des deux coffres résiste au recouvrement mesuré près du stationnement. Le pointeur et son halo rendent désormais la zone de pile portée illisible. La preuve du curseur vide ou d’une pile réellement portée en présence de ce recouvrement reste à qualifier. Les deux icônes ont été relues hors jeu avec zones d’infobulle et vérité terrain opérateur. La localisation automatique, les autres variantes et les objets enchantés restent à qualifier.
+- Lecture F3 (L3) : position, vue, dimension et bloc visé sont relus derrière les coffres sur les captures de l’essai. La lecture en direct du F3 assombri, les lignes masquées par `reducedDebugInfo`, la portée de 6 blocs et les autres variantes restent à qualifier.
 - Profil client : lecture d’`options.txt` (échelle 4, touches physiques ZQSD sur AZERTY) confirmée sur l’instance vanilla 1.20.6. Échelle automatique et raccourci F3 atypique à qualifier ; version et chargeur non détectés lors du chargement du profil.
 - La session assistée (`mc.py session`) demande encore de confirmer « l’attaque désaffectée » : à reprendre avec la dette des raccourcis ci-dessous.
 
@@ -65,4 +65,4 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Accord sur le traitement du pointeur capturé et de F3 assombri dans les coffres avant la qualification des transferts.
+- Autorisation pour les entrées d’un essai de requalification du pointeur et de F3 assombri dans les coffres.
