@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `eedff50` : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 709 tests, dont 1 sauté. Requalifié en direct sur Minecraft Java 1.20.6 vanilla (solo, FTB) : section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `aadf2c2` augmenté de la relecture des mains en menu (commitée avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 717 tests, dont 1 sauté. Simulation et rejeu des captures réelles ; essais en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,9 +27,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Relire les mains pendant un menu ouvert (voir la dette), préalable à tout transfert.
-2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
-3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
+1. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes
 
@@ -49,7 +48,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 - Pile portée : prouvée au stationnement par la quantité ou par une masse d’au moins 12 cellules GUI étrangères ; ce seuil, choisi par conception, a été confirmé en direct sur une torche seule ; d’autres objets restent à qualifier. La pile stationnée touche le cadre haut de la rangée de cases (`PARK_OFFSET`).
 - Première lecture à froid plus lente (~0,7 s de construction et d’imports) : réchauffer l’observateur au démarrage de session pour E6.
-- Mains reportées dans un menu ouvert : elles ne sont pas relues tant que le menu reste ouvert ; un clic qui remplit la case choisie pendant l’ouverture n’est pas reflété. À traiter avant de qualifier un transfert.
+- Mains dans un coffre ouvert : la case choisie de la barre est relue, mais la main secondaire reste celle de la dernière vue de jeu, et un échange par la touche de main secondaire sur une case survolée n’est pas vu. Pose d’un objet dans la case choisie pendant l’ouverture à qualifier en direct.
 - `engine.propose` vérifie l’âge sur la première lecture alors qu’il en enchaîne plusieurs (marge actuelle d’environ 2×) : budget d’âge à prévoir pour E6.
 - Détection de fenêtre (`src/minecraftia/window_selection.py`) confirmée sur l’instance vanilla FTB Minecraft 1.20.6 (`javaw.exe`, classe `GLFW30`, exécutable lisible) ; les clients d’une autre bibliothèque de fenêtrage exigent la clé `window`. Les variantes moddé et serveur restent à qualifier.
 - Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.

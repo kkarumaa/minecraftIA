@@ -63,7 +63,19 @@ def world(spec=SPEC, **options):
     return fx.world_scene(spec, **options)
 
 
+def chest_slots(hotbar=None):
+    """Cases du coffre fictif par défaut (63), torche déplacée de la case 0 à la case 8 de la barre pour que la case
+    choisie par défaut (0) soit vide ; ``hotbar`` : ``{indice de la barre: (objet, quantité)}`` ajoutés."""
+    slots = [None] * 63
+    slots[1], slots[27], slots[27 + 27 + 8] = ("minecraft:cobblestone", 64), ("minecraft:iron_ingot", 12), \
+        ("minecraft:torch", 1)
+    for index, stack in (hotbar or {}).items():
+        slots[54 + index] = stack
+    return slots
+
+
 def chest(spec=SPEC, **options):
+    options.setdefault("slots", chest_slots())
     return fx.menu_scene(fx.menu_frame("chest27", **options), spec)
 
 
@@ -696,6 +708,86 @@ class TestMenusAndMemory(unittest.TestCase):
         self.assertEqual(back.observation.menu.open_chest.quality, Quality.MASKED)
         self.assertEqual(back.observation.menu.open_chest_partner.quality, Quality.MASKED)
         self.assertIsNone(back.memory.menu.open_chest)
+
+    def hands_in_menu(self, hotbar=None, *, selected=0, look=None, **options):
+        """Vue de jeu (case choisie ``selected``) puis menu : retourne la lecture du menu (curseur garé par défaut)."""
+        before = read(world(selected=selected, **(look or {})))
+        scene = chest(slots=chest_slots(hotbar), **options)
+        cursor = options.pop("cursor", None)
+        return read(scene, cursor=CursorState(True, cursor) if cursor else parked(scene), memory=before.memory)
+
+    def test_hands_stay_empty_when_the_selected_bar_slot_is_read_empty_in_the_menu(self):
+        for selected in (0, 3, 7):
+            with self.subTest(selected=selected):
+                after = self.hands_in_menu(selected=selected)
+                self.assertEqual(after.memory.menu.selected, selected)
+                hands = after.observation.world.empty_hands
+                self.assertTrue(hands.ok, hands.evidence)
+                self.assertIs(hands.value, True)
+                self.assertEqual(hands.source, Source.DERIVED)
+                self.assertTrue(after.observation.to_engine().reading.empty_hands)
+
+    def test_item_placed_in_the_selected_slot_during_the_menu_reports_occupied_hands(self):
+        for selected in (0, 3):
+            with self.subTest(selected=selected):
+                after = self.hands_in_menu({selected: ("minecraft:coal", 16)}, selected=selected)
+                hands = after.observation.world.empty_hands
+                self.assertTrue(hands.ok, hands.evidence)
+                self.assertIs(hands.value, False)
+                self.assertFalse(after.observation.to_engine().reading.empty_hands)
+
+    def test_item_placed_in_another_bar_slot_keeps_the_hands_empty(self):
+        after = self.hands_in_menu({4: ("minecraft:coal", 16)}, selected=0)
+        self.assertIs(after.observation.world.empty_hands.value, True)
+        after = self.hands_in_menu({0: ("minecraft:coal", 16)}, selected=5)
+        self.assertIs(after.observation.world.empty_hands.value, True)
+
+    def test_selected_slot_hidden_by_a_tooltip_or_a_floating_stack_is_never_taken_for_empty(self):
+        scene_args = {"cover_slot": 54}
+        tooltip = self.hands_in_menu(**scene_args)
+        hands = tooltip.observation.world.empty_hands
+        self.assertFalse(hands.ok)
+        self.assertIsNone(hands.value)
+        self.assertEqual(hands.quality, Quality.UNREADABLE)
+        refusal(tooltip, "unreadable", field="empty_hands")
+        probe = chest(slots=chest_slots())
+        center = probe.truth["centers"][54]
+        floating = self.hands_in_menu(cursor=center, held=("minecraft:coal", 16))
+        hands = floating.observation.world.empty_hands
+        self.assertFalse(hands.ok)
+        self.assertIsNot(hands.value, True)
+        self.assertEqual(hands.quality, Quality.UNREADABLE)
+
+    def test_unknown_selected_index_leaves_the_hands_unestablished(self):
+        before = read(world())
+        for carried in ((True, T), (True, T, None)):
+            with self.subTest(carried=carried):
+                memory = dataclasses.replace(before.memory, hands=carried)
+                scene = chest()
+                after = read(scene, cursor=parked(scene), memory=memory)
+                hands = after.observation.world.empty_hands
+                self.assertFalse(hands.ok)
+                self.assertIsNone(hands.value)
+                self.assertEqual(hands.quality, Quality.MASKED)
+                self.assertIsNone(after.memory.menu.selected)
+                refusal(after, "masked", field="empty_hands")
+
+    def test_occupied_hands_carried_into_the_menu_are_never_promoted_to_empty(self):
+        stack = [("minecraft:coal", 16)] + [None] * 8
+        before = read(world(hotbar=stack))
+        self.assertIs(before.observation.world.empty_hands.value, False)
+        for hotbar in (None, {0: ("minecraft:coal", 16)}):  # case relue vide (pile portée ailleurs) ou occupée
+            scene = chest(slots=chest_slots(hotbar))
+            after = read(scene, cursor=parked(scene), memory=before.memory)
+            hands = after.observation.world.empty_hands
+            self.assertTrue(hands.ok)
+            self.assertIs(hands.value, False)
+
+    def test_hotbar_reading_applies_to_the_chest_menu_only_and_never_persists(self):
+        _, opened = self.open_chest()
+        self.assertEqual(opened.memory.menu.selected, 0)
+        # Mémoire de session seulement : aucune trace dans la sortie publique de l'observation.
+        self.assertNotIn("selected", json.dumps(opened.observation.to_engine().metadata, default=str))
 
     def test_bed_screen_keeps_the_hands_of_the_last_look(self):
         before = read(world())

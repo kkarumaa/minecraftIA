@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Relecture des mains dans un coffre ouvert
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Ne plus reporter des mains vides sans les relire pendant un menu ouvert.
+- **Réalisé** — `aadf2c2` poussé avec l’accord du joueur. `src/minecraftia/screen_menus.py` (`hotbar_slot_state`), `src/minecraftia/screen_reader.py` (`_carried_hands`, index de la case choisie en mémoire de session) ; 8 tests. Section 1.20 de `docs/observation-ecran.md` complétée.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 717 tests, dont 1 sauté. Rejeu des trois sessions réelles : verdicts inchangés.
+- **Décisions** — Des mains occupées reportées ne sont jamais promues en vides par la seule relecture de la barre (main secondaire invisible).
+- **Non terminé / blocages** — Pose d’un objet pendant l’ouverture à qualifier en direct ; main secondaire en menu. Monde de qualification modifié, jeu ouvert.
+- **Passation** — E6 (`ScreenControl`) : présenter l’interface au joueur avant de lancer les agents.
+
 ## 2026-12-12 — Requalification en direct de la pile stationnée
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

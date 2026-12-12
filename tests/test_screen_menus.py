@@ -306,6 +306,25 @@ class TestSlotReading(unittest.TestCase):
         self.assertEqual((torch.item.value, torch.count.value), ("minecraft:torch", 1))
         self.assertEqual(torch.count.source, Source.DERIVED)
 
+    def test_hotbar_slot_state_reads_the_player_bar_of_the_panel(self):
+        from minecraftia.screen_menus import hotbar_slot_state
+        slots = [None] * 63
+        slots[54 + 2] = ("minecraft:coal", 16)
+        slots[54 + 4] = ("minecraft:torch", 1)
+        fixture = fx.menu_frame("chest27", slots=slots)
+        menu = read(fixture).menu
+        self.assertEqual([hotbar_slot_state(menu, i) for i in range(9)],
+                         ["empty", "empty", "occupied", "empty", "occupied", "empty", "empty", "empty", "empty"])
+        self.assertIsNone(hotbar_slot_state(menu, None))
+        self.assertIsNone(hotbar_slot_state(menu, 9))
+        self.assertIsNone(hotbar_slot_state(None, 0))
+        unknown = read(fixture, icons=None).menu  # icône inconnue : case vide toujours vide, pile à quantité occupée
+        self.assertEqual(hotbar_slot_state(unknown, 0), "empty")
+        self.assertEqual(hotbar_slot_state(unknown, 2), "occupied")
+        self.assertEqual(hotbar_slot_state(unknown, 4), "occupied")  # pile non annotée (compte 1) d'icône inconnue
+        covered = read(paint(fixture, fixture.rects["slot_54"])).menu
+        self.assertIsNone(hotbar_slot_state(covered, 0))
+
     def test_without_an_icon_reader_the_item_stays_unknown_and_the_group_unusable(self):
         fixture = fx.menu_frame("chest27")
         reading = read(fixture, icons=None)

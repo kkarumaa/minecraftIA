@@ -702,6 +702,25 @@ def _read_progress(pixels, layout, scale, style, captured_at):
                        f"flèche du four : {full}/{columns} colonnes")
 
 
+def hotbar_slot_state(menu, index):
+    """``'empty'``, ``'occupied'`` ou ``None`` pour la case ``index`` (0..8) de la barre d'objets du joueur, telle
+    que le panneau d'un conteneur l'affiche (les 9 dernières des 36 cases du joueur).
+
+    ``'empty'`` exige un cadre vérifié et un intérieur lu vide ; ``'occupied'`` un objet identifié ou une quantité
+    lue. Une case illisible (pile flottante ou curseur dessus, infobulle, cadre non retrouvé, icône inconnue)
+    rend ``None`` : jamais « vide »."""
+    if menu is None or type(index) is not int or not 0 <= index < 9 or len(menu.slots) < 36:
+        return None
+    slot = menu.slots[len(menu.slots) - 9 + index]
+    if slot.item.ok and slot.item.value is not None:
+        return "occupied"
+    if slot.count.ok and type(slot.count.value) is int and slot.count.value > 0:
+        return "occupied"  # quantité lue alors que l'icône est inconnue : une pile s'y trouve
+    if slot.item.ok and slot.item.value is None and slot.count.ok and slot.count.value in (None, 0):
+        return "empty"
+    return None
+
+
 # ---------------------------------------------------------------------------------------------------
 # Garde du clic
 # ---------------------------------------------------------------------------------------------------

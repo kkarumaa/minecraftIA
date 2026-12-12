@@ -18,9 +18,11 @@ Règles de cohérence :
   ``UNKNOWN``, menu retiré, ``Problem`` explicite. Les cases ne sont lues complètes que curseur garé
   (``ScreenRead.needs_parking`` demande le stationnement, que le flux d'observation exécute) ;
 - **état dérivé** : ``open_chest`` (DERIVED) est le bloc visé en vue de jeu, conservé tant que le même menu reste ouvert
-  et que le joueur n'a pas bougé ; ``empty_hands`` en menu est le dernier état lu en vue de jeu avant l'ouverture
-  (la barre rapide n'est pas lisible sous le menu : à qualifier) ; ``target_chest_partner`` se déduit des propriétés
-  du bloc visé affichées par F3 (``ChestStateFormat``, hypothèse à qualifier) ;
+  et que le joueur n'a pas bougé ; ``empty_hands`` en menu de coffre est le dernier état lu en vue de jeu avant
+  l'ouverture, recoupé avec la case de la barre du panneau qui correspond à la case choisie (occupée ⇒ ``False`` ;
+  illisible ou index inconnu ⇒ jamais ``True``) ; la main secondaire n'y est pas visible et reste celle du report ;
+  ``target_chest_partner`` se déduit des propriétés du bloc visé affichées par F3
+  (``ChestStateFormat``, hypothèse à qualifier) ;
 - **continuité** : saut de position impossible, changement de dimension, de profil ou de fenêtre ouvrent une nouvelle
   époque (``Memory.epoch``) donc un nouvel identifiant de session : le moteur impose alors une reconnexion ;
 - **phase** : le ciel est comparé à l'estimation issue d'un réveil mis en évidence dans la même session.
@@ -62,6 +64,7 @@ from .screen_menus import (
     InterfaceReading,
     MenuStyle,
     click_target,
+    hotbar_slot_state,
     make_confirmation,
     read_interface,
     slot_touches_cursor,
@@ -232,6 +235,7 @@ class MenuMemory:
     partner: tuple | None
     empty_hands: bool | None
     confirmed_at: float | None = None  # dernière lecture confirmant ce menu ; expirée au-delà de max_open_gap
+    selected: int | None = None  # case choisie de la barre (0..8) lue en vue de jeu ; interne, jamais persistée
 
 
 @dataclass(frozen=True)
@@ -249,7 +253,7 @@ class Memory:
     epoch: int = 0
     world: WorldMemory | None = None
     menu: MenuMemory | None = None
-    hands: tuple | None = None  # (empty_hands, captured_at) du dernier regard en vue de jeu
+    hands: tuple | None = None  # (empty_hands, captured_at, case choisie ou None) du dernier regard en vue de jeu
     last: LastSeen | None = None
     phase: PhaseMemory = PhaseMemory()
 
@@ -742,6 +746,37 @@ def _unique(problems):
     return tuple(result)
 
 
+def _carried_hands(kept, menu, at):
+    """Mains reportées de la dernière vue de jeu, recoupées avec la barre d'objets visible dans le panneau du coffre.
+
+    La case de la barre qui correspond à la case choisie (index lu en vue de jeu) est relue dans le menu : occupée ⇒
+    ``False`` ; vide ⇒ le report ``True`` est maintenu ; illisible (pile flottante, infobulle, cadre non vérifié) ou
+    index inconnu ⇒ ``True`` n'est pas établi. Un report ``False`` n'est jamais promu en ``True`` : la case relue
+    vide ne prouve rien sur la main secondaire, invisible dans un coffre (``False`` conservé). La main secondaire
+    reste celle de la dernière vue de jeu (limite : un échange par touche de main secondaire sur une case survolée
+    n'est pas vu). Hors coffre (``menu`` ``None``), le report est repris tel quel."""
+    if menu is None:
+        return Field.valid(kept.empty_hands, Source.DERIVED, CARRIED_CONFIDENCE, at,
+                           "dernier état lu en vue de jeu, conservé pendant l'ouverture du menu")
+    state = hotbar_slot_state(menu, kept.selected)
+    if state == "occupied":
+        return Field.valid(False, Source.DERIVED, CARRIED_CONFIDENCE, at,
+                           "case choisie de la barre occupée, relue dans le panneau du menu")
+    if not kept.empty_hands:
+        return Field.valid(False, Source.DERIVED, CARRIED_CONFIDENCE, at,
+                           "dernier état lu en vue de jeu (mains non vides), conservé ; "
+                           "case choisie de la barre non relue occupée")
+    if state == "empty":
+        return Field.valid(True, Source.DERIVED, CARRIED_CONFIDENCE, at,
+                           "case choisie de la barre relue vide dans le panneau ; main secondaire : dernier état "
+                           "lu en vue de jeu")
+    if kept.selected is None:
+        return Field.unknown(Quality.MASKED, at, "case choisie inconnue : mains vides non confirmées sous le menu")
+    return Field.unknown(Quality.UNREADABLE, at, "case choisie de la barre illisible dans le menu "
+                                                 "(pile flottante, infobulle ou case non vérifiée) : jamais prise "
+                                                 "pour vide")
+
+
 def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, position, dimension, first, last,
                      problems, *, dim_chest=None):
     """Mains vides, identité du coffre ouvert et mémoire mise à jour (fonction interne de ``read_screen``)."""
@@ -756,7 +791,8 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
                 and partner.ok and not any(p.code in BLOCKING_PROBLEMS for p in problems)):
             world = WorldMemory(first.captured_at, tuple(position), dimension, tuple(f3.target_block.value),
                                 None if partner.value is None else tuple(partner.value))
-        carried = (hands.value, at) if hands.ok else None
+        selected = hud.selected.value if hud is not None and hud.selected.ok else None
+        carried = (hands.value, at, selected) if hands.ok else None
         return hands, {"menu": None, "memory": dataclasses.replace(memory, world=world, menu=None, hands=carried)}
     if kind is None or kind is Interface.UNKNOWN or menu is None:
         # Interface inconnue ou sans menu : rien n'est dérivé et le menu précédent est considéré comme quitté :
@@ -789,7 +825,8 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
                 and (dim_chest is None or dim_chest == (world.block, world.partner)):
             opened = (world.block, world.partner)
         kept = MenuMemory(menu.fingerprint, tuple(position), dimension, opened[0] if opened else None,
-                          opened[1] if opened else None, memory.hands[0] if recent else None, at)
+                          opened[1] if opened else None, memory.hands[0] if recent else None, at,
+                          memory.hands[2] if recent and len(memory.hands) > 2 else None)
         world = None  # consommée : elle ne peut servir qu'à un seul menu
     if problem is not None:
         problems.append(problem)
@@ -799,8 +836,7 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
     if kept.empty_hands is None:
         hands = Field.unknown(Quality.MASKED, at, "mains non connues : aucune vue de jeu récente avant l'ouverture")
     else:
-        hands = Field.valid(kept.empty_hands, Source.DERIVED, CARRIED_CONFIDENCE, at,
-                            "dernier état lu en vue de jeu, conservé pendant l'ouverture du menu")
+        hands = _carried_hands(kept, menu if kind is Interface.CHEST else None, at)
     if kind is Interface.CHEST:
         if kept.open_chest is None:
             chest = partner_field = Field.unknown(Quality.MASKED, at, "coffre ouvert non identifié")
