@@ -73,4 +73,5 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Autorisation pour les entrées d’un essai de requalification du pointeur et de F3 assombri dans les coffres.
+- Ouverture d’un coffre par écran : la règle « un coffre exige le jour confirmé » retire `open` tant que la phase n’est pas confirmée (ciel et suite continue depuis un réveil) ; portée de la règle (mission ou générale) à décider par le joueur.
+- Chaque série d’entrées en jeu reste soumise à l’accord du joueur (N12).
