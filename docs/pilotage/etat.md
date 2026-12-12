@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+1. E6 (`ScreenControl`) : proposition d’interface en attente de validation du joueur ([execution-ecran.md](../execution-ecran.md), questions N1–N12) ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes

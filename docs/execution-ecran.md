@@ -1,0 +1,328 @@
+# Backend d'exécution par écran (`ScreenControl`, E6) — proposition d'interface
+
+**Statut : proposition, en attente de validation du joueur.** Aucun code n'est écrit. Ce document prépare l'exigence E6 ([état](pilotage/etat.md)) sur le modèle de [observation-ecran.md](observation-ecran.md), dont il réutilise les contrats (`ScreenObservation`, `ClientProfile`, `click_permission`, `CapturedFrame`). Date : 2026-12-12, base `be9bad0`.
+
+Principe directeur : **entrées Windows seules, aucun mod, aucune commande, aucun réglage du client modifié** ([AGENTS.md](../AGENTS.md#indépendance-vis-à-vis-du-client-et-du-serveur)). Une action n'est émise que sur une observation récente et cohérente ; son effet n'est cru que sur une observation distincte. **Une entrée dont le contexte est inconnu n'est jamais émise** (Q5, Q6).
+
+Légende : **[mesuré]** résultat obtenu sur les essais en direct (observation-ecran.md 1.13–1.20) ; **[estimé]** déduit du code ou d'une mesure voisine ; **[à qualifier]** connaissance générale de Minecraft 1.20.x non vérifiée dans ce dépôt, à confirmer sur l'instance vanilla 1.20.6 avant d'être codée.
+
+## 1. Périmètre, non-objectifs, invariants
+
+### 1.1 Périmètre
+
+`ScreenControl` est le backend d'**exécution** de la chaîne écran : il implémente `execute`/`validate` du contrat `Engine` en face de `ScreenObserver` (qui lit déjà), sur Windows et Minecraft Java 1.20.x, solo ou serveur. Premier lot : les actions de la section 3, chacune qualifiée une à une sur l'instance vanilla FTB et le monde `MinecraftIA-Qualification` restauré ([monde-qualification.md](monde-qualification.md)).
+
+### 1.2 Non-objectifs (E6)
+
+- **Fabrication, four, sommeil** (E8) : le sommeil attend aussi la qualification du ciel (dette L9). Aucune action sur le lit.
+- **Aucun clic gauche dans le monde** (`world_click_allowed = False`, [screen_policy.py:88](../src/minecraftia/screen_policy.py)) : pas de casse, pas d'attaque.
+- **Aucun transfert par touche numérique** (Q8). Aucune saisie clavier de texte, aucune commande de chat.
+- **Aucune navigation à l'estime** : `walk` et `navigate` restent hors du premier lot (voir 3.0) ; le lot ne déplace pas le joueur.
+- Pas de nouvelle dépendance, pas de pilote noyau ni HID virtuel ([control-windows.md](control-windows.md#comparaison-des-méthodes-dentrée)), pas de modification du protocole v1 hors ajouts additifs (section 5).
+- Ne remplace ni ne supprime le chemin Forge (`runtime/forge_control.py`) ni le mode assisté (`mc.py session`).
+
+### 1.3 Invariants d'AGENTS.md et leur traduction
+
+| Invariant | Traduction dans `ScreenControl` |
+| --- | --- |
+| 1. Observation récente, bonne fenêtre/session/contexte, préconditions (position, vue, cible) | `Engine.propose` (âge ≤ `MAX_AGE`, `same_evidence`, `plan_observed`, `check_state`) **puis** confirmation légère juste avant l'entrée (6.2). Fenêtre : `WindowIdentity.same_window`, premier plan, non réduite. |
+| 2. Une seule action bornée ; focus, délai, arrêt ; relâcher toutes les entrées, même après échec partiel | Un `InputPlan` (4.2) d'au plus 5 s (`MAX_SECONDS`, [minecraft_control.py:23](../runtime/minecraft_control.py)). `guard` avant chaque étape ; propriété des entrées dans un tableau partagé ; relâchement dans un `finally` **et** par un moniteur indépendant. |
+| 3. Observation distincte qui prouve l'effet | Barrière `not_before = fin de l'entrée + stabilisation` sur `FrameSource.grab` ([screen_source.py:144](../runtime/screen_source.py)) ; `Engine.confirm` exige `tick` strictement supérieur ([engine.py:288](../src/minecraftia/engine.py)). Le compte d'événements `SendInput` n'est qu'une preuve d'insertion. |
+| 4. État illisible, périmé, incohérent ou effet ambigu : suspendre, réobserver ; reprise sans doublon | `transact` marque `uncertain` et `Engine.pending` bloque toute autre action ([engine.py:296-343](../src/minecraftia/engine.py)). `reconcile` relit sans rien envoyer. Pour chaque action, 3.x décrit l'effet possible de l'entrée partielle. |
+| Arrêt d'urgence, focus | F8 ou fichier d'arrêt via `Windows.check_stop` ([minecraft_control.py:218](../runtime/minecraft_control.py)) vérifié avant chaque étape (borne ≤ 100 ms) ; perte de focus ou fenêtre modifiée ⇒ abandon et relâchement. |
+
+## 2. Architecture
+
+### 2.1 Séparation logique pure / plateforme
+
+```
+src/minecraftia/ (pur, testable sans fenêtre)            runtime/ (Windows)
+┌─────────────────────────────────────────────┐          ┌────────────────────────────────────────┐
+│ screen_input.py    InputStep, InputPlan,    │  plan    │ screen_control.py  ScreenControl       │
+│   plan_* (touches du profil -> étapes),     │ ───────► │   (backend de Engine : observe/guard   │
+│   bornes, analyse des entrées tenues        │          │    déléguées au ScreenObserver,        │
+│ screen_actions.py  fiches d'actions (3.x) : │          │    execute, validate, maintain)        │
+│   préconditions, effets attendus, verify_*  │ ◄─────── │ ScreenInputs  adaptateur de            │
+│ screen_click.py    ClickSequencer (garde du│  trames, │   minecraft_control.Windows : touche   │
+│   clic, machine à états, trames injectées)  │  curseur │   par scancode, bouton, mouvement      │
+│ screen_aim.py      calibration du regard    │          │   relatif, SetCursorPos, GetCursorInfo │
+└─────────────────────────────────────────────┘          └────────────────────────────────────────┘
+```
+
+Règles ([observation-ecran.md 2.1](observation-ecran.md)) : `src/` n'importe jamais `runtime/` ; `runtime/` ne contient aucune règle de décision. Les modules `screen_*` existants (`screen_policy`, `screen_menus`, `screen_reader`) ne sont pas modifiés, sauf ajout de fonctions pures (voir 2.3).
+
+### 2.2 Réutilisation de l'existant
+
+| Brique | Réutilisée telle quelle | Adaptation (additive) |
+| --- | --- | --- |
+| `Windows` (`guard`, `guard_window`, `check_stop`, `focus`, `point`, `release`, `lock`, `client_box`) [minecraft_control.py:91-358](../runtime/minecraft_control.py) | oui | `key`/`preflight` ne connaissent que la table `KEYS` fixe (lignes 25-38, 74, 247) : ajouter `key_code(code, pressed)` par scancode (+ drapeau étendu) sans toucher à `KEYS` ni à `perform` existants. `ScreenInputs` l'enveloppe, comme `Inputs` dans [forge_control.py:100-112](../runtime/forge_control.py). |
+| Moniteur de relâchement (`watchdog`, `run_action`, lignes 403-454) | principe | Un processus par action coûte un démarrage `spawn` Python **[estimé]** de l'ordre de 0,1–0,3 s ; voir N9 (moniteur par session). |
+| `click_permission`, `ScreenPolicy.strict`, `ClickConfirmation`, `ClickTarget` ([screen_policy.py:82-494](../src/minecraftia/screen_policy.py)) ; `hovered_confirmation`, `parked_confirmation`, `click_target_with_parked` ([screen_reader.py:858-872](../src/minecraftia/screen_reader.py)) | oui, sans changement | Le `ClickSequencer` ne fait que produire la séquence de trames que la garde exige. |
+| Point de stationnement (`PARK_OFFSET`, [screen_layout.py:34](../src/minecraftia/screen_layout.py) ; `ScreenRead.parking_point`) et crochet `parker` ([screen_adapter.py:120-122](../src/minecraftia/screen_adapter.py)) | oui | `ScreenControl.park()` fournit le `parker` : le curseur n'est jamais déplacé hors du circuit d'entrées. |
+| `Observation.metadata["menu_slot_centers"]`, `Action.point` | oui | Pas de nouvelle clé. |
+| `transfer_slot` ([forge_control.py:22](../runtime/forge_control.py)) | logique de choix de case | Extraite en fonction pure de `screen_actions.py` (ordre des cases du coffre, hotbar en dernier) ; le chemin Forge garde sa copie, non modifiée. |
+
+### 2.3 Insertion dans `Engine.propose` sans casser le chemin actuel
+
+`Engine` accepte un seul `backend` ([engine.py:233](../src/minecraftia/engine.py)). `ScreenControl(observer, inputs, policy)` **compose** `ScreenObserver` : `observe`, `guard`, `capabilities` (dynamique), `capability_limits`, `context` sont délégués ; il ajoute `execute(action, before)` et `validate(action, before)` (déjà prévus : `Engine.propose` appelle `validate` puis `execute`, lignes 310-333). `ScreenObserver.execute` continue de refuser ([screen_adapter.py:104](../src/minecraftia/screen_adapter.py)) : `mc.py observe` et tous les chemins de lecture seule restent identiques. La construction se fait par une nouvelle fabrique `build_screen_control` à côté de `build_screen_observer`. `capabilities` = capacités du masque d'observation **∩** actions qualifiées par `ScreenControl` (table de qualification, 7.4) : une action non qualifiée n'est pas offerte, et `qualification` passe de `screen_unqualified` à `screen_operator_trial` tant qu'un opérateur est requis.
+
+Deux catégories d'actions, **distinctes** (point central, voir N1) :
+
+- **A. Actions du catalogue** (déjà dans `RULES`, [engine.py:23-36](../src/minecraftia/engine.py)) : `look`, `open`, `close`, `transfer_exact`. Elles passent par `propose` (observation `engine.Observation`, `plan_observed`, `verify_observed`). Aucun changement du moteur n'est nécessaire pour leur plan ; `ScreenControl.execute` traduit l'`Action` (touches/boutons/`delta`/`point`) en `InputPlan`.
+- **B. Actions d'entretien de session** (`maintain`) : sortie de pause, ouverture de F3, stationnement. Elles s'exécutent **avant** qu'une `engine.Observation` soit acceptable : en pause ou F3 fermé, `to_engine` refuse (`unsupported_interface`, `f3_closed`), donc `propose` est inapplicable. Elles partent de la `ScreenObservation` de `observe_report()` et suivent les mêmes invariants (une action, trame distincte, arrêt, relâchement), avec leur propre vérification pure (`verify_*`). Elles ne figurent pas dans le catalogue de la manageuse ; chaque appel est journalisé comme `maintenance` avec son résultat.
+
+### 2.4 Contrat de `ScreenControl` (esquisse)
+
+```python
+class ScreenControl:                                   # runtime/screen_control.py
+    qualification = "screen_operator_trial"
+    capabilities: tuple                                # propriété dynamique : masque ∩ qualifiées
+    def observe(self) -> Observation                   # délégué à ScreenObserver
+    def guard(self) -> None                            # délégué (arrêt + identité + premier plan)
+    def validate(self, action, before) -> None         # bornes du plan, liaisons de touches connues, garde du clic
+    def execute(self, action, before) -> None          # plan -> entrées -> relâchement ; lève Uncertain/ControlError
+    def maintain(self, report) -> MaintenanceResult    # catégorie B ; "none" si rien à faire
+    def park(self, point) -> None                      # parker de ScreenAdapter, même circuit d'entrées
+
+# src/minecraftia/screen_input.py (pur)
+@dataclass(frozen=True)
+class InputStep:  kind: Literal["key_down","key_up","button_down","button_up","move_rel","move_to","wait"]; ...
+@dataclass(frozen=True)
+class InputPlan:  steps: tuple[InputStep, ...]; max_seconds: float; holds: frozenset   # clés/boutons acquis
+def plan_keytap(profile, binding, hold=0.05) -> InputPlan     # refuse si la liaison est inconnue
+def plan_pulse_look(dx, dy) -> InputPlan
+def plan_click(button, point, hold=0.08) -> InputPlan         # n'existe que sous garde (ClickSequencer)
+```
+
+Les noms sont indicatifs (proposition, à figer au lot 0). Les plans sont des données : testables par comparaison avec les étapes attendues, sans fenêtre.
+
+## 3. Actions du premier lot
+
+Notation par action : **P** paramètres ; **Pré** préconditions observables ; **E** entrées émises ; **B** bornes ; **Eff** effet attendu ; **Preuve** observation qui le prouve ; **Réc** réconciliation si ambigu. Pour toute action, F8/fichier d'arrêt, perte de focus et fenêtre modifiée interrompent l'exécution avec relâchement, et le résultat est alors `uncertain` si au moins une entrée a été émise.
+
+### 3.0 Vue d'ensemble et ordre de qualification proposé
+
+| Ordre | Action | Catégorie | Dépend de | Entrées | Risque monde |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Sortie de l'écran de pause | B | profil (touche d'échappement fixe) | 1 touche | nul |
+| 2 | Ouverture/fermeture de F3 | B | profil (touche F3, Q3) | 1 touche | nul |
+| 3 | Stationnement du pointeur | B | interface de menu | 0 touche, 1 déplacement absolu | nul |
+| 4 | Regard (`look`, recalage F3) | A | 1, 2, sensibilité, entrée brute | mouvement relatif | faible (caméra) |
+| 5 | Fermeture d'une interface (`close`) | A | 3 (curseur vide) | 1 touche | faible (pile lâchée si curseur plein : exclu) |
+| 6 | Ouverture d'un coffre visé (`open`) | A | 2, 4 | 1 clic droit (liaison « use ») | moyen (clic dans le monde) |
+| 7 | Prise puis pose d'une pile | A (primitives) | 3, 5, 6, garde du clic | 1 clic gauche par action | moyen (clic en menu) |
+| 8 | Transfert simple (`transfer_exact`) | A | 7 | Maj + clic gauche | moyen |
+
+`walk`/`navigate` (déplacement) restent hors lot : ils exigent la qualification du pas, de la zone et de l'entrée de touche en monde, et ne sont pas nécessaires aux actions ci-dessus. Question N7.
+
+### 3.1 Sortie de l'écran de pause (B)
+
+Contexte [mesuré] : avec `pauseOnLostFocus:true`, le jeu en solo ouvre l'écran de pause dès qu'il perd le premier plan, et seul Échap le lève (1.13).
+
+- **P** : aucun. **Pré** : `interface = PAUSE` lue sur ≥ 2 trames concordantes, fenêtre au premier plan et non réduite (`Windows.focus` si besoin, qui n'envoie aucune touche), profil sans motif bloquant. Refusée si l'écran de pause n'est pas l'écran de pause du jeu (menu de titre, de mort, chat : autres interfaces, jamais traitées).
+- **E** : appui et relâchement de la touche physique Échap (scancode 0x01, touche fixe de GLFW **[à qualifier]**, ce n'est pas un raccourci de `options.txt`). **B** : appui ≤ 80 ms, 1 seule tentative.
+- **Eff / Preuve** : trame distincte postérieure à la barrière montrant la vue de jeu (`Interface.WORLD`) ; la souris est de nouveau capturée (`CursorState.showing = False` **[à qualifier]**). Aucune lecture du monde n'est utile avant d'avoir rouvert F3 si nécessaire.
+- **Réc** : si la trame suivante montre encore la pause, **ne pas renvoyer** : une deuxième pression sur Échap pourrait rouvrir la pause après sa sortie tardive (latence). Attendre une trame au-delà de la latence mesurée, puis relire ; deux lectures divergentes ⇒ suspension.
+- **Cas serveur** : sur un serveur en ligne la pause ne gèle pas le monde et `pauseOnLostFocus` n'ouvre pas toujours l'écran **[à qualifier]** ; l'action ne s'applique que si l'écran de pause est lu.
+
+### 3.2 Ouverture/fermeture de F3 (B)
+
+Décision Q3 : ouverture par l'outil, une touche, seulement si F3 est fermé de façon certaine, avec vérification par observation distincte. La décision et la vérification existent en pur ([screen_f3.py:696-765](../src/minecraftia/screen_f3.py) : `decide_f3_open`, `verify_f3_opened`).
+
+- **Pré** : vue de jeu (WORLD), F3 `CLOSED` certain, profil sans `unknown_keys`/`unreadable_scale`, `reducedDebugInfo` inactif, trame ≤ `MAX_AGE`, aucun menu. **E** : appui/relâchement de la touche F3 (`F3_KEY`, surchargeable par configuration ; [screen_f3.py:42](../src/minecraftia/screen_f3.py)). **B** : appui ≤ 80 ms.
+- **Preuve** : `verify_f3_opened` sur une trame postérieure (`CONFIRMED` si F3 `OPEN`).
+- **Fermeture** : symétrique, déclenchée seulement par la configuration de session (F3 reste ouvert par défaut : les lectures en dépendent). Hors du premier lot sauf demande contraire (N6).
+- **Réc** : une touche F3 est une **bascule**. Si l'état est inconnu après la touche, ne pas retoucher ; relire. Le risque d'inversion (deux appuis qui referment) justifie la règle « une tentative, puis réobservation ».
+
+### 3.3 Stationnement du pointeur (B)
+
+- **Rôle** : lire les cases d'un coffre exige le curseur système hors des cases ([observation-ecran.md 1.10](observation-ecran.md), `needs_parking`, `parking_point`).
+- **Pré** : interface de menu reconnue (coffre standard accepté par `menu_acceptance`), point de stationnement calculé dans la fenêtre. **E** : `Windows.point` (`SetCursorPos` en coordonnées client, [minecraft_control.py:280-295](../runtime/minecraft_control.py)), aucune touche ni bouton. **B** : un seul déplacement ; le point est celui de `ScreenRead.parking_point` (bandeau du titre, décision du joueur 1.20).
+- **Preuve** : trame distincte, `cursor_not_parked` absent, curseur système lu dans le client hors de toute case (`CursorState.client_xy`).
+- **Réc** : aucun effet sur le monde ; en cas d'échec, relire. Si une **pile est portée**, le stationnement la pose au point de stationnement sans clic (elle reste attachée au pointeur) : jamais de clic implicite.
+- **Garde** : pas d'`auto_park` pendant un clic (voir [screen_adapter.py:12-17](../src/minecraftia/screen_adapter.py)).
+
+### 3.4 Regard : lacet et tangage (A, `look`)
+
+La capacité `look` existe (`dx`, `dy` entiers dans ±12, vérifiée par F3 : [engine.py:25](../src/minecraftia/engine.py), `verify_motion` [navigation.py:100-104](../src/minecraftia/navigation.py)). Le premier lot qualifie son exécution et ajoute une **calibration**, pas un nouveau nom de capacité.
+
+- **P** : `dx`, `dy` (unités : counts de souris, ±12). **Pré** : vue de jeu, F3 ouvert et lisible (lacet/tangage à 0,1°, [mesuré] format 1.20.6 `screen_f3.py:88`), joueur immobile, pas de menu, hors butée (|pitch| < 89°), `rawMouseInput`/sensibilité connus (section 4).
+- **E** : une impulsion `SendInput` `MOUSEEVENTF_MOVE` relative découpée par `motion_steps` ([minecraft_control.py:82-88](../runtime/minecraft_control.py)), 10 ms par pas, ≤ 120 ms au total. **B** : |dx|,|dy| ≤ 12 par action (≈ 1,8° par axe à sensibilité 0,5 **[estimé]**, voir ci-dessous).
+- **Eff / Preuve** : variation de lacet/tangage dans le sens demandé, `ANGLE_ERROR = 0,2°` hors du signe (navigation.py:100-104), position inchangée à `POSITION_ERROR`.
+- **Recalage F3** : le gain (degrés par count) est **estimé** par la formule de la sensibilité du client **[à qualifier]** : `deg_par_count = (0,6·s + 0,2)³ · 8 · 0,15` avec `s = mouseSensitivity` ([`_to_sensitivity`](../src/minecraftia/screen_profile.py), normalisé 0–1). Il n'est jamais cru : après chaque `look`, le gain **mesuré** (variation F3 / counts) remplace l'estimation dans `AimCalibration`, avec moyenne glissante bornée et rejet des valeurs aberrantes. Un objectif en degrés se décompose en plusieurs `look` successifs, **chacun vérifié** par une trame distincte (jamais une rafale non vérifiée).
+- **Entrée brute** : voir 4.3. Si `rawMouseInput = true` et que `SendInput` relatif n'est pas pris en compte, la rotation observée est nulle : refus `effect_unverified`, jamais de répétition automatique. La première qualification mesure ce point [control-windows.md, diagnostic 3-4](control-windows.md#diagnostic-différentiel).
+- **Réc** : une rotation nulle ou excessive (> 35°) rend l'action `uncertain` ; reprendre une observation avant toute autre commande. Après un `look`, ne pas supposer le regard : relire F3.
+
+### 3.5 Ouverture d'un coffre visé (A, `open`)
+
+- **Pré** ([engine.py:152-157](../src/minecraftia/engine.py), [interactions.py:236-242](../src/minecraftia/interactions.py)) : vue de jeu, jour confirmé, mains vides (barre lue), bloc visé de type `chest` (F3) dans `config.chests`, à portée < 4,5, partenaire du double coffre autorisé, F3 ouvert, `reducedDebugInfo` inactif.
+- **E** : la liaison « utiliser » lue dans `options.txt` (`key.use`, par défaut bouton droit) : appui ≤ 80 ms puis relâchement. Si la liaison est un bouton de souris : `MOUSEEVENTF_RIGHTDOWN/UP` ; si c'est une touche : scancode. **Jamais** le bouton gauche. **Pas de déplacement du curseur** : le curseur est capturé par le jeu en vue de jeu.
+- **Confirmation légère avant l'appui** (6.2) : même cible `Targeted Block`, même fenêtre, joueur immobile, interface = WORLD, trame ≤ 250 ms (même seuil que la garde, par cohérence de famille, [observation-ecran.md 5.4](observation-ecran.md)).
+- **Eff / Preuve** : menu `CHEST` du même coffre : `verify_observed` exige l'identité dérivée (`open_chest`, partenaire) ; titre standard accepté ([engine.py:210-214](../src/minecraftia/engine.py)).
+- **Réc** : ouverture ambiguë (menu non lu, plugin refusé) ⇒ `uncertain` ; vérifier si un menu est ouvert **avant** toute fermeture ; si le menu est ouvert mais l'identité inconnue, fermer par 3.6 est permis seulement avec curseur lu vide.
+- **Serveur** : un menu de plugin ou un refus du serveur donne un titre inconnu ou aucun menu : aucune relance.
+
+### 3.6 Fermeture d'une interface (A, `close`)
+
+- **Pré** : menu de coffre accepté, `cursor_empty` prouvé (curseur garé, relecture lisible), jamais avec une pile portée (une pile lâchée tomberait dans le monde **[à qualifier]**). Une interface inconnue ou illisible n'est pas fermée par cette action.
+- **E** : Échap (touche fixe) ou la liaison `key.inventory` lue dans le profil ; le choix est configurable, Échap par défaut (aucune dépendance au clavier). Appui ≤ 80 ms.
+- **Preuve** : trame distincte montrant la vue de jeu, position et caméra stables ([interactions.py:257-262](../src/minecraftia/interactions.py)).
+- **Réc** : si le menu semble toujours ouvert, relire ; **ne pas** renvoyer Échap sans trame concluante, car une seconde pression en vue de jeu ouvre la pause (état vérifié ensuite par 3.1).
+
+### 3.7 Prise puis pose d'une pile (A, primitives sous garde du clic)
+
+Ces primitives sont d'abord des **actions de qualification** (hors catalogue de la manageuse) : elles valident la séquence de la garde avant d'en dépendre pour `transfer_exact`.
+
+- **Séquence imposée** (Q7, [observation-ecran.md 1.11](observation-ecran.md)) : lecture curseur garé P0 ⇒ survol de la case ⇒ relecture garée ⇒ survol ⇒ `click_permission` ⇒ appui. Le `ClickSequencer` pur reçoit les trames par injection (`grab`) et produit des `ClickConfirmation` (`hovered_confirmation`, `parked_confirmation`) et un `ClickTarget` (`click_target_with_parked`), puis appelle `click_permission` avec `GetCursorInfo` pris **juste avant** l'appui. Toute étape manquante, trame > 250 ms, vignette qui change ou curseur hors cellule ⇒ refus **sans entrée** (`precondition`).
+- **E** : `SetCursorPos` au centre de case (`menu_slot_centers`), puis **clic gauche physique** (boutons de menu non remappables **[à qualifier]**, indépendants de `key.attack`), appui ≤ 80 ms, relâchement garanti. Un clic droit n'est pas utilisé dans le premier lot.
+- **Prise** — **Pré** : curseur vide, case source `(item, n)` lue sur la lecture garée. **Preuve** : sur une trame distincte curseur garé : case source vide, `cursor_empty = False` (pile portée prouvée par quantité ou masse, 1.20), somme des inventaires visibles diminuée de `n`.
+- **Pose** — **Pré** : pile portée, case de destination vide lue (jamais une case partiellement occupée dans le premier lot : fusion et échange sortent du périmètre). **Preuve** : case de destination `(item, n)`, `cursor_empty = True`, somme conservée.
+- **Réc** : après un appui, état inconnu ⇒ `uncertain`, **aucun second clic**. La relecture garée compare les inventaires à l'avant-action : trois issues seulement (rien, prise/pose faite, état autre) ; « autre » suspend. Une pile portée qui n'est pas posée est laissée au joueur (aucune fermeture tant que `cursor_empty` n'est pas prouvé).
+- **Résiduel** (observation-ecran.md 1.8) : contenu qui change puis revient entre deux trames ; borné par le contrôle exact des quantités.
+
+### 3.8 Transfert simple (A, `transfer_exact`)
+
+Limites du premier lot, déclarées dans `capability_limits("transfer_exact")` : **pile source entière**, quantité = taille de la pile, destination avec au moins une case vide, coffre standard accepté (miroir de `transfer_slot`, [forge_control.py:22-39](../runtime/forge_control.py)).
+
+- **Pré** ([engine.py:141-151](../src/minecraftia/engine.py)) : jour, coffre autorisé identifié (`open_chest`), curseur vide prouvé, quantités lisibles, pile source présente.
+- **E** : Maj gauche (physique, Maj fixe de l'écran **[à qualifier]**, indépendante de `key.sneak`) maintenue, clic gauche sur la case (séquence 3.7), relâchement du clic **puis** de Maj. **Pas** de touche numérique (Q8).
+- **Preuve** : `verify_observed` ([engine.py:187-206](../src/minecraftia/engine.py)) : variation exacte et opposée des deux inventaires, même menu, curseur vide. Sur serveur, confirmation sur ≥ 2 trames séparées de plus de 2× la latence mesurée (observation-ecran.md 4.2).
+- **Réc** : variation partielle ⇒ `uncertain` et blocage ; aucune relance. Un transfert partiel (quantité < pile) viendra après qualification de 3.7, avec prise/pose de piles ; non inclus.
+
+## 4. Adaptation au client sans modifier ses réglages
+
+### 4.1 Table de décision
+
+| Réglage | Lecture (lecture seule) | Usage | Si inconnu (Q5) |
+| --- | --- | --- | --- |
+| Raccourcis (`key_key.*`) | `ClientProfile.key_codes` ([screen_profile.py:98, 287](../src/minecraftia/screen_profile.py)) | scancode/bouton par action | **Aucune entrée de jeu** ; `unknown_keys` à la manageuse |
+| Disposition AZERTY/QWERTY | `WindowsKeyboardLayout` ([client_files.py:67](../runtime/client_files.py)) | garde-fou et libellé seulement | Disposition illisible : le scancode ne change pas, un avertissement suffit |
+| Sensibilité | `mouseSensitivity` | gain estimé du regard (3.4) | Gain inconnu ⇒ `look` retiré, ou calibré sur un `look` de qualification |
+| Entrée brute | `rawMouseInput` | indicateur de risque pour le regard | Inconnu ⇒ `look` retiré |
+| `pauseOnLostFocus` | `pause_on_lost_focus` + écran de pause lu | sortie de pause (3.1), jamais de modification | Détection à l'écran seule |
+| Échelle d'interface | `gui_scale` mesurée (profil) | centres de cases, point de stationnement | `unreadable_scale` ⇒ aucune action de menu |
+| `reducedDebugInfo` | profil + lignes F3 absentes | refus de toute action (Q6) | Observation seule |
+
+### 4.2 Scancodes physiques et AZERTY/QWERTY
+
+Minecraft nomme les touches par **position physique** ([screen_profile.py:93-96](../src/minecraftia/screen_profile.py)) : `key.keyboard.w` ⇒ scancode 0x11 sur toute disposition ; sur AZERTY c'est la lettre Z qui s'affiche **[mesuré : ZQSD affiché, 1.13]**. `SendInput` avec `KEYEVENTF_SCANCODE` ([minecraft_control.py:261-266](../runtime/minecraft_control.py)) envoie donc le bon code sans connaître la disposition. La table `KEYS` fixe du contrôleur existant n'est plus utilisée pour `ScreenControl` : les codes viennent du profil (`split_key_code`), refus si la liaison est « non liée » (`key.keyboard.unknown`). Les touches fixes (Échap, F3, Maj de menu) sont déclarées une fois dans `src/`, surchargeables par configuration.
+
+### 4.3 Entrée brute et mouvement relatif
+
+Avec `rawMouseInput = true`, GLFW sous Windows lit `WM_INPUT` et ignore les deltas de `WM_MOUSEMOVE` quand le curseur est verrouillé ([control-windows.md](control-windows.md#comparaison-des-méthodes-dentrée)) ; la documentation Win32 ne garantit pas que `SendInput` relatif atteigne ce chemin. **Non qualifié** : c'est le premier risque technique du regard. Procédure : un seul `look` de ±2 counts, mesure de la rotation F3, sans rien modifier dans le client ; si la rotation est nulle avec l'entrée brute active, `look` n'est **pas offert** pour ce profil (motif `raw_input_not_delivered`) et la manageuse en est informée. Il n'est ni demandé au joueur de désactiver l'entrée brute, ni contourné par un autre pilote ou HID.
+
+**Observation en direct (2026-12-12, opérateur, hors moteur)** : sur l'instance vanilla FTB 1.20.6 (`rawMouseInput:true`, `mouseSensitivity:0.5`), des mouvements `SendInput` relatifs ont bien tourné la vue : 160 counts vers le bas ⇒ tangage 21,6° ; 280 counts vers la droite ⇒ lacet 37,8°, soit environ 7,4 counts par degré sur les deux axes (formule estimée : environ 6,7). Le risque « entrée brute non reçue » ne se présente donc pas sur ce profil ; la qualification de `look` reste à faire dans le moteur.
+
+## 5. Exposition aux commandes `json`, `mcp` et `memory`
+
+Décision du joueur (état.md, 2026-12-11) : **pas avant E6**. Aujourd'hui `structured` n'ouvre que la simulation ou Forge ([mc.py:22-37](../scripts/mc.py)) ; `memory` n'accepte que `--backend simulation|forge` ([mc.py:205](../scripts/mc.py)).
+
+### 5.1 Calendrier proposé
+
+| Étape | Condition de passage | Contenu |
+| --- | --- | --- |
+| E0 : maintenant | — | Aucune exposition ; `observe` reste en lecture seule. |
+| E1 : lot E6.4 | Actions 1–5 qualifiées (3.1–3.6) | Nouvelle commande **`mc.py screen-session`** (hors `json`/`mcp`) : une session interactive journalisée, armée par saisie explicite, sur le modèle de `qualify-game` ([forge_control.py:169-216](../runtime/forge_control.py)), pour le chef de projet et l'opérateur. |
+| E2 : lot E6.6 | `open`, prise/pose et `transfer_exact` qualifiés sur le monde de référence | `json`/`mcp` acceptent `--screen --config <fichier>` (clé `screen`) + `--hwnd`, **exclusifs** avec `--telemetry` et le simulateur. `--world` obligatoire (mémoire préfixe `screen.`). |
+| E3 | Joueur d'accord après compte rendu de qualification | `memory --backend screen` (choix additif). |
+
+### 5.2 Garde-fous
+
+- Exposition refusée tant que `capabilities` du backend est vide (aucune action qualifiée) ; la manageuse voit `mode: observe_only` et les motifs ([screen_policy.py:221](../src/minecraftia/screen_policy.py)).
+- Une capacité n'apparaît que si l'action est qualifiée **pour le profil courant** (version, chargeur, échelle, mode) ; `capability_limits` indique la qualification effective (7.4).
+- Armement explicite : mêmes limites de session que la configuration (`zone`, `chests`), aucun clic gauche dans le monde, un seul processus d'entrées (mutex `Windows.lock`, [minecraft_control.py:315](../runtime/minecraft_control.py)), `stop`/F8 toujours actifs, `reset-stop` après examen de la dernière action.
+- Aucun opérateur humain requis **pour la lecture**, mais les essais de qualification de l'étape E1 exigent le joueur ou un opérateur désigné au clavier (F8).
+
+### 5.3 Impact protocole v1
+
+**Additif seulement** : (i) `context.observation` porte déjà `mode` et `available` ; ajouter `execution` : `{backend, qualified: [{name, profile_fingerprint, mode, level}], pending}` ; (ii) `capability_limits` s'étoffe (clés nouvelles) ; (iii) valeurs de `qualification` nouvelles ; (iv) `result.code` inchangés (`precondition`, `effect_unverified`, `stopped`) ; (v) entrées de journal `maintenance` additionnelles. Aucune opération, aucun champ requis ou existant ne change : un client v1 qui ignore ces clés continue de fonctionner (même règle que Q9). Tests de compatibilité avec d'anciens clients et avec les bases SQLite existantes dans le lot qui les ajoute.
+
+## 6. Budget de temps
+
+### 6.1 Mesures et estimations
+
+| Grandeur | Valeur | Source |
+| --- | --- | --- |
+| Lecture complète (rafale de 2 trames) | 489–982 ms, médiane 512 ms | **[mesuré]** 1.20 |
+| `read_screen` seul | 0,43–0,68 s | **[mesuré]** 1.20 |
+| Âge de la première trame au retour d'une lecture | 485–828 ms | **[mesuré]** 1.20 |
+| Première lecture à froid | 1 515 ms (construction + imports) | **[mesuré]** 1.20 |
+| `MAX_AGE` | 1,5 s ([engine.py:14](../src/minecraftia/engine.py)) | code |
+| Garde du clic | capture → appui ≤ 250 ms ; appui ≤ 80 ms | Q7 |
+| Capture d'une seule trame (sans lecture) | non mesurée | **[à mesurer]** (GDI 2752×1104) |
+| Démarrage d'un moniteur `spawn` | 0,1–0,3 s | **[estimé]** |
+
+### 6.2 Constats et propositions
+
+1. **`propose` enchaîne plusieurs lectures** : `observe` initial (côté appelant), `before = self.observe()` ([engine.py:306](../src/minecraftia/engine.py)), éventuellement `confirm_proposal`, `before_execute` + `self.observe()` ([ligne 324](../src/minecraftia/engine.py)), enfin `confirm`. À ~0,5 s par lecture **[estimé]** : 3 à 4 lectures, soit 1,5–2 s avant l'entrée pour une action en mission, et le contrôle d'âge final (ligne 326) porte sur la **première** trame de `before` : marge d'environ 2× seulement (dette etat.md). Proposition : (a) `before` est remplacé par la dernière lecture déjà vérifiée par `same_evidence` quand `before_execute` a relu (changement de 3 lignes dans `propose`, discuter avec le joueur : N5) ; (b) `MAX_AGE` inchangé.
+2. **Confirmation légère avant l'entrée** : l'âge de l'observation du moteur (≤ 1,5 s) est trop large pour une action de monde ou un clic. Avant chaque entrée, `ScreenControl.execute` fait **une capture seule** (pas de `read_screen`) et compare à la dernière lecture par des tests pixel bon marché sur les zones de sécurité (identité de fenêtre, empreinte de l'interface, vignette de la case, zone du bloc visé de F3), objectif **≤ 100 ms [estimé]**. Seuil d'âge pour les clics : 250 ms (Q7) ; pour les touches en monde : 500 ms (proposition, N8).
+3. **Garde du clic** : la séquence P0 < survol < garée < survol < appui comprend 2 déplacements de curseur (`Windows.point` dort 50 ms, [ligne 293](../runtime/minecraft_control.py)) et ≥ 3 captures. **[estimé]** 0,3–0,6 s hors lecture P0 ; à mesurer, et à réduire par des captures seules (aucun `read_screen`) dont on ne compare que les vignettes ; sinon le seuil de 250 ms est intenable puisqu'une lecture complète seule dure 0,5 s.
+4. **Démarrage** : réchauffer l'observateur à l'ouverture de session (dette etat.md : première lecture 1,5 s) et créer le moniteur de relâchement une fois par session (N9).
+5. **Cibles de bout en bout [estimées, à vérifier à la qualification]** : action simple (touche) ≤ 3 s ; `look` ≤ 2,5 s ; `open` ≤ 4 s ; prise/pose ≤ 4 s ; `transfer_exact` ≤ 5 s ; hors reprise sur incertitude. Ces valeurs ne sont pas des garanties : chaque qualification enregistre p50/p95 (latence entrée → première trame modifiée, 4.2 d'observation-ecran.md) et ajuste les délais de stabilisation.
+
+## 7. Plan de lots, qualification et risques
+
+### 7.1 Lots (séquentiels pour les fichiers partagés ; chaque lot rend un compte rendu selon [delegation.md](pilotage/delegation.md))
+
+| Lot | Contenu | Fichiers (nouveaux sauf mention) | Dépend de | Tests (simulation) |
+| --- | --- | --- | --- | --- |
+| E6.0 | Contrats purs : `InputStep`/`InputPlan`, bornes, analyse des entrées tenues, fiches d'actions, `verify_*` de B ; touches fixes configurables | `src/minecraftia/screen_input.py`, `screen_actions.py` | validation de ce document | plans attendus ; refus si liaison inconnue ; bornes (durée, maintien) ; effet attendu/absent/ambigu |
+| E6.1 | `ScreenInputs` + `Windows.key_code` (ajout), moniteur par session, `ScreenControl` squelette (`validate`/`execute`/`maintain`/`guard`) ; fabrique `build_screen_control` | `runtime/screen_control.py` ; `runtime/minecraft_control.py` (ajout seulement) | E6.0 | `FakeDesktop` : ordre des étapes, relâchement après échec à chaque étape, arrêt pendant une pause d'étape, perte de focus, `SendInput` partiel ; test d'import de `src` sans `runtime` |
+| E6.2 | Actions B : pause, F3, stationnement ; `maintain` | `screen_control.py`, `screen_actions.py` | E6.1 | pause lue → Échap → trame WORLD ; deuxième trame pause ⇒ pas de deuxième touche ; F3 : bascule jamais doublée ; stationnement sans clic |
+| E6.3 | `ClickSequencer` et `look` (calibration) | `screen_click.py`, `screen_aim.py` | E6.2 | interface fermée entre observation et clic ; trame trop ancienne ; vignette modifiée ; relâchement après échec ; gain estimé puis mesuré, rotation nulle (entrée brute) |
+| E6.4 | `open`, `close`, prise/pose, commande `mc.py screen-session` (armée) | `screen_control.py`, `scripts/mc.py` | E6.3 | `Engine` de bout en bout avec `ScriptedFrameSource` (modèle de `test_engine_screen.py`) |
+| E6.5 | `transfer_exact` (pile entière) | `screen_actions.py` | E6.4 | variation exacte, partielle, curseur plein, destination pleine |
+| E6.6 | Intégration : `json`/`mcp --screen`, `context.observation.execution`, `memory --backend screen`, README, control-windows.md, état | fichiers existants | E6.5 + accord joueur (5.1) | compatibilité v1, anciennes bases, parcours complet depuis l'entrée publique |
+
+Vérifications de chaque lot : `ruff check runtime scripts src tests`, `unittest discover`, `compileall`, `pip check` ([AGENTS.md](../AGENTS.md)). Niveau de preuve : simulation pour tout lot, jusqu'à la qualification en direct.
+
+### 7.2 Qualification en direct (opérateur au clavier, instance vanilla FTB 1.20.6, monde restauré)
+
+Une action à la fois, dans l'ordre de la table 3.0, le chef de projet à la souris/F8 comme opérateur et l'accord du joueur obtenu avant chaque série d'entrées :
+
+1. Pause ⇒ Échap (3.1) : 5 essais, avec et sans latence ajoutée ; 2. F3 : 5 bascules ; 3. stationnement sur coffre simple et double ; 4. `look` ±2 puis ±12 counts, avec l'entrée brute telle que le joueur l'a réglée ; 5. `close` curseur vide ; 6. `open` coffre simple, double, hors jeu de jour (refus de nuit) ; 7. prise/pose d'une pile de charbon (16) puis de torches ; 8. `transfer_exact` 16 charbons coffre ⇒ joueur et retour. Chaque essai produit une rafale de preuves (captures sous `captures/`, rapport sous `reports/`, dossiers ignorés par Git) et un compte rendu séparant simulation / poids locaux / Minecraft, avec version, chargeur et mode (solo uniquement ici).
+
+### 7.3 Risques et parades
+
+| Risque | Parade |
+| --- | --- |
+| Clic parti dans le monde (coffre refermé, vue déplacée, latence) | Garde du clic complète (3.7) ; bouton gauche jamais émis hors `target` ; `world_click_allowed = False` ; relâchement dans `finally` + moniteur ; tests dédiés |
+| `SendInput` relatif ignoré avec l'entrée brute | Mesure à la qualification (4.3) ; `look` retiré si nul ; pas de contournement |
+| Touche Échap/F3 doublée par latence | « Une tentative puis réobservation » ; jamais de répétition automatique |
+| Lectures trop lentes pour le seuil 250 ms | Confirmation par capture seule (6.2) ; mesure ; seuil réglable (Q7) |
+| Pile lâchée dans le monde à la fermeture | `close` exige `cursor_empty` prouvé |
+| Perte de focus entre deux étapes | `guard` avant chaque étape ; `Windows.focus` ne s'appelle qu'avant la première entrée, jamais pendant un plan |
+| Moniteur de relâchement lent à démarrer | Moniteur persistant par session (N9) |
+| Variante non qualifiée (moddé, serveur) | Capacité offerte seulement pour un profil qualifié ; `qualification` explicite |
+| Raccourcis atypiques (touche non liée, bouton de souris 4/5) | `unknown_keys` ⇒ aucune entrée ; table du profil, jamais de défaut supposé |
+
+### 7.4 Table de qualification (esquisse)
+
+`ScreenControl` tient une table `{action: [{profile_fingerprint, version, loader, mode, level, date}]}` locale (sous `reports/`, jamais versionnée). `capabilities` ne retient que les actions dont une entrée correspond au profil courant. Niveaux : `simulation` (jamais offert en jeu), `operator_trial` (offert avec opérateur), `qualified` (après série complète). Même principe que `proofs` de `ForgeControl` ([forge_control.py:45-62](../runtime/forge_control.py)).
+
+## 8. Questions ouvertes pour le joueur
+Numérotées N1 à N12 (pour ne pas les confondre avec les décisions Q1–Q10 d'observation-ecran.md), chacune porte une **recommandation** ; les décisions de produit et d'architecture sont à valider avant tout code.
+
+N1. **Catalogue : actions d'entretien (pause, F3, stationnement) dans `RULES` ou internes ?** Interne = `maintain`, invisibles de la manageuse, journalisées (2.3 B). Dans `RULES` = ajout additif de noms de capacités (`resume`, `show_debug`, `park`) visibles et planifiables. *Recommandation* : **internes** pour E6 ; réévaluer dans E7 si la manageuse a besoin de les piloter.
+N2. **Sortie de pause automatique ?** L'outil sort de la pause (Échap) de lui-même au début de la session et quand elle réapparaît, ou seulement à la demande de la manageuse/du joueur ? *Recommandation* : **automatique mais bornée** (une tentative par apparition, journalisée), seulement si l'écran de pause est lu avec certitude ; jamais sur menu inconnu.
+N3. **Prise/pose de piles : primitives de qualification seulement, ou capacités du catalogue ?** *Recommandation* : **qualification seulement** en E6 ; transfert partiel via ces primitives dans un lot ultérieur, après qualification de `transfer_exact` par Maj + clic.
+N4. **Limites du `transfer_exact` initial (pile entière, destination avec case vide) acceptables ?** Elles couvrent le scénario des deux coffres ([tasks/](../tasks/)) pour des piles entières ; une quantité partielle demande prise/pose. *Recommandation* : **accepter**, déclarer la limite dans `capability_limits`.
+N5. **Modifier `Engine.propose` (lignes 316-326) pour que le contrôle d'âge porte sur la dernière lecture vérifiée ?** Changement d'architecture mineur de `engine.py` (dette etat.md). *Recommandation* : **oui**, avec tests de non-régression, car c'est la seule façon de garder `MAX_AGE = 1,5 s` avec des lectures de 0,5 s ; ne pas augmenter `MAX_AGE`.
+N6. **F3 : fermeture et réouverture automatiques ?** F3 reste ouvert toute la session (les lectures en dépendent) et n'est refermé qu'à la demande du joueur. *Recommandation* : **ne jamais refermer** automatiquement ; s'il est rouvert à tort par une bascule parasite, le détecter et ne rien renvoyer.
+N7. **Déplacement (`walk`/`navigate`) dans E6 ?** Les exclure du premier lot (3.0), car le pas exige la qualification de la touche de marche en monde, de la zone et du sommeil. *Recommandation* : **exclure du lot 1**, les ajouter en E6.7 après `look`/`open`, avec qualification d'un seul pas.
+N8. **Seuil d'âge des entrées de monde (touches, clic droit) : 500 ms ?** Les clics de menu gardent 250 ms (Q7). *Recommandation* : **500 ms** de départ, réglable, à qualifier ; jamais au-dessus de `MAX_AGE`.
+N9. **Moniteur de relâchement : un processus par session plutôt que par action ?** Réduit 0,1–0,3 s par action **[estimé]** mais change `run_action` (processus long, canal de commande). *Recommandation* : **un moniteur persistant par session** dans `ScreenControl` (nouveau code), `run_action` et le mode assisté restant inchangés.
+N10. **Fenêtre au premier plan : `Windows.focus` automatique ?** Le premier plan peut être redonné (jamais pendant un plan, aucune touche envoyée) ; Windows peut refuser. *Recommandation* : **oui, avant le premier appui seulement**, échec explicite sinon ; jamais de `AttachThreadInput` pendant un plan.
+N11. **Calendrier d'exposition (section 5.1) : `screen-session` d'abord, `json`/`mcp` après `transfer_exact` ?** *Recommandation* : **oui** ; `memory --backend screen` seulement après un parcours de bout en bout par la manageuse.
+N12. **Qualification en direct : opérateur et autorisation.** Qui tient F8 pendant les essais (joueur ou chef de projet) ? Les entrées de chaque série exigent un accord explicite du joueur (précédent 1.13/1.20). *Recommandation* : **accord par série d'essais**, chef de projet en opérateur comme en 1.20, joueur disponible pour F8 ; aucun monde autre que `MinecraftIA-Qualification`.
+
+## 9. Vérification contre AGENTS.md
+
+- **Aucun mod, plugin, datapack, commande, droit d'opérateur** : seules les entrées Windows (`SendInput`, `SetCursorPos`) et la lecture de l'écran ; `forge/` reste hors chemin ; aucune commande du jeu n'est émise (les `/give` d'opérateur de 1.20 restent hors du moteur).
+- **Réglages du client intacts** : `options.txt` lu seulement ; aucune demande de désaffecter « Attaquer », de couper l'entrée brute ou la pause à la perte de focus ; inconnues ⇒ refus ou capacité retirée (Q5).
+- **Rien de codé en dur** : touches du profil, sensibilité, échelle, titres de menus de la langue du client ; les touches fixes (Échap, F3, Maj de menu) sont des constantes déclarées et surchargeables par configuration, **à qualifier**.
+- **Serveur** : `reducedDebugInfo` ⇒ observation seule ; latence mesurée par effet ; menus de plugin refusés par défaut ; autres joueurs non observables (transmis à la manageuse).
+- **Même circuit de validation** : toutes les origines (manageuse, agent local, mode assisté) passent par `Engine.propose` ; les actions d'entretien suivent les mêmes invariants avec leur vérification propre.
+- **Dépendances** : aucune nouvelle ; numpy déjà retenu (Q1).
+- **Dépôt** : aucune capture réelle, aucun actif Minecraft ; tests avec trames et `FakeDesktop` fictifs.
+- **Protocole v1, mémoire, formats** : additifs seulement (5.3) ; migration non requise.
