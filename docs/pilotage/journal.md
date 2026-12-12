@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Gel de la référence décorée
+
+- **Agent / modèle** — Codex au pilotage, `gpt-6-luna` à la vérification indépendante.
+- **Objectif de la session** — Figer la sauvegarde décorée après accord du joueur.
+- **Réalisé** — La sauvegarde solo vanilla FTB Minecraft 1.20.6 remplace la référence sous `worlds/MinecraftIA-Qualification/`. La référence précédente a été conservée sous `worlds/` dans une copie ignorée par Git.
+- **Vérifications** — Verrou de la sauvegarde disponible en accès exclusif. Les 22 fichiers de la référence correspondent à la sauvegarde par SHA-256. Seul `session.lock`, recréé par le jeu, est omis. Aucun code modifié, ni nouvel essai en jeu.
+- **Décisions** — La référence décorée est la source de restauration avant chaque essai.
+- **Non terminé / blocages** — Qualification des interfaces de coffre, des icônes et de la barre d’objets, après autorisation des entrées pour l’essai.
+- **Passation** — Restaurer la référence décorée et qualifier l’observation des coffres simple et double et des objets dans chaque main, y compris le cas d’un objet très sombre.
+
 ## 2026-12-12 — Installation du décor de qualification
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6-luna` à la vérification de la sauvegarde.

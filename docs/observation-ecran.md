@@ -223,7 +223,7 @@ Lecture seule, plus trois entrées envoyées à la main avec l'accord explicite 
 
 ### 1.15 Préparation du décor de qualification (2026-12-12)
 
-La sauvegarde `MinecraftIA-Qualification` a été restaurée et un coffre simple, un coffre double et un lit rouge y ont été installés. Les trois éléments ont été vérifiés visuellement sur Minecraft 1.20.6 vanilla en solo, puis le monde a été enregistré et quitté. Le gel de la copie de référence attend l’accord du joueur. La qualification des interfaces, des icônes et de la barre d’objets avec les mains occupées reste à faire.
+La sauvegarde `MinecraftIA-Qualification` a été restaurée et un coffre simple, un coffre double et un lit rouge y ont été installés. Les trois éléments ont été vérifiés visuellement sur Minecraft 1.20.6 vanilla en solo, puis le monde a été enregistré et quitté. La sauvegarde décorée a été figée avec l’accord du joueur et sert désormais de référence pour les prochains essais. La qualification des interfaces, des icônes et de la barre d’objets avec les mains occupées reste à faire.
 
 ## 2. Découpage capture → lecture → état
 

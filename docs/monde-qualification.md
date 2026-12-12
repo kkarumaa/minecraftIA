@@ -22,11 +22,11 @@ Le moteur et les capacités ne doivent **jamais** utiliser les commandes : elles
 
 ## Copie de référence
 
-L’état initial figé est conservé dans `worlds/MinecraftIA-Qualification/` à la racine du dépôt (dossier ignoré par git, environ 10 Mo). Ne jamais jouer dans cette copie.
+La référence figée est conservée dans `worlds/MinecraftIA-Qualification/` à la racine du dépôt, dans un dossier ignoré par Git. Les essais se font sur la copie restaurée dans l’instance FTB.
 
-Quand un décor de test stable sera installé (coffres, lit, zone balisée), le faire évoluer volontairement : quitter le monde, recopier le dossier vers la référence, et consigner le changement dans le [journal de pilotage](pilotage/journal.md).
+Le 2026-12-12, la sauvegarde décorée avec un coffre simple, un coffre double et un lit rouge est devenue la référence avec l’accord du joueur. L’ancienne référence est conservée à part sous `worlds/`.
 
-Le 2026-12-12, un coffre simple, un coffre double et un lit rouge ont été installés et enregistrés dans la sauvegarde de l’instance FTB. Le passage de cette sauvegarde en référence attend l’accord du joueur. Conserver cette sauvegarde jusqu’au gel, car restaurer la référence actuelle remettrait le décor dans son état initial.
+Pour faire évoluer la référence, quitter le monde après enregistrement et obtenir l’accord du joueur. Copier la sauvegarde en excluant le verrou d’exécution `session.lock`, vérifier la copie et consigner le changement dans le [journal de pilotage](pilotage/journal.md).
 
 ## Restaurer avant un essai
 
