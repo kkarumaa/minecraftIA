@@ -16,20 +16,25 @@ Couche de plateforme du backend ``ScreenControl`` : elle rejoue sous garde les `
 - ``ScreenControl`` compose le ``ScreenObserver`` (``observe``, ``guard``, ``context``… délégués) et ajoute
   ``validate``, ``execute``, ``maintain`` et ``capabilities`` (masque d'observation ∩ actions qualifiées). Dans ce
   lot, ``execute`` et ``maintain`` n'exécutent que des plans fournis ; ``maintain_once`` (E6.2) y ajoute la boucle
-  d'entretien interne (pause, F3, stationnement) et son journal en mémoire ; les clics (E6.3) viennent ensuite.
-  ``ScreenObserver.execute`` refuse toujours :
+  d'entretien interne (pause, F3, stationnement) et son journal en mémoire. E6.3 y ajoute ``click_slot`` (garde du
+  clic de menu par ``ClickSequencer``, non exposé comme capacité) et ``look_by`` (regard par impulsions vérifiées par
+  F3, calibration ``AimCalibration`` enregistrable dans un profil local ignoré). ``ScreenObserver.execute`` refuse
+  toujours :
   ``mc.py observe`` est inchangé.
 
 Une entrée émise, même partiellement, appelle ``after_input(..., ended_at=fin réelle)`` (``maintain``) : la tentative
 est consommée et la preuve ne vaut que pour des trames postérieures à cette fin.
 """
 
+import json
 import multiprocessing as MP
+import os
 import sys
 import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from types import SimpleNamespace
 
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
@@ -37,6 +42,7 @@ from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
 from minecraftia.engine import Stopped
+from minecraftia.navigation import angle_difference
 from minecraftia.screen_actions import (
     Decision,
     Effect,
@@ -53,6 +59,17 @@ from minecraftia.screen_actions import (
     verify_parked,
     verify_pause_exit,
 )
+from minecraftia.screen_aim import (
+    DEFAULT_AIM_LIMITS,
+    AimCalibration,
+    after_look_input,
+    decide_look,
+    f3_orientation,
+    usable_calibration,
+    verify_look,
+    wrap_yaw,
+)
+from minecraftia.screen_click import ClickSequencer
 from minecraftia.screen_input import (
     DEFAULT_FIXED_KEYS,
     DEFAULT_LIMITS,
@@ -75,6 +92,7 @@ JOURNAL_MAX = 1000  # entrées conservées en mémoire pour la consultation (les
 MAX_REREADS = 3  # relectures au plus après une entrée d'entretien (deux absences concordantes suffisent à suspendre)
 REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence mesurée ; à qualifier)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
+LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
 F8_VK = 0x77
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
 
@@ -154,6 +172,50 @@ class MaintenanceCycle:
     effect: str | None = None
     rereads: int = 0
     decisions: tuple = ()  # ((action, a agi, motif), ...) dans l'ordre d'évaluation
+
+
+@dataclass(frozen=True)
+class LookResult:
+    """Issue de ``look_by`` : ``aligned`` (dans la tolérance, éventuellement sans aucune entrée), ``unaligned`` (borne
+    d'impulsions atteinte), ``refused`` (aucune entrée à cause de ``reason``), ``unverified`` (une impulsion a été
+    émise mais sa rotation n'est pas prouvée : aucune autre impulsion, relire), ``interrupted`` (entrée interrompue)."""
+
+    status: str
+    reason: str
+    impulses: int = 0
+    orientation: tuple | None = None  # dernier (lacet, tangage) lu par F3
+    remaining: tuple | None = None  # (lacet, tangage) restant, degrés
+    rotations: tuple = ()  # rotation observée après chaque impulsion
+    gain: str = ""  # estimated | measured
+
+
+@dataclass(frozen=True)
+class ClickRecord:
+    """Dernier clic émis (même partiellement) : la preuve de son effet vient d'une lecture distincte."""
+
+    attempt: object
+    completed: bool
+
+
+def load_aim(path):
+    """Calibration du regard enregistrée (profil local ignoré) ; ``None`` si absente ou illisible : réestimer."""
+    if path is None:
+        return None
+    try:
+        return AimCalibration.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+    except (OSError, ValueError, InputRefused):
+        return None
+
+
+def save_aim(path, calibration):
+    """Écrit la calibration (remplacement atomique) ; sans ``path``, rien n'est écrit."""
+    if path is None:
+        return
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(calibration.to_dict(), indent=2, allow_nan=False), encoding="utf-8")
+    os.replace(temp, path)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -370,18 +432,22 @@ class ScreenInputs:
     def holds(self):
         return self._local if self.monitor is None else self.monitor.holds
 
-    def run(self, plan, *, frames=None, focus_first=False):
+    def run(self, plan, *, frames=None, focus_first=False, confirm=None):
         """Exécute ``plan`` ; rend un ``InputReport`` ou lève ``InputAborted`` (``InputStopped`` pour F8) après avoir
-        relâché toutes les entrées. ``frames`` : trames concordantes d'un plan de clic de menu (``require_fresh``)."""
+        relâché toutes les entrées. ``frames`` : trames concordantes d'un plan de clic de menu (``require_fresh``).
+        ``confirm(frame)`` (facultatif) examine la trame de confirmation prise par ce plan, avant la première entrée :
+        s'il lève ``InputRefused``, rien n'est émis (garde du clic, E6.3)."""
         validate_plan(plan, self.limits)
+        if confirm is not None and not callable(confirm):
+            raise InputRefused("invalid_plan", "Contrôle de la trame de confirmation invalide.")
         if not self._busy.acquire(blocking=False):
             raise InputRefused("busy", "Un plan d'entrées est déjà en cours d'exécution.")
         try:
-            return self._run(plan, frames, focus_first)
+            return self._run(plan, frames, focus_first, confirm)
         finally:
             self._busy.release()
 
-    def _run(self, plan, frames, focus_first):
+    def _run(self, plan, frames, focus_first, confirm=None):
         state, failure = _Run(), None
         try:
             holds = self.holds
@@ -394,6 +460,9 @@ class ScreenInputs:
             state.phase = "confirm"
             frame = self.source.grab()
             state.frame_seq = frame.seq
+            if confirm is not None:
+                state.phase = "confirm_check"
+                confirm(frame)
             holds.arm(self.wall() + plan.max_seconds + DEADLINE_MARGIN)
             state.started_at = self.clock()
             for index, step in enumerate(plan.steps):
@@ -515,7 +584,8 @@ class ScreenControl:
     qualification = "screen_operator_trial"
 
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
-                 fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY):
+                 fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
+                 aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE):
         if (not isinstance(inputs, ScreenInputs) or not hasattr(observer, "observe") or settle < 0
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
@@ -529,6 +599,9 @@ class ScreenControl:
         self.suspended = None  # motif ``action:code`` tant que l'entretien est suspendu
         self._park, self._checks, self._count = None, {}, 0
         self._lock = None
+        self.aim, self.aim_limits, self.aim_path, self.look_settle = aim, aim_limits, aim_path, look_settle
+        self.last_click = None  # ``ClickRecord`` du dernier clic émis
+        self.last_look = None  # ``LookResult`` du dernier regard
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -838,6 +911,121 @@ class ScreenControl:
                                              detail, **{k: v for k, v in fields.items()
                                                         if k in ("act", "read_seq", "effect", "next")}))
 
+    # -- clic de menu gardé (E6.3) -----------------------------------------------------------------------
+
+    def click_slot(self, read, index, *, shift=False):
+        """Garde puis clic gauche (Maj + clic si ``shift``) sur la case ``index`` de ``read`` (lecture complète curseur
+        garé), par ``ClickSequencer`` : refus fermé sans clic si la garde échoue, relâchement après tout échec. Rend le
+        ``ClickOutcome`` ; **ne conclut pas** sur l'effet : l'appelant le prouve par une lecture distincte
+        (``outcome.attempt.expectation``). Une entrée émise, même partielle, consomme la tentative (``last_click``) et
+        interdit tout second clic automatique."""
+        try:
+            outcome = self._sequencer().click(read, index, shift=shift)
+        except InputRefused as error:
+            attempt = getattr(error, "attempt", None)
+            if attempt is not None:
+                self.last_click = ClickRecord(attempt, False)
+            raise
+        self.last_click, self.last_input = ClickRecord(outcome.attempt, True), outcome.report
+        self._settle()
+        return outcome
+
+    def _sequencer(self):
+        observer, inputs = self.observer, self.inputs
+        policy = self.policy if self.policy is not None else observer.config.policy
+        return ClickSequencer(observer.profile, policy, grab=inputs.source.grab, move=inputs.run, press=self._press,
+                              clock=inputs.clock, limits=self.limits, fixed=self.fixed,
+                              style=observer.config.menu_style, templates=observer.config.templates)
+
+    def _press(self, plan, *, frames, confirm):
+        return self.inputs.run(plan, frames=frames, confirm=confirm)
+
+    # -- regard par impulsions vérifiées (E6.3) ----------------------------------------------------------
+
+    def calibration(self):
+        """Calibration du regard du profil courant : celle enregistrée si elle correspond aux réglages de souris,
+        sinon l'estimation (``InputRefused`` si ces réglages sont inconnus)."""
+        stored = self.aim if self.aim is not None else load_aim(self.aim_path)
+        self.aim = usable_calibration(self.observer.profile, stored)
+        return self.aim
+
+    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None):
+        """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés, par impulsions de souris
+        relatives bornées, **chacune vérifiée** par la lecture de l'orientation de F3 (une lecture par impulsion). Le
+        gain estimé est remplacé par le gain mesuré à chaque impulsion prouvée. Sans F3 lisible, aucune entrée. Une
+        rotation déjà dans la tolérance n'émet rien. Jamais de renvoi après une impulsion non prouvée : ``unverified``.
+        Une entrée interrompue (F8, focus) lève ``InputAborted`` après relâchement ; ``last_look`` en garde l'état."""
+        limits = self.aim_limits if limits is None else limits
+        if (any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in (dyaw, dpitch))):
+            raise Uncertain("Regard : degrés finis attendus.")
+        profile = self.observer.profile
+        try:
+            calibration = self.calibration()
+        except InputRefused as error:
+            return self._looked(LookResult("refused", error.code))
+        pending, target, impulses, rotations = None, None, 0, []
+
+        def result(status, reason, orientation=None, remaining=None):
+            return self._looked(LookResult(status, reason, impulses, orientation, remaining, tuple(rotations),
+                                           calibration.source.value))
+        while True:
+            if pending is not None:
+                self._pause(self.look_settle)
+            read = self._read_for_maintenance()
+            if read is None:
+                return result("refused" if pending is None else "unverified", "read_failed")
+            if pending is not None:
+                check = verify_look(pending, read, calibration, profile, limits=limits)
+                self._journal("verification", "look", check.code, check.detail, read_seq=read.observation.seq,
+                              effect=check.effect.value, next=check.next.value)
+                calibration = self.aim = check.calibration
+                self._save_aim(calibration)
+                if check.yaw is not None:
+                    rotations.append((check.yaw, check.pitch))
+                pending = None
+                if check.effect is not Effect.EXPECTED:
+                    return result("unverified", check.code)
+            orientation, why = f3_orientation(read)
+            if orientation is None:
+                return result("refused", why)
+            if target is None:
+                target = (wrap_yaw(orientation[0] + dyaw), orientation[1] + dpitch)
+            decision = decide_look(read, profile, calibration, target, now=self.observer.clock(), limits=limits,
+                                   input_limits=self.limits)
+            self._journal("decision", "look", decision.reason, decision.detail, act=decision.act,
+                          read_seq=read.observation.seq)
+            seen = orientation[:2]
+            remaining = decision.remaining or (angle_difference(target[0], seen[0]), target[1] - seen[1])
+            if not decision.act:
+                return result("aligned" if decision.reason == "within_tolerance" else "refused", decision.reason,
+                              seen, remaining)
+            if impulses >= limits.max_impulses:
+                return result("unaligned", "max_impulses", seen, remaining)
+            try:
+                report = self.inputs.run(decision.plan)
+            except InputAborted as error:
+                self._journal("aborted", "look", error.code, f"entrée émise : {error.emitted} ; {error}")
+                if error.emitted:
+                    impulses += 1
+                self._looked(LookResult("interrupted", error.code, impulses, seen, remaining, tuple(rotations),
+                                        calibration.source.value))
+                raise
+            self.last_input = report
+            impulses += 1
+            pending = after_look_input(decision.expectation, ended_at=report.ended_at, settle=self.look_settle)
+            self._journal("input", "look", decision.reason, f"{decision.dx} et {decision.dy} counts",
+                          at=report.ended_at)
+
+    def _looked(self, result):
+        self.last_look = result
+        return result
+
+    def _save_aim(self, calibration):
+        try:
+            save_aim(self.aim_path, calibration)
+        except OSError as error:
+            self._journal("aim_save_failed", "look", "aim_save_failed", str(error))
+
     # -- interne -----------------------------------------------------------------------------------------
 
     def _plan(self, action, before):
@@ -862,13 +1050,14 @@ class ScreenControl:
 def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,
                          qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
                          fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
-                         **observer_options):
+                         aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
     - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
     - ``inputs`` ou ``desktop`` (``Windows`` par défaut) + ``target`` (fenêtre choisie par ``hwnd``) + ``monitor``
       (``SessionMonitor`` par défaut) ;
-    - ``start`` : prend le verrou d'entrées et démarre le moniteur ; le fermer par ``close()`` ou ``with``.
+    - ``start`` : prend le verrou d'entrées et démarre le moniteur ; le fermer par ``close()`` ou ``with`` ;
+    - ``aim_path`` : fichier local ignoré de la calibration du regard (aucune écriture sans lui).
 
     Le HWND du ``target`` doit être celui de la source de trames de l'observateur."""
     if observer is None:
@@ -888,12 +1077,13 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
     if source_hwnd is not None and inputs.target.get("hwnd") != source_hwnd:
         raise Uncertain("La fenêtre des entrées doit être celle de la source de trames.")
     control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
-                            fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay)
+                            fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
+                            aim_limits=aim_limits)
     return control.start() if start else control
 
 
 __all__ = [
-    "Holds", "InputAborted", "InputReport", "InputStopped", "MaintenanceCycle", "MaintenanceEntry",
-    "MaintenanceResult", "ScreenControl", "ScreenInputs",
-    "SessionMonitor", "build_screen_control", "monitor_loop", "release_codes", "run_monitor",
+    "ClickRecord", "Holds", "InputAborted", "InputReport", "InputStopped", "LookResult", "MaintenanceCycle",
+    "MaintenanceEntry", "MaintenanceResult", "ScreenControl", "ScreenInputs", "SessionMonitor",
+    "build_screen_control", "load_aim", "monitor_loop", "release_codes", "run_monitor", "save_aim",
 ]

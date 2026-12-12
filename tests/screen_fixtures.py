@@ -1022,3 +1022,90 @@ class FakeFrameSource:
         self.seq += 1
         self.log.append(("grab", self.seq))
         return captured(self.fixture, self.seq, self.clock() - self.age)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lot E6.3 : scène de coffre qui suit le curseur (clic gardé) et caméra simulée (regard)
+# ---------------------------------------------------------------------------------------------------
+
+class HoverSource:
+    """``FrameSource`` du clic de menu : un coffre simulé dont la case sous le curseur est surlignée (survol).
+
+    ``cursor`` est mis à jour par le test (par exemple depuis ``FakeDesktop.on_input``). ``slots`` : contenu (voir
+    ``menu_frame``) ; ``title`` : titre ; ``world`` : vrai montre la vue de jeu (l'interface s'est fermée).
+    ``on_grab(source, n)`` est appelé avant la ``n``-ième capture : le scénario change alors la scène. ``tick``
+    fait avancer l'horloge simulée à chaque capture ; ``age`` vieillit les trames."""
+
+    def __init__(self, clock, spec, *, slots=None, title=None, age=0.0, tick=0.01, log=None, hwnd=None):
+        self.clock, self.spec, self.age, self.tick = clock, spec, age, tick
+        self.slots, self.title, self.world, self.on_grab = slots, title, False, None
+        self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
+        self.log = [] if log is None else log
+        self.seq, self.grabs, self._cache = 0, 0, {}
+        base = menu_frame("chest27", slots=slots, title=title)
+        self.centers, self.scale, self.park = base.truth["centers"], base.scale, base.truth["park"]
+        self.cursor = CursorState(True, self.park)
+        if hwnd is not None:
+            self.hwnd = hwnd
+
+    def guard(self):
+        return None
+
+    def hovered(self):
+        """Indice de la case sous le curseur, ou ``None``."""
+        xy = self.cursor.client_xy
+        if xy is None:
+            return None
+        half = 9 * self.scale
+        for index, (cx, cy) in enumerate(self.centers):
+            if abs(xy[0] - cx) < half and abs(xy[1] - cy) < half:
+                return index
+        return None
+
+    def fixture(self):
+        key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world)
+        if key not in self._cache:
+            if self.world:
+                self._cache[key] = world_scene(self.spec)
+            else:
+                self._cache[key] = menu_scene(menu_frame("chest27", slots=self.slots, title=self.title,
+                                                         hover_slot=self.hovered()), self.spec)
+        return self._cache[key]
+
+    def grab(self, *, not_before=0.0):
+        self.grabs += 1
+        if self.on_grab is not None:
+            self.on_grab(self, self.grabs)
+        self.clock.advance(self.tick)
+        self.seq += 1
+        self.log.append(("grab", self.seq))
+        frame = captured(self.fixture(), self.seq, self.clock() - self.age, cursor=self.cursor)
+        if self.late.get(self.grabs):
+            self.clock.advance(self.late[self.grabs])
+        return frame
+
+
+class SimCamera:
+    """Caméra simulée : applique à (lacet, tangage) les mouvements relatifs reçus par ``FakeDesktop`` avec le gain
+    réel ``gain`` (degrés par count, par axe) et publie la vue de jeu à F3 mis à jour dans le banc de lecture.
+    ``deliver=False`` : l'entrée est perdue (entrée brute non reçue) ; ``moves`` garde les entrées reçues."""
+
+    def __init__(self, bench, spec, *, gain=(0.135, 0.135), deliver=True):
+        self.bench, self.spec, self.gain, self.deliver = bench, spec, gain, deliver
+        self.yaw, self.pitch, self.moves, self._cache = spec.yaw, spec.pitch, [], {}
+        self.publish()
+
+    def __call__(self, event):
+        if event[0] != "move":
+            return
+        self.moves.append(event[1:])
+        if self.deliver:
+            self.yaw = (self.yaw + event[1] * self.gain[0] + 180.0) % 360.0 - 180.0
+            self.pitch = max(-90.0, min(90.0, self.pitch + event[2] * self.gain[1]))
+            self.publish()
+
+    def publish(self):
+        key = (round(self.yaw, 1), round(self.pitch, 1))
+        if key not in self._cache:
+            self._cache[key] = world_scene(replace(self.spec, yaw=key[0], pitch=key[1]))
+        self.bench.fixture = self._cache[key]

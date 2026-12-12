@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lot E6.3 : clic gardé et regard
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la vérification, Sonnet au développement.
+- **Objectif de la session** — Livrer le lot E6.3 de [execution-ecran.md](../execution-ecran.md).
+- **Réalisé** — `be5b9a1` poussé avec l’accord du joueur. `src/minecraftia/screen_click.py` (séquence gardée, motifs de refus, `ClickAttempt`), `src/minecraftia/screen_aim.py` (gain estimé puis mesuré par F3, tolérance, absence de rotation), `runtime/screen_control.py` (`confirm` dans `ScreenInputs.run`, `click_slot`, `look_by`, calibration locale) ; 76 tests ; `HoverSource` et `SimCamera`. Script local non exécuté `captures/qualification-e6/clic_regard_direct.py`.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 995 tests, dont 1 sauté ; `src` n’importe pas `runtime`.
+- **Décisions** — Aucune capacité exposée avant E6.4 ; refus de garde en `InputRefused`, entrée interrompue en `InputAborted`.
+- **Non terminé / blocages** — Qualification en direct du clic et du regard (monde à restaurer) ; points de dette E6.3.
+- **Passation** — Qualifier le clic et le regard en direct, puis E6.4.
+
 ## 2026-12-12 — Premier plan et stationnement qualifiés en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

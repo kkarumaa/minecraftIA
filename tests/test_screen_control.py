@@ -6,6 +6,7 @@ du test de démarrage, qui ne tient aucune entrée."""
 import ast
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,14 +25,17 @@ from runtime.screen_control import (
     ScreenInputs,
     SessionMonitor,
     build_screen_control,
+    load_aim,
     monitor_loop,
     release_codes,
+    save_aim,
 )
 from runtime.screen_observer import ScreenObserver
 
 import screen_fixtures as fx
 from minecraftia.engine import Stopped
 from minecraftia.screen_actions import decide_pause_exit
+from minecraftia.screen_aim import GainSource
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import (
     LEFT_BUTTON,
@@ -39,6 +43,7 @@ from minecraftia.screen_input import (
     InputRefused,
     key_down,
     key_up,
+    plan_click,
     plan_fixed_keytap,
     plan_move_to,
     plan_pulse_look,
@@ -193,6 +198,28 @@ class TestOrderAndFreshness(InputCase):
             self.inputs.run(long_hold)
         self.assertEqual(caught.exception.code, "hold_too_long")
         self.assertEqual(self.log, [])  # pas même de capture
+
+
+class TestConfirmHook(InputCase):
+    def test_the_hook_sees_the_executors_own_frame_before_any_input(self):
+        seen = []
+        self.build().run(TAP, confirm=lambda frame: seen.append((frame.seq, len(self.sent()))))
+        self.assertEqual(seen, [(1, 0)])  # trame n° 1, aucune entrée encore émise
+
+    def test_a_refusing_hook_means_no_input_and_nothing_to_release(self):
+        def refuse(frame):
+            raise InputRefused("interface_closed", "fermée")
+        with self.assertRaises(InputAborted) as caught:
+            self.build().run(TAP, confirm=refuse)
+        self.assertEqual((caught.exception.code, caught.exception.emitted, caught.exception.completed),
+                         ("interface_closed", False, 0))
+        self.assertEqual(self.sent(), [])
+        self.assertAllReleased()
+        self.assertEqual(self.inputs.holds.deadline.value, 0.0)
+
+    def test_a_hook_that_is_not_callable_is_refused(self):
+        with self.assertRaises(InputRefused):
+            self.build().run(TAP, confirm="oui")
 
 
 class TestReleaseAfterFailure(InputCase):
@@ -1004,6 +1031,331 @@ class TestFocusBeforeRead(MaintenanceCase):
         self.desktop.foreground, self.bench.window = False, fx.window(foreground=False)
         self.control.maintain_once(focus=True)
         self.assertEqual(self.log.count(("focus",)), 2)  # un focus par cycle, pas plus
+
+
+LOOK_SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=None)
+CLICK_SLOT = 1
+OTHER_SLOTS = [None, ("minecraft:coal", 9)] + [None] * 61
+
+
+class ClickCase(unittest.TestCase):
+    """Clic de menu gardé de bout en bout : ``ScreenControl.click_slot`` sur un coffre qui suit le curseur simulé.
+    Grabs de la source : 1 (plan de déplacement 1), 2 (survol), 3, 4 (garée), 5, 6 (survol), 7 (trame de l'appui)."""
+
+    def build(self, *, slots=None, title=None, **source_options):
+        scene = fx.menu_scene(fx.menu_frame("chest27", slots=slots, title=title), SPEC)
+        self.bench = fx.ReportBench(scene, QWERTY, CursorState(True, scene.truth["park"]))
+        self.clock, self.log, self.tripped = self.bench.clock, [], []
+        self.desktop = fx.FakeDesktop(self.clock, log=self.log)
+        self.source = fx.HoverSource(self.clock, SPEC, slots=slots, title=title, log=self.log, **source_options)
+        self.desktop.on_input = self.follow
+        inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, sleep=self.clock.advance,
+                              wall=self.clock, trip_stop=lambda: self.tripped.append(True))
+        self.control = ScreenControl(self.bench.adapter, inputs)
+        self.read = self.bench.read()
+        self.source.seq = self.bench.seq
+        return self.control
+
+    def follow(self, event):
+        if event[0] == "point":
+            self.source.cursor = CursorState(True, (event[1], event[2]))
+
+    def buttons(self):
+        return [event for event in self.log if event[0] == "button"]
+
+    def after_the_last_move(self):
+        last = max(index for index, event in enumerate(self.log) if event[0] == "point")
+        return self.log[last + 1:]
+
+    def refused(self, code, *, emitted=False):
+        """Refus de la garde (``InputRefused``) ou échec de l'exécuteur (``InputAborted``, avec ``emitted``)."""
+        with self.assertRaises(InputRefused) as caught:
+            self.control.click_slot(self.read, CLICK_SLOT)
+        self.assertEqual((caught.exception.code, getattr(caught.exception, "emitted", False)), (code, emitted))
+        return caught.exception
+
+
+class TestClickSlot(ClickCase):
+    def test_the_guarded_click_moves_then_presses_once_without_moving_the_cursor_after_the_guard(self):
+        self.build()
+        center = self.read.interface.layout.slots[CLICK_SLOT].center
+        outcome = self.control.click_slot(self.read, CLICK_SLOT)
+        self.assertEqual([e[1:] for e in self.log if e[0] == "point"],
+                         [center, self.read.parking_point, center])
+        self.assertEqual(self.buttons(), [("button", LEFT_BUTTON, True), ("button", LEFT_BUTTON, False)])
+        self.assertEqual({event[0] for event in self.after_the_last_move()}, {"grab", "button"})
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.inputs.holds.owned(), ())
+        record = self.control.last_click
+        self.assertTrue(record.completed)
+        self.assertEqual((record.attempt.slot, record.attempt.frames), (CLICK_SLOT, 4))
+        self.assertIs(self.control.last_input, outcome.report)
+        # Le séquenceur ne conclut pas : la preuve exige une lecture postérieure à l'appui (``Expectation``).
+        self.assertGreater(record.attempt.expectation().not_before, outcome.report.started_at)
+
+    def test_interface_closed_between_the_reading_and_the_click_sends_no_button(self):
+        self.build()
+        self.source.on_grab = lambda source, n: setattr(source, "world", n >= 6)
+        self.refused("interface_closed")
+        self.assertEqual(self.buttons(), [])
+        self.assertIsNone(self.control.last_click)
+
+    def test_interface_closed_on_the_executors_own_frame_sends_no_button(self):
+        self.build()
+        self.source.on_grab = lambda source, n: setattr(source, "world", n >= 7)
+        self.refused("interface_closed")
+        self.assertEqual(self.buttons(), [])
+        self.assertEqual(self.desktop.down, set())
+        self.assertIsNone(self.control.last_click)
+
+    def test_a_confirmation_frame_that_is_too_old_sends_no_button(self):
+        for late in ({6: 0.3}, {7: 0.3}):
+            with self.subTest(late=late):
+                self.build()
+                self.source.late = late
+                self.refused("stale_capture")
+                self.assertEqual(self.buttons(), [])
+
+    def test_a_modified_thumbnail_sends_no_button(self):
+        self.build()
+        self.source.on_grab = lambda source, n: setattr(source, "slots", OTHER_SLOTS if n >= 2 else None)
+        self.refused("content_changed")
+        self.build()
+        self.source.on_grab = lambda source, n: setattr(source, "slots", OTHER_SLOTS if n >= 7 else None)
+        self.refused("frames_discordant")
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_click_plan_with_a_single_frame_is_refused_by_the_executor_before_any_input(self):
+        self.build()
+        plan = plan_click(ALLOWED)
+        with self.assertRaises(InputAborted) as caught:
+            self.control.inputs.run(plan, frames=1)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("frames_insufficient", False))
+        self.assertEqual(self.buttons(), [])
+
+    def test_release_after_a_failed_button_up_and_no_second_click(self):
+        self.build()
+        self.desktop.fail_on, self.desktop.fail_mode = 4, "before"  # 3 déplacements, puis appui (3) et relâchement (4)
+        error = self.refused("send_failed", emitted=True)
+        self.assertEqual(error.release_errors, ())
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual([e[2] for e in self.buttons()], [True, False, False])  # relâchement relancé une fois
+        self.assertFalse(self.control.last_click.completed)  # tentative consommée, jamais rejouée
+        self.assertEqual(self.after_the_last_move()[-1], ("button", LEFT_BUTTON, False))
+
+    def test_f8_during_the_click_releases_the_button(self):
+        self.build()
+
+        def stop_on_press(event):
+            self.follow(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.desktop.stop_file = True
+        self.desktop.on_input = stop_on_press
+        with self.assertRaises(InputStopped) as caught:
+            self.control.click_slot(self.read, CLICK_SLOT)
+        self.assertTrue(caught.exception.emitted)
+        self.assertIsNotNone(caught.exception.attempt)
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.inputs.holds.owned(), ())
+        self.assertEqual(self.buttons()[-1], ("button", LEFT_BUTTON, False))
+        self.assertFalse(self.control.last_click.completed)
+
+    def test_focus_lost_after_the_guard_sends_no_second_input_and_releases(self):
+        self.build()
+        self.desktop.on_input = lambda event: (self.follow(event),
+                                               setattr(self.desktop, "lost_focus_at", 0.0)
+                                               if event == ("button", LEFT_BUTTON, True) else None)
+        with self.assertRaises(InputAborted) as caught:
+            self.control.click_slot(self.read, CLICK_SLOT)
+        self.assertEqual(caught.exception.code, "focus_lost")
+        self.assertEqual(self.desktop.down, set())
+
+    def test_shift_click_keeps_shift_around_the_click(self):
+        self.build()
+        self.control.click_slot(self.read, CLICK_SLOT, shift=True)
+        tail = [event for event in self.after_the_last_move() if event[0] != "grab"]
+        self.assertEqual(tail, [("key", SHIFT, True), ("button", LEFT_BUTTON, True), ("button", LEFT_BUTTON, False),
+                                ("key", SHIFT, False)])
+        self.assertEqual(self.desktop.down, set())
+
+    def test_the_policy_and_the_style_come_from_the_observer_and_a_lax_policy_is_refused(self):
+        from minecraftia.screen_policy import ScreenPolicy
+        self.build()
+        self.control.policy = ScreenPolicy(require_parked_recheck=False)
+        with self.assertRaises(InputRefused) as caught:
+            self.control.click_slot(self.read, CLICK_SLOT)
+        self.assertEqual(caught.exception.code, "policy_not_strict")
+        self.assertEqual(self.log, [])
+
+    def test_click_is_not_a_published_capability_yet(self):
+        self.build()
+        self.assertNotIn("click_slot", self.control.capabilities)
+        self.assertEqual(self.control.capabilities, ())
+
+
+class LookCase(unittest.TestCase):
+    """Regard par impulsions vérifiées : la caméra simulée tourne avec le gain réel ``gain`` (degrés par count)."""
+
+    def build(self, *, gain=(0.135, 0.135), deliver=True, profile=QWERTY, **options):
+        scene = fx.world_scene(LOOK_SPEC)
+        self.bench = fx.ReportBench(scene, profile, CursorState(False, None))
+        self.clock, self.log, self.tripped = self.bench.clock, [], []
+        self.desktop = fx.FakeDesktop(self.clock, log=self.log)
+        self.source = fx.FakeFrameSource(self.clock, FRAME, log=self.log)
+        self.camera = fx.SimCamera(self.bench, LOOK_SPEC, gain=gain, deliver=deliver)
+        self.desktop.on_input = self.camera
+        inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, sleep=self.clock.advance,
+                              wall=self.clock, trip_stop=lambda: self.tripped.append(True))
+        self.control = ScreenControl(self.bench.adapter, inputs, **options)
+        return self.control
+
+    def impulses(self):
+        """Counts émis par impulsion (somme des pas relatifs entre deux lectures)."""
+        return [entry.detail for entry in self.control.journal if entry.kind == "input"]
+
+    def moves(self):
+        return [event for event in self.log if event[0] == "move"]
+
+
+class TestLook(LookCase):
+    def test_estimated_gain_then_measured_gain_drives_the_next_impulse(self):
+        self.build()
+        self.assertEqual(self.control.calibration().yaw.source, GainSource.ESTIMATED)
+        result = self.control.look_by(3.0, -2.0)
+        self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"))
+        self.assertGreaterEqual(result.impulses, 2)
+        # Gain estimé : 3 degrés / 0,15 = 20 counts, bornés à 12.
+        self.assertEqual(self.impulses()[0], "12 et -12 counts")
+        aim = self.control.aim
+        self.assertEqual((aim.yaw.source, aim.pitch.source), (GainSource.MEASURED, GainSource.MEASURED))
+        self.assertAlmostEqual(aim.yaw.degrees_per_count, 0.135, delta=0.004)  # mesuré par F3, pas l'estimé 0,15
+        self.assertEqual(result.gain, "measured")
+        # Chaque impulsion est suivie d'une lecture distincte qui la prouve.
+        kinds = [(e.kind, e.action) for e in self.control.journal]
+        self.assertEqual(kinds.count(("verification", "look")), result.impulses)
+        self.assertAlmostEqual(self.camera.yaw, -87.0, delta=0.5)
+        self.assertAlmostEqual(self.camera.pitch, 28.0, delta=0.5)
+        self.assertEqual(self.desktop.down, set())
+
+    def test_the_second_impulse_uses_the_measured_gain(self):
+        self.build()
+        self.control.look_by(3.0, 0.0)
+        first, second = (int(text.split()[0]) for text in self.impulses()[:2])
+        self.assertEqual(first, 12)
+        measured = round(1.4 / 0.1333)  # reste ~1,4 degré, gain mesuré ~0,133 : 10 ou 11 counts, pas 9 (estimé)
+        self.assertIn(second, (measured - 1, measured, measured + 1))
+        self.assertGreater(second, 9)
+
+    def test_a_null_rotation_sends_no_input_at_all(self):
+        self.build()
+        for dyaw, dpitch in ((0.0, 0.0), (0.3, -0.2)):
+            result = self.control.look_by(dyaw, dpitch)
+            self.assertEqual((result.status, result.reason, result.impulses), ("aligned", "within_tolerance", 0))
+        self.assertEqual(self.moves(), [])
+
+    def test_no_observed_rotation_is_absent_never_retried_and_withdraws_the_look(self):
+        self.build(deliver=False)
+        first = self.control.look_by(3.0, 0.0)
+        self.assertEqual((first.status, first.reason, first.impulses), ("unverified", "raw_input_not_delivered", 1))
+        self.assertEqual(len(self.moves()), 12)  # une seule impulsion, aucune répétition automatique
+        self.assertEqual(self.control.aim.undelivered, 1)
+        second = self.control.look_by(3.0, 0.0)
+        self.assertEqual((second.status, second.reason), ("unverified", "raw_input_not_delivered"))
+        self.assertEqual(len(self.moves()), 24)
+        third = self.control.look_by(3.0, 0.0)  # regard retiré pour ce profil : plus aucune entrée
+        self.assertEqual((third.status, third.reason, third.impulses), ("refused", "raw_input_not_delivered", 0))
+        self.assertEqual(len(self.moves()), 24)
+
+    def test_unreadable_f3_refuses_the_look_without_any_input(self):
+        self.build()
+        self.bench.fixture = fx.world_scene(LOOK_SPEC, f3=False)
+        result = self.control.look_by(3.0, 0.0)
+        self.assertEqual((result.status, result.reason, result.impulses), ("refused", "f3_closed", 0))
+        self.assertEqual(self.moves(), [])
+
+    def test_f3_lost_after_the_impulse_means_the_rotation_is_not_proven_and_nothing_follows(self):
+        self.build()
+        original = self.camera.publish
+
+        def lose_f3():
+            original()
+            if self.camera.moves:
+                self.bench.fixture = fx.world_scene(LOOK_SPEC, f3=False)
+        self.camera.publish = lose_f3
+        result = self.control.look_by(3.0, 0.0)
+        self.assertEqual((result.status, result.reason, result.impulses), ("unverified", "f3_closed", 1))
+        self.assertEqual(len(self.moves()), 12)
+
+    def test_unknown_mouse_settings_remove_the_look(self):
+        self.build(profile=fx.fictive_profile())
+        result = self.control.look_by(3.0, 0.0)
+        self.assertEqual((result.status, result.reason), ("refused", "unknown_mouse_settings"))
+        self.assertEqual(self.moves(), [])
+
+    def test_f8_during_a_look_releases_and_stops(self):
+        self.build()
+
+        def stop_after_move(event):
+            self.camera(event)
+            if event[0] == "move":
+                self.desktop.stop_file = True
+        self.desktop.on_input = stop_after_move
+        with self.assertRaises(InputStopped) as caught:
+            self.control.look_by(3.0, 0.0)
+        self.assertTrue(caught.exception.emitted)
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.inputs.holds.owned(), ())
+        self.assertEqual((self.control.last_look.status, self.control.last_look.reason),
+                         ("interrupted", "stopped"))
+
+    def test_the_impulse_budget_is_bounded(self):
+        from minecraftia.screen_aim import AimLimits
+        self.build()
+        result = self.control.look_by(20.0, 0.0, limits=AimLimits(max_impulses=2))
+        self.assertEqual((result.status, result.reason, result.impulses), ("unaligned", "max_impulses", 2))
+
+    def test_pitch_beyond_the_stop_is_refused(self):
+        self.build()
+        result = self.control.look_by(0.0, 70.0)  # 30 + 70 > 89
+        self.assertEqual((result.status, result.reason, result.impulses), ("refused", "pitch_limit", 0))
+        self.assertEqual(self.moves(), [])
+
+    def test_invalid_degrees_are_refused(self):
+        self.build()
+        for bad in (float("nan"), float("inf"), 1000.0, "3"):
+            with self.assertRaises(Uncertain):
+                self.control.look_by(bad, 0.0)
+
+    def test_the_calibration_is_saved_as_measured_and_reloaded_only_for_the_same_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "reports" / "aim.json"
+            self.build(aim_path=path)
+            self.control.look_by(3.0, 0.0)
+            saved = load_aim(path)
+            self.assertEqual(saved.yaw.source, GainSource.MEASURED)
+            self.assertEqual(saved.pitch.source, GainSource.ESTIMATED)  # l'axe vertical n'a pas été mesuré
+            self.assertEqual(saved.source, GainSource.ESTIMATED)
+            self.assertFalse(path.with_name("aim.json.tmp").exists())
+            # Même réglage : la mesure est reprise ; autre sensibilité : retour à l'estimation.
+            self.build(aim_path=path)
+            self.assertEqual(self.control.calibration().yaw.source, GainSource.MEASURED)
+            text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
+            other = fx.options_profile("", text=text.replace("mouseSensitivity:0.5", "mouseSensitivity:0.8"))
+            self.build(aim_path=path, profile=other)
+            self.assertEqual(self.control.calibration().yaw.source, GainSource.ESTIMATED)
+
+    def test_corrupt_or_missing_calibration_files_fall_back_to_the_estimate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "aim.json"
+            self.assertIsNone(load_aim(path))
+            self.assertIsNone(load_aim(None))
+            path.write_text("{pas du json", encoding="utf-8")
+            self.assertIsNone(load_aim(path))
+            path.write_text('{"format": 9}', encoding="utf-8")
+            self.assertIsNone(load_aim(path))
+            save_aim(None, None)  # sans chemin, rien n'est écrit
+            self.build(aim_path=path)
+            self.assertEqual(self.control.calibration().yaw.source, GainSource.ESTIMATED)
 
 
 class TestFactory(unittest.TestCase):

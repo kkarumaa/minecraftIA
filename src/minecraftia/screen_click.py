@@ -1,0 +1,246 @@
+"""Séquenceur du clic de menu gardé (lot E6.3, Q7 et 3.7 de docs/execution-ecran.md).
+
+Logique pure, sans Windows : les trames, le déplacement du curseur et l'exécution du plan de clic sont **injectés**
+(``runtime/screen_control.py`` les fournit). Le séquenceur enchaîne la garde exigée par ``click_permission`` :
+
+    lecture complète curseur garé (``ScreenRead``) < déplacement vers la case < trame survolée
+    < déplacement vers le point de stationnement < trame garée < déplacement vers la case < trame survolée
+    < ``click_permission`` < plan de clic (appui tenu <= 80 ms, relâchement)
+
+Garanties, testées en simulation :
+
+- aucun clic n'est émis sans au moins 2 trames concordantes (la lecture et les confirmations), la dernière
+  datant de 250 ms au plus au moment de l'appui, montrant le même menu ouvert, la même case et la même vignette ;
+- **aucun déplacement du curseur après la garde** : le plan de clic ne contient ni ``MOVE_TO`` ni ``MOVE_REL`` ;
+  la trame que l'exécuteur prend lui-même juste avant l'appui est contrôlée à son tour (``confirm``) ;
+- tout doute refuse sans entrée de clic (interface changée, trame trop ancienne, vignette modifiée, case
+  différente, curseur hors de la case), avec un motif stable (``ClickMotif.value``) ;
+- le relâchement après échec est celui de l'exécuteur (``ScreenInputs.run``) ;
+- le séquenceur **ne conclut jamais** sur l'effet : il rend un ``ClickAttempt`` dont la preuve exige une lecture
+  distincte (postérieure à la trame de garde et à la fin de l'entrée), et ne renvoie jamais de second clic.
+
+Le module n'importe jamais ``runtime/``.
+"""
+
+import math
+import time
+from dataclasses import dataclass
+
+from .engine import MAX_AGE
+from .screen_actions import Expectation
+from .screen_contracts import CapturedFrame
+from .screen_input import (
+    DEFAULT_FIXED_KEYS,
+    DEFAULT_LIMITS,
+    InputRefused,
+    plan_click,
+    plan_move_to,
+    plan_shift_click,
+)
+from .screen_layout import DEFAULT_TEMPLATES
+from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
+from .screen_menus import read_interface
+from .screen_observation import Interface
+from .screen_policy import ClickMotif, ScreenPolicy, click_permission, menu_acceptance
+from .screen_profile import ClientProfile
+from .screen_reader import ScreenRead, click_target_with_parked, hovered_confirmation, parked_confirmation
+from .state import Uncertain
+
+HOVER_SETTLE = 0.02  # s, entre la fin d'un déplacement et la trame qui doit montrer le survol (à qualifier)
+
+
+@dataclass(frozen=True)
+class ClickAttempt:
+    """Ce que le séquenceur a émis. La preuve de l'effet vient d'une lecture **distincte** de celle-ci : le
+    séquenceur ne conclut pas. ``after_seq`` : trame de confirmation prise par l'exécuteur juste avant l'appui ;
+    ``ended_at`` : fin réelle de l'entrée (même partielle)."""
+
+    label: str
+    slot: int
+    point: tuple
+    shift: bool
+    fingerprint: str
+    frames: int  # trames concordantes (lecture + confirmations) au moment de la garde
+    after_seq: int
+    started_at: float
+    ended_at: float
+    frame_age: float  # s, âge de la trame de garde à la première entrée
+
+    def expectation(self, settle=0.0):
+        """``Expectation`` de ``screen_actions`` : lecture postérieure à la garde et à la fin de l'entrée."""
+        if type(settle) not in (int, float) or not math.isfinite(settle) or settle < 0:
+            raise InputRefused("invalid_check", "Stabilisation invalide.")
+        return Expectation(self.label, self.after_seq, self.ended_at + settle, fingerprint=self.fingerprint,
+                           point=self.point)
+
+
+@dataclass(frozen=True)
+class ClickOutcome:
+    attempt: ClickAttempt
+    report: object  # compte rendu de l'exécuteur (``InputReport``)
+    permission: tuple
+
+
+def proof_is_distinct(attempt, observation, settle=0.0):
+    """Une lecture n'est une preuve que si elle est strictement postérieure à la trame de garde et à la fin de
+    l'entrée (+ stabilisation) : ``observation.seq`` et ``captured_at`` (trame la plus ancienne dont elle dépend)."""
+    return (isinstance(attempt, ClickAttempt) and type(observation.seq) is int and observation.seq > attempt.after_seq
+            and type(observation.captured_at) in (int, float)
+            and observation.captured_at > attempt.ended_at + settle)
+
+
+def _refuse(motif, message):
+    code = motif.value if isinstance(motif, ClickMotif) else str(motif)
+    return InputRefused(code, message)
+
+
+def _require(permission):
+    allowed, motif = permission
+    if allowed is not True or motif is not ClickMotif.ALLOWED:
+        raise _refuse(motif, f"Clic refusé par la garde : {getattr(motif, 'value', motif)}.")
+
+
+class ClickSequencer:
+    """Garde et émission d'un clic de case.
+
+    ``grab(not_before=...)`` rend un ``CapturedFrame`` ; ``move(plan)`` exécute un plan de déplacement absolu du
+    curseur système (``plan_move_to``, pixels client) et rend quand il est terminé ;
+    ``press(plan, frames=..., confirm=...)`` exécute le plan de clic et rend son compte rendu (``completed``,
+    ``started_at``, ``ended_at``, ``frame_seq``, ``frame_age``) ou lève ``InputRefused``
+    (avec ``emitted`` si une entrée a eu lieu). ``clock`` : ``time.monotonic``."""
+
+    def __init__(self, profile, policy, *, grab, move, press, clock=time.monotonic, limits=DEFAULT_LIMITS,
+                 fixed=DEFAULT_FIXED_KEYS, style=DEFAULT_MENU_STYLE, templates=DEFAULT_TEMPLATES,
+                 hover_settle=HOVER_SETTLE, max_read_age=MAX_AGE):
+        if (not isinstance(profile, ClientProfile) or not isinstance(policy, ScreenPolicy)
+                or not all(callable(item) for item in (grab, move, press, clock))
+                or type(hover_settle) not in (int, float) or not math.isfinite(hover_settle) or hover_settle < 0
+                or type(max_read_age) not in (int, float) or not 0 < max_read_age <= MAX_AGE):
+            raise InputRefused("invalid_click", "Séquenceur : profil, politique, collaborateurs ou bornes invalides.")
+        if not policy.require_parked_recheck:
+            raise InputRefused("policy_not_strict", "Le clic exige la relecture curseur garé (ScreenPolicy.strict).")
+        self.profile, self.policy, self.limits, self.fixed = profile, policy, limits, fixed
+        self.grab, self.move, self.press, self.clock = grab, move, press, clock
+        self.style, self.templates = style, templates
+        self.hover_settle, self.max_read_age = hover_settle, max_read_age
+
+    # -- API ---------------------------------------------------------------------------------------------
+
+    def click(self, read, index, *, shift=False, label=None):
+        """Garde puis clic gauche (Maj + clic si ``shift``) sur la case ``index`` de la lecture ``read`` (lecture
+        complète curseur garé). Rend un ``ClickOutcome`` ou lève ``InputRefused`` (``InputAborted`` après une entrée
+        interrompue, avec l'attribut ``attempt``) ; jamais de seconde tentative."""
+        cell, center = self._precheck(read, index)
+        observation = read.observation
+        confirmations = []
+        size = observation.window.size
+        hovered = self._look_at(center, cell, size)
+        confirmations.append(hovered_confirmation(hovered, self.profile, index, style=self.style,
+                                                  templates=self.templates))
+        away = self._look_at(read.parking_point, cell, size, parked=True)
+        confirmations.append(parked_confirmation(away, self.profile, index, style=self.style,
+                                                 templates=self.templates))
+        last = self._look_at(center, cell, size)
+        confirmations.append(hovered_confirmation(last, self.profile, index, style=self.style,
+                                                  templates=self.templates))
+        hovered_reading = read_interface(last.frame, self.profile, captured_at=last.captured_at, cursor=last.cursor,
+                                         style=self.style, templates=self.templates, contents=False)
+        try:
+            target = click_target_with_parked(hovered_reading, read.interface, read.cursor, index)
+        except Uncertain as error:
+            motif = self._target_motif(observation, confirmations[-1])
+            raise _refuse(motif, f"Case non vérifiable sur la dernière trame : {error}") from error
+        hold = self.limits.tap_hold
+        permission = click_permission(observation, last.cursor, self.clock(), self.policy, profile=self.profile,
+                                      current_window=last.window, confirmations=tuple(confirmations), target=target,
+                                      hold=hold)
+        _require(permission)
+        plan = (plan_shift_click(permission, self.fixed, hold, limits=self.limits) if shift
+                else plan_click(permission, hold, limits=self.limits))
+        name = label or plan.label
+        frames = 1 + len(confirmations)
+
+        def confirm(frame):
+            """Dernier contrôle, sur la trame que l'exécuteur prend lui-même juste avant l'appui."""
+            final = hovered_confirmation(frame, self.profile, index, style=self.style, templates=self.templates)
+            _require(click_permission(observation, frame.cursor, self.clock(), self.policy, profile=self.profile,
+                                      current_window=frame.window, confirmations=(*confirmations, final),
+                                      target=target, hold=hold))
+
+        def attempt(report=None, error=None):
+            ended = report.ended_at if report is not None else error.ended_at
+            return ClickAttempt(name, index, center, bool(shift), observation_fingerprint(read), frames,
+                                report.frame_seq if report is not None else last.seq,
+                                report.started_at if report is not None else ended, ended,
+                                report.frame_age if report is not None else 0.0)
+        try:
+            report = self.press(plan, frames=frames, confirm=confirm)
+        except InputRefused as error:
+            if getattr(error, "emitted", False):  # entrée émise, même partielle : la tentative est consommée
+                error.attempt = attempt(error=error)
+            raise
+        return ClickOutcome(attempt(report=report), report, permission)
+
+    # -- étapes ------------------------------------------------------------------------------------------
+
+    def _precheck(self, read, index):
+        """Refus sans aucun déplacement : lecture, case, menu et curseur garé de départ."""
+        if not isinstance(read, ScreenRead) or type(index) is not int:
+            raise InputRefused("invalid_click", "Lecture complète et indice de case entiers attendus.")
+        observation = read.observation
+        if self.clock() - observation.captured_at > self.max_read_age:
+            raise InputRefused("stale_observation", "Lecture trop ancienne : relire avant de viser une case.")
+        interface = observation.interface
+        if not interface.ok or interface.value is not self.policy.expected_interface:
+            raise _refuse(ClickMotif.INTERFACE_NOT_EXPECTED, "Le menu attendu n'est pas lu ouvert.")
+        if observation.menu is None or observation.interface.value is Interface.WORLD:
+            raise _refuse(ClickMotif.WORLD_CLICK_FORBIDDEN, "Aucun clic de case sans menu lu.")
+        accepted, motif = menu_acceptance(observation.menu, self.profile, self.policy)
+        if not accepted:
+            raise _refuse(motif, "Menu non accepté : aucun clic.")
+        layout = read.interface.layout
+        if layout is None or not 0 <= index < len(layout.slots) or not layout.verified[index]:
+            raise InputRefused("slot_unverified", "Case non vérifiée sur la lecture garée : aucun clic.")
+        cell = layout.slots[index]
+        if read.interface.thumbnails.get(index) is None:
+            raise InputRefused("slot_unverified", "Vignette de la case non lue : aucun clic.")
+        cursor = read.cursor
+        if not cursor.showing or cursor.client_xy is None or cell.contains(cursor.client_xy):
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING,
+                          "La lecture n'a pas été faite curseur garé hors de la case.")
+        point = read.parking_point
+        if (point is None or len(point) != 2 or cell.contains(tuple(point))
+                or not (0 <= point[0] < observation.window.size[0] and 0 <= point[1] < observation.window.size[1])):
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Point de stationnement absent ou sur la case.")
+        return cell, cell.center
+
+    def _target_motif(self, observation, last):
+        """Pourquoi la case n'a pu être visée : interface fermée, autre menu, ou case illisible (contenu changé)."""
+        if last.interface is not self.policy.expected_interface:
+            return ClickMotif.INTERFACE_CLOSED
+        if last.menu_fingerprint != observation.menu.fingerprint:
+            return ClickMotif.FRAMES_DISCORDANT
+        return ClickMotif.CONTENT_CHANGED
+
+    def _look_at(self, point, cell, size, *, parked=False):
+        """Déplace le curseur au point demandé, puis prend une trame postérieure au déplacement ; refuse si le curseur
+        n'est pas là où il doit être (sur la case, ou hors d'elle pour la relecture garée)."""
+        self.move(plan_move_to(tuple(point), size, label="click_move", limits=self.limits))
+        frame = self.grab(not_before=self.clock() + self.hover_settle)
+        if not isinstance(frame, CapturedFrame):
+            raise InputRefused("frames_insufficient", "Trame de confirmation invalide.")
+        xy = frame.cursor.client_xy
+        if not frame.cursor.showing or xy is None:
+            raise _refuse(ClickMotif.CURSOR_HIDDEN, "Curseur non visible sur la trame de confirmation.")
+        if parked == cell.contains(xy):
+            raise _refuse(ClickMotif.CURSOR_OUTSIDE_CELL if not parked else ClickMotif.PARKED_RECHECK_MISSING,
+                          "Le curseur n'est pas à l'endroit demandé sur la trame de confirmation.")
+        return frame
+
+
+def observation_fingerprint(read):
+    menu = read.observation.menu
+    return menu.fingerprint if menu is not None else ""
+
+
+__all__ = ["HOVER_SETTLE", "ClickAttempt", "ClickOutcome", "ClickSequencer", "proof_is_distinct"]
