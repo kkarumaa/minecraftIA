@@ -1,0 +1,557 @@
+"""Fiches d'actions du backend d'exécution par écran (lot E6.0, sections 3 et 8 de docs/execution-ecran.md).
+
+Logique pure, sans Windows ni entrée réelle. Pour chaque action du premier lot, une fiche (``ActionSheet``) décrit
+paramètres, préconditions observables, entrées, bornes, effet attendu, observation qui le prouve et réconciliation.
+Les actions d'entretien de session (catégorie B : sortie de pause, ouverture de F3, stationnement du pointeur) sont
+**internes** (N1) : elles n'entrent pas dans ``RULES``. Pour chacune, ``decide_*`` décide à partir d'une lecture
+(``ScreenRead``) et produit le plan d'entrées et la preuve attendue, ``verify_*`` classe l'effet sur une lecture
+distincte postérieure : attendu, absent ou ambigu, sans jamais proposer de renvoi automatique.
+
+Règles de la section 8, appliquées ici :
+- N2 : une seule tentative de sortie de pause par apparition (``MaintenanceState.pause``) ; une deuxième lecture de
+  la pause n'ouvre pas de deuxième Échap ;
+- N6 : F3 n'est jamais refermé (aucune fonction ne le fait) ; une tentative d'ouverture non résolue bloque toute
+  autre touche F3 tant que F3 n'a pas été lu ouvert ;
+- N1/N3/N7 : prise et pose de piles sont des primitives de qualification ; ni marche ni navigation dans ce lot.
+"""
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from enum import StrEnum
+
+from .engine import MAX_AGE, RULES
+from .screen_f3 import F3Expectation, F3State, F3Verdict, verify_f3_opened
+from .screen_f3 import decide_f3_open as f3_open_decision
+from .screen_input import (
+    DEFAULT_FIXED_KEYS,
+    DEFAULT_LIMITS,
+    FixedKeys,
+    InputPlan,
+    InputRefused,
+    PlanScope,
+    plan_click,
+    plan_fixed_keytap,
+    plan_keytap,
+    plan_move_to,
+    plan_pulse_look,
+    plan_shift_click,
+)
+from .screen_observation import BLOCKING_PROBLEMS, Interface
+from .screen_policy import ScreenPolicy, menu_acceptance
+from .screen_profile import ClientProfile, ProfileReason
+
+PARK_TOLERANCE = 2  # px : écart admis entre le point de stationnement demandé et le curseur relu
+
+
+class Effect(StrEnum):
+    EXPECTED = "expected"  # l'effet attendu est prouvé par une observation distincte
+    ABSENT = "absent"  # l'observation distincte montre l'état d'avant
+    AMBIGUOUS = "ambiguous"  # ni l'un ni l'autre : illisible, non distincte, autre état
+
+
+class Next(StrEnum):
+    """Suite permise ; il n'existe volontairement aucune valeur « renvoyer » : jamais de répétition automatique."""
+
+    CONTINUE = "continue"
+    REREAD = "reread"  # relire sans rien envoyer (au-delà de la latence)
+    SUSPEND = "suspend"  # suspendre les actions d'entretien et informer la manageuse
+
+
+@dataclass(frozen=True)
+class EffectCheck:
+    effect: Effect
+    code: str
+    detail: str
+    next: Next
+
+    def __post_init__(self):
+        if not isinstance(self.effect, Effect) or not isinstance(self.next, Next) or not self.code:
+            raise InputRefused("invalid_check", "Verdict d'effet invalide.")
+
+
+@dataclass(frozen=True)
+class Expectation:
+    """Preuve attendue d'une entrée d'entretien : lecture postérieure à ``after_seq`` et à ``not_before``."""
+
+    action: str
+    after_seq: int
+    not_before: float  # monotonic : décision, puis fin de l'entrée (``after_input``)
+    fingerprint: str | None = None  # stationnement : menu qui doit rester ouvert
+    point: tuple | None = None  # stationnement : point visé (pixels client)
+    before_xy: tuple | None = None  # stationnement : curseur avant l'entrée
+
+
+@dataclass(frozen=True)
+class MaintenanceState:
+    """Tentatives d'entretien non résolues ; chaque nouvelle lecture les efface si le but est atteint ou quitté."""
+
+    pause: Expectation | None = None  # tentative de sortie de pause de l'apparition en cours
+    f3: Expectation | None = None  # tentative d'ouverture de F3 non confirmée
+
+
+@dataclass(frozen=True)
+class Decision:
+    act: bool
+    reason: str
+    detail: str
+    plan: InputPlan | None = None
+    expectation: Expectation | None = None
+    focus_first: bool = False  # N10 : donner le premier plan (aucune touche) avant la première entrée du plan
+    state: MaintenanceState = MaintenanceState()  # état après lecture ; ``after_input`` y inscrit la tentative
+
+
+def _interface(observation):
+    field = observation.interface
+    return field.value if field.ok and field.value is not Interface.UNKNOWN else None
+
+
+def observe_state(state, report):
+    """État d'entretien après une lecture : la sortie de pause est résolue dès qu'une autre interface est lue avec
+    certitude ; l'ouverture de F3 dès qu'il est lu ouvert (ou réduit)."""
+    observation = report.observation
+    interface = _interface(observation)
+    pause = state.pause if interface is None or interface is Interface.PAUSE else None
+    f3 = None if report.f3.state in (F3State.OPEN, F3State.REDUCED) else state.f3
+    return MaintenanceState(pause, f3)
+
+
+def after_input(state, expectation, *, ended_at, settle=0.0):
+    """État après une entrée d'entretien émise (même partiellement) : la tentative est consommée et la preuve ne
+    vaut que pour des trames postérieures à ``ended_at + settle``."""
+    if (not isinstance(expectation, Expectation) or type(ended_at) not in (int, float) or not math.isfinite(ended_at)
+            or type(settle) not in (int, float) or settle < 0):
+        raise InputRefused("invalid_check", "Tentative d'entretien : preuve ou instant invalide.")
+    attempt = replace(expectation, not_before=max(expectation.not_before, ended_at + settle))
+    if expectation.action == "pause_exit":
+        return replace(state, pause=attempt)
+    if expectation.action == "f3_open":
+        return replace(state, f3=attempt)
+    return state
+
+
+def _refuse(reason, detail, state, **extra):
+    return Decision(False, str(reason), detail, state=state, **extra)
+
+
+def _gate(report, profile, now, max_age, state):
+    """Préconditions communes aux actions d'entretien ; ``(état, refus ou None)``."""
+    if (not hasattr(report, "observation") or not isinstance(profile, ClientProfile)
+            or type(now) not in (int, float) or not math.isfinite(now)):
+        return state, _refuse("invalid", "Lecture, profil ou instant invalide.", state)
+    state = observe_state(state, report)
+    observation = report.observation
+    reasons = [r for r in profile.reasons if r is not ProfileReason.UNKNOWN_FORMAT]
+    if reasons:
+        return state, _refuse("profile_blocking", "Profil bloquant : " + ", ".join(r.value for r in reasons), state)
+    if observation.window.minimized:
+        return state, _refuse("window_minimized", "La fenêtre de jeu est réduite : aucune entrée.", state)
+    if any(p.code in BLOCKING_PROBLEMS for p in observation.problems):
+        return state, _refuse("observation_blocked", "Observation périmée ou incohérente : aucune entrée.", state)
+    if now - observation.captured_at > max_age:
+        return state, _refuse("stale", "Observation périmée : aucune entrée.", state)
+    return state, None
+
+
+# ---------------------------------------------------------------------------------------------------
+# Plans des actions
+# ---------------------------------------------------------------------------------------------------
+
+def plan_pause_exit(fixed=DEFAULT_FIXED_KEYS, *, limits=DEFAULT_LIMITS):
+    """Échap, une seule impulsion (touche fixe, jamais un raccourci d'``options.txt``)."""
+    return plan_fixed_keytap(fixed.code("escape"), label="pause_exit", limits=limits)
+
+
+def plan_f3_open(fixed=DEFAULT_FIXED_KEYS, *, limits=DEFAULT_LIMITS):
+    """F3, une seule impulsion. Il n'existe pas de plan de fermeture : F3 reste ouvert (N6)."""
+    return plan_fixed_keytap(fixed.code("debug"), label="f3_open", limits=limits)
+
+
+def plan_park(point, size, *, limits=DEFAULT_LIMITS):
+    """Un déplacement absolu du curseur vers le point de stationnement, sans touche ni bouton."""
+    return plan_move_to(point, size, label="park", limits=limits)
+
+
+def plan_open(profile, *, limits=DEFAULT_LIMITS):
+    """Impulsion du raccourci « utiliser » du profil (``key.use``), jamais le bouton gauche."""
+    return replace(plan_keytap(profile, "key.use", limits=limits), label="open")
+
+
+def plan_close(profile=None, fixed=DEFAULT_FIXED_KEYS, *, via="escape", limits=DEFAULT_LIMITS):
+    """Fermeture d'une interface : Échap (par défaut, sans dépendance au clavier) ou ``key.inventory`` du profil."""
+    if via == "escape":
+        return plan_fixed_keytap(fixed.code("escape"), label="close", limits=limits)
+    if via == "inventory":
+        return replace(plan_keytap(profile, "key.inventory", limits=limits), label="close")
+    raise InputRefused("invalid_plan", "Fermeture : « escape » ou « inventory » attendu.")
+
+
+def plan_pickup_stack(permission, *, limits=DEFAULT_LIMITS):
+    return replace(plan_click(permission, limits=limits), label="pickup_stack")
+
+
+def plan_place_stack(permission, *, limits=DEFAULT_LIMITS):
+    return replace(plan_click(permission, limits=limits), label="place_stack")
+
+
+def plan_transfer(permission, fixed=DEFAULT_FIXED_KEYS, *, limits=DEFAULT_LIMITS):
+    return replace(plan_shift_click(permission, fixed, limits=limits), label="transfer_exact")
+
+
+def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, **params):
+    """Plan d'entrées d'une action du premier lot, par son nom. Paramètres : ``dx``/``dy`` (look), ``point`` et
+    ``size`` (park), ``permission`` (prises, poses, transfert), ``via`` (close). Refuse les actions hors lot."""
+    if name == "pause_exit":
+        return plan_pause_exit(fixed, limits=limits)
+    if name == "f3_open":
+        return plan_f3_open(fixed, limits=limits)
+    if name == "park":
+        return plan_park(params.get("point"), params.get("size"), limits=limits)
+    if name == "look":
+        return plan_pulse_look(params.get("dx"), params.get("dy"), profile=profile, limits=limits)
+    if name == "open":
+        return plan_open(profile, limits=limits)
+    if name == "close":
+        return plan_close(profile, fixed, via=params.get("via", "escape"), limits=limits)
+    if name == "pickup_stack":
+        return plan_pickup_stack(params.get("permission"), limits=limits)
+    if name == "place_stack":
+        return plan_place_stack(params.get("permission"), limits=limits)
+    if name == "transfer_exact":
+        return plan_transfer(params.get("permission"), fixed, limits=limits)
+    raise InputRefused("unknown_action", f"Action hors du premier lot : {name}.")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Sortie de l'écran de pause (3.1)
+# ---------------------------------------------------------------------------------------------------
+
+def decide_pause_exit(report, profile, state=MaintenanceState(), *, now, fixed=DEFAULT_FIXED_KEYS,
+                      limits=DEFAULT_LIMITS, max_age=MAX_AGE):
+    """Échap seulement si l'écran de pause est lu avec certitude, profil non bloquant, fenêtre non réduite, et si
+    aucune tentative n'a déjà été faite pour cette apparition (N2) : une deuxième trame de pause ne rouvre pas de
+    deuxième Échap. Une fenêtre qui n'est pas au premier plan demande ``focus_first`` (N10)."""
+    state, refusal = _gate(report, profile, now, max_age, state)
+    if refusal is not None:
+        return refusal
+    observation = report.observation
+    interface = _interface(observation)
+    if interface is not Interface.PAUSE:
+        reason = "interface_not_pause" if interface is not None else "interface_uncertain"
+        return _refuse(reason, "L'écran de pause n'est pas lu avec certitude : aucune touche.", state)
+    if state.pause is not None:
+        return _refuse("already_attempted", "Une sortie de pause a déjà été tentée pour cette apparition : relire.",
+                       state)
+    try:
+        plan = plan_pause_exit(fixed, limits=limits)
+    except InputRefused as error:
+        return _refuse(error.code, str(error), state)
+    expectation = Expectation("pause_exit", observation.seq, now)
+    return Decision(True, "pause_visible", "Écran de pause lu : une tentative d'Échap.", plan, expectation,
+                    focus_first=not observation.window.foreground, state=state)
+
+
+def verify_pause_exit(expectation, report):
+    """Effet de l'Échap sur une lecture distincte : la vue de jeu est revenue (attendu), la pause persiste (absent,
+    sans renvoi : attendre la latence puis relire), autre chose (ambigu)."""
+    observation = report.observation
+    distinct = _distinct(expectation, observation)
+    if distinct is not None:
+        return distinct
+    if observation.window.minimized:
+        return EffectCheck(Effect.AMBIGUOUS, "window_minimized", "Fenêtre réduite : effet illisible.", Next.REREAD)
+    if any(p.code in BLOCKING_PROBLEMS for p in observation.problems):
+        return EffectCheck(Effect.AMBIGUOUS, "unreadable", "Lecture périmée ou incohérente.", Next.REREAD)
+    interface = _interface(observation)
+    if interface is Interface.WORLD:
+        captured = not report.cursor.showing
+        return EffectCheck(Effect.EXPECTED, "world_view",
+                           "Vue de jeu sur une trame postérieure" + ("" if captured else " (curseur encore visible)"),
+                           Next.CONTINUE)
+    if interface is Interface.PAUSE:
+        return EffectCheck(Effect.ABSENT, "pause_persists",
+                           "La pause est toujours lue : ne pas renvoyer Échap, relire au-delà de la latence.",
+                           Next.REREAD)
+    if interface is None:
+        return EffectCheck(Effect.AMBIGUOUS, "interface_uncertain", "Interface non établie après la touche.",
+                           Next.REREAD)
+    return EffectCheck(Effect.AMBIGUOUS, "unexpected_interface", "Une autre interface que la vue de jeu est lue.",
+                       Next.SUSPEND)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Ouverture de F3 (3.2) : jamais de fermeture
+# ---------------------------------------------------------------------------------------------------
+
+def decide_f3_open(report, profile, state=MaintenanceState(), *, now, fixed=DEFAULT_FIXED_KEYS,
+                   limits=DEFAULT_LIMITS, max_age=MAX_AGE):
+    """Une touche F3 seulement si F3 est fermé de façon certaine (``screen_f3.decide_f3_open``) et si aucune
+    tentative précédente n'est restée sans confirmation : F3 est une bascule, un second appui pourrait le refermer."""
+    state, refusal = _gate(report, profile, now, max_age, state)
+    if refusal is not None:
+        return refusal
+    observation = report.observation
+    if state.f3 is not None:
+        return _refuse("already_attempted", "Une ouverture de F3 est déjà tentée et non confirmée : relire.", state)
+    try:
+        code = fixed.code("debug")
+        plan = plan_f3_open(fixed, limits=limits)
+    except InputRefused as error:
+        return _refuse("unknown_key", str(error), state)
+    decision = f3_open_decision(report.f3, profile, seq=observation.seq, captured_at=observation.captured_at,
+                              now=now, max_age=max_age, interface=observation.interface, key_code=code)
+    if not decision.press:
+        return _refuse(decision.reason.value, decision.detail, state)
+    return Decision(True, decision.reason.value, decision.detail, plan, Expectation("f3_open", observation.seq, now),
+                    focus_first=not observation.window.foreground, state=state)
+
+
+def verify_f3_open(expectation, report):
+    """Effet de la touche F3 sur une lecture distincte. Absent : F3 est toujours fermé, ne pas réappuyer."""
+    observation = report.observation
+    check = verify_f3_opened(F3Expectation(expectation.after_seq, expectation.not_before), report.f3,
+                             seq=observation.seq, captured_at=observation.captured_at)
+    if check.verdict is F3Verdict.NOT_DISTINCT:
+        return EffectCheck(Effect.AMBIGUOUS, "not_distinct", check.detail, Next.REREAD)
+    if observation.window.minimized or _interface(observation) is not Interface.WORLD:
+        return EffectCheck(Effect.AMBIGUOUS, "interface_changed",
+                           "La vue de jeu n'est plus établie après la touche : ne pas retoucher F3.", Next.REREAD)
+    if check.verdict is F3Verdict.CONFIRMED:
+        return EffectCheck(Effect.EXPECTED, "f3_open", check.detail, Next.CONTINUE)
+    if check.verdict is F3Verdict.NOT_VISIBLE:
+        return EffectCheck(Effect.ABSENT, "f3_still_closed", check.detail + " : ne pas réappuyer, relire.",
+                           Next.REREAD)
+    return EffectCheck(Effect.AMBIGUOUS, "f3_state_uncertain", check.detail + " : ne pas retoucher F3.", Next.REREAD)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Stationnement du pointeur (3.3)
+# ---------------------------------------------------------------------------------------------------
+
+def decide_park(report, profile, policy, state=MaintenanceState(), *, now, during_click=False,
+                limits=DEFAULT_LIMITS, max_age=MAX_AGE):
+    """Un déplacement du curseur vers ``report.parking_point`` si des cases dépendent du curseur, dans un menu de
+    coffre accepté. Jamais pendant un clic (``auto_park``), jamais de bouton : une pile portée reste attachée."""
+    state, refusal = _gate(report, profile, now, max_age, state)
+    if refusal is not None:
+        return refusal
+    if not isinstance(policy, ScreenPolicy):
+        return _refuse("invalid", "Politique d'écran invalide.", state)
+    if during_click:
+        return _refuse("during_click", "Aucun stationnement pendant un clic : le curseur doit rester sur la case.",
+                       state)
+    observation = report.observation
+    menu = observation.menu
+    if _interface(observation) is not Interface.CHEST or menu is None:
+        return _refuse("interface_not_menu", "Aucun menu de coffre lu : rien à garer.", state)
+    accepted, motif = menu_acceptance(menu, profile, policy)
+    if not accepted:
+        return _refuse("menu_not_accepted", f"Menu non accepté ({motif}) : aucune entrée.", state)
+    if not report.needs_parking or report.parking_point is None:
+        return _refuse("not_needed", "Aucune case ne dépend du curseur : pas de stationnement.", state)
+    point = tuple(report.parking_point)
+    try:
+        plan = plan_park(point, observation.window.size, limits=limits)
+    except InputRefused as error:
+        return _refuse(error.code, str(error), state)
+    cursor = report.cursor.client_xy
+    expectation = Expectation("park", observation.seq, now, fingerprint=menu.fingerprint, point=point,
+                              before_xy=None if cursor is None else tuple(cursor))
+    return Decision(True, "cursor_over_cells", "Cases inconnues sous le curseur : un déplacement vers le point "
+                                              "de stationnement.", plan, expectation,
+                    focus_first=not observation.window.foreground, state=state)
+
+
+def _near(first, second):
+    return (first is not None and second is not None
+            and max(abs(first[0] - second[0]), abs(first[1] - second[1])) <= PARK_TOLERANCE)
+
+
+def verify_parked(expectation, report):
+    """Effet du stationnement : cases lisibles (``cursor_not_parked`` absent), curseur lu sur le point visé, même
+    menu. Aucun effet sur le monde : toute issue non attendue conduit à relire."""
+    observation = report.observation
+    distinct = _distinct(expectation, observation)
+    if distinct is not None:
+        return distinct
+    if any(p.code in BLOCKING_PROBLEMS for p in observation.problems) or observation.window.minimized:
+        return EffectCheck(Effect.AMBIGUOUS, "unreadable", "Lecture périmée, incohérente ou fenêtre réduite.",
+                           Next.REREAD)
+    menu = observation.menu
+    if _interface(observation) is not Interface.CHEST or menu is None or menu.fingerprint != expectation.fingerprint:
+        return EffectCheck(Effect.AMBIGUOUS, "menu_changed", "Le menu lu avant le déplacement n'est plus celui-ci.",
+                           Next.REREAD)
+    cursor = report.cursor
+    if not cursor.showing or cursor.client_xy is None:
+        return EffectCheck(Effect.AMBIGUOUS, "cursor_unreadable", "Curseur système illisible après le déplacement.",
+                           Next.REREAD)
+    parked = not report.needs_parking and not any(p.code == "cursor_not_parked" for p in observation.problems)
+    if parked and _near(cursor.client_xy, expectation.point):
+        return EffectCheck(Effect.EXPECTED, "parked", "Curseur sur le point de stationnement, cases lisibles.",
+                           Next.CONTINUE)
+    if not parked and _near(cursor.client_xy, expectation.before_xy):
+        return EffectCheck(Effect.ABSENT, "cursor_unmoved", "Le curseur n'a pas bougé et des cases restent inconnues.",
+                           Next.REREAD)
+    return EffectCheck(Effect.AMBIGUOUS, "cursor_elsewhere",
+                       "Le curseur n'est ni sur le point visé ni à sa place d'origine : relire.", Next.REREAD)
+
+
+def _distinct(expectation, observation):
+    """``None`` si la lecture est strictement postérieure à la décision et à l'entrée, sinon un verdict ambigu."""
+    if (not isinstance(expectation, Expectation) or type(observation.seq) is not int
+            or type(observation.captured_at) not in (int, float) or not math.isfinite(observation.captured_at)):
+        return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve ou identité de lecture invalide.", Next.SUSPEND)
+    if observation.seq <= expectation.after_seq or observation.captured_at <= expectation.not_before:
+        return EffectCheck(Effect.AMBIGUOUS, "not_distinct",
+                           "Aucune observation distincte de celle qui a motivé l'entrée.", Next.REREAD)
+    return None
+
+
+def reconcile(checks: Sequence[EffectCheck]):
+    """Verdict de plusieurs lectures distinctes successives après une même entrée (jamais de renvoi).
+
+    Absent puis attendu : effet tardif, attendu. Attendu puis autre chose, ou lectures qui divergent : ambigu,
+    suspension. Deux absences consécutives : l'effet est absent pour de bon (la manageuse en est informée).
+    Une seule lecture non concluante : relire."""
+    if not checks:
+        return EffectCheck(Effect.AMBIGUOUS, "no_reading", "Aucune lecture distincte après l'entrée.", Next.REREAD)
+    last = checks[-1]
+    earlier = checks[:-1]
+    if last.effect is Effect.EXPECTED:
+        if any(c.effect is Effect.EXPECTED for c in earlier) and not all(c.effect is Effect.EXPECTED for c in earlier):
+            return EffectCheck(Effect.AMBIGUOUS, "diverging", "Lectures divergentes.", Next.SUSPEND)
+        return last
+    if any(c.effect is Effect.EXPECTED for c in earlier):
+        return EffectCheck(Effect.AMBIGUOUS, "diverging", "L'effet attendu a été lu puis a disparu.", Next.SUSPEND)
+    if last.effect is Effect.ABSENT:
+        if earlier and earlier[-1].effect is Effect.ABSENT:
+            return EffectCheck(Effect.ABSENT, last.code, last.detail + " (confirmé par deux lectures)", Next.SUSPEND)
+        return last
+    if earlier and earlier[-1].effect is Effect.AMBIGUOUS:
+        return EffectCheck(Effect.AMBIGUOUS, last.code, last.detail, Next.SUSPEND)
+    return last
+
+
+# ---------------------------------------------------------------------------------------------------
+# Fiches d'actions
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ActionSheet:
+    name: str
+    category: str  # "maintenance" (interne, N1), "catalogue" (dans RULES) ou "qualification" (primitive, N3)
+    order: int  # ordre de qualification de la section 3.0
+    parameters: dict  # schéma des paramètres (celui de RULES pour une capacité du catalogue)
+    preconditions: tuple
+    inputs: str
+    bounds: tuple
+    effect: str
+    proof: str
+    reconcile: str
+    scope: PlanScope
+    limits: dict
+
+    def to_dict(self):
+        return {"name": self.name, "category": self.category, "order": self.order,
+                "parameters": dict(self.parameters), "preconditions": list(self.preconditions),
+                "inputs": self.inputs, "bounds": list(self.bounds), "effect": self.effect, "proof": self.proof,
+                "reconcile": self.reconcile, "scope": self.scope.value, "limits": dict(self.limits)}
+
+
+def _sheet(name, category, order, preconditions, inputs, bounds, effect, proof, reconcile_text, scope=PlanScope.WORLD,
+           parameters=None, limits=None):
+    if parameters is None:
+        parameters = dict(RULES[name][1]) if name in RULES else {}
+    return ActionSheet(name, category, order, parameters, tuple(preconditions), inputs, tuple(bounds), effect, proof,
+                       reconcile_text, scope, limits or {})
+
+
+SHEETS = {sheet.name: sheet for sheet in (
+    _sheet("pause_exit", "maintenance", 1,
+           ("Écran de pause lu avec certitude (rafale concordante).",
+            "Profil sans motif bloquant, fenêtre non réduite.",
+            "Aucune tentative déjà faite pour cette apparition de la pause."),
+           "Échap (touche fixe) : un appui, un relâchement.", ("appui ≤ 80 ms", "une seule tentative par apparition"),
+           "L'écran de pause est quitté.",
+           "Lecture distincte postérieure montrant la vue de jeu.",
+           "Si la pause persiste : ne pas renvoyer ; relire au-delà de la latence ; lectures divergentes : suspendre."),
+    _sheet("f3_open", "maintenance", 2,
+           ("Vue de jeu lue, F3 fermé de façon certaine, reducedDebugInfo inactif.", "Profil sans motif bloquant.",
+            "Aucune tentative d'ouverture non confirmée."),
+           "Touche F3 (touche fixe) : un appui, un relâchement.", ("appui ≤ 80 ms", "une seule tentative"),
+           "F3 est ouvert (et le reste : il n'est jamais refermé).",
+           "Lecture distincte postérieure montrant F3 ouvert ou réduit.",
+           "F3 est une bascule : sans confirmation, ne jamais retoucher la touche ; relire."),
+    _sheet("park", "maintenance", 3,
+           ("Menu de coffre accepté (titre standard, géométrie standard).", "Des cases dépendent du curseur.",
+            "Aucun clic en cours."),
+           "Un déplacement absolu du curseur vers le point de stationnement ; aucune touche ni bouton.",
+           ("un seul déplacement", "point dans la zone cliente"),
+           "Les cases du menu sont lisibles ; une pile portée reste attachée au pointeur.",
+           "Lecture distincte : curseur sur le point visé, cases lisibles, même menu.",
+           "Aucun effet sur le monde ; en cas d'échec, relire."),
+    _sheet("look", "catalogue", 4,
+           ("Vue de jeu, F3 ouvert et lisible, joueur immobile, hors butée.",
+            "Sensibilité et entrée brute connues du profil."),
+           "Mouvement relatif de souris, découpé en pas de 10 ms.",
+           ("|dx|, |dy| ≤ 12 counts", "≤ 120 ms"), "Lacet ou tangage modifié dans le sens demandé.",
+           "Variation F3 du lacet ou du tangage, position inchangée.",
+           "Rotation nulle ou excessive : incertain ; relire F3, ne pas supposer le regard."),
+    _sheet("close", "catalogue", 5,
+           ("Menu de coffre accepté, curseur vide prouvé (jamais avec une pile portée).",),
+           "Échap (par défaut) ou key.inventory du profil.", ("appui ≤ 80 ms",),
+           "Retour à la vue de jeu.", "Trame distincte en vue de jeu, position et caméra stables.",
+           "Menu apparemment ouvert : relire ; ne pas renvoyer Échap sans trame concluante."),
+    _sheet("open", "catalogue", 6,
+           ("Jour, vue de jeu, mains vides, coffre autorisé visé à portée, F3 ouvert.",
+            "Confirmation légère juste avant l'appui (trame ≤ 500 ms)."),
+           "key.use du profil (bouton droit par défaut) : un appui, un relâchement ; jamais le bouton gauche.",
+           ("appui ≤ 80 ms", "aucun déplacement du curseur"), "Le menu du coffre visé s'ouvre.",
+           "Menu CHEST du même coffre (identité dérivée, partenaire du double coffre).",
+           "Ouverture ambiguë : incertain ; vérifier si un menu est ouvert avant toute fermeture."),
+    _sheet("pickup_stack", "qualification", 7,
+           ("Garde du clic favorable (lecture garée, survol, relecture garée, survol).",
+            "Curseur vide, case source lue."),
+           "Clic gauche physique de menu : un appui, un relâchement.",
+           ("appui ≤ 80 ms", "capture → appui ≤ 250 ms", "2 trames"),
+           "La pile de la case source est portée.",
+           "Case source vide, curseur non vide, somme des inventaires visibles diminuée de la pile.",
+           "État inconnu : incertain, aucun second clic ; trois issues : rien, fait, autre (suspend).",
+           scope=PlanScope.MENU),
+    _sheet("place_stack", "qualification", 7,
+           ("Garde du clic favorable.", "Pile portée, case de destination vide lue."),
+           "Clic gauche physique de menu : un appui, un relâchement.",
+           ("appui ≤ 80 ms", "capture → appui ≤ 250 ms", "2 trames"),
+           "La pile portée est posée dans la case vide.",
+           "Case de destination (objet, quantité), curseur vide, somme conservée.",
+           "État inconnu : incertain, aucun second clic ; une pile portée est laissée au joueur.",
+           scope=PlanScope.MENU),
+    _sheet("transfer_exact", "catalogue", 8,
+           ("Jour, coffre autorisé identifié, curseur vide, quantités lisibles, pile source présente.",
+            "Garde du clic favorable."),
+           "Maj (touche fixe) tenue, clic gauche de menu, relâchement du clic puis de Maj ; aucune touche numérique.",
+           ("clic ≤ 80 ms", "Maj ≤ 300 ms, entourant le clic"),
+           "La pile source entière passe dans l'autre inventaire.",
+           "Variations exactes et opposées des deux inventaires, même menu, curseur vide.",
+           "Variation partielle : incertain et blocage ; aucune relance.",
+           scope=PlanScope.MENU,
+           limits={"stack": "pile source entière (quantité = taille de la pile)",
+                   "destination": "au moins une case vide",
+                   "container": "coffre standard accepté (titre et géométrie)",
+                   "numeric_keys": "refusées (Q8)"}),
+)}
+
+
+def action_limits(name):
+    """Limites déclarables dans ``capability_limits`` pour une action de la fiche (vide sinon)."""
+    sheet = SHEETS.get(name)
+    return dict(sheet.limits) if sheet is not None else {}
+
+
+__all__ = [
+    "PARK_TOLERANCE", "SHEETS", "ActionSheet", "Decision", "Effect", "EffectCheck", "Expectation", "FixedKeys",
+    "MaintenanceState", "Next", "action_limits", "after_input", "decide_f3_open", "decide_park", "decide_pause_exit",
+    "observe_state", "plan_close", "plan_f3_open", "plan_for", "plan_open", "plan_park", "plan_pause_exit",
+    "plan_pickup_stack", "plan_place_stack", "plan_transfer", "reconcile", "verify_f3_open", "verify_parked",
+    "verify_pause_exit",
+]

@@ -1,0 +1,578 @@
+import dataclasses
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import screen_fixtures as fx
+from minecraftia import screen_actions
+from minecraftia.engine import MAX_AGE, RULES
+from minecraftia.screen_actions import (
+    SHEETS,
+    Effect,
+    EffectCheck,
+    Expectation,
+    MaintenanceState,
+    Next,
+    action_limits,
+    after_input,
+    decide_f3_open,
+    decide_park,
+    decide_pause_exit,
+    observe_state,
+    plan_for,
+    reconcile,
+    verify_f3_open,
+    verify_parked,
+    verify_pause_exit,
+)
+from minecraftia.screen_contracts import CursorState
+from minecraftia.screen_f3 import F3State
+from minecraftia.screen_input import (
+    LEFT_BUTTON,
+    RIGHT_BUTTON,
+    FixedKeys,
+    InputRefused,
+    PlanScope,
+    StepKind,
+    button_down,
+    button_up,
+    key_down,
+    key_up,
+    wait,
+)
+from minecraftia.screen_observation import Interface, Problem
+from minecraftia.screen_policy import ClickMotif, ScreenPolicy
+from minecraftia.screen_profile import EXTENDED_FLAG
+
+SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(102, 65, 100),
+                 target_props=("facing: east", "type: single"))
+HIDDEN = CursorState(False, None)
+ALLOWED = (True, ClickMotif.ALLOWED)
+POLICY = ScreenPolicy.strict()
+QWERTY = fx.options_profile("options_default_qwerty.txt")
+AZERTY = fx.options_profile("options_azerty_remapped.txt")
+WORLD = fx.world_scene(SPEC)
+NO_F3 = fx.world_scene(SPEC, f3=False)
+PAUSE = fx.menu_scene(fx.pause_frame(), SPEC)
+CHEST = fx.menu_scene(fx.menu_frame("chest27"), SPEC)
+OVER_SLOT = CursorState(True, CHEST.truth["centers"][1])
+ESCAPE, F3 = 0x01, 0x3D
+
+
+def refused(test, code, call, *args, **kwargs):
+    with test.assertRaises(InputRefused) as caught:
+        call(*args, **kwargs)
+    test.assertEqual(caught.exception.code, code)
+
+
+class TestSheets(unittest.TestCase):
+    def test_first_batch_is_complete_and_ordered(self):
+        self.assertEqual(list(SHEETS), ["pause_exit", "f3_open", "park", "look", "close", "open", "pickup_stack",
+                                        "place_stack", "transfer_exact"])
+        self.assertEqual([sheet.order for sheet in SHEETS.values()], [1, 2, 3, 4, 5, 6, 7, 7, 8])
+
+    def test_maintenance_actions_are_internal_and_outside_the_catalogue(self):
+        for name, sheet in SHEETS.items():
+            if sheet.category != "qualification":
+                self.assertEqual(sheet.category == "maintenance", name not in RULES, name)
+            else:
+                self.assertNotIn(name, RULES)  # N3 : primitives de qualification, hors catalogue
+        self.assertEqual({n for n, s in SHEETS.items() if s.category == "maintenance"},
+                         {"pause_exit", "f3_open", "park"})
+        self.assertEqual({n for n, s in SHEETS.items() if s.category == "qualification"},
+                         {"pickup_stack", "place_stack"})
+
+    def test_catalogue_parameters_are_those_of_the_engine(self):
+        for name in ("look", "open", "close", "transfer_exact"):
+            self.assertEqual(SHEETS[name].parameters, RULES[name][1])
+        self.assertNotIn("walk", SHEETS)  # N7 : aucun déplacement dans ce lot
+        self.assertNotIn("navigate", SHEETS)
+        self.assertNotIn("sleep", SHEETS)
+
+    def test_every_sheet_documents_its_contract(self):
+        for sheet in SHEETS.values():
+            for text in (sheet.inputs, sheet.effect, sheet.proof, sheet.reconcile):
+                self.assertTrue(text.strip(), sheet.name)
+            self.assertTrue(sheet.preconditions and sheet.bounds, sheet.name)
+            json.dumps(sheet.to_dict(), allow_nan=False)
+
+    def test_click_actions_are_menu_scoped_and_the_rest_world_scoped(self):
+        for name, sheet in SHEETS.items():
+            self.assertEqual(sheet.scope, PlanScope.MENU if name in {"pickup_stack", "place_stack", "transfer_exact"}
+                             else PlanScope.WORLD, name)
+
+    def test_transfer_limits_are_declared(self):
+        limits = action_limits("transfer_exact")
+        self.assertIn("stack", limits)
+        self.assertIn("destination", limits)
+        self.assertEqual(action_limits("inconnue"), {})
+
+    def test_f3_is_never_closed(self):
+        self.assertNotIn("f3_close", SHEETS)
+        self.assertFalse([name for name in dir(screen_actions) if "close" in name and "f3" in name.lower()])
+        refused(self, "unknown_action", plan_for, "f3_close")
+        refused(self, "unknown_action", plan_for, "walk")
+
+
+class TestPlans(unittest.TestCase):
+    def test_pause_exit_is_one_escape_tap(self):
+        plan = plan_for("pause_exit")
+        self.assertEqual(plan.steps, (key_down(ESCAPE), wait(0.05), key_up(ESCAPE)))
+        self.assertEqual(plan.label, "pause_exit")
+        self.assertLessEqual(dict(plan.analysis.max_hold)[ESCAPE], 0.08)
+
+    def test_f3_open_is_one_f3_tap(self):
+        plan = plan_for("f3_open")
+        self.assertEqual(plan.steps, (key_down(F3), wait(0.05), key_up(F3)))
+        custom = plan_for("f3_open", fixed=FixedKeys(debug="key.keyboard.f4"))
+        self.assertEqual(custom.steps[0], key_down(0x3E))
+
+    def test_fixed_key_override_reaches_the_pause_exit(self):
+        self.assertEqual(plan_for("pause_exit", fixed=FixedKeys(escape="key.keyboard.f7")).steps[0], key_down(0x41))
+        refused(self, "unknown_binding", plan_for, "pause_exit", fixed=FixedKeys(escape="key.keyboard.unknown"))
+
+    def test_park_is_a_single_absolute_move_without_button_or_key(self):
+        plan = plan_for("park", point=(776, 210), size=(1280, 720))
+        self.assertEqual([s.kind for s in plan.steps], [StepKind.MOVE_TO])
+        self.assertEqual(plan.holds, frozenset())
+        refused(self, "point_outside", plan_for, "park", point=(2000, 5), size=(1280, 720))
+
+    def test_look_is_a_bounded_relative_pulse_gated_by_the_profile(self):
+        plan = plan_for("look", dx=3, dy=-2, profile=QWERTY)
+        self.assertEqual((sum(s.dx for s in plan.steps), sum(s.dy for s in plan.steps)), (3, -2))
+        refused(self, "look_too_large", plan_for, "look", dx=13, dy=0, profile=QWERTY)
+        refused(self, "unknown_mouse_settings", plan_for, "look", dx=3, dy=0, profile=fx.fictive_profile())
+
+    def test_open_uses_the_effective_use_binding(self):
+        self.assertEqual(plan_for("open", profile=QWERTY).steps,
+                         (button_down(RIGHT_BUTTON), wait(0.05), button_up(RIGHT_BUTTON)))
+        self.assertEqual(plan_for("open", profile=QWERTY).label, "open")
+        refused(self, "unknown_binding", plan_for, "open", profile=fx.options_profile("options_truncated.txt"))
+        refused(self, "unknown_binding", plan_for, "open", profile=None)
+
+    def test_close_is_escape_by_default_or_the_inventory_binding(self):
+        self.assertEqual(plan_for("close", profile=QWERTY).steps, (key_down(ESCAPE), wait(0.05), key_up(ESCAPE)))
+        self.assertEqual(plan_for("close", profile=AZERTY, via="inventory").steps[0], key_down(0x17))
+        self.assertEqual(plan_for("close", profile=AZERTY, via="inventory").label, "close")
+        refused(self, "unknown_binding", plan_for, "close", profile=None, via="inventory")
+        refused(self, "invalid_plan", plan_for, "close", profile=QWERTY, via="chat")
+        self.assertEqual(plan_for("close", via="escape").steps[0], key_down(ESCAPE))  # sans profil : aucune dépendance
+
+    def test_click_actions_need_the_guard(self):
+        for name in ("pickup_stack", "place_stack", "transfer_exact"):
+            plan = plan_for(name, permission=ALLOWED)
+            self.assertEqual(plan.label, name)
+            self.assertEqual(plan.scope, PlanScope.MENU)
+            self.assertIn(LEFT_BUTTON, plan.holds)
+            refused(self, "frames_insufficient", plan_for, name, permission=(False, ClickMotif.FRAMES_INSUFFICIENT))
+            refused(self, "click_not_permitted", plan_for, name)
+        self.assertEqual(plan_for("pickup_stack", permission=ALLOWED).steps,
+                         (button_down(LEFT_BUTTON), wait(0.05), button_up(LEFT_BUTTON)))
+
+    def test_transfer_never_uses_number_keys_and_releases_in_order(self):
+        steps = plan_for("transfer_exact", permission=ALLOWED).steps
+        codes = [(s.kind, s.code) for s in steps if s.code]
+        self.assertEqual([c for _, c in codes], [0x2A, LEFT_BUTTON, LEFT_BUTTON, 0x2A])
+
+    def test_unknown_keys_never_produce_a_world_plan(self):
+        broken = fx.options_profile("options_truncated.txt")
+        for name in ("open",):
+            refused(self, "unknown_binding", plan_for, name, profile=broken)
+        refused(self, "unknown_binding", plan_for, "close", profile=broken, via="inventory")
+
+    def test_no_plan_ever_holds_a_key_beyond_the_bounds(self):
+        plans = [plan_for("pause_exit"), plan_for("f3_open"), plan_for("open", profile=QWERTY),
+                 plan_for("close"), plan_for("pickup_stack", permission=ALLOWED),
+                 plan_for("transfer_exact", permission=ALLOWED)]
+        for plan in plans:
+            for code, hold in plan.analysis.max_hold:
+                self.assertLessEqual(hold, 0.3 if code in plan.modifiers else 0.08, plan.label)
+            self.assertLessEqual(plan.duration, plan.max_seconds)
+            self.assertLessEqual(plan.max_seconds, 5.0)
+
+
+class Bench(unittest.TestCase):
+    """Lectures complètes déterministes ; ``now`` suit l'horloge simulée du banc."""
+
+    def bench(self, fixture, cursor=HIDDEN, profile=QWERTY):
+        return fx.ReportBench(fixture, profile, cursor)
+
+    @staticmethod
+    def now(bench):
+        return bench.clock()
+
+
+class TestPauseExit(Bench):
+    def test_pause_read_gives_one_escape_and_its_proof(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        report = bench.read()
+        decision = decide_pause_exit(report, QWERTY, now=self.now(bench))
+        self.assertTrue(decision.act)
+        self.assertEqual(decision.plan, plan_for("pause_exit"))
+        self.assertFalse(decision.focus_first)
+        self.assertEqual(decision.expectation.action, "pause_exit")
+        self.assertEqual(decision.expectation.after_seq, report.observation.seq)
+        self.assertEqual(decision.expectation.not_before, self.now(bench))
+
+    def test_background_window_asks_for_the_foreground_before_the_press(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        report = bench.read(win=fx.window(1280, 720, foreground=False))
+        decision = decide_pause_exit(report, QWERTY, now=self.now(bench))
+        self.assertTrue(decision.act)
+        self.assertTrue(decision.focus_first)
+
+    def test_second_pause_frame_does_not_produce_a_second_escape(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        first = decide_pause_exit(bench.read(), QWERTY, now=bench.clock())
+        self.assertTrue(first.act)
+        state = after_input(first.state, first.expectation, ended_at=bench.clock() + 0.06)
+        for _ in range(3):  # la pause est relue sur plusieurs trames : jamais un deuxième Échap
+            report = bench.read()
+            again = decide_pause_exit(report, QWERTY, state, now=bench.clock())
+            self.assertFalse(again.act)
+            self.assertEqual(again.reason, "already_attempted")
+            self.assertIsNone(again.plan)
+            state = again.state
+            self.assertIsNotNone(state.pause)
+
+    def test_a_new_appearance_after_the_game_view_allows_a_new_attempt(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        first = decide_pause_exit(bench.read(), QWERTY, now=bench.clock())
+        state = after_input(first.state, first.expectation, ended_at=bench.clock() + 0.06)
+        world = bench.read(WORLD, HIDDEN)
+        self.assertIsNone(observe_state(state, world).pause)
+        self.assertEqual(decide_pause_exit(world, QWERTY, state, now=bench.clock()).reason, "interface_not_pause")
+        report = bench.read(PAUSE, CursorState(True, (640, 360)))
+        second = decide_pause_exit(report, QWERTY, observe_state(state, world), now=bench.clock())
+        self.assertTrue(second.act)
+
+    def test_an_unreadable_frame_keeps_the_attempt_blocked(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        first = decide_pause_exit(bench.read(), QWERTY, now=bench.clock())
+        state = after_input(first.state, first.expectation, ended_at=bench.clock())
+        dark = bench.read(fx.black_frame(), CursorState(True, (640, 360)))
+        self.assertIsNotNone(observe_state(state, dark).pause)
+
+    def test_only_a_certain_pause_screen_gets_a_key(self):
+        cases = {
+            "world": (WORLD, HIDDEN, "interface_not_pause"),
+            "chest": (CHEST, OVER_SLOT, "interface_not_pause"),
+            "death": (fx.menu_scene(fx.death_frame(), SPEC), CursorState(True, (640, 360)), "interface_not_pause"),
+            "unknown": (fx.black_frame(), CursorState(True, (640, 360)), "interface_uncertain"),
+        }
+        for name, (fixture, cursor, reason) in cases.items():
+            bench = self.bench(fixture, cursor)
+            decision = decide_pause_exit(bench.read(), QWERTY, now=bench.clock())
+            self.assertFalse(decision.act, name)
+            self.assertIsNone(decision.plan, name)
+            if name != "death":
+                self.assertEqual(decision.reason, reason, name)
+
+    def test_blocking_context_refuses_without_a_key(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        report = bench.read()
+        now = bench.clock()
+        truncated = fx.options_profile("options_truncated.txt")
+        self.assertEqual(decide_pause_exit(report, truncated, now=now).reason, "profile_blocking")
+        self.assertEqual(decide_pause_exit(report, QWERTY, now=now + MAX_AGE + 1).reason, "stale")
+        broken = dataclasses.replace(report, observation=dataclasses.replace(
+            report.observation, problems=(Problem("inconsistent", "frames", "test"),)))
+        self.assertEqual(decide_pause_exit(broken, QWERTY, now=now).reason, "observation_blocked")
+        minimized = bench.read(win=fx.window(1280, 720, minimized=True))
+        self.assertEqual(decide_pause_exit(minimized, QWERTY, now=bench.clock()).reason, "window_minimized")
+        self.assertEqual(decide_pause_exit(None, QWERTY, now=now).reason, "invalid")
+        self.assertEqual(decide_pause_exit(report, QWERTY, now=float("nan")).reason, "invalid")
+
+    def test_fixed_key_unknown_refuses_the_decision(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        decision = decide_pause_exit(bench.read(), QWERTY, now=bench.clock(),
+                                     fixed=FixedKeys(escape="key.keyboard.unknown"))
+        self.assertFalse(decision.act)
+        self.assertEqual(decision.reason, "unknown_binding")
+
+    def prove(self, after_scene, after_cursor=HIDDEN, **read):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        decision = decide_pause_exit(bench.read(), QWERTY, now=bench.clock())
+        state = after_input(decision.state, decision.expectation, ended_at=bench.clock() + 0.06)
+        bench.clock.advance(0.06)
+        return decision.expectation, state, bench, verify_pause_exit(
+            state.pause, bench.read(after_scene, after_cursor, **read))
+
+    def test_expected_when_the_game_view_returns(self):
+        _, state, bench, check = self.prove(WORLD)
+        self.assertEqual((check.effect, check.code, check.next), (Effect.EXPECTED, "world_view", Next.CONTINUE))
+        self.assertNotIn("curseur encore visible", check.detail)
+        report = bench.read(WORLD, HIDDEN)
+        shown = dataclasses.replace(report, cursor=CursorState(True, (5, 5)))
+        visible = verify_pause_exit(state.pause, shown)
+        self.assertEqual(visible.effect, Effect.EXPECTED)  # preuve du curseur [à qualifier] : simple indication
+        self.assertIn("curseur encore visible", visible.detail)
+
+    def test_absent_when_the_pause_persists_and_never_resend(self):
+        _, _, _, check = self.prove(PAUSE, CursorState(True, (640, 360)))
+        self.assertEqual((check.effect, check.code, check.next), (Effect.ABSENT, "pause_persists", Next.REREAD))
+
+    def test_ambiguous_when_something_else_appears(self):
+        _, _, _, other = self.prove(CHEST, OVER_SLOT)
+        self.assertEqual((other.effect, other.next), (Effect.AMBIGUOUS, Next.SUSPEND))
+        _, _, _, dark = self.prove(fx.black_frame(), CursorState(True, (640, 360)))
+        self.assertEqual((dark.effect, dark.code, dark.next), (Effect.AMBIGUOUS, "interface_uncertain", Next.REREAD))
+
+    def test_ambiguous_without_a_distinct_observation(self):
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        report = bench.read()
+        decision = decide_pause_exit(report, QWERTY, now=bench.clock())
+        same = verify_pause_exit(decision.expectation, report)  # la lecture qui a motivé l'entrée
+        self.assertEqual((same.effect, same.code), (Effect.AMBIGUOUS, "not_distinct"))
+        # La lecture est plus récente que la décision, mais antérieure à la fin de l'entrée : pas une preuve.
+        state = after_input(decision.state, decision.expectation, ended_at=bench.clock() + 5.0)
+        early = verify_pause_exit(state.pause, bench.read(WORLD, HIDDEN))
+        self.assertEqual((early.effect, early.code), (Effect.AMBIGUOUS, "not_distinct"))
+        bad = verify_pause_exit("preuve", report)
+        self.assertEqual(bad.effect, Effect.AMBIGUOUS)
+
+    def test_unreadable_reading_is_ambiguous(self):
+        expectation, state, bench, _ = self.prove(WORLD)
+        report = bench.read(WORLD, HIDDEN)
+        broken = dataclasses.replace(report, observation=dataclasses.replace(
+            report.observation, problems=(Problem("stale", "captured_at", "test"),)))
+        check = verify_pause_exit(state.pause, broken)
+        self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "unreadable", Next.REREAD))
+        minimized = verify_pause_exit(state.pause, bench.read(win=fx.window(1280, 720, minimized=True)))
+        self.assertEqual(minimized.code, "window_minimized")
+
+    def test_no_check_ever_allows_an_automatic_resend(self):
+        self.assertEqual({n.value for n in Next}, {"continue", "reread", "suspend"})
+
+
+class TestF3Open(Bench):
+    def test_closed_f3_in_the_game_view_gives_one_key_and_its_proof(self):
+        bench = self.bench(NO_F3)
+        report = bench.read()
+        decision = decide_f3_open(report, QWERTY, now=bench.clock())
+        self.assertTrue(decision.act)
+        self.assertEqual(decision.plan, plan_for("f3_open"))
+        self.assertEqual(decision.expectation.action, "f3_open")
+        self.assertEqual(decision.expectation.after_seq, report.observation.seq)
+        self.assertEqual(report.f3.state, F3State.CLOSED)
+
+    def test_never_pressed_when_f3_is_open_or_the_state_is_uncertain(self):
+        bench = self.bench(WORLD)
+        report = bench.read()
+        self.assertEqual(decide_f3_open(report, QWERTY, now=bench.clock()).reason, "already_open")
+        unsure = dataclasses.replace(report, f3=dataclasses.replace(report.f3, state=F3State.UNKNOWN))
+        self.assertEqual(decide_f3_open(unsure, QWERTY, now=bench.clock()).reason, "state_uncertain")
+        reduced = dataclasses.replace(report, f3=dataclasses.replace(report.f3, state=F3State.REDUCED))
+        self.assertEqual(decide_f3_open(reduced, QWERTY, now=bench.clock()).reason, "reduced_debug_info")
+
+    def test_only_in_the_game_view(self):
+        bench = self.bench(CHEST, OVER_SLOT)
+        decision = decide_f3_open(bench.read(), QWERTY, now=bench.clock())
+        self.assertFalse(decision.act)
+        bench = self.bench(PAUSE, CursorState(True, (640, 360)))
+        self.assertFalse(decide_f3_open(bench.read(), QWERTY, now=bench.clock()).act)
+
+    def test_blocking_context_refuses_the_key(self):
+        bench = self.bench(NO_F3)
+        report = bench.read()
+        now = bench.clock()
+        reduced = fx.options_profile("options_default_qwerty.txt", text=_replace_option(
+            "options_default_qwerty.txt", reducedDebugInfo="true"))
+        self.assertEqual(decide_f3_open(report, reduced, now=now).reason, "reduced_debug_info")
+        self.assertEqual(decide_f3_open(report, fx.options_profile("options_truncated.txt"), now=now).reason,
+                         "profile_blocking")
+        self.assertEqual(decide_f3_open(report, QWERTY, now=now + MAX_AGE + 1).reason, "stale")
+        self.assertEqual(decide_f3_open(report, QWERTY, now=now, fixed=FixedKeys(debug="key.keyboard.unknown")).reason,
+                         "unknown_key")
+        minimized = bench.read(win=fx.window(1280, 720, minimized=True))
+        self.assertEqual(decide_f3_open(minimized, QWERTY, now=bench.clock()).reason, "window_minimized")
+
+    def test_f3_is_never_toggled_twice(self):
+        bench = self.bench(NO_F3)
+        first = decide_f3_open(bench.read(), QWERTY, now=bench.clock())
+        self.assertTrue(first.act)
+        state = after_input(first.state, first.expectation, ended_at=bench.clock() + 0.06)
+        for _ in range(3):  # F3 est encore lu fermé (latence) : aucune seconde touche
+            again = decide_f3_open(bench.read(), QWERTY, state, now=bench.clock())
+            self.assertFalse(again.act)
+            self.assertEqual(again.reason, "already_attempted")
+            self.assertIsNone(again.plan)
+            state = again.state
+        # Une fois F3 lu ouvert, il le reste : aucune touche ne le referme.
+        opened = bench.read(WORLD)
+        self.assertEqual(decide_f3_open(opened, QWERTY, state, now=bench.clock()).reason, "already_open")
+        self.assertIsNone(observe_state(state, opened).f3)
+
+    def test_verification_expected_absent_ambiguous(self):
+        bench = self.bench(NO_F3)
+        decision = decide_f3_open(bench.read(), QWERTY, now=bench.clock())
+        state = after_input(decision.state, decision.expectation, ended_at=bench.clock() + 0.06)
+        bench.clock.advance(0.06)
+        opened = verify_f3_open(state.f3, bench.read(WORLD))
+        self.assertEqual((opened.effect, opened.code, opened.next), (Effect.EXPECTED, "f3_open", Next.CONTINUE))
+        late = verify_f3_open(state.f3, bench.read(NO_F3))
+        self.assertEqual((late.effect, late.code, late.next), (Effect.ABSENT, "f3_still_closed", Next.REREAD))
+        report = bench.read(WORLD)
+        unsure = verify_f3_open(state.f3, dataclasses.replace(
+            report, f3=dataclasses.replace(report.f3, state=F3State.UNKNOWN)))
+        self.assertEqual((unsure.effect, unsure.code), (Effect.AMBIGUOUS, "f3_state_uncertain"))
+        paused = verify_f3_open(state.f3, bench.read(PAUSE, CursorState(True, (640, 360))))
+        self.assertEqual((paused.effect, paused.code), (Effect.AMBIGUOUS, "interface_changed"))
+        same = verify_f3_open(decision.expectation, bench.read(WORLD, advance=-0.19))
+        self.assertEqual(same.effect, Effect.AMBIGUOUS)
+
+    def test_not_distinct_reading_is_no_proof(self):
+        bench = self.bench(NO_F3)
+        report = bench.read()
+        decision = decide_f3_open(report, QWERTY, now=bench.clock())
+        check = verify_f3_open(decision.expectation, report)
+        self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "not_distinct", Next.REREAD))
+
+
+def _replace_option(name, **replacements):
+    text = (Path(__file__).resolve().parent / "data" / name).read_bytes().decode("utf-8")
+    lines = []
+    for line in text.split("\n"):
+        key = line.partition(":")[0].rstrip("\r")
+        lines.append(f"{key}:{replacements[key]}" if key in replacements else line)
+    return "\n".join(lines)
+
+
+class TestPark(Bench):
+    def covered(self):
+        bench = self.bench(CHEST, OVER_SLOT)
+        report = bench.read()
+        self.assertTrue(report.needs_parking)
+        return bench, report
+
+    def test_cursor_over_cells_gives_one_move_to_the_parking_point(self):
+        bench, report = self.covered()
+        decision = decide_park(report, QWERTY, POLICY, now=bench.clock())
+        self.assertTrue(decision.act)
+        self.assertEqual(decision.plan.steps[0].point, tuple(report.parking_point))
+        self.assertEqual([s.kind for s in decision.plan.steps], [StepKind.MOVE_TO])
+        self.assertEqual(decision.plan.holds, frozenset())  # jamais de touche ni de clic implicite
+        self.assertEqual(decision.expectation.fingerprint, report.observation.menu.fingerprint)
+        self.assertEqual(decision.expectation.before_xy, tuple(OVER_SLOT.client_xy))
+
+    def test_refusals(self):
+        bench, report = self.covered()
+        now = bench.clock()
+        self.assertEqual(decide_park(report, QWERTY, POLICY, now=now, during_click=True).reason, "during_click")
+        self.assertEqual(decide_park(report, QWERTY, "politique", now=now).reason, "invalid")
+        self.assertEqual(decide_park(report, fx.options_profile("options_truncated.txt"), POLICY,
+                                     now=now).reason, "profile_blocking")
+        parked = bench.read(cursor=CursorState(True, tuple(report.parking_point)))
+        self.assertFalse(parked.needs_parking)
+        self.assertEqual(decide_park(parked, QWERTY, POLICY, now=bench.clock()).reason, "not_needed")
+        world = fx.ReportBench(WORLD, QWERTY, HIDDEN)
+        self.assertEqual(decide_park(world.read(), QWERTY, POLICY, now=world.clock()).reason, "interface_not_menu")
+        shop = fx.ReportBench(fx.menu_scene(fx.menu_frame("chest27", title="Shop"), SPEC), QWERTY, OVER_SLOT)
+        self.assertFalse(decide_park(shop.read(), QWERTY, POLICY, now=shop.clock()).act)  # menu de plugin inconnu
+
+    def test_parking_point_outside_the_window_is_refused(self):
+        bench, report = self.covered()
+        broken = dataclasses.replace(report, parking_point=(5000, 10))
+        decision = decide_park(broken, QWERTY, POLICY, now=bench.clock())
+        self.assertEqual((decision.act, decision.reason), (False, "point_outside"))
+        unknown = dataclasses.replace(report, parking_point=None)
+        self.assertEqual(decide_park(unknown, QWERTY, POLICY, now=bench.clock()).reason, "not_needed")
+
+    def parked(self, cursor, scene=CHEST, **read):
+        bench, report = self.covered()
+        decision = decide_park(report, QWERTY, POLICY, now=bench.clock())
+        bench.clock.advance(0.06)
+        return decision, verify_parked(decision.expectation, bench.read(scene, cursor, **read)), bench
+
+    def test_expected_when_the_cells_are_readable_and_the_cursor_is_on_the_point(self):
+        bench, report = self.covered()
+        decision = decide_park(report, QWERTY, POLICY, now=bench.clock())
+        bench.clock.advance(0.06)
+        check = verify_parked(decision.expectation, bench.read(cursor=CursorState(True, tuple(report.parking_point))))
+        self.assertEqual((check.effect, check.code, check.next), (Effect.EXPECTED, "parked", Next.CONTINUE))
+        near = verify_parked(decision.expectation, bench.read(cursor=CursorState(True, (
+            report.parking_point[0] + 2, report.parking_point[1] - 2))))
+        self.assertEqual(near.effect, Effect.EXPECTED)
+
+    def test_absent_when_the_cursor_did_not_move(self):
+        _, check, _ = self.parked(OVER_SLOT)
+        self.assertEqual((check.effect, check.code, check.next), (Effect.ABSENT, "cursor_unmoved", Next.REREAD))
+
+    def test_ambiguous_cases_ask_to_reread(self):
+        elsewhere = CursorState(True, (OVER_SLOT.client_xy[0] + 200, OVER_SLOT.client_xy[1] + 200))
+        for name, (cursor, scene, code) in {
+            "elsewhere": (elsewhere, CHEST, "cursor_elsewhere"),
+            "hidden": (HIDDEN, CHEST, "cursor_unreadable"),
+            "menu_closed": (HIDDEN, WORLD, "menu_changed"),
+        }.items():
+            _, check, _ = self.parked(cursor, scene)
+            self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, code, Next.REREAD), name)
+
+    def test_not_distinct_and_unreadable_are_ambiguous(self):
+        bench, report = self.covered()
+        decision = decide_park(report, QWERTY, POLICY, now=bench.clock())
+        self.assertEqual(verify_parked(decision.expectation, report).code, "not_distinct")
+        later = bench.read(cursor=CursorState(True, tuple(report.parking_point)))
+        broken = dataclasses.replace(later, observation=dataclasses.replace(
+            later.observation, problems=(Problem("inconsistent", "frames", "test"),)))
+        self.assertEqual(verify_parked(decision.expectation, broken).code, "unreadable")
+
+
+class TestReconcile(unittest.TestCase):
+    EXPECTED = EffectCheck(Effect.EXPECTED, "ok", "attendu", Next.CONTINUE)
+    ABSENT = EffectCheck(Effect.ABSENT, "absent", "absent", Next.REREAD)
+    AMBIGUOUS = EffectCheck(Effect.AMBIGUOUS, "flou", "ambigu", Next.REREAD)
+
+    def test_no_reading_means_reread(self):
+        check = reconcile(())
+        self.assertEqual((check.effect, check.next), (Effect.AMBIGUOUS, Next.REREAD))
+
+    def test_late_effect_is_expected(self):
+        self.assertEqual(reconcile([self.ABSENT, self.EXPECTED]).effect, Effect.EXPECTED)
+        self.assertEqual(reconcile([self.ABSENT, self.ABSENT, self.EXPECTED]).effect, Effect.EXPECTED)
+        self.assertEqual(reconcile([self.AMBIGUOUS, self.EXPECTED]).effect, Effect.EXPECTED)
+
+    def test_diverging_readings_suspend(self):
+        for checks in ([self.EXPECTED, self.ABSENT], [self.EXPECTED, self.AMBIGUOUS],
+                       [self.EXPECTED, self.ABSENT, self.EXPECTED]):
+            check = reconcile(checks)
+            self.assertEqual((check.effect, check.next), (Effect.AMBIGUOUS, Next.SUSPEND), checks)
+
+    def test_single_absence_rereads_and_two_absences_are_final_without_resend(self):
+        self.assertEqual(reconcile([self.ABSENT]).next, Next.REREAD)
+        final = reconcile([self.ABSENT, self.ABSENT])
+        self.assertEqual((final.effect, final.next), (Effect.ABSENT, Next.SUSPEND))
+
+    def test_repeated_ambiguity_suspends(self):
+        self.assertEqual(reconcile([self.AMBIGUOUS]).next, Next.REREAD)
+        self.assertEqual(reconcile([self.AMBIGUOUS, self.AMBIGUOUS]).next, Next.SUSPEND)
+
+    def test_effect_check_rejects_invalid_values(self):
+        refused(self, "invalid_check", EffectCheck, "expected", "c", "d", Next.CONTINUE)
+        refused(self, "invalid_check", EffectCheck, Effect.EXPECTED, "", "d", Next.CONTINUE)
+
+    def test_state_and_expectation_are_immutable(self):
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            MaintenanceState().pause = Expectation("pause_exit", 1, 1.0)
+        refused(self, "invalid_check", after_input, MaintenanceState(), "preuve", ended_at=1.0)
+        refused(self, "invalid_check", after_input, MaintenanceState(), Expectation("pause_exit", 1, 1.0),
+                ended_at=float("nan"))
+
+    def test_after_input_only_moves_the_barrier_forward(self):
+        expectation = Expectation("f3_open", 1, 10.0)
+        self.assertEqual(after_input(MaintenanceState(), expectation, ended_at=9.0).f3.not_before, 10.0)
+        self.assertEqual(after_input(MaintenanceState(), expectation, ended_at=11.0, settle=0.5).f3.not_before, 11.5)
+        self.assertEqual(after_input(MaintenanceState(), Expectation("park", 1, 1.0), ended_at=2.0),
+                         MaintenanceState())
+
+    def test_interface_enum_is_the_one_of_the_observation_contract(self):
+        self.assertEqual(Interface.PAUSE.value, "pause")
+        self.assertEqual(EXTENDED_FLAG, 0xE000)
+
+
+if __name__ == "__main__":
+    unittest.main()

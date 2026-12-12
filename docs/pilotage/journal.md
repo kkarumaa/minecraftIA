@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lot E6.0 : contrats purs d’exécution
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Livrer le lot E6.0 de [execution-ecran.md](../execution-ecran.md).
+- **Réalisé** — `a923851` poussé avec l’accord du joueur. `src/minecraftia/screen_input.py` (étapes et plans bornés, entrées tenues, résolution des raccourcis effectifs, touches fixes configurables, refus codés) et `src/minecraftia/screen_actions.py` (fiches des 9 actions, décisions et vérifications pause/F3/stationnement, réconciliation) ; `tests/test_screen_input.py`, `tests/test_screen_actions.py`, ajouts à `tests/screen_fixtures.py`.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 821 tests, dont 1 sauté. `src` n’importe pas `runtime`.
+- **Décisions** — Avec des raccourcis illisibles (Q5), aucune entrée, Échap compris. Les seuils 500/250 ms portent sur la trame de confirmation juste avant l’entrée ; l’âge de la lecture reste borné par `MAX_AGE`. Un clic ne déplace jamais le curseur après la garde.
+- **Non terminé / blocages** — E6.1 à E6.6. Le runtime devra appeler `after_input` avec la fin réelle de l’entrée.
+- **Passation** — Lancer E6.1.
+
 ## 2026-12-12 — Proposition d’interface E6
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la relecture, Sonnet à la rédaction.

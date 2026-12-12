@@ -843,3 +843,53 @@ def reader_config(profile, **changes):
                                 progress_empty=ARROW_EMPTY, progress_full=ARROW_FULL)}
     options.update(changes)
     return ReaderConfig(**options)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lot E6.0 : profils tirés des fichiers d'options de test et lectures complètes déterministes
+# ---------------------------------------------------------------------------------------------------
+
+def options_profile(name, resolution=(1280, 720), *, text=None, version="1.20.6", **kwargs):
+    """``ClientProfile`` construit depuis ``tests/data/<name>`` (ou depuis ``text``)."""
+    from pathlib import Path
+
+    from minecraftia.screen_profile import build_client_profile, parse_options
+
+    if text is None:
+        text = (Path(__file__).resolve().parent / "data" / name).read_bytes().decode("utf-8")
+    return build_client_profile(parse_options(text), resolution, version=version, **kwargs)
+
+
+class ReportBench:
+    """Banc de lecture déterministe : ``ScreenAdapter`` sur horloge simulée, sans entrée ni Windows. Chaque ``read``
+    rend une vraie ``ScreenRead`` (rafale de deux trames) de la scène courante ; ``seq`` et ``captured_at`` croissent.
+    """
+
+    def __init__(self, fixture, profile=None, cursor=None, *, win=None):
+        from minecraftia.screen_adapter import ScreenAdapter
+
+        self.clock, self.fixture, self.cursor, self.window, self.seq = FakeClock(100.0), fixture, cursor, win, 0
+        self.profile = profile or fictive_profile()
+        self.adapter = ScreenAdapter(self, self.profile, reader_config(self.profile), clock=self.clock,
+                                     sleep=self.clock.advance, session_prefix="scr-test")
+
+    def guard(self):
+        return None
+
+    def grab(self, *, not_before=0.0):
+        self.clock.advance(0.01)
+        self.clock.now = max(self.clock.now, not_before)
+        self.seq += 1
+        frame = self.fixture.frame
+        win = self.window or window(frame.width, frame.height)
+        return captured(self.fixture, self.seq, self.clock.now, win=win, cursor=self.cursor)
+
+    def read(self, fixture=None, cursor=None, *, advance=0.2, win=None):
+        if fixture is not None:
+            self.fixture = fixture
+        if cursor is not None:
+            self.cursor = cursor
+        if win is not None:
+            self.window = win
+        self.clock.advance(advance)
+        return self.adapter.observe_report()

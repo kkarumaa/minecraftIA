@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `aadf2c2` augmenté de la relecture des mains en menu (commitée avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 717 tests, dont 1 sauté. Simulation et rejeu des captures réelles ; essais en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `a923851` augmenté du lot E6.0 (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 821 tests, dont 1 sauté. Simulation uniquement pour E6.0 ; essais d’observation en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; lots E6.0 à E6.6 dans l’ordre ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs `screen_input`, `screen_actions`) livré en simulation ; suite : E6.1 (`runtime/screen_control.py`, moniteur par session, relâchement) puis E6.2 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes
