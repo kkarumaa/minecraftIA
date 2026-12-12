@@ -654,6 +654,49 @@ class TestMenusAndMemory(unittest.TestCase):
         self.assertIsNone(closed.memory.menu)
         self.assertEqual(closed.observation.to_engine().reading.screen, "jeu")
 
+    def test_menu_memory_expires_after_an_observation_gap(self):
+        _, opened = self.open_chest()
+        scene = chest()
+        later = read(scene, cursor=parked(scene), memory=opened.memory, at=T + 0.5 + CONFIG.max_open_gap + 1)
+        menu = later.observation.menu
+        self.assertEqual((menu.open_chest.quality, menu.open_chest_partner.quality), (Quality.MASKED,) * 2)
+        self.assertFalse(later.observation.world.empty_hands.ok)
+        refusal(later, "masked")
+        self.assertIsNone(later.memory.menu.empty_hands)
+
+    def test_menu_memory_within_the_gap_is_kept_and_renewed(self):
+        _, opened = self.open_chest()
+        scene = chest()
+        step = CONFIG.max_open_gap * 0.8
+        second = read(scene, cursor=parked(scene), memory=opened.memory, at=T + 0.5 + step, seq=10)
+        third = read(scene, cursor=parked(scene), memory=second.memory, at=T + 0.5 + 2 * step, seq=12)
+        engine = third.observation.to_engine()  # chaque lecture renouvelle la confirmation : 2 x 0,8 x borne > borne
+        self.assertEqual(engine.open_chest, (102, 65, 100))
+        self.assertTrue(engine.reading.empty_hands)
+
+    def test_reopening_after_a_gap_with_a_stack_in_hand_never_reports_empty_hands(self):
+        _, opened = self.open_chest()
+        stack = [("minecraft:coal", 16)] + [None] * 8
+        busy = read(world(hotbar=stack), memory=opened.memory, at=T + 2, seq=10)
+        self.assertIsNone(busy.memory.menu)
+        scene = chest()
+        again = read(scene, cursor=parked(scene), memory=busy.memory, at=T + 3, seq=12)
+        self.assertIsNot(again.observation.world.empty_hands.value, True)
+        stale = read(scene, cursor=parked(scene), memory=busy.memory, at=T + 60, seq=12)
+        self.assertIsNot(stale.observation.world.empty_hands.value, True)
+        self.assertEqual(stale.observation.menu.open_chest.quality, Quality.MASKED)
+
+    def test_menu_memory_is_dropped_when_an_intermediate_read_leaves_the_menu(self):
+        _, opened = self.open_chest()
+        pause = fx.menu_scene(fx.pause_frame(), SPEC)
+        left = read(pause, cursor=CursorState(True, (640, 360)), memory=opened.memory, at=T + 1, seq=10)
+        self.assertIsNone(left.memory.menu)
+        scene = chest()
+        back = read(scene, cursor=parked(scene), memory=left.memory, at=T + 2, seq=12)
+        self.assertEqual(back.observation.menu.open_chest.quality, Quality.MASKED)
+        self.assertEqual(back.observation.menu.open_chest_partner.quality, Quality.MASKED)
+        self.assertIsNone(back.memory.menu.open_chest)
+
     def test_bed_screen_keeps_the_hands_of_the_last_look(self):
         before = read(world())
         scene = fx.menu_scene(fx.bed_frame(), SPEC)

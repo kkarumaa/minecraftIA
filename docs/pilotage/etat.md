@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `04a21c4` : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 700 tests, dont 1 sauté. Requalification en direct du même code sur Minecraft Java 1.20.6 vanilla (solo, FTB) : voir la section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `7896865` augmenté de l’expiration de la mémoire de menu (commitée avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 704 tests, dont 1 sauté. Simulation et rejeu des captures réelles ; requalification en direct du code précédent `04a21c4` en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Expirer la mémoire de menu après un trou d’observation (au-delà de `max_open_gap`) et le tester ; aligner le harnais local sur `report.menu`. Puis compléter en direct : pile portée au point de stationnement, objet dans la case choisie en vue de jeu, réouverture en moins de 5 s (section 1.20 d’[observation-ecran.md](../observation-ecran.md)).
+1. Aligner le harnais local sur `report.menu`, restaurer le monde, puis compléter en direct : pile portée au point de stationnement, objet dans la case choisie en vue de jeu, réouverture en moins de 5 s (section 1.20 d’[observation-ecran.md](../observation-ecran.md)).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -47,7 +47,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Dette et anomalies connues
 
-- Mémoire de menu (`screen_reader.py`, `MenuMemory`) conservée sans limite de durée tant que l’empreinte géométrique, la position et la dimension sont identiques : mains vides et identité du coffre périmées publiées à la réouverture du même coffre (constaté en direct, section 1.20). Correction prioritaire.
+- Mains reportées dans un menu ouvert : elles ne sont pas relues tant que le menu reste ouvert ; un clic qui remplit la case choisie pendant l’ouverture n’est pas reflété. À traiter avant de qualifier un transfert.
 - `engine.propose` vérifie l’âge sur la première lecture alors qu’il en enchaîne plusieurs (marge actuelle d’environ 2×) : budget d’âge à prévoir pour E6.
 - Détection de fenêtre (`src/minecraftia/window_selection.py`) confirmée sur l’instance vanilla FTB Minecraft 1.20.6 (`javaw.exe`, classe `GLFW30`, exécutable lisible) ; les clients d’une autre bibliothèque de fenêtrage exigent la clé `window`. Les variantes moddé et serveur restent à qualifier.
 - Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.

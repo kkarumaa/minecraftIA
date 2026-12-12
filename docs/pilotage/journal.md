@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Expiration de la mémoire de menu
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Corriger la mémoire de menu périmée constatée en direct.
+- **Réalisé** — `src/minecraftia/screen_reader.py` : `MenuMemory.confirmed_at`, abandon au-delà de `max_open_gap` ou après une interface inconnue ; 4 tests dans `tests/test_screen_reader.py`. Section 1.20 de `docs/observation-ecran.md` complétée.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 704 tests, dont 1 sauté. Rejeu de la session réelle : réouverture tardive en `masked`, autres rafales inchangées. Pas d’essai en direct.
+- **Décisions** — Même borne (`max_open_gap`) pour conserver une mémoire que pour en créer une.
+- **Non terminé / blocages** — Mains non relues pendant un menu ouvert (dette). Monde de qualification à restaurer.
+- **Passation** — Compléter l’essai en direct (pile au stationnement, objet en main, réouverture rapide) avant E6.
+
 ## 2026-12-12 — Requalification en direct du dernier lot
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu, Sonnet au harnais local et à l’analyse, Haiku à la vérification.

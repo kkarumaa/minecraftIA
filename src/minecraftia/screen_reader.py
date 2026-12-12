@@ -231,6 +231,7 @@ class MenuMemory:
     open_chest: tuple | None
     partner: tuple | None
     empty_hands: bool | None
+    confirmed_at: float | None = None  # dernière lecture confirmant ce menu ; expirée au-delà de max_open_gap
 
 
 @dataclass(frozen=True)
@@ -758,14 +759,18 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
         carried = (hands.value, at) if hands.ok else None
         return hands, {"menu": None, "memory": dataclasses.replace(memory, world=world, menu=None, hands=carried)}
     if kind is None or kind is Interface.UNKNOWN or menu is None:
-        # Interface inconnue ou sans menu : rien n'est dérivé, la mémoire du menu est conservée telle quelle.
+        # Interface inconnue ou sans menu : rien n'est dérivé et le menu précédent est considéré comme quitté :
+        # une réouverture ne reprend ni les mains ni l'identité sans nouvelle visée cohérente.
         gone = Field.unknown(Quality.MASKED, at, "mains non lisibles hors de la vue de jeu")
-        return gone, {"menu": menu, "memory": memory}
+        return gone, {"menu": menu, "memory": dataclasses.replace(memory, menu=None)}
     # Menu : identité conservée tant que l'empreinte, la position et la dimension sont celles de l'ouverture.
     kept = memory.menu
     problem = None
     if kept is not None and kept.fingerprint == menu.fingerprint:
-        if position is None or dimension is None:
+        gap = None if kept.confirmed_at is None else first.captured_at - kept.confirmed_at
+        if gap is None or not 0 <= gap <= config.max_open_gap:
+            kept = None  # trou d'observation (ou horloge incohérente) : la mémoire du menu est expirée
+        elif position is None or dimension is None:
             kept = None  # F3 illisible : rien ne prouve que rien n'a bougé ; les champs mondes refuseront déjà
         elif kept.position != tuple(position) or kept.dimension != dimension:
             problem = Problem("inconsistent", "menu.open_chest",
@@ -784,7 +789,7 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
                 and (dim_chest is None or dim_chest == (world.block, world.partner)):
             opened = (world.block, world.partner)
         kept = MenuMemory(menu.fingerprint, tuple(position), dimension, opened[0] if opened else None,
-                          opened[1] if opened else None, memory.hands[0] if recent else None)
+                          opened[1] if opened else None, memory.hands[0] if recent else None, at)
         world = None  # consommée : elle ne peut servir qu'à un seul menu
     if problem is not None:
         problems.append(problem)
@@ -805,6 +810,7 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
             partner_field = Field.valid(kept.partner, Source.DERIVED, CARRIED_CONFIDENCE, at,
                                         "moitié du double coffre visé avant l'ouverture")
         menu = dataclasses.replace(menu, open_chest=chest, open_chest_partner=partner_field)
+    kept = dataclasses.replace(kept, confirmed_at=at)  # lecture confirmée : l'écart repart de zéro
     return hands, {"menu": menu, "memory": dataclasses.replace(memory, menu=kept, world=world)}
 
 
