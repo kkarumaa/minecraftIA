@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Pose qualifiée en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier la pose d’une pile portée par clic gardé.
+- **Réalisé** — `180b714` poussé avec l’accord du joueur. Charbon pris en case 54 puis posé en case 0 du coffre, chaque fois par un clic gardé unique du moteur. Section 10.3 de `docs/execution-ecran.md`.
+- **Vérifications** — Journaux JSON et captures opérateur locaux ; aucun code modifié.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Monde modifié (16 charbons dans le coffre de référence), jeu ouvert : restaurer avant le prochain essai.
+- **Passation** — Lancer E6.4.
+
 ## 2026-12-12 — Preuve de pose d’une pile portée
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux captures en jeu et à la vérification, Sonnet au développement.
