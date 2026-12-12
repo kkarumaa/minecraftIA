@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Requalification en direct de la pile stationnée
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Vérifier en direct `eedff50` : pile portée au stationnement et retour au curseur vide.
+- **Réalisé** — `eedff50` poussé avec l’accord du joueur. Jeu fermé par le chef de projet, référence restaurée et contrôlée. Douze rafales en lecture seule ; entrées en opérateur (dont deux `/give`). Section 1.20 de `docs/observation-ecran.md` complétée. Aucun code modifié.
+- **Vérifications** — Douze verdicts acceptés : 16 charbons et une torche seule lus portés, curseur vide après pose, titre et identité du coffre lus, mains occupées en vue de jeu.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Mains non relues pendant un menu ouvert ; main secondaire ; transfert. Monde de qualification modifié, jeu ouvert.
+- **Passation** — Relecture des mains en menu, puis E6.
+
 ## 2026-12-12 — Titre et pile portée au stationnement
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.

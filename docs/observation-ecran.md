@@ -279,7 +279,8 @@ Minecraft Java 1.20.6 vanilla, solo, instance FTB, zone cliente 2752×1104, éch
 - **Anomalie :** cette pile tombe dans le bandeau du titre (le point de stationnement est dans ce bandeau de 17 px) ; le test d’obscurcissement du titre la prend pour un recouvrement : titre `masked`, interface inconnue, mémoire de menu abandonnée, et le coffre reste masqué à la lecture suivante (faux refus, sûr mais bloquant).
 - **Délais :** âge de la première trame 485–812 ms ; la première rafale a duré 1 515 ms, dont la construction de l’observateur et des imports à froid.
 - **Corrigé ensuite (décision du joueur : stationnement maintenu dans le bandeau du titre ; simulation et rejeu) :** le test d’obscurcissement du titre ignore la zone de la pile flottante sauf à un pixel GUI de l’encre du titre ; une pile portée est prouvée par sa quantité lue hors de la zone de quantité d’une case, ou par une masse d’au moins 12 cellules GUI étrangères hors des cases (seuil de conception, à qualifier). Au rejeu : rafales d et e acceptées, `cursor_empty=False` puis `True`, identité publiée ; la première session reste identique. La pile stationnée touche le cadre haut de la rangée de cases (`PARK_OFFSET` inchangé).
-- **Preuves manquantes :** pile stationnée en direct avec le correctif ; main secondaire ; transfert.
+- **Requalifié en direct (code `eedff50`, référence restaurée, mêmes conditions, deux `/give`) :** douze rafales, toutes acceptées. Au point de stationnement, 16 charbons portés puis une torche seule (sans quantité) lus `cursor_empty = False` ; après chaque pose, `True` ; titre « Chest » lu dans les huit vues de coffre ; identité du coffre simple publiée sur les huit ; mains occupées en vue de jeu. Âge de la première trame 500–828 ms.
+- **Preuves manquantes :** main secondaire ; seuil de 12 cellules hors du cas de la torche ; transfert.
 
 ## 2. Découpage capture → lecture → état
 
