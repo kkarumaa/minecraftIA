@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `7896865` augmenté de l’expiration de la mémoire de menu (commitée avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 704 tests, dont 1 sauté. Simulation et rejeu des captures réelles ; requalification en direct du code précédent `04a21c4` en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `06989d3` augmenté de la lecture de la pile stationnée (commitée avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 709 tests, dont 1 sauté. Simulation et rejeu des captures réelles ; essais en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Choisir avec le joueur la place du point de stationnement (le bandeau du titre ne peut pas accueillir une pile portée sans la confondre avec un recouvrement), puis restreindre le test d’obscurcissement du titre à l’étendue du texte lu et obtenir une lecture positive d’une pile portée (section 1.20 d’[observation-ecran.md](../observation-ecran.md)).
+1. Requalifier en direct la pile portée au point de stationnement (monde restauré, autorisation des entrées), puis reprendre E6 ; traiter avant tout transfert la relecture des mains pendant un menu ouvert (voir la dette).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -47,7 +47,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Dette et anomalies connues
 
-- Pile portée au point de stationnement : elle entre dans le bandeau du titre, qui est alors déclaré masqué (interface inconnue, mémoire de menu perdue) ; le curseur porté n’est jamais lu positivement. Faux refus sûr, mais bloquant pour un transfert.
+- Pile portée : prouvée au stationnement par la quantité ou par une masse d’au moins 12 cellules GUI étrangères ; ce seuil est un choix de conception à qualifier en direct. La pile stationnée touche le cadre haut de la rangée de cases (`PARK_OFFSET`).
 - Première lecture à froid plus lente (~0,7 s de construction et d’imports) : réchauffer l’observateur au démarrage de session pour E6.
 - Mains reportées dans un menu ouvert : elles ne sont pas relues tant que le menu reste ouvert ; un clic qui remplit la case choisie pendant l’ouverture n’est pas reflété. À traiter avant de qualifier un transfert.
 - `engine.propose` vérifie l’âge sur la première lecture alors qu’il en enchaîne plusieurs (marge actuelle d’environ 2×) : budget d’âge à prévoir pour E6.

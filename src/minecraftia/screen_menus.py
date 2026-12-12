@@ -444,7 +444,7 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
         reach = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
         hot = {i for i, rect in enumerate(layout.slots) if slot_touches_cursor(rect, reach, scale)}
     else:
-        float_rect, hot = None, set()
+        float_rect, hot, reach = None, set(), None
         problems.append(Problem("cursor_unknown", "menu.cursor_empty",
                                 "curseur système absent ou illisible : un objet porté ne peut pas être exclu"))
 
@@ -457,7 +457,7 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
         return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
                                 layout, kind.value, tuple(problems), thumbs, parking)
 
-    title = _read_title(frame, pixels, layout, scale, style, font, captured_at)
+    title = _read_title(frame, pixels, layout, scale, style, font, captured_at, reach if cursor_ok else None)
     if title_hints is not None and title.ok and kind in title_hints and title.value not in title_hints[kind]:
         problems.append(Problem("title_unexpected", "menu.title", f"titre inattendu pour {kind.value}"))
     reader = TemplateGlyphReader(font, scale, style=style.count, alphabet=DIGITS)
@@ -504,27 +504,44 @@ def _unreadable_slot(index, rect, captured_at, why):
     return SlotReading(index, rect.center, unknown, unknown)
 
 
-def _read_title(frame, pixels, layout, scale, style, font, captured_at):
+def _read_title(frame, pixels, layout, scale, style, font, captured_at, stack_zone=None):
     reader = TemplateGlyphReader(font, scale, style=style.title)
     region = layout.region("title")
     rect = Rect(region.x, region.y, region.width, reader.line_height)
     if not rect.within(frame.width, frame.height):
         return Field.unknown(Quality.UNREADABLE, captured_at, "titre hors de la trame")
-    if layout.kind is Interface.CHEST and _title_obscured(pixels, rect, scale, style):
+    if layout.kind is Interface.CHEST and _title_obscured(pixels, rect, scale, style, stack_zone):
         return Field.unknown(Quality.MASKED, captured_at, "bande sombre devant le titre (infobulle ?)")
     return reader.read_aligned(frame, rect, captured_at=captured_at)
 
 
-def _title_obscured(pixels, rect, scale, style):
-    """Un aplat sombre peut masquer une partie du titre et laisser un préfixe parfaitement lisible."""
+def _title_obscured(pixels, rect, scale, style, stack_zone=None):
+    """Un aplat sombre peut masquer une partie du titre et laisser un préfixe parfaitement lisible.
+
+    ``stack_zone`` (zone d'influence de la pile flottante sous le curseur) n'est pas un recouvrement en soi : une
+    pile sombre stationnée à droite du texte ne masque rien. Les cellules sombres de cette zone ne comptent que si
+    elles touchent l'étendue du texte lu (encre du titre) à un px GUI près ; ailleurs, tout aplat reste un recouvrement.
+    """
     block = pixels[rect.y:rect.bottom, rect.x:rect.right]
     dark = block.max(axis=2) < max(style.slot.panel) // 2
     ink = [style.title.color, *style.title.accents]
     if style.title.shadow is not None:
         ink.append(style.title.shadow)
+    ink_mask = np.zeros(dark.shape, dtype=bool)
     for color in ink:
-        dark &= ~color_mask(block, color, style.title.tolerance)
+        text = color_mask(block, color, style.title.tolerance)
+        dark &= ~text
+        ink_mask |= text
     cells = dark.reshape(rect.height // scale, scale, rect.width // scale, scale).all(axis=(1, 3))
+    if stack_zone is not None and _intersects(rect, stack_zone):
+        columns = np.flatnonzero(ink_mask.any(axis=0)) // scale
+        near_text = np.zeros(cells.shape[1], dtype=bool)
+        if columns.size:
+            near_text[max(int(columns.min()) - 1, 0):int(columns.max()) + 2] = True
+        zone = np.zeros(cells.shape, dtype=bool)
+        x0, x1 = max(stack_zone.x - rect.x, 0) // scale, -(-(min(stack_zone.right, rect.right) - rect.x) // scale)
+        zone[:, x0:x1] = True
+        cells = cells & ~(zone & ~near_text[None, :])
     # Une petite pointe de curseur ou une teinte diffuse ne forme pas une plage de 3 × 2 px GUI.
     rows = cells[:, :-2] & cells[:, 1:-1] & cells[:, 2:]
     return bool((rows[:-1] & rows[1:]).any())
@@ -643,11 +660,20 @@ def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at
         frame_rect = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
         held_count = _read_count(pixels, frame_rect, scale, reader, style, captured_at, bevel=False)
         count_area = Rect(frame_rect.x, frame_rect.y + style.count_top * scale, frame_rect.width, reader.line_height)
+        # Une quantité n'est imputable à une case que si elle tombe dans la zone de quantité de cette case (bas du
+        # cadre) ; toucher le haut ou le bord d'une case voisine ne l'exclut pas.
+        count_of_slot = any(_intersects(count_area, Rect(slot.x, slot.y + style.count_top * scale, 18 * scale,
+                                                         reader.line_height)) for slot in layout.slots)
+        foreign = int((~clean & ~inside_slot).sum())
         icon_proves_stack = held_item.ok and held_item.value is not None
-        count_proves_stack = (held_count.ok and held_count.source is Source.SCREEN and
-                              not any(_intersects(count_area, slot) for slot in layout.slots))
-        if icon_proves_stack or count_proves_stack:
+        count_proves_stack = held_count.ok and held_count.source is Source.SCREEN and not count_of_slot
+        # Sans quantité lisible (pile d'un seul objet, icône inconnue) : une masse de pixels étrangers alignés sur la
+        # grille GUI, hors des cases et sans quantité imputable à une case, tient lieu de preuve.
+        mass_proves_stack = foreign >= 12 * scale * scale and not (held_count.ok and count_of_slot)
+        if icon_proves_stack or count_proves_stack or mass_proves_stack:
             why = "pixels étrangers au fond hors des cases et objet ou quantité reconnu"
+            if not (icon_proves_stack or count_proves_stack):
+                why = "masse de pixels étrangers au fond hors des cases, alignés sur la grille GUI, sans infobulle"
             return Field.valid(False, Source.SCREEN, 0.8, captured_at, why), HeldReading(held_item, held_count)
         return Field.unknown(Quality.UNREADABLE, captured_at,
                              "pixels étrangers au fond : pile portée non confirmée"), None

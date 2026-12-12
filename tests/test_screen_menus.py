@@ -490,6 +490,52 @@ class TestCursor(unittest.TestCase):
         self.assertFalse(reading.held.item.ok)
         self.assertEqual(reading.held.count.value, 5)
 
+    def _dark_parked_pile(self, count=None):
+        """Pile sombre stationnée à droite du titre : l'icône est repeinte en noir (aplat 16 x 16 px GUI)."""
+        base = fx.menu_frame("chest27")
+        scale = base.scale
+        park = base.truth["park"]
+        held = ("minecraft:coal", count if count is not None else 1)
+        fixture = fx.menu_frame("chest27", cursor=park, held=held)
+        x, y = (park[0] // scale - 8) * scale, (park[1] // scale - 8) * scale
+        return paint(fixture, Rect(x, y, 16 * scale, 16 * scale), (20, 20, 20))
+
+    def test_dark_pile_parked_right_of_the_title_does_not_mask_the_title(self):
+        for count in (None, 16):
+            with self.subTest(count=count):
+                reading = read(self._dark_parked_pile(count), icons=None)
+                self.assertTrue(reading.menu.title.ok)
+                self.assertEqual(reading.menu.title.value, "Chest")
+                self.assertTrue(reading.menu.cursor_empty.ok)
+                self.assertIs(reading.menu.cursor_empty.value, False)
+
+    def test_tooltip_over_the_title_still_masks_it_even_with_a_parked_pile(self):
+        fixture = self._dark_parked_pile(16)
+        title = fixture.rects["title"]
+        scale = fixture.scale
+        covered = paint(fixture, Rect(title.x + 2 * fx.ADVANCE * scale, title.y - scale, 130 * scale, 10 * scale))
+        reading = read(covered, icons=None)
+        self.assertEqual(reading.menu.title.quality, Quality.MASKED)
+
+    def test_tooltip_away_from_the_text_is_still_an_overlay(self):
+        fixture = fx.menu_frame("chest27")
+        title = fixture.rects["title"]
+        scale = fixture.scale
+        covered = paint(fixture, Rect(title.x + 40 * scale, title.y - scale, 40 * scale, 10 * scale))
+        self.assertEqual(read(covered).menu.title.quality, Quality.MASKED)
+
+    def test_empty_parked_cursor_stays_empty_and_title_is_read(self):
+        reading = read(fx.menu_frame("chest27"))
+        self.assertEqual(reading.menu.title.value, "Chest")
+        self.assertIs(reading.menu.cursor_empty.value, True)
+
+    def test_quantity_touching_verified_slots_still_proves_a_parked_stack(self):
+        base = fx.menu_frame("chest27")
+        fixture = fx.menu_frame("chest27", cursor=base.truth["park"], held=("minecraft:iron_ingot", 16))
+        reading = read(fixture, icons=None)
+        self.assertIs(reading.menu.cursor_empty.value, False)
+        self.assertEqual(reading.held.count.value, 16)
+
     def test_held_stack_without_a_label_counts_one(self):
         base = fx.menu_frame("chest27")
         fixture = fx.menu_frame("chest27", cursor=base.truth["park"], held=("minecraft:torch", 1))

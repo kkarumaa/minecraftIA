@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Titre et pile portée au stationnement
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Appliquer la décision du joueur : stationnement dans le bandeau du titre, test de recouvrement corrigé, pile portée lue positivement.
+- **Réalisé** — `src/minecraftia/screen_menus.py` (`_title_obscured` tient compte de la pile flottante, preuve de pile portée par la quantité ou la masse étrangère) ; 5 tests dans `tests/test_screen_menus.py`. Section 1.20 de `docs/observation-ecran.md` complétée.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 709 tests, dont 1 sauté. Rejeu des deux sessions réelles : d et e acceptés, aucune régression.
+- **Décisions** — Point de stationnement maintenu dans le bandeau du titre (décision du joueur).
+- **Non terminé / blocages** — Qualification en direct du correctif ; seuil de 12 cellules à qualifier ; mains non relues pendant un menu ouvert. Monde de qualification modifié, jeu ouvert.
+- **Passation** — Requalifier la pile stationnée en direct, puis E6.
+
 ## 2026-12-12 — Essai complémentaire en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu, Sonnet à l’analyse.
