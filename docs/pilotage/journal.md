@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Essai des coffres, des icônes et de la barre d’objets
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6.2-sol` au diagnostic hors jeu, `gpt-6-luna` à la vérification des rapports et captures.
+- **Objectif de la session** — Qualifier la lecture des coffres simple et double, des icônes, et de la barre avec les mains vides ou occupées.
+- **Réalisé** — Référence décorée restaurée et vérifiée avant essai. Captures des coffres avec et sans F3, des piles de charbon et de torche, et des trois états de mains. Les entrées ont été effectuées par l’opérateur dans le monde autorisé. Le jeu est revenu au menu titre. La référence figée n’a pas été modifiée.
+- **Vérifications** — Minecraft 1.20.6 vanilla en solo sur FTB, 17 rapports `observe` en lecture seule et zéro entrée émise par le backend. Visées F3 des deux coffres confirmées. Les 12 lectures d’interface ont été refusées, et le faux « mains vides » a été reproduit avec le charbon seul. Le diagnostic local et les mesures figurent en section 1.16 d’[observation-ecran.md](../observation-ecran.md). `ruff check`, `compileall`, `pip check` et `git diff --check` OK. `unittest` a exécuté 675 tests, dont 1 sauté.
+- **Décisions** — Distinguer les résultats de `observe` des mesures obtenues sur les captures avec des paramètres de diagnostic. Conserver les captures et rapports dans les dossiers locaux ignorés.
+- **Non terminé / blocages** — Correction du faux « mains vides », ancrage et titres des coffres, puis validation des infobulles et des icônes avec le lecteur livré.
+- **Passation** — Rejouer les captures existantes pour corriger les écarts, puis demander l’autorisation des entrées pour un nouvel essai.
+
 ## 2026-12-12 — Gel de la référence décorée
 
 - **Agent / modèle** — Codex au pilotage, `gpt-6-luna` à la vérification indépendante.

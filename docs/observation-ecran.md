@@ -223,7 +223,16 @@ Lecture seule, plus trois entrées envoyées à la main avec l'accord explicite 
 
 ### 1.15 Préparation du décor de qualification (2026-12-12)
 
-La sauvegarde `MinecraftIA-Qualification` a été restaurée et un coffre simple, un coffre double et un lit rouge y ont été installés. Les trois éléments ont été vérifiés visuellement sur Minecraft 1.20.6 vanilla en solo, puis le monde a été enregistré et quitté. La sauvegarde décorée a été figée avec l’accord du joueur et sert désormais de référence pour les prochains essais. La qualification des interfaces, des icônes et de la barre d’objets avec les mains occupées reste à faire.
+La sauvegarde `MinecraftIA-Qualification` a été restaurée et un coffre simple, un coffre double et un lit rouge y ont été installés. Les trois éléments ont été vérifiés visuellement sur Minecraft 1.20.6 vanilla en solo, puis le monde a été enregistré et quitté. La sauvegarde décorée a été figée avec l’accord du joueur et sert désormais de référence pour les essais.
+
+### 1.16 Essai des coffres, des icônes et de la barre (2026-12-12)
+
+Minecraft 1.20.6 vanilla, solo FTB, référence décorée restaurée, captures GDI natives 2752 × 1104, échelle d’interface automatique effective 4, interface `en_us`. L’opérateur a visé et ouvert les deux coffres, préparé les piles et stationné le pointeur. Le backend `mc.py observe` a produit 17 rapports en lecture seule. Captures et rapports bruts sous `captures/qualification-coffres/`, diagnostics hors jeu sous `reports/qualification-coffres/`, dans des dossiers ignorés par Git.
+
+- **F3 en vue de jeu** — `observe` a lu les visées de coffre simple et double. Le partenaire a été déterminé pour la moitié droite orientée nord observée. Le coffre simple a été lu sans partenaire.
+- **Interfaces** — `Chest` (27 cases) et `Large Chest` (54 cases) visibles avec et sans F3. Les 12 rapports de coffre refusent le menu (`plugin_menu_unknown`, verdict `masked`) et ne publient aucun inventaire. Hors jeu, la géométrie brute reconnaît les deux types, mais l’ancre horizontale se décale d’une colonne (18 px GUI) sur les vues curseur garé avec F3. Ce décalage place le titre hors de sa zone de lecture et compromet les positions de cases.
+- **Quantités et icônes en diagnostic hors jeu** — Un gabarit et des couleurs mesurés, injectés localement, lisent les titres sur les 8 trames garées et les 20 quantités attendues (16, 7 ou 1). Certains cadres restent illisibles. Les 3 tentatives d’apprentissage automatique échouent à lire le début de l’infobulle dans des zones dont les pixels sont altérés. Avec deux empreintes étiquetées manuellement, la comparaison réussit sur 10 piles de quatre captures distinctes de l’apprentissage (8 de charbon, 2 de torche). Ces mesures portent sur le diagnostic local et ne qualifient pas le lecteur livré.
+- **Barre** — Lecture correcte des mains vides (`empty_hands = true`). Faux « mains vides » avec un charbon seul en main principale (`true`, confiance 0,85). Avec le charbon et une torche en main secondaire, `empty_hands = false` grâce au cadre de la main secondaire. La main principale reste lue vide. La sortie ne suffit donc pas à établir que les mains sont vides.
 
 ## 2. Découpage capture → lecture → état
 

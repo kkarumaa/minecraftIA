@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `94ca9f9` augmenté du lot L9, livré dans `85ba215`. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 675 tests, dont 1 sauté. L9 est vérifié en simulation. Sur `85ba215`, le décor a été vérifié visuellement dans Minecraft 1.20.6 vanilla (solo, FTB). Sur `1c9c087`, la nouvelle référence a été vérifiée sur disque par comparaison SHA-256 avec la sauvegarde décorée. Les mesures d’observation restent consignées en section 1.13 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification le 2026-12-12 sur `42ee408`. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 675 tests, dont 1 sauté. L9 reste vérifié en simulation. L’essai sur Minecraft 1.20.6 vanilla (solo, FTB) a confirmé les visées de coffre et révélé deux échecs de lecture, dont un faux « mains vides ». Voir les mesures d’observation dans les sections 1.13 et 1.16 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Restaurer la nouvelle référence décorée du [monde de qualification](../monde-qualification.md) avant chaque essai sur l’instance vanilla FTB Minecraft 1.20.6. Obtenir l’autorisation explicite du joueur pour les entrées de l’essai concerné. Qualifier les interfaces des coffres simple et double, les icônes et la barre d’objets avec un objet dans chaque main, dont un objet très sombre (sections 1.13 et 1.15 d’[observation-ecran.md](../observation-ecran.md)).
+1. Corriger le faux « mains vides » avec le charbon, le décalage d’ancrage des cases et la lecture des titres des coffres. Rejouer les captures de l’essai et vérifier les quantités, les infobulles et les icônes, puis requalifier sur la référence décorée restaurée avant chaque essai autorisé (section 1.16 d’[observation-ecran.md](../observation-ecran.md)).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -51,10 +51,10 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 - Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.
 - Solo avec `pauseOnLostFocus` : le jeu se met en pause dès qu’il perd le premier plan ; E6 devra quitter l’écran de pause par une action bornée et vérifiée.
 - Phase jour/nuit (L9) : couleurs du ciel, reconnaissance du réveil, interruptions et dérive du compteur à qualifier en jeu. Un ciel masqué (notamment en vue de coffre) maintient la phase inconnue. Le sommeil par le backend écran attend E6 et cette qualification.
-- Barre d’objets : un objet très sombre dans la case choisie peut être lu comme une case vide (faux « mains vides ») ; objet tenu jamais capturé en jeu. Recouper avec l’identification d’icônes (L5) ou le rendu de la main avant d’autoriser une action qui exige des mains vides.
-- Assemblage (L7) : géométrie de la barre rapide, lignes F3 `facing`/`type` du coffre, rendu de la surbrillance au survol, `PARK_OFFSET`, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier ; garde du clic : résiduel d’un contenu qui change puis revient entre deux trames.
-- Interfaces (L4) et icônes (L5) : couleurs du biseau et du fond, positions des cases, écart de 13 px, écrans sans cases, curseur système en jeu, zones de quantité et de durabilité, stabilité des icônes 3D et du reflet, infobulles, noms ambigus du fichier de langue : à qualifier sur 1.20.6. Objets enchantés non identifiables.
-- Lecture F3 (L3) : position, vue, dimension et bloc visé ont été lus sur les captures 1.20.6 (section 1.13). Les lignes masquées par `reducedDebugInfo`, la portée de 6 blocs et les autres variantes restent à qualifier ; `target_chest_partner` non produit (coffre visé refusé).
+- Barre d’objets : faux « mains vides » reproduit avec le charbon seul en main principale. La torche en main secondaire masque l’erreur dans le résultat combiné, car son cadre est reconnu. Recouper la case choisie avec l’identification d’icône ou le rendu de la main avant d’autoriser une action qui exige des mains vides.
+- Assemblage (L7) : `facing` et `type` ont permis d’interpréter les deux visées F3 relevées (coffre simple et moitié droite orientée nord d’un coffre double). Surbrillance au survol, `PARK_OFFSET`, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier. La garde du clic conserve le résiduel d’un contenu qui change puis revient entre deux trames.
+- Interfaces (L4) et icônes (L5) : coffres simple et double refusés dans les 12 rapports, avec et sans F3. Le décalage de grille masque le titre et invalide les positions de cases. Le profil de lecture, les quantités et l’apprentissage des icônes restent à valider après correction. Objets enchantés non identifiables.
+- Lecture F3 (L3) : position, vue, dimension et bloc visé ont été lus sur les captures 1.20.6. Les lignes masquées par `reducedDebugInfo`, la portée de 6 blocs et les autres variantes restent à qualifier. Dans les vues de coffre assombries, le lecteur signale aussi F3 fermé, alors qu’il reste visible sur les captures prises avec F3 affiché.
 - Profil client : lecture d’`options.txt` (échelle 4, touches physiques ZQSD sur AZERTY) confirmée sur l’instance vanilla 1.20.6. Échelle automatique et raccourci F3 atypique à qualifier ; version et chargeur non détectés lors du chargement du profil.
 - La session assistée (`mc.py session`) demande encore de confirmer « l’attaque désaffectée » : à reprendre avec la dette des raccourcis ci-dessous.
 
@@ -65,4 +65,4 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Autorisation pour les entrées du prochain essai de qualification des coffres, des icônes et de la barre d’objets.
+- Accord sur le lot de corrections révélé par l’essai des coffres, des icônes et de la barre d’objets.
