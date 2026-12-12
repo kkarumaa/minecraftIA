@@ -1,0 +1,623 @@
+"""Backend d'exécution par écran : squelette exécutable (lot E6.1, sections 2.2 à 2.4, 6.2 et N9/N10 de
+docs/execution-ecran.md).
+
+Couche de plateforme du backend ``ScreenControl`` : elle rejoue sous garde les ``InputPlan`` purs de
+``minecraftia.screen_input`` et ne décide aucune action (les règles sont dans ``minecraftia.screen_actions``).
+
+- ``ScreenInputs`` exécute un plan étape par étape : touches par scancode, boutons, déplacement relatif,
+  déplacement absolu du curseur, attentes. Garde avant **chaque** étape (F8 et fichier d'arrêt, fenêtre, premier
+  plan, rectangle client) ; ``Windows.focus`` avant la première entrée seulement, jamais pendant un plan (N10) ;
+  trame de confirmation ``require_fresh`` juste avant la première entrée ; relâchement de tout ce qui est tenu après
+  tout échec, partiel ou par exception (``held_after`` et ``release_steps``) ; une entrée dont l'envoi est incertain
+  est comptée comme tenue.
+- ``SessionMonitor`` (N9) : **un** processus de surveillance pour la session, qui relâche les entrées acquises si le
+  processus principal disparaît, si F8 est pressé ou si un plan dépasse sa durée. ``run_action`` et le mode assisté de
+  ``minecraft_control`` restent inchangés. Sa boucle (``monitor_loop``) est pure et testable sans processus.
+- ``ScreenControl`` compose le ``ScreenObserver`` (``observe``, ``guard``, ``context``… délégués) et ajoute
+  ``validate``, ``execute``, ``maintain`` et ``capabilities`` (masque d'observation ∩ actions qualifiées). Dans ce
+  lot, ``execute`` et ``maintain`` n'exécutent que des plans fournis ; les actions d'entretien (E6.2) et les clics
+  (E6.3) viennent ensuite. ``ScreenObserver.execute`` refuse toujours : ``mc.py observe`` est inchangé.
+
+Une entrée émise, même partiellement, appelle ``after_input(..., ended_at=fin réelle)`` (``maintain``) : la tentative
+est consommée et la preuve ne vaut que pour des trames postérieures à cette fin.
+"""
+
+import multiprocessing as MP
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+from runtime.minecraft_control import STOP_FILE, ControlError, Windows
+from runtime.screen_observer import build_screen_observer
+from runtime.screen_source import DesktopApi
+
+from minecraftia.engine import Stopped
+from minecraftia.screen_actions import Decision, MaintenanceState, action_limits, after_input
+from minecraftia.screen_input import (
+    DEFAULT_LIMITS,
+    InputPlan,
+    InputRefused,
+    StepKind,
+    release_steps,
+    require_fresh,
+    validate_plan,
+)
+from minecraftia.state import Uncertain
+
+SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
+WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
+DEADLINE_MARGIN = 2.0  # s, délai de grâce du moniteur au-delà de la durée du plan (comme run_action)
+OVERRUN = 0.5  # s, dépassement toléré de la durée déclarée du plan avant abandon
+MONITOR_POLL = 0.02  # s, période de surveillance du moniteur
+MONITOR_START_TIMEOUT = 10.0  # s, démarrage d'un processus spawn
+F8_VK = 0x77
+STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
+
+_DOWNS = {StepKind.KEY_DOWN, StepKind.BUTTON_DOWN}
+_UPS = {StepKind.KEY_UP, StepKind.BUTTON_UP}
+
+
+# ---------------------------------------------------------------------------------------------------
+# Erreurs et comptes rendus
+# ---------------------------------------------------------------------------------------------------
+
+class InputAborted(InputRefused):
+    """Plan interrompu ou refusé. ``emitted`` : au moins une entrée a été tentée (l'effet est alors possible) ;
+    ``completed`` : étapes terminées ; ``ended_at`` : fin réelle (monotonic), après relâchement ; ``released`` et
+    ``release_errors`` : ce qui a été relâché et ce qui a échoué. ``code`` : ``stopped``, ``stale_input``,
+    ``focus_failed``, ``focus_lost``, ``send_failed``, ``observation_failed``, ``release_failed``, ``error``…"""
+
+    def __init__(self, code, message, *, emitted, completed, ended_at, released=(), release_errors=()):
+        super().__init__(code, message)
+        self.emitted, self.completed, self.ended_at = emitted, completed, ended_at
+        self.released, self.release_errors = tuple(released), tuple(release_errors)
+
+
+class InputStopped(InputAborted, Stopped):
+    """Arrêt d'urgence (F8, fichier d'arrêt) : le moteur le range sous le code ``stopped``."""
+
+
+@dataclass(frozen=True)
+class InputReport:
+    label: str
+    completed: int
+    started_at: float
+    ended_at: float
+    frame_seq: int
+    frame_age: float  # s, âge de la trame de confirmation au moment de la première entrée
+
+
+@dataclass(frozen=True)
+class MaintenanceResult:
+    status: str  # "none" (aucune entrée) ou "done" ; une entrée interrompue lève ``InputAborted``
+    reason: str
+    label: str = ""
+    ended_at: float | None = None
+
+
+# ---------------------------------------------------------------------------------------------------
+# Entrées tenues, partagées avec le moniteur
+# ---------------------------------------------------------------------------------------------------
+
+class Holds:
+    """Codes acquis par la session et échéance du plan en cours. En production, ``slots`` et ``deadline`` sont des
+    objets partagés entre processus (``RawArray``, ``RawValue``) ; en test, une liste et un espace de noms."""
+
+    def __init__(self, slots=None, deadline=None):
+        self.slots = [0] * SLOTS if slots is None else slots
+        self.deadline = SimpleNamespace(value=0.0) if deadline is None else deadline
+
+    def claim(self, code):
+        """Inscrit ``code`` **avant** son envoi : une entrée d'envoi incertain reste à relâcher."""
+        free = None
+        for index, value in enumerate(self.slots):
+            if value == code:
+                return
+            if value == 0 and free is None:
+                free = index
+        if free is None:
+            raise ControlError("Too many inputs held at once.")
+        self.slots[free] = code
+
+    def clear(self, code):
+        for index, value in enumerate(self.slots):
+            if value == code:
+                self.slots[index] = 0
+
+    def owned(self):
+        return tuple(sorted({value for value in self.slots if value}))
+
+    def arm(self, until):
+        self.deadline.value = float(until)
+
+    def disarm(self):
+        self.deadline.value = 0.0
+
+    def expired(self, now):
+        until = self.deadline.value
+        return until > 0 and now > until
+
+
+def release_codes(desktop, codes, on_released=None):
+    """Relâche ``codes`` (boutons d'abord, puis touches) sans garde ni arrêt : ``(relâchés, erreurs)``. Un échec
+    n'empêche pas de relâcher les autres."""
+    released, errors = [], []
+    for step in release_steps(codes):
+        try:
+            if step.kind is StepKind.BUTTON_UP:
+                desktop.button_code(step.code, False)
+            else:
+                desktop.key_code(step.code, False)
+        except Exception as exc:  # tout échec est consigné, le relâchement continue
+            errors.append(f"{step.code:#x}: {exc}")
+        else:
+            released.append(step.code)
+            if on_released is not None:
+                on_released(step.code)
+    return tuple(released), tuple(errors)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Moniteur de relâchement de la session (N9)
+# ---------------------------------------------------------------------------------------------------
+
+def monitor_loop(holds, channel, *, f8_down, release, trip_stop, clock=time.time, sleep=time.sleep,
+                 poll=MONITOR_POLL, ready=None):
+    """Surveillance indépendante du processus principal ; rend la raison de sortie.
+
+    - ``channel`` (extrémité de lecture d'un ``Pipe``) : ``EOFError`` ou ``OSError`` = le processus principal a
+      disparu ⇒ arrêt d'urgence, relâchement de tout, fin ; le message ``"close"`` relâche ce qui reste et termine ;
+    - ``f8_down()`` : F8 pressé ⇒ arrêt d'urgence et relâchement de ce qui est tenu (une fois par pression) ;
+    - ``holds.expired(clock())`` : un plan a dépassé son échéance ⇒ arrêt d'urgence et relâchement.
+    ``release(codes)`` rend ``(relâchés, erreurs)`` ; ``trip_stop()`` pose le fichier d'arrêt."""
+    if ready is not None:
+        ready.set()
+    f8_seen = False
+    while True:
+        reason = None
+        try:
+            while channel.poll(0):
+                if channel.recv() == "close":
+                    reason = "closed"
+                    break
+        except (EOFError, OSError):
+            reason = "main_exited"
+        if reason is None:
+            f8 = bool(f8_down())
+            if f8 and not f8_seen:
+                reason = "f8"
+            elif f8 and holds.owned():  # F8 maintenu : une entrée acquise entre-temps est relâchée aussi
+                release(holds.owned())
+            f8_seen = f8
+        if reason is None and holds.expired(clock()):
+            reason = "deadline"
+        if reason is not None:
+            if reason != "closed":
+                trip_stop()
+            owned = holds.owned()
+            if owned:
+                released, errors = release(owned)
+                for code in released:
+                    holds.clear(code)
+                if errors:
+                    print("Monitor cleanup: " + "; ".join(errors), file=sys.stderr)
+            if reason in ("closed", "main_exited"):
+                return reason
+            holds.disarm()
+        sleep(poll)
+
+
+def run_monitor(reader, slots, deadline, ready, poll):
+    """Point d'entrée du processus de surveillance (spawn) : le seul endroit où le moniteur touche Windows."""
+    desktop = Windows()
+    try:
+        monitor_loop(Holds(slots, deadline), reader, f8_down=lambda: desktop.down(F8_VK),
+                     release=lambda codes: release_codes(desktop, codes), trip_stop=STOP_FILE.touch, ready=ready,
+                     poll=poll)
+    finally:
+        reader.close()
+
+
+class SessionMonitor:
+    """Un processus de surveillance par session (N9). ``start`` le crée une fois (le coût du démarrage ``spawn`` est
+    payé hors des actions) ; ``healthy`` doit rester vrai pour que ``ScreenInputs`` émette quoi que ce soit."""
+
+    def __init__(self, *, poll=MONITOR_POLL, start_timeout=MONITOR_START_TIMEOUT, context=None, entry=run_monitor):
+        self.poll, self.start_timeout, self.entry = poll, start_timeout, entry
+        self.context = MP.get_context("spawn") if context is None else context
+        self.process, self.writer, self._holds = None, None, None
+
+    @property
+    def holds(self):
+        if self._holds is None:
+            raise ControlError("The release monitor is not started.")
+        return self._holds
+
+    def start(self):
+        if self.process is not None:
+            return
+        ctx = self.context
+        reader, writer = ctx.Pipe(duplex=False)
+        slots, deadline, ready = ctx.RawArray("i", SLOTS), ctx.RawValue("d", 0.0), ctx.Event()
+        process = ctx.Process(target=self.entry, args=(reader, slots, deadline, ready, self.poll), daemon=True)
+        try:
+            process.start()
+        except BaseException:
+            reader.close()
+            writer.close()
+            raise
+        reader.close()
+        if not ready.wait(self.start_timeout) or not process.is_alive():
+            writer.close()
+            process.terminate()
+            process.join(1.0)
+            raise ControlError("The release monitor did not start.")
+        self.process, self.writer, self._holds = process, writer, Holds(slots, deadline)
+
+    def healthy(self):
+        return self.process is not None and self.process.is_alive()
+
+    def close(self):
+        process, writer = self.process, self.writer
+        if process is None:
+            return
+        self.process = self.writer = None
+        try:
+            writer.send("close")
+        except (BrokenPipeError, EOFError, OSError):
+            pass
+        finally:
+            writer.close()
+        process.join(3.0)
+        if process.is_alive():
+            process.terminate()
+            process.join(1.0)
+        if process.exitcode != 0:
+            STOP_FILE.touch()
+            raise ControlError("Input cleanup could not be confirmed.")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Exécution d'un plan
+# ---------------------------------------------------------------------------------------------------
+
+class _Run:
+    """État d'une exécution : où elle en est, pour classer l'échec et savoir quoi relâcher."""
+
+    def __init__(self):
+        self.completed, self.emitted, self.attempted, self.phase = 0, False, None, "preflight"
+        self.frame_seq, self.frame_age, self.started_at = -1, 0.0, None
+
+
+class ScreenInputs:
+    """Exécute des ``InputPlan`` sur la fenêtre ``target`` par l'adaptateur ``desktop`` (``Windows`` ou une
+    simulation de même interface : ``guard``, ``focus``, ``client_box``, ``key_code``, ``button_code``, ``move``,
+    ``point``, facultativement ``held_modifiers``). ``source`` (``FrameSource``) fournit la trame de confirmation.
+    ``monitor`` (``SessionMonitor`` ou équivalent) partage les entrées tenues ; sans lui, le relâchement ne repose que
+    sur le ``finally`` du processus."""
+
+    def __init__(self, desktop, target, source, *, monitor=None, limits=DEFAULT_LIMITS, clock=time.monotonic,
+                 sleep=time.sleep, wall=time.time, trip_stop=STOP_FILE.touch):
+        if not hasattr(source, "grab") or not isinstance(target, dict) or "hwnd" not in target:
+            raise Uncertain("Entrées par écran : source de trames et fenêtre cible requises.")
+        self.desktop, self.target, self.source, self.monitor, self.limits = desktop, target, source, monitor, limits
+        self.clock, self.sleep, self.wall, self.trip_stop = clock, sleep, wall, trip_stop
+        self._local = Holds()
+        self._busy = threading.Lock()
+
+    @property
+    def holds(self):
+        return self._local if self.monitor is None else self.monitor.holds
+
+    def run(self, plan, *, frames=None, focus_first=False):
+        """Exécute ``plan`` ; rend un ``InputReport`` ou lève ``InputAborted`` (``InputStopped`` pour F8) après avoir
+        relâché toutes les entrées. ``frames`` : trames concordantes d'un plan de clic de menu (``require_fresh``)."""
+        validate_plan(plan, self.limits)
+        if not self._busy.acquire(blocking=False):
+            raise InputRefused("busy", "Un plan d'entrées est déjà en cours d'exécution.")
+        try:
+            return self._run(plan, frames, focus_first)
+        finally:
+            self._busy.release()
+
+    def _run(self, plan, frames, focus_first):
+        state, failure = _Run(), None
+        try:
+            holds = self.holds
+        except ControlError as exc:
+            raise InputAborted("monitor_down", "Le moniteur de relâchement n'est pas démarré : aucune entrée.",
+                               emitted=False, completed=0, ended_at=self.clock()) from exc
+        try:
+            self._preflight(state, focus_first)
+            target = dict(self.target, input_box=self.desktop.client_box(self.target))
+            state.phase = "confirm"
+            frame = self.source.grab()
+            state.frame_seq = frame.seq
+            holds.arm(self.wall() + plan.max_seconds + DEADLINE_MARGIN)
+            state.started_at = self.clock()
+            for index, step in enumerate(plan.steps):
+                self._guard(state, target)
+                if index == 0:
+                    state.frame_age = self.clock() - frame.captured_at
+                    require_fresh(plan.scope, state.frame_age, self.limits, frames=frames)
+                elif self.clock() - state.started_at > plan.max_seconds + OVERRUN:
+                    raise InputRefused("plan_timeout", "Le plan d'entrées a dépassé sa durée déclarée.")
+                self._step(step, target, state, holds)
+                state.completed, state.attempted = index + 1, None
+        except BaseException as exc:  # tout est relâché avant de relever l'erreur
+            failure = exc
+        to_release = set(plan.held_after(state.completed)) | set(holds.owned())
+        if state.attempted is not None:
+            to_release.add(state.attempted)
+        released, errors = release_codes(self.desktop, to_release, holds.clear) if to_release else ((), ())
+        ended_at = self.clock()
+        if errors:  # relâchement incertain : arrêt d'urgence, et le moniteur garde l'échéance armée
+            try:
+                self.trip_stop()
+            except OSError:
+                pass
+        else:
+            holds.disarm()
+        if failure is None and not errors:
+            return InputReport(plan.label, state.completed, state.started_at, ended_at, state.frame_seq,
+                               state.frame_age)
+        if isinstance(failure, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+            raise failure
+        raise self._abort(failure, errors, state, ended_at, released) from failure
+
+    def _preflight(self, state, focus_first):
+        self.desktop.check_stop()
+        if self.monitor is not None and not self.monitor.healthy():
+            raise InputRefused("monitor_down", "Le moniteur de relâchement n'est pas actif : aucune entrée.")
+        modifiers = getattr(self.desktop, "held_modifiers", None)
+        if modifiers is not None and modifiers():
+            raise InputRefused("modifiers_held", "Relâcher Maj, Ctrl, Alt et Windows avant toute entrée.")
+        if focus_first:  # N10 : seulement avant la première entrée, jamais pendant un plan
+            state.phase = "focus"
+            self.desktop.focus(self.target)
+
+    def _guard(self, state, target):
+        state.phase = "guard"
+        self.desktop.guard(target)
+
+    def _wait(self, seconds, state, target):
+        deadline = self.clock() + seconds
+        while True:
+            self._guard(state, target)
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return
+            self.sleep(min(WAIT_STEP, remaining))
+
+    def _step(self, step, target, state, holds):
+        kind = step.kind
+        if kind is StepKind.WAIT:
+            self._wait(step.seconds, state, target)
+            return
+        state.phase = "send"
+        if kind in _DOWNS:
+            holds.claim(step.code)  # avant l'envoi : un envoi incertain reste à relâcher
+            state.attempted, state.emitted = step.code, True
+            self._send(step, True)
+        elif kind in _UPS:
+            state.emitted = True
+            self._send(step, False)
+            holds.clear(step.code)
+        elif kind is StepKind.MOVE_REL:
+            state.emitted = True
+            self.desktop.move(step.dx, step.dy)
+            self._wait(step.seconds, state, target)
+        else:  # MOVE_TO
+            state.emitted = True
+            self.desktop.point(target, *step.point)
+
+    def _send(self, step, pressed):
+        if step.kind in (StepKind.BUTTON_DOWN, StepKind.BUTTON_UP):
+            self.desktop.button_code(step.code, pressed)
+        else:
+            self.desktop.key_code(step.code, pressed)
+
+    @staticmethod
+    def _abort(failure, errors, state, ended_at, released):
+        extra = {"emitted": state.emitted, "completed": state.completed, "ended_at": ended_at,
+                 "released": released, "release_errors": errors}
+        if failure is None:
+            return InputAborted("release_failed", "Relâchement incomplet : " + "; ".join(errors), **extra)
+        message = str(failure) or type(failure).__name__
+        if errors:
+            message += " | relâchement incomplet : " + "; ".join(errors)
+        if isinstance(failure, Stopped) or (isinstance(failure, ControlError) and message.startswith(STOP_PREFIX)):
+            return InputStopped("stopped", message, **extra)
+        if isinstance(failure, InputRefused):
+            code = failure.code
+        elif isinstance(failure, ControlError):
+            code = {"focus": "focus_failed", "guard": "focus_lost", "send": "send_failed"}.get(state.phase, "error")
+        elif isinstance(failure, Uncertain):
+            code = "observation_failed"
+        else:
+            code = "error"
+        return InputAborted(code, message, **extra)
+
+
+# ---------------------------------------------------------------------------------------------------
+# ScreenControl
+# ---------------------------------------------------------------------------------------------------
+
+class ScreenControl:
+    """Backend d'``Engine`` : lit par un observateur écran et exécute des plans d'entrées sous garde.
+
+    ``observer`` : ``ScreenObserver`` (ou ``ScreenAdapter``) ; ``inputs`` : ``ScreenInputs`` ; ``qualified`` : noms
+    des actions que ce backend peut exécuter (vide dans ce lot : aucune capacité n'est offerte) ; ``planner`` :
+    ``(action, observation) -> InputPlan`` ; ``settle`` : s de stabilisation entre la fin de l'entrée et la
+    première trame de preuve (à qualifier)."""
+
+    qualification = "screen_operator_trial"
+
+    def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0):
+        if not isinstance(inputs, ScreenInputs) or not hasattr(observer, "observe") or settle < 0:
+            raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
+        self.observer, self.inputs, self.qualified = observer, inputs, frozenset(qualified)
+        self.planner, self.limits, self.settle = planner, limits, settle
+        self.maintenance = MaintenanceState()
+        self.last_input = None
+        self._lock = None
+
+    # -- cycle de vie ------------------------------------------------------------------------------------
+
+    def start(self):
+        """Prend le verrou d'entrées unique de la session et démarre le moniteur de relâchement."""
+        desktop, monitor = self.inputs.desktop, self.inputs.monitor
+        if self._lock is None and hasattr(desktop, "lock"):
+            self._lock = desktop.lock()
+        try:
+            if monitor is not None and hasattr(monitor, "start"):
+                monitor.start()
+        except BaseException:
+            self._unlock()
+            raise
+        return self
+
+    def close(self):
+        monitor = self.inputs.monitor
+        try:
+            if monitor is not None and hasattr(monitor, "close"):
+                monitor.close()
+        finally:
+            self._unlock()
+
+    def _unlock(self):
+        lock, self._lock = self._lock, None
+        if lock is not None:
+            self.inputs.desktop.unlock(lock)
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *_):
+        self.close()
+
+    # -- contrat de backend de ``Engine`` ----------------------------------------------------------------
+
+    @property
+    def capabilities(self):
+        """Capacités offertes par la dernière lecture **et** qualifiées pour l'exécution."""
+        return tuple(name for name in self.observer.capabilities if name in self.qualified)
+
+    def capability_limits(self, name):
+        limits = dict(self.observer.capability_limits(name))
+        limits["execution"] = "ScreenControl : plans fournis (lot E6.1)"
+        limits["executable"] = name in self.qualified
+        limits.update(action_limits(name))
+        return limits
+
+    def observe(self):
+        return self.observer.observe()
+
+    def observe_parked(self):
+        return self.observer.observe_parked()
+
+    def observe_report(self, park=None):
+        return self.observer.observe_report(park)
+
+    def context(self):
+        return self.observer.context()
+
+    def observation_context(self):
+        return self.observer.observation_context()
+
+    def guard(self):
+        self.observer.guard()
+
+    def validate(self, action, before):
+        """Refuse avant toute entrée une action sans plan qualifié ou dont le plan sort des bornes."""
+        self._plan(action, before)
+
+    def execute(self, action, before):
+        """Exécute le plan de ``action`` ; lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement."""
+        plan = self._plan(action, before)
+        self.last_input = self.inputs.run(plan)
+        self._settle()
+
+    def maintain(self, decision):
+        """Exécute le plan d'une décision d'entretien (``screen_actions.decide_*``) puis consomme la tentative
+        (``after_input`` avec la fin réelle de l'entrée, même partielle). Sans décision d'agir, aucune entrée.
+
+        Une entrée interrompue lève ``InputAborted`` ; ``self.maintenance`` a alors déjà consommé la tentative si au
+        moins une entrée a été émise, et reste celui de la lecture sinon (rien n'a été tenté)."""
+        if not isinstance(decision, Decision):
+            raise Uncertain("Entretien : décision attendue.")
+        self.maintenance = decision.state
+        if not decision.act or decision.plan is None or decision.expectation is None:
+            return MaintenanceResult("none", decision.reason)
+        validate_plan(decision.plan, self.limits)
+        try:
+            report = self.inputs.run(decision.plan, focus_first=decision.focus_first)
+        except InputAborted as error:
+            if error.emitted:
+                self.maintenance = after_input(decision.state, decision.expectation, ended_at=error.ended_at,
+                                               settle=self.settle)
+            raise
+        self.maintenance = after_input(decision.state, decision.expectation, ended_at=report.ended_at,
+                                       settle=self.settle)
+        self.last_input = report
+        self._settle()
+        return MaintenanceResult("done", decision.reason, decision.plan.label, report.ended_at)
+
+    # -- interne -----------------------------------------------------------------------------------------
+
+    def _plan(self, action, before):
+        name = getattr(action, "label", None)
+        if self.planner is None or name not in self.qualified:
+            raise Uncertain(f"Aucune exécution qualifiée pour l'action {name} (ScreenControl, lot E6.1).")
+        plan = self.planner(action, before)
+        if not isinstance(plan, InputPlan):
+            raise Uncertain("Le plan d'entrées de l'action est invalide.")
+        return validate_plan(plan, self.limits)
+
+    def _settle(self):
+        if self.settle > 0:
+            getattr(self.observer, "sleep", time.sleep)(self.settle)
+
+    def __getattr__(self, name):
+        if name == "observer":
+            raise AttributeError(name)
+        return getattr(self.observer, name)
+
+
+def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,
+                         qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
+                         **observer_options):
+    """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
+
+    - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
+    - ``inputs`` ou ``desktop`` (``Windows`` par défaut) + ``target`` (fenêtre choisie par ``hwnd``) + ``monitor``
+      (``SessionMonitor`` par défaut) ;
+    - ``start`` : prend le verrou d'entrées et démarre le moniteur ; le fermer par ``close()`` ou ``with``.
+
+    Le HWND du ``target`` doit être celui de la source de trames de l'observateur."""
+    if observer is None:
+        if "source" not in observer_options and "api" not in observer_options:
+            desktop = Windows() if desktop is None else desktop
+            observer_options["api"] = DesktopApi(desktop)
+        observer = build_screen_observer(hwnd, **observer_options)
+    if inputs is None:
+        hwnd = hwnd if hwnd is not None else getattr(observer.source, "hwnd", None)
+        if type(hwnd) is not int or hwnd <= 0:
+            raise Uncertain("Indiquer le HWND de la fenêtre du jeu.")
+        desktop = Windows() if desktop is None else desktop
+        target = desktop.choose(hwnd) if target is None else target
+        monitor = SessionMonitor() if monitor is None else monitor
+        inputs = ScreenInputs(desktop, target, observer.source, monitor=monitor, limits=limits)
+    source_hwnd = getattr(observer.source, "hwnd", None)
+    if source_hwnd is not None and inputs.target.get("hwnd") != source_hwnd:
+        raise Uncertain("La fenêtre des entrées doit être celle de la source de trames.")
+    control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle)
+    return control.start() if start else control
+
+
+__all__ = [
+    "Holds", "InputAborted", "InputReport", "InputStopped", "MaintenanceResult", "ScreenControl", "ScreenInputs",
+    "SessionMonitor", "build_screen_control", "monitor_loop", "release_codes", "run_monitor",
+]

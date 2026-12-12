@@ -16,6 +16,7 @@ if __name__ == '__main__':
 
 from runtime.win_capture import ScreenCapture
 
+from minecraftia.screen_profile import MOUSE_CODE_BASE, split_key_code
 from minecraftia.window_selection import WindowCriteria, WindowSelectionError, classify, select_window
 
 ROOT = Path(__file__).resolve().parent
@@ -276,6 +277,35 @@ class Windows:
             item = INPUT(type=0)
             item.mi = MOUSEINPUT(dx, dy, 0, 0x0001, 0, 0)
             self._send(item)
+
+    # Ajouts du backend d'exécution par écran (E6.1) : entrées désignées par code physique du profil client
+    # (scancode | EXTENDED_FLAG pour le clavier, MOUSE_CODE_BASE + indice pour la souris), sans table de noms.
+
+    def key_code(self, code, pressed):
+        """Touche clavier par scancode brut (``split_key_code``) : même événement que ``key`` sans passer par KEYS."""
+        scan, extended = split_key_code(code)
+        flags = 0x0008 | (0x0001 if extended else 0) | (0 if pressed else 0x0002)
+        item = INPUT(type=1)
+        item.ki = KEYBDINPUT(0, scan, flags, 0, 0)
+        self._send(item)
+
+    def button_code(self, code, pressed):
+        """Bouton de souris par code du profil : gauche, droit, milieu, puis les boutons latéraux X1 et X2
+        (``key.mouse.4`` et ``key.mouse.5``, à qualifier). Tout autre bouton est refusé."""
+        index = code - MOUSE_CODE_BASE if isinstance(code, int) else -1
+        if index in (0, 1, 2):
+            flags, data = BUTTONS[('left', 'right', 'middle')[index]][0 if pressed else 1], 0
+        elif index in (3, 4):
+            flags, data = (0x0080 if pressed else 0x0100), index - 2
+        else:
+            raise ControlError('Unsupported mouse button code.')
+        item = INPUT(type=0)
+        item.mi = MOUSEINPUT(0, 0, data, flags, 0, 0)
+        self._send(item)
+
+    def held_modifiers(self):
+        """Modificateurs physiquement enfoncés (Maj, Ctrl, Alt, Windows) : ils feraient d'une touche un raccourci."""
+        return [vk for vk in (0x10, 0x11, 0x12, 0x5b, 0x5c) if self.down(vk)]
 
     def point(self, target, x, y):
         """Position a menu cursor using native game-client screenshot coordinates."""

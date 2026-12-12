@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `a923851` augmenté du lot E6.0 (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 821 tests, dont 1 sauté. Simulation uniquement pour E6.0 ; essais d’observation en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `f68c4af` augmenté du lot E6.1 (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 888 tests, dont 1 sauté. Simulation uniquement pour E6.0 et E6.1 ; essais d’observation en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs `screen_input`, `screen_actions`) livré en simulation ; suite : E6.1 (`runtime/screen_control.py`, moniteur par session, relâchement) puis E6.2 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs) et E6.1 (`runtime/screen_control.py` : exécution gardée des plans, relâchement, moniteur par session, squelette `ScreenControl`) livrés en simulation ; suite : E6.2 (actions d’entretien pause, F3, stationnement) puis E6.3 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes
@@ -47,6 +47,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Dette et anomalies connues
 
+- `ScreenControl` : une sortie du processus sans `close()` (ou `with`) tue le moniteur sans relâcher les entrées ; un refus avant toute entrée (`InputAborted.emitted` vide) met encore l’action en incertitude dans `Engine.propose` (à traiter en E6.4) ; délai de stabilisation `settle` et confirmation légère par pixels à qualifier.
 - Pile portée : prouvée au stationnement par la quantité ou par une masse d’au moins 12 cellules GUI étrangères ; ce seuil, choisi par conception, a été confirmé en direct sur une torche seule ; d’autres objets restent à qualifier. La pile stationnée touche le cadre haut de la rangée de cases (`PARK_OFFSET`).
 - Première lecture à froid plus lente (~0,7 s de construction et d’imports) : réchauffer l’observateur au démarrage de session pour E6.
 - Mains dans un coffre ouvert : la case choisie de la barre est relue, mais la main secondaire reste celle de la dernière vue de jeu, et un échange par la touche de main secondaire sur une case survolée n’est pas vu. Pose d’un objet dans la case choisie pendant l’ouverture à qualifier en direct.

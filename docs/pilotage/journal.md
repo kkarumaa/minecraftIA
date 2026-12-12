@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lot E6.1 : `ScreenControl` runtime
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Livrer le lot E6.1 de [execution-ecran.md](../execution-ecran.md).
+- **Réalisé** — `f68c4af` poussé avec l’accord du joueur. `runtime/screen_control.py` (`ScreenInputs`, `Holds`, `SessionMonitor`, `ScreenControl`, `build_screen_control`), ajouts à `runtime/minecraft_control.py` (`key_code`, `button_code`, `held_modifiers`), `tests/test_screen_control.py` (67 tests), `FakeDesktop` et `FakeFrameSource` dans `tests/screen_fixtures.py`.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 888 tests, dont 1 sauté. Aucune entrée réelle ; `src` n’importe pas `runtime`.
+- **Décisions** — `maintain` prend une `Decision` ; `execute` passe par un planificateur injecté ; aucune capacité offerte tant qu’aucune action n’est qualifiée.
+- **Non terminé / blocages** — E6.2 à E6.6 ; points de dette ajoutés (sortie sans `close`, refus avant entrée dans `propose`, `settle`).
+- **Passation** — Lancer E6.2.
+
 ## 2026-12-12 — Lot E6.0 : contrats purs d’exécution
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.

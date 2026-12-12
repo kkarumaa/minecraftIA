@@ -893,3 +893,112 @@ class ReportBench:
             self.window = win
         self.clock.advance(advance)
         return self.adapter.observe_report()
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lot E6.1 : bureau et source de trames simulés pour ``runtime/screen_control.py`` (aucune entrée réelle)
+# ---------------------------------------------------------------------------------------------------
+
+class FakeDesktop:
+    """Adaptateur Windows simulé : même interface que ``runtime.minecraft_control.Windows`` pour ``ScreenInputs``, sans
+    ``SendInput``. ``events`` note chaque appel dans l'ordre ; ``down`` donne ce qui reste enfoncé.
+
+    Scénarios : ``fail_on`` (rang de l'appel d'entrée qui échoue, ``fail_mode`` ``"before"`` : non appliqué comme un
+    ``SendInput`` qui rend 0, ``"after"`` : appliqué puis erreur) ; ``release_fail`` (codes dont le relâchement
+    échoue après un premier échec) ; ``stop_at`` et ``lost_focus_at`` (instants de ``clock``) ; ``modifiers`` ;
+    ``focus_error``. Les appels de relâchement suivent l'échec : seul le premier appel visé échoue."""
+
+    def __init__(self, clock, *, log=None):
+        self.clock = clock
+        self.events = [] if log is None else log
+        self.down, self.calls, self.guards, self.failed = set(), 0, 0, False
+        self.fail_on, self.fail_mode, self.release_fail = None, "before", set()
+        self.stop_at, self.stop_file, self.lost_focus_at = None, False, None
+        self.modifiers, self.focus_error, self.locks = [], None, []
+        self.box = (0, 0, 1280, 720)
+
+    @staticmethod
+    def error(message):
+        from runtime.minecraft_control import ControlError
+        return ControlError(message)
+
+    def _stopped(self):
+        if self.stop_file or (self.stop_at is not None and self.clock() >= self.stop_at):
+            self.stop_file = True
+            raise self.error("Stopped: F8 or stop file.")
+
+    def check_stop(self):
+        self._stopped()
+
+    def guard(self, target):
+        self.guards += 1
+        self._stopped()
+        if self.lost_focus_at is not None and self.clock() >= self.lost_focus_at:
+            raise self.error("Minecraft lost focus or its window identity changed.")
+
+    def focus(self, target):
+        self.events.append(("focus",))
+        if self.focus_error:
+            raise self.error(self.focus_error)
+
+    def client_box(self, target):
+        return self.box
+
+    def held_modifiers(self):
+        return list(self.modifiers)
+
+    def _input(self, event, code=None, pressed=None):
+        index = self.calls
+        self.calls += 1
+        self.events.append(event)
+        applying = pressed is not False or code not in self.release_fail or not self.failed
+        failing = (self.fail_on is not None and index == self.fail_on and not self.failed)
+        if failing and self.fail_mode == "before":
+            self.failed = True
+            raise self.error("SendInput failed (Win32 error 0)")
+        if code is not None and applying:
+            (self.down.add if pressed else self.down.discard)(code)
+        if failing:
+            self.failed = True
+            raise self.error("SendInput result is uncertain")
+        if pressed is False and code in self.release_fail and self.failed:
+            raise self.error("release refused")
+
+    def key_code(self, code, pressed):
+        self._input(("key", code, pressed), code, pressed)
+
+    def button_code(self, code, pressed):
+        self._input(("button", code, pressed), code, pressed)
+
+    def move(self, dx, dy):
+        self._input(("move", dx, dy))
+
+    def point(self, target, x, y):
+        self.guard(target)
+        self._input(("point", x, y))
+        return x, y
+
+    def lock(self):
+        self.locks.append("lock")
+        return "mutex"
+
+    def unlock(self, handle):
+        self.locks.append(("unlock", handle))
+
+
+class FakeFrameSource:
+    """``FrameSource`` pour ``ScreenInputs`` : trames de ``fixture`` vieillies de ``age`` à l'instant de ``clock``."""
+
+    def __init__(self, clock, fixture=None, *, age=0.0, log=None, hwnd=None):
+        self.clock, self.fixture, self.age, self.seq = clock, fixture or black_frame(), age, 0
+        self.log = [] if log is None else log
+        if hwnd is not None:
+            self.hwnd = hwnd
+
+    def guard(self):
+        return None
+
+    def grab(self, *, not_before=0.0):
+        self.seq += 1
+        self.log.append(("grab", self.seq))
+        return captured(self.fixture, self.seq, self.clock() - self.age)

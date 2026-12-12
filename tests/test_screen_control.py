@@ -1,0 +1,832 @@
+"""Lot E6.1 : ``runtime/screen_control.py`` avec un bureau et une source de trames simulés.
+
+Aucun test n'envoie d'entrée au système : ``FakeDesktop`` remplace ``Windows`` et le moniteur n'est jamais lancé hors
+du test de démarrage, qui ne tient aucune entrée."""
+
+import ast
+import os
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from runtime.minecraft_control import ControlError, Windows
+from runtime.screen_control import (
+    Holds,
+    InputAborted,
+    InputStopped,
+    ScreenControl,
+    ScreenInputs,
+    SessionMonitor,
+    build_screen_control,
+    monitor_loop,
+    release_codes,
+)
+from runtime.screen_observer import ScreenObserver
+
+import screen_fixtures as fx
+from minecraftia.engine import Stopped
+from minecraftia.screen_actions import decide_pause_exit
+from minecraftia.screen_contracts import CursorState
+from minecraftia.screen_input import (
+    LEFT_BUTTON,
+    InputPlan,
+    InputRefused,
+    key_down,
+    key_up,
+    plan_fixed_keytap,
+    plan_move_to,
+    plan_pulse_look,
+    plan_shift_click,
+    wait,
+)
+from minecraftia.screen_policy import ClickMotif
+from minecraftia.screen_profile import EXTENDED_FLAG, MOUSE_CODE_BASE
+from minecraftia.state import Uncertain
+
+SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(102, 65, 100),
+                 target_props=("facing: east", "type: single"))
+QWERTY = fx.options_profile("options_default_qwerty.txt")
+PAUSE = fx.menu_scene(fx.pause_frame(), SPEC)
+WORLD = fx.world_scene(SPEC)
+ALLOWED = (True, ClickMotif.ALLOWED)
+ESCAPE, SHIFT, W_KEY = 0x01, 0x2A, 0x11
+TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
+FRAME = fx.black_frame()
+TAP = plan_fixed_keytap(ESCAPE)
+
+
+class FakeMonitor:
+    """Moniteur simulé : mêmes entrées tenues partagées, aucun processus."""
+
+    def __init__(self, healthy=True):
+        self.holds, self.alive, self.log = Holds(), healthy, []
+
+    def healthy(self):
+        return self.alive
+
+    def start(self):
+        self.log.append("start")
+
+    def close(self):
+        self.log.append("close")
+
+
+class InputCase(unittest.TestCase):
+    def build(self, *, age=0.0, monitor=None, **options):
+        self.clock = fx.FakeClock(100.0)
+        self.log, self.tripped = [], []
+        self.desktop = fx.FakeDesktop(self.clock, log=self.log)
+        self.source = fx.FakeFrameSource(self.clock, FRAME, age=age, log=self.log)
+        options.setdefault("sleep", self.clock.advance)
+        self.inputs = ScreenInputs(self.desktop, TARGET, self.source, monitor=monitor, clock=self.clock,
+                                   wall=self.clock, trip_stop=lambda: self.tripped.append(True), **options)
+        return self.inputs
+
+    def sent(self):
+        return [event for event in self.log if event[0] != "grab"]
+
+    def assertAllReleased(self):
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.inputs.holds.owned(), ())
+
+
+class TestOrderAndFreshness(InputCase):
+    def test_a_tap_is_confirmed_then_pressed_held_and_released_in_order(self):
+        report = self.build().run(TAP)
+        self.assertEqual(self.log, [("grab", 1), ("key", ESCAPE, True), ("key", ESCAPE, False)])
+        self.assertEqual((report.label, report.completed, report.frame_seq, report.frame_age), ("", 3, 1, 0.0))
+        self.assertGreaterEqual(report.ended_at - report.started_at, 0.05 - 1e-9)
+        self.assertGreaterEqual(self.desktop.guards, 4)  # avant chaque étape et pendant l'attente
+        self.assertAllReleased()
+        self.assertEqual(self.inputs.holds.deadline.value, 0.0)  # échéance désarmée
+        self.assertEqual(self.tripped, [])
+
+    def test_the_deadline_is_armed_while_the_plan_runs(self):
+        self.build()
+        seen = []
+        original = self.desktop.key_code
+
+        def spy(code, pressed):
+            seen.append((self.inputs.holds.owned(), self.inputs.holds.deadline.value))
+            original(code, pressed)
+        self.desktop.key_code = spy
+        self.inputs.run(TAP)
+        self.assertEqual(seen[0][0], (ESCAPE,))  # inscrit avant l'envoi
+        self.assertGreater(seen[0][1], 100.0 + TAP.max_seconds)
+
+    def test_look_is_a_series_of_relative_moves_with_exact_sums(self):
+        plan = plan_pulse_look(5, -3)
+        report = self.build().run(plan)
+        moves = [event[1:] for event in self.sent() if event[0] == "move"]
+        self.assertEqual(tuple(map(sum, zip(*moves, strict=True))), (5, -3))
+        self.assertGreaterEqual(report.ended_at - report.started_at, 0.05 - 1e-9)
+        self.assertAllReleased()
+
+    def test_park_is_one_absolute_pointer_move(self):
+        self.build().run(plan_move_to((300, 200), (1280, 720)))
+        self.assertEqual(self.sent(), [("point", 300, 200)])
+
+    def test_shift_click_order_and_release_order(self):
+        self.build().run(plan_shift_click(ALLOWED), frames=2)
+        self.assertEqual(self.sent(), [("key", SHIFT, True), ("button", LEFT_BUTTON, True),
+                                       ("button", LEFT_BUTTON, False), ("key", SHIFT, False)])
+        self.assertAllReleased()
+
+    def test_a_stale_confirmation_frame_means_no_input_at_all(self):
+        self.build(age=0.6)
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("stale_input", False))
+        self.assertEqual(self.log, [("grab", 1)])
+        self.assertAllReleased()
+        self.assertEqual(self.inputs.holds.deadline.value, 0.0)
+
+    def test_a_fresh_enough_frame_is_accepted_and_menu_clicks_are_stricter(self):
+        self.build(age=0.4)
+        self.inputs.run(TAP)  # monde : 500 ms
+        self.log.clear()
+        self.source.age = 0.3
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(plan_shift_click(ALLOWED), frames=2)  # menu : 250 ms
+        self.assertEqual(caught.exception.code, "stale_input")
+        self.assertEqual(self.sent(), [])
+
+    def test_a_menu_click_needs_concordant_frames(self):
+        self.build()
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(plan_shift_click(ALLOWED))
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("frames_insufficient", False))
+        self.assertEqual(self.sent(), [])
+
+    def test_age_is_measured_at_the_first_input_not_at_the_capture(self):
+        self.build()
+        original = self.desktop.guard
+        slow = []
+
+        def slow_guard(target):  # la première garde est lente : la trame vieillit avant l'entrée
+            if not slow:
+                slow.append(True)
+                self.clock.advance(0.6)
+            original(target)
+        self.desktop.guard = slow_guard
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual(caught.exception.code, "stale_input")
+        self.assertEqual(self.sent(), [])
+
+    def test_an_unbalanced_or_oversized_plan_never_starts(self):
+        self.build()
+        long_hold = InputPlan((key_down(W_KEY), wait(0.2), key_up(W_KEY)), 0.3)
+        with self.assertRaises(InputRefused) as caught:
+            self.inputs.run(long_hold)
+        self.assertEqual(caught.exception.code, "hold_too_long")
+        self.assertEqual(self.log, [])  # pas même de capture
+
+
+class TestReleaseAfterFailure(InputCase):
+    def test_release_after_a_failure_at_every_step_of_a_shift_click(self):
+        expected = {0: {SHIFT}, 1: {SHIFT, LEFT_BUTTON}, 2: {SHIFT, LEFT_BUTTON}, 3: {SHIFT}}
+        for mode in ("before", "after"):  # "before" : SendInput rend 0 ; "after" : appliqué puis incertain
+            for index in range(4):
+                with self.subTest(mode=mode, step=index):
+                    self.build()
+                    self.desktop.fail_on, self.desktop.fail_mode = index, mode
+                    with self.assertRaises(InputAborted) as caught:
+                        self.inputs.run(plan_shift_click(ALLOWED), frames=2)
+                    error = caught.exception
+                    self.assertEqual((error.code, error.emitted, error.release_errors), ("send_failed", True, ()))
+                    self.assertEqual(set(error.released), expected[index])
+                    self.assertAllReleased()
+                    self.assertEqual(self.tripped, [])
+                    self.assertEqual(self.inputs.holds.deadline.value, 0.0)
+                    self.assertGreaterEqual(error.ended_at, 100.0)
+
+    def test_a_press_whose_send_is_uncertain_is_still_released(self):
+        self.build()
+        self.desktop.fail_on, self.desktop.fail_mode = 0, "after"
+        with self.assertRaises(InputAborted):
+            self.inputs.run(TAP)
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])
+        self.assertAllReleased()
+
+    def test_a_refused_release_trips_the_stop_and_keeps_the_monitor_armed(self):
+        self.build()
+        self.desktop.fail_on, self.desktop.release_fail = 1, {LEFT_BUTTON}
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(plan_shift_click(ALLOWED), frames=2)
+        error = caught.exception
+        self.assertEqual(set(error.released), {SHIFT})  # l'autre relâchement continue malgré l'échec
+        self.assertEqual(len(error.release_errors), 1)
+        self.assertIn("release", str(error))
+        self.assertEqual(self.tripped, [True])
+        self.assertEqual(self.inputs.holds.owned(), (LEFT_BUTTON,))  # reste au moniteur
+        self.assertGreater(self.inputs.holds.deadline.value, 0.0)
+
+    def test_release_codes_continues_after_an_error_and_orders_buttons_first(self):
+        desktop = fx.FakeDesktop(fx.FakeClock())
+        desktop.failed, desktop.release_fail = True, {SHIFT}
+        released, errors = release_codes(desktop, {SHIFT, LEFT_BUTTON, W_KEY})
+        self.assertEqual(released, (LEFT_BUTTON, W_KEY))
+        self.assertEqual(len(errors), 1)
+        self.assertEqual([event[0] for event in desktop.events], ["button", "key", "key"])
+
+    def test_an_exception_in_the_middle_is_wrapped_after_releasing(self):
+        def boom(_):
+            raise RuntimeError("boom")
+        self.build(sleep=boom)
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("error", True))
+        self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+        self.assertAllReleased()
+        self.assertEqual(self.sent()[-1], ("key", ESCAPE, False))
+
+    def test_a_keyboard_interrupt_is_released_then_propagated(self):
+        def interrupt(_):
+            raise KeyboardInterrupt
+        self.build(sleep=interrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            self.inputs.run(TAP)
+        self.assertAllReleased()
+
+    def test_a_plan_over_its_time_budget_is_abandoned_and_released(self):
+        self.build(sleep=lambda seconds: self.clock.advance(1.0))
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("plan_timeout", True))
+        self.assertAllReleased()
+
+    def test_a_second_plan_cannot_start_while_one_runs(self):
+        caught = []
+
+        def reenter(seconds):
+            try:
+                self.inputs.run(TAP)
+            except InputRefused as error:
+                caught.append(error.code)
+            self.clock.advance(seconds)
+        self.build(sleep=reenter)
+        self.inputs.run(TAP)
+        self.assertEqual(set(caught), {"busy"})
+        self.assertAllReleased()
+
+
+class TestStopFocusAndPreflight(InputCase):
+    def test_f8_during_a_wait_stops_and_releases(self):
+        self.build()
+        self.desktop.stop_at = 100.03
+        with self.assertRaises(InputStopped) as caught:
+            self.inputs.run(TAP)
+        error = caught.exception
+        self.assertIsInstance(error, Stopped)
+        self.assertEqual((error.code, error.emitted, error.completed), ("stopped", True, 1))
+        self.assertEqual(set(error.released), {ESCAPE})
+        self.assertAllReleased()
+        self.assertTrue(self.desktop.stop_file)
+
+    def test_an_existing_stop_file_prevents_any_input_even_the_capture(self):
+        self.build()
+        self.desktop.stop_file = True
+        with self.assertRaises(InputStopped) as caught:
+            self.inputs.run(TAP)
+        self.assertFalse(caught.exception.emitted)
+        self.assertEqual(self.log, [])
+
+    def test_loss_of_focus_mid_plan_aborts_without_refocusing(self):
+        self.build()
+        self.desktop.lost_focus_at = 100.02
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP, focus_first=True)
+        error = caught.exception
+        self.assertNotIsInstance(error, InputStopped)
+        self.assertEqual((error.code, error.emitted), ("focus_lost", True))
+        self.assertEqual(self.log.count(("focus",)), 1)  # N10 : jamais pendant un plan
+        self.assertAllReleased()
+
+    def test_focus_is_given_once_before_the_capture_and_the_first_press(self):
+        self.build()
+        self.inputs.run(TAP, focus_first=True)
+        self.assertEqual(self.log[:3], [("focus",), ("grab", 1), ("key", ESCAPE, True)])
+        self.log.clear()
+        self.inputs.run(TAP)
+        self.assertNotIn(("focus",), self.log)
+
+    def test_a_refused_focus_sends_nothing(self):
+        self.build()
+        self.desktop.focus_error = "Windows did not grant focus to Minecraft."
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP, focus_first=True)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("focus_failed", False))
+        self.assertEqual(self.log, [("focus",)])
+
+    def test_a_window_that_is_not_in_front_sends_nothing(self):
+        self.build()
+        self.desktop.lost_focus_at = 0.0
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("focus_lost", False))
+        self.assertEqual(self.sent(), [])
+
+    def test_physical_modifiers_refuse_the_plan(self):
+        self.build()
+        self.desktop.modifiers = [0x11]
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("modifiers_held", False))
+        self.assertEqual(self.log, [])
+
+    def test_an_unhealthy_monitor_refuses_every_input(self):
+        monitor = FakeMonitor(healthy=False)
+        self.build(monitor=monitor)
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("monitor_down", False))
+        self.assertEqual(self.log, [])
+
+    def test_the_session_monitor_holds_are_the_shared_ones(self):
+        monitor = FakeMonitor()
+        self.build(monitor=monitor)
+        self.inputs.run(TAP)
+        self.assertEqual(monitor.holds.owned(), ())
+        self.assertIs(self.inputs.holds, monitor.holds)
+
+    def test_a_monitor_that_is_not_started_refuses(self):
+        self.build(monitor=SessionMonitor())
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs.run(TAP)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("monitor_down", False))
+
+    def test_invalid_construction_is_refused(self):
+        clock = fx.FakeClock()
+        with self.assertRaises(Uncertain):
+            ScreenInputs(fx.FakeDesktop(clock), TARGET, object())
+        with self.assertRaises(Uncertain):
+            ScreenInputs(fx.FakeDesktop(clock), {}, fx.FakeFrameSource(clock))
+
+
+class TestHolds(unittest.TestCase):
+    def test_claim_clear_and_capacity(self):
+        holds = Holds()
+        holds.claim(3)
+        holds.claim(3)
+        holds.claim(LEFT_BUTTON)
+        self.assertEqual(holds.owned(), (3, LEFT_BUTTON))
+        holds.clear(3)
+        self.assertEqual(holds.owned(), (LEFT_BUTTON,))
+        full = Holds()
+        for code in range(1, 17):
+            full.claim(code)
+        with self.assertRaises(ControlError):
+            full.claim(99)
+
+    def test_deadline(self):
+        holds = Holds()
+        self.assertFalse(holds.expired(10.0))
+        holds.arm(5.0)
+        self.assertTrue(holds.expired(5.1))
+        self.assertFalse(holds.expired(4.9))
+        holds.disarm()
+        self.assertFalse(holds.expired(10.0))
+
+
+class FakeChannel:
+    def __init__(self):
+        self.messages, self.eof = [], False
+
+    def poll(self, timeout=0):
+        if self.eof:
+            raise EOFError
+        return bool(self.messages)
+
+    def recv(self):
+        return self.messages.pop(0)
+
+
+class TestMonitorLoop(unittest.TestCase):
+    def setUp(self):
+        self.holds, self.channel = Holds(), FakeChannel()
+        self.released, self.tripped, self.now = [], [], [100.0]
+        self.ready = SimpleNamespace(set=lambda: self.released.append("ready"))
+
+    def release(self, codes):
+        self.released.append(tuple(codes))
+        return tuple(codes), ()
+
+    def run_loop(self, f8=lambda: False, on_sleep=None):
+        steps = []
+
+        def sleep(_):
+            steps.append(True)
+            if on_sleep is not None:
+                on_sleep(len(steps))
+        return monitor_loop(self.holds, self.channel, f8_down=f8, release=self.release,
+                            trip_stop=lambda: self.tripped.append(True), clock=lambda: self.now[0], sleep=sleep,
+                            ready=self.ready)
+
+    def test_the_main_process_disappearing_releases_everything(self):
+        self.holds.claim(W_KEY)
+        self.holds.claim(LEFT_BUTTON)
+        self.channel.eof = True
+        self.assertEqual(self.run_loop(), "main_exited")
+        self.assertEqual(self.released, ["ready", (W_KEY, LEFT_BUTTON)])
+        self.assertEqual(self.tripped, [True])
+        self.assertEqual(self.holds.owned(), ())
+
+    def test_nothing_held_means_nothing_released_but_the_stop_is_still_tripped(self):
+        self.channel.eof = True
+        self.assertEqual(self.run_loop(), "main_exited")
+        self.assertEqual(self.released, ["ready"])
+        self.assertEqual(self.tripped, [True])
+
+    def test_f8_releases_once_per_press_and_keeps_watching(self):
+        self.holds.claim(W_KEY)
+        presses = [True, True, False]
+
+        def on_sleep(count):
+            if count == 3:
+                self.channel.messages.append("close")
+        reason = self.run_loop(f8=lambda: presses.pop(0) if presses else False, on_sleep=on_sleep)
+        self.assertEqual(reason, "closed")
+        self.assertEqual(self.released, ["ready", (W_KEY,)])
+        self.assertEqual(self.tripped, [True])  # une seule fois malgré F8 maintenu
+
+    def test_an_input_acquired_while_f8_is_still_down_is_released_too(self):
+        def on_sleep(count):
+            if count == 1:
+                self.holds.claim(SHIFT)
+            if count == 2:
+                self.channel.messages.append("close")
+        reason = self.run_loop(f8=lambda: True, on_sleep=on_sleep)
+        self.assertEqual(reason, "closed")
+        self.assertIn((SHIFT,), self.released)
+
+    def test_an_expired_plan_deadline_releases_and_disarms(self):
+        self.holds.claim(W_KEY)
+        self.holds.arm(110.0)
+        self.now[0] = 120.0
+
+        def on_sleep(count):
+            if count == 2:
+                self.channel.messages.append("close")
+        self.assertEqual(self.run_loop(on_sleep=on_sleep), "closed")
+        self.assertEqual(self.released, ["ready", (W_KEY,)])
+        self.assertEqual(self.tripped, [True])
+        self.assertEqual(self.holds.deadline.value, 0.0)
+
+    def test_an_unexpired_deadline_does_nothing(self):
+        self.holds.claim(W_KEY)
+        self.holds.arm(200.0)
+        self.channel.messages.append("close")
+        self.assertEqual(self.run_loop(), "closed")
+        self.assertEqual(self.tripped, [])
+        self.assertEqual(self.released, ["ready", (W_KEY,)])  # le message de fermeture relâche ce qui reste
+
+    def test_a_clean_close_with_nothing_held_trips_nothing(self):
+        self.channel.messages.append("close")
+        self.assertEqual(self.run_loop(), "closed")
+        self.assertEqual((self.released, self.tripped), (["ready"], []))
+
+
+@unittest.skipUnless(os.name == "nt", "moniteur de relâchement : Windows seulement")
+class TestSessionMonitorProcess(unittest.TestCase):
+    def test_start_share_and_close_without_any_held_input(self):
+        monitor = SessionMonitor(start_timeout=60.0)
+        with self.assertRaises(ControlError):
+            _ = monitor.holds
+        self.assertFalse(monitor.healthy())
+        monitor.start()
+        try:
+            self.assertTrue(monitor.healthy())
+            monitor.start()  # idempotent
+            monitor.holds.arm(123.0)
+            self.assertEqual(monitor.holds.deadline.value, 123.0)
+            monitor.holds.disarm()
+        finally:
+            monitor.close()
+        self.assertFalse(monitor.healthy())
+
+
+class ControlCase(unittest.TestCase):
+    def build(self, fixture=WORLD, *, cursor=None, profile=QWERTY, win=None, age=0.0, qualified=(), planner=None,
+              monitor=None, **options):
+        self.bench = fx.ReportBench(fixture, profile, cursor or CursorState(False, None), win=win)
+        self.clock = self.bench.clock
+        self.log, self.tripped = [], []
+        self.desktop = fx.FakeDesktop(self.clock, log=self.log)
+        self.source = fx.FakeFrameSource(self.clock, FRAME, age=age, log=self.log)
+        inputs = ScreenInputs(self.desktop, TARGET, self.source, monitor=monitor, clock=self.clock,
+                              sleep=self.clock.advance, wall=self.clock,
+                              trip_stop=lambda: self.tripped.append(True))
+        self.control = ScreenControl(self.bench.adapter, inputs, qualified=qualified, planner=planner, **options)
+        return self.control
+
+    def sent(self):
+        return [event for event in self.log if event[0] not in ("grab", "focus")]
+
+
+class TestScreenControl(ControlCase):
+    def pause(self, **kwargs):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)), **kwargs)
+        report = self.bench.read()
+        return report, decide_pause_exit(report, QWERTY, now=self.clock())
+
+    def test_maintain_runs_the_plan_and_consumes_the_attempt_with_the_real_end(self):
+        report, decision = self.pause()
+        self.assertTrue(decision.act)
+        result = self.control.maintain(decision)
+        self.assertEqual((result.status, result.label), ("done", "pause_exit"))
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])
+        attempt = self.control.maintenance.pause
+        self.assertIsNotNone(attempt)
+        self.assertGreaterEqual(attempt.not_before, result.ended_at)
+        self.assertGreater(result.ended_at, decision.expectation.not_before)
+        self.assertEqual(self.control.last_input.completed, 3)
+        # Une deuxième lecture de la pause n'ouvre pas de deuxième Échap.
+        again = decide_pause_exit(self.bench.read(), QWERTY, self.control.maintenance, now=self.clock())
+        self.assertFalse(again.act)
+        self.assertEqual(again.reason, "already_attempted")
+
+    def test_settle_delays_the_proof_barrier(self):
+        report, decision = self.pause(settle=0.2)
+        result = self.control.maintain(decision)
+        self.assertGreaterEqual(self.control.maintenance.pause.not_before, result.ended_at + 0.2)
+
+    def test_a_partial_input_still_consumes_the_attempt(self):
+        report, decision = self.pause()
+        self.desktop.fail_on = 1  # le relâchement d'Échap échoue
+        with self.assertRaises(InputAborted) as caught:
+            self.control.maintain(decision)
+        self.assertTrue(caught.exception.emitted)
+        attempt = self.control.maintenance.pause
+        self.assertIsNotNone(attempt)
+        self.assertGreaterEqual(attempt.not_before, caught.exception.ended_at)
+        self.assertEqual(self.desktop.down, set())
+
+    def test_f8_during_maintenance_is_a_stop_and_consumes_the_attempt(self):
+        report, decision = self.pause()
+        self.desktop.stop_at = self.clock() + 0.03
+        with self.assertRaises(Stopped):
+            self.control.maintain(decision)
+        self.assertIsNotNone(self.control.maintenance.pause)
+        self.assertEqual(self.desktop.down, set())
+
+    def test_nothing_emitted_means_the_attempt_is_not_consumed(self):
+        report, decision = self.pause(age=0.6)
+        with self.assertRaises(InputAborted) as caught:
+            self.control.maintain(decision)
+        self.assertFalse(caught.exception.emitted)
+        self.assertIsNone(self.control.maintenance.pause)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_background_window_is_focused_before_the_first_press_only(self):
+        report, decision = self.pause(win=fx.window(foreground=False))
+        self.assertTrue(decision.focus_first)
+        self.control.maintain(decision)
+        self.assertEqual(self.log[:3], [("focus",), ("grab", 1), ("key", ESCAPE, True)])
+        self.assertEqual(self.log.count(("focus",)), 1)
+
+    def test_a_decision_not_to_act_sends_nothing(self):
+        self.build(WORLD)
+        decision = decide_pause_exit(self.bench.read(), QWERTY, now=self.clock())
+        self.assertFalse(decision.act)
+        result = self.control.maintain(decision)
+        self.assertEqual((result.status, result.reason), ("none", "interface_not_pause"))
+        self.assertEqual(self.log, [])
+        with self.assertRaises(Uncertain):
+            self.control.maintain("pause")
+
+    def test_execute_and_validate_refuse_what_is_not_qualified(self):
+        self.build(WORLD)
+        action = SimpleNamespace(label="open")
+        for call in (self.control.validate, self.control.execute):
+            with self.assertRaises(Uncertain):
+                call(action, None)
+        self.assertEqual(self.log, [])
+        self.build(WORLD, qualified={"open"}, planner=lambda action, before: "plan")
+        with self.assertRaises(Uncertain):  # le planificateur doit rendre un InputPlan
+            self.control.validate(action, None)
+        self.build(WORLD, qualified={"open"}, planner=lambda action, before: TAP)
+        with self.assertRaises(Uncertain):
+            self.control.validate(SimpleNamespace(label="close"), None)
+
+    def test_validate_applies_the_session_bounds(self):
+        long_hold = InputPlan((key_down(W_KEY), wait(0.2), key_up(W_KEY)), 0.3)
+        self.build(WORLD, qualified={"open"}, planner=lambda action, before: long_hold)
+        with self.assertRaises(InputRefused) as caught:
+            self.control.validate(SimpleNamespace(label="open"), None)
+        self.assertEqual(caught.exception.code, "hold_too_long")
+
+    def test_execute_runs_a_provided_plan(self):
+        self.build(WORLD, qualified={"open"}, planner=lambda action, before: TAP)
+        action = SimpleNamespace(label="open")
+        self.control.validate(action, None)
+        self.assertEqual(self.log, [])
+        self.control.execute(action, None)
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])
+        self.assertEqual(self.control.last_input.completed, 3)
+
+    def test_an_interrupted_execute_raises_for_the_engine_to_latch(self):
+        self.build(WORLD, qualified={"open"}, planner=lambda action, before: TAP)
+        self.desktop.stop_at = self.clock() + 0.03
+        with self.assertRaises(Stopped):
+            self.control.execute(SimpleNamespace(label="open"), None)
+        self.assertEqual(self.desktop.down, set())
+
+    def test_capabilities_are_the_observed_ones_that_are_qualified(self):
+        self.build(WORLD)
+        self.bench.read()
+        observed = set(self.bench.adapter.capabilities)
+        self.assertIn("open", observed)
+        self.assertEqual(self.control.capabilities, ())
+        self.build(WORLD, qualified={"open", "inconnue"})
+        self.bench.read()
+        self.assertEqual(self.control.capabilities, ("open",))
+        limits = self.control.capability_limits("open")
+        self.assertEqual((limits["backend"], limits["executable"]), ("screen", True))
+        self.assertFalse(self.control.capability_limits("look")["executable"])
+        self.assertIn("stack", self.control.capability_limits("transfer_exact"))
+        self.assertEqual(self.control.qualification, "screen_operator_trial")
+
+    def test_reading_is_delegated_to_the_observer(self):
+        self.build(WORLD)
+        state = self.control.observe()
+        self.assertEqual(state.reading.screen, "jeu")
+        self.assertEqual(self.control.context()["mode"], "actions")
+        self.assertIs(self.control.profile, self.bench.adapter.profile)  # attribut quelconque délégué
+        self.control.guard()
+        self.assertEqual(self.control.observe_report().observation.seq, self.bench.seq)
+        self.assertEqual(self.log, [])  # observer n'émet jamais d'entrée
+
+    def test_the_observation_backend_still_refuses_to_execute(self):
+        self.build(WORLD)
+        observer = ScreenObserver(self.bench, QWERTY, fx.reader_config(QWERTY))
+        with self.assertRaises(Uncertain):
+            observer.execute(None, None)
+        with self.assertRaises(Uncertain):
+            self.bench.adapter.execute(None, None)
+        self.assertEqual(self.log, [])
+
+    def test_lifecycle_takes_the_session_mutex_and_starts_the_monitor(self):
+        monitor = FakeMonitor()
+        self.build(WORLD, monitor=monitor)
+        with self.control as control:
+            self.assertIs(control, self.control)
+            self.assertEqual(self.desktop.locks, ["lock"])
+            self.assertEqual(monitor.log, ["start"])
+        self.assertEqual(self.desktop.locks, ["lock", ("unlock", "mutex")])
+        self.assertEqual(monitor.log, ["start", "close"])
+
+    def test_a_monitor_that_fails_to_start_releases_the_mutex(self):
+        monitor = FakeMonitor()
+
+        def broken():
+            raise ControlError("no monitor")
+        monitor.start = broken
+        self.build(WORLD, monitor=monitor)
+        with self.assertRaises(ControlError):
+            self.control.start()
+        self.assertEqual(self.desktop.locks, ["lock", ("unlock", "mutex")])
+
+    def test_invalid_construction_is_refused(self):
+        self.build(WORLD)
+        with self.assertRaises(Uncertain):
+            ScreenControl(self.bench.adapter, "entrées")
+        with self.assertRaises(Uncertain):
+            ScreenControl(object(), self.control.inputs)
+        with self.assertRaises(Uncertain):
+            ScreenControl(self.bench.adapter, self.control.inputs, settle=-1)
+
+
+class TestFactory(unittest.TestCase):
+    def test_build_from_injected_parts_without_windows(self):
+        clock = fx.FakeClock(100.0)
+        source = fx.FakeFrameSource(clock, FRAME, hwnd=1001)
+        desktop, monitor = fx.FakeDesktop(clock), FakeMonitor()
+        profile = fx.fictive_profile()
+        control = build_screen_control(1001, desktop=desktop, target=TARGET, monitor=monitor, source=source,
+                                       profile=profile, font=fx.fictive_font(), start=False,
+                                       qualified={"open"}, clock=clock, sleep=clock.advance)
+        self.assertIsInstance(control, ScreenControl)
+        self.assertIsInstance(control.observer, ScreenObserver)
+        self.assertIs(control.inputs.source, source)
+        self.assertIs(control.inputs.monitor, monitor)
+        self.assertEqual(monitor.log, [])
+        self.assertEqual(control.capabilities, ())  # rien d'observé : aucune capacité
+        started = build_screen_control(1001, observer=control.observer, desktop=desktop, target=TARGET,
+                                       monitor=monitor)
+        self.assertEqual(monitor.log, ["start"])
+        started.close()
+
+    def test_the_input_window_must_be_the_one_of_the_frame_source(self):
+        clock = fx.FakeClock(100.0)
+        source = fx.FakeFrameSource(clock, FRAME, hwnd=777)
+        with self.assertRaises(Uncertain):
+            build_screen_control(1001, desktop=fx.FakeDesktop(clock), target=TARGET, monitor=FakeMonitor(),
+                                 source=source, profile=fx.fictive_profile(), font=fx.fictive_font(), start=False)
+
+    def test_a_window_handle_is_required(self):
+        clock = fx.FakeClock(100.0)
+        source = fx.FakeFrameSource(clock, FRAME)  # sans HWND
+        with self.assertRaises(Uncertain):
+            build_screen_control(None, desktop=fx.FakeDesktop(clock), target=TARGET, monitor=FakeMonitor(),
+                                 source=source, profile=fx.fictive_profile(), font=fx.fictive_font(), start=False)
+
+
+class TestArchitecture(unittest.TestCase):
+    def test_src_never_imports_runtime(self):
+        offenders = []
+        for path in sorted((ROOT / "src" / "minecraftia").glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                         else [node.module or ""] if isinstance(node, ast.ImportFrom) and node.level == 0 else [])
+                if any(name == "runtime" or name.startswith("runtime.") for name in names):
+                    offenders.append(path.name)
+        self.assertEqual(offenders, [])
+
+    def test_the_public_commands_do_not_expose_execution_yet(self):
+        text = (ROOT / "scripts" / "mc.py").read_text(encoding="utf-8")
+        self.assertNotIn("screen_control", text)
+        self.assertNotIn("ScreenControl", text)
+
+    def test_the_runtime_module_holds_no_decision_rule(self):
+        tree = ast.parse((ROOT / "runtime" / "screen_control.py").read_text(encoding="utf-8"))
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                    and (node.module or "").startswith("minecraftia.screen_") for alias in node.names}
+        self.assertFalse({name for name in imported if name.startswith(("decide_", "verify_", "plan_"))})
+
+
+class FakeUser32:
+    """``user32`` simulé : ``SendInput`` note l'événement et rend le nombre configuré."""
+
+    def __init__(self, result=1):
+        self.result, self.sent, self.pressed = result, [], set()
+
+    def SendInput(self, count, pointer, size):
+        item = pointer._obj
+        self.sent.append((item.type, item.ki.wScan, item.ki.dwFlags) if item.type == 1
+                         else (item.type, item.mi.mouseData, item.mi.dwFlags))
+        return self.result
+
+    def GetAsyncKeyState(self, vk):
+        return 0x8000 if vk in self.pressed else 0
+
+
+def windows(user):
+    adapter = Windows.__new__(Windows)
+    adapter.u = user
+    return adapter
+
+
+@unittest.skipUnless(os.name == "nt", "ctypes Win32")
+class TestWindowsAdditions(unittest.TestCase):
+    def test_key_code_sends_a_raw_scancode_with_the_extended_flag(self):
+        user = FakeUser32()
+        desktop = windows(user)
+        desktop.key_code(W_KEY, True)
+        desktop.key_code(W_KEY, False)
+        desktop.key_code(0x48 | EXTENDED_FLAG, True)
+        desktop.key_code(0x48 | EXTENDED_FLAG, False)
+        self.assertEqual(user.sent, [(1, 0x11, 0x0008), (1, 0x11, 0x000A), (1, 0x48, 0x0009), (1, 0x48, 0x000B)])
+
+    def test_key_code_refuses_mouse_and_invalid_codes(self):
+        desktop = windows(FakeUser32())
+        for code in (LEFT_BUTTON, -1, "w", None):
+            with self.assertRaises(ValueError):
+                desktop.key_code(code, True)
+
+    def test_button_code_maps_the_profile_codes(self):
+        user = FakeUser32()
+        desktop = windows(user)
+        for index in range(5):
+            desktop.button_code(MOUSE_CODE_BASE + index, True)
+            desktop.button_code(MOUSE_CODE_BASE + index, False)
+        self.assertEqual(user.sent, [(0, 0, 0x0002), (0, 0, 0x0004), (0, 0, 0x0008), (0, 0, 0x0010),
+                                     (0, 0, 0x0020), (0, 0, 0x0040), (0, 1, 0x0080), (0, 1, 0x0100),
+                                     (0, 2, 0x0080), (0, 2, 0x0100)])
+        for code in (MOUSE_CODE_BASE + 5, W_KEY, None):
+            with self.assertRaises(ControlError):
+                desktop.button_code(code, True)
+
+    def test_a_refused_sendinput_is_an_error(self):
+        desktop = windows(FakeUser32(result=0))
+        with self.assertRaises(ControlError):
+            desktop.key_code(W_KEY, True)
+        with self.assertRaises(ControlError):
+            desktop.button_code(LEFT_BUTTON, True)
+
+    def test_held_modifiers_lists_the_physical_ones(self):
+        user = FakeUser32()
+        desktop = windows(user)
+        self.assertEqual(desktop.held_modifiers(), [])
+        user.pressed = {0x11, 0x5B}
+        self.assertEqual(desktop.held_modifiers(), [0x11, 0x5B])
+
+
+if __name__ == "__main__":
+    unittest.main()
