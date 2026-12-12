@@ -261,6 +261,16 @@ Essai sur `d7f5e33`, Minecraft Java 1.20.6 vanilla en solo via FTB, sur la réf�
 
 Les mesures portent sur le rejeu hors jeu des captures Minecraft 1.20.6 vanilla en solo. La lecture en direct, la preuve d’une pile réellement portée dans une trame native et la tenue du délai de capture restent à qualifier.
 
+### 1.20 Requalification en direct du dernier lot (2026-12-12)
+
+Minecraft Java 1.20.6 vanilla, solo, instance FTB, zone cliente 2752×1104, échelle 4, monde `MinecraftIA-Qualification` restauré depuis la référence décorée (empreintes SHA-256 identiques). Vingt rafales `observe` en lecture seule dans un seul observateur persistant, aucune entrée émise par le backend. Les entrées en jeu (touches, souris, clics, deux commandes d’opérateur `/give` de 16 charbons et d’une torche, le coffre de référence étant vide) ont été faites par le chef de projet en opérateur, avec l’autorisation du joueur. Captures, harnais et rapport dans les emplacements ignorés (`captures/requalification-2/`, `reports/requalification-2/`).
+
+- **Lu :** F3 et visée des deux coffres (simple sans partenaire, moitié droite du double) ; titres « Chest » et « Large Chest » ; F3 assombri relu derrière le panneau sur les 12 rafales de menu (position, dimension, orientation, bloc visé, type, partenaire) ; identité du coffre ouvert publiée (dérivée, confiance 0,7) sur 14 des 16 rafales de menu ; curseur vide au point de stationnement (4 rafales sur 4, confiance 0,9) ; mains vides en vue de jeu.
+- **Refusé comme prévu :** curseur pointeur hors du panneau (zone hors du fond de l’interface, une pile y serait indiscernable du décor) ; pile réellement portée au-dessus d’une case : illisible, jamais « vide » ; verdict `masked` dans le coffre double rouvert 11,7 s après la dernière vue de jeu (mains non reportables au-delà de 5 s).
+- **Anomalie :** la mémoire de menu est conservée sans limite de durée tant que l’empreinte géométrique, la position et la dimension restent identiques ; à la réouverture du même coffre 50 s plus tard, charbon en main, l’observateur a publié des mains vides et l’identité du coffre périmées avec un verdict accepté.
+- **Délais :** lecture 489–982 ms (médiane 512), âge de la première trame 485–703 ms, sous la limite moteur de 1 500 ms ; `read_screen` 0,43–0,68 s.
+- **Preuves manquantes :** objet dans la case choisie ou en main secondaire en vue de jeu ; pile portée au point de stationnement (lecture positive possible par la quantité hors case, à vérifier) ; aucun transfert qualifié.
+
 ## 2. Découpage capture → lecture → état
 
 ```

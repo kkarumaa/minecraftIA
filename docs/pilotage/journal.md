@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Requalification en direct du dernier lot
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu, Sonnet au harnais local et à l’analyse, Haiku à la vérification.
+- **Objectif de la session** — Requalifier en direct `04a21c4` : curseur vide et pile portée, stationnement, continuité visée → coffre ouvert, délais.
+- **Réalisé** — Référence restaurée et contrôlée (22 fichiers, SHA-256). Harnais local à observateur persistant (`captures/requalification-2/`, ignoré). Vingt rafales en lecture seule ; entrées en jeu par le chef de projet en opérateur avec l’autorisation du joueur, dont `/give` de 16 charbons et d’une torche (coffre de référence vide). Analyse dans `reports/requalification-2/rapport.md`. Section 1.20 de `docs/observation-ecran.md`. Aucun code de production modifié.
+- **Vérifications** — Base `04a21c4` : `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 700 tests, dont 1 sauté. En direct : F3 et F3 assombri relus, identité du coffre publiée sur 14/16 vues de menu, curseur vide au stationnement, délais sous la limite. Rejeu des 20 rafales identique au direct.
+- **Décisions** — Curseur hors du panneau et pile au-dessus d’une case restent indéterminés par principe (indiscernables passivement).
+- **Non terminé / blocages** — Mémoire de menu périmée à la réouverture (dette prioritaire). Preuves manquantes : pile portée au stationnement, objet en main en vue de jeu, transfert. Monde de qualification modifié, à restaurer ; jeu laissé ouvert.
+- **Passation** — Corriger l’expiration de la mémoire de menu, puis compléter l’essai en direct avant E6.
+
 ## 2026-12-12 — Pointeur et F3 assombri sur les captures
 
 - **Agent / modèle** — Codex au pilotage et à l’intégration, `gpt-6.2-sol` au développement, `gpt-6-luna` à la vérification indépendante.
