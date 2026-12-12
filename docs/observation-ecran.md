@@ -272,6 +272,14 @@ Minecraft Java 1.20.6 vanilla, solo, instance FTB, zone cliente 2752×1104, éch
 - **Délais :** lecture 489–982 ms (médiane 512), âge de la première trame 485–703 ms, sous la limite moteur de 1 500 ms ; `read_screen` 0,43–0,68 s.
 - **Preuves manquantes :** objet dans la case choisie ou en main secondaire en vue de jeu ; pile portée au point de stationnement (lecture positive possible par la quantité hors case, à vérifier) ; aucun transfert qualifié.
 
+**Essai complémentaire (même jour, code `b368e8e`, référence restaurée)** — douze rafales, mêmes conditions et même opérateur (deux `/give`).
+
+- **Lu :** `empty_hands = False` établi en vue de jeu avec le charbon en case choisie (6 rafales sur 6) ; réouverture rapide du coffre double (2,9 s après la dernière vue de jeu) : identité et partenaire publiés, mains `False` reportées, curseur vide au stationnement, verdict accepté.
+- **Refusé comme prévu :** pile de 16 charbons portée au point de stationnement : `cursor_empty` illisible, jamais « vide ».
+- **Anomalie :** cette pile tombe dans le bandeau du titre (le point de stationnement est dans ce bandeau de 17 px) ; le test d’obscurcissement du titre la prend pour un recouvrement : titre `masked`, interface inconnue, mémoire de menu abandonnée, et le coffre reste masqué à la lecture suivante (faux refus, sûr mais bloquant).
+- **Délais :** âge de la première trame 485–812 ms ; la première rafale a duré 1 515 ms, dont la construction de l’observateur et des imports à froid.
+- **Preuves manquantes :** lecture positive d’une pile portée (icône jamais apprise, quantité adjacente aux cases) ; main secondaire ; transfert.
+
 ## 2. Découpage capture → lecture → état
 
 ```

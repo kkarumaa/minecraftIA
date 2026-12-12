@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Aligner le harnais local sur `report.menu`, restaurer le monde, puis compléter en direct : pile portée au point de stationnement, objet dans la case choisie en vue de jeu, réouverture en moins de 5 s (section 1.20 d’[observation-ecran.md](../observation-ecran.md)).
+1. Choisir avec le joueur la place du point de stationnement (le bandeau du titre ne peut pas accueillir une pile portée sans la confondre avec un recouvrement), puis restreindre le test d’obscurcissement du titre à l’étendue du texte lu et obtenir une lecture positive d’une pile portée (section 1.20 d’[observation-ecran.md](../observation-ecran.md)).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -47,6 +47,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Dette et anomalies connues
 
+- Pile portée au point de stationnement : elle entre dans le bandeau du titre, qui est alors déclaré masqué (interface inconnue, mémoire de menu perdue) ; le curseur porté n’est jamais lu positivement. Faux refus sûr, mais bloquant pour un transfert.
+- Première lecture à froid plus lente (~0,7 s de construction et d’imports) : réchauffer l’observateur au démarrage de session pour E6.
 - Mains reportées dans un menu ouvert : elles ne sont pas relues tant que le menu reste ouvert ; un clic qui remplit la case choisie pendant l’ouverture n’est pas reflété. À traiter avant de qualifier un transfert.
 - `engine.propose` vérifie l’âge sur la première lecture alors qu’il en enchaîne plusieurs (marge actuelle d’environ 2×) : budget d’âge à prévoir pour E6.
 - Détection de fenêtre (`src/minecraftia/window_selection.py`) confirmée sur l’instance vanilla FTB Minecraft 1.20.6 (`javaw.exe`, classe `GLFW30`, exécutable lisible) ; les clients d’une autre bibliothèque de fenêtrage exigent la clé `window`. Les variantes moddé et serveur restent à qualifier.

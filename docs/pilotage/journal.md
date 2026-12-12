@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Essai complémentaire en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu, Sonnet à l’analyse.
+- **Objectif de la session** — Compléter en direct : objet en main, pile portée au stationnement, réouverture rapide.
+- **Réalisé** — Commits poussés jusqu’à `b368e8e` avec l’accord du joueur. Référence restaurée et contrôlée. Douze rafales en lecture seule ; entrées par le chef de projet en opérateur (dont deux `/give`). Analyse dans `reports/requalification-2/rapport.md`. Section 1.20 de `docs/observation-ecran.md` complétée. Aucun code modifié.
+- **Vérifications** — Rejeu des 12 rafales identique au direct. Mains `False` établies avec un objet en main ; identité du coffre double publiée à la réouverture rapide.
+- **Décisions** — Aucune ; la place du point de stationnement est à décider avec le joueur.
+- **Non terminé / blocages** — Faux refus du titre sous une pile stationnée ; pile portée jamais lue positivement. Monde de qualification modifié, jeu ouvert.
+- **Passation** — Décision sur le stationnement, puis correction du test d’obscurcissement du titre.
+
 ## 2026-12-12 — Expiration de la mémoire de menu
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
