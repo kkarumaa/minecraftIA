@@ -24,8 +24,8 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Objectif de la session** — Proposer l’interface du backend d’exécution par écran avant tout code.
 - **Réalisé** — `be9bad0` poussé avec l’accord du joueur. `docs/execution-ecran.md` : architecture, actions du premier lot, adaptation au client, exposition, budget de temps, lots E6.0–E6.6, questions N1–N12. Mesure en direct ajoutée : `SendInput` relatif reçu avec l’entrée brute active (environ 7,4 counts par degré).
 - **Vérifications** — Aucune : documentation seule.
-- **Décisions** — Aucune ; questions N1–N12 posées au joueur.
-- **Non terminé / blocages** — Validation de la proposition par le joueur.
+- **Décisions** — Le joueur valide les douze recommandations N1–N12 et la proposition.
+- **Non terminé / blocages** — Aucun.
 - **Passation** — Après validation, lancer E6.0.
 
 ## 2026-12-12 — Relecture des mains dans un coffre ouvert

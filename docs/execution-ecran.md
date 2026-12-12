@@ -1,4 +1,4 @@
-# Backend d'exécution par écran (`ScreenControl`, E6) — proposition d'interface
+# Backend d'exécution par écran (`ScreenControl`, E6) — interface validée
 
 **Statut : proposition, en attente de validation du joueur.** Aucun code n'est écrit. Ce document prépare l'exigence E6 ([état](pilotage/etat.md)) sur le modèle de [observation-ecran.md](observation-ecran.md), dont il réutilise les contrats (`ScreenObservation`, `ClientProfile`, `click_permission`, `CapturedFrame`). Date : 2026-12-12, base `be9bad0`.
 
@@ -301,6 +301,8 @@ Une action à la fois, dans l'ordre de la table 3.0, le chef de projet à la sou
 `ScreenControl` tient une table `{action: [{profile_fingerprint, version, loader, mode, level, date}]}` locale (sous `reports/`, jamais versionnée). `capabilities` ne retient que les actions dont une entrée correspond au profil courant. Niveaux : `simulation` (jamais offert en jeu), `operator_trial` (offert avec opérateur), `qualified` (après série complète). Même principe que `proofs` de `ForgeControl` ([forge_control.py:45-62](../runtime/forge_control.py)).
 
 ## 8. Questions ouvertes pour le joueur
+
+**Décision du joueur (2026-12-12) : les douze recommandations N1 à N12 sont validées telles quelles ; la proposition est validée.**
 Numérotées N1 à N12 (pour ne pas les confondre avec les décisions Q1–Q10 d'observation-ecran.md), chacune porte une **recommandation** ; les décisions de produit et d'architecture sont à valider avant tout code.
 
 N1. **Catalogue : actions d'entretien (pause, F3, stationnement) dans `RULES` ou internes ?** Interne = `maintain`, invisibles de la manageuse, journalisées (2.3 B). Dans `RULES` = ajout additif de noms de capacités (`resume`, `show_debug`, `park`) visibles et planifiables. *Recommandation* : **internes** pour E6 ; réévaluer dans E7 si la manageuse a besoin de les piloter.

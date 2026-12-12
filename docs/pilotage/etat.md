@@ -27,13 +27,14 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6 (`ScreenControl`) : proposition d’interface en attente de validation du joueur ([execution-ecran.md](../execution-ecran.md), questions N1–N12) ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; lots E6.0 à E6.6 dans l’ordre ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes
 
 | Date | Décision | Justification |
 | --- | --- | --- |
+| 2026-12-12 | Interface E6 validée ([execution-ecran.md](../execution-ecran.md)) avec les recommandations N1–N12 : actions d’entretien internes, sortie de pause automatique bornée, prise/pose en qualification, `transfer_exact` par pile entière, âge vérifié sur la dernière lecture, F3 jamais refermé, marche en E6.7, 500 ms pour les entrées de monde, moniteur par session, focus avant le premier appui, exposition progressive, accord du joueur par série d’essais | Décision du joueur |
 | 2026-12-11 | Le chemin principal est sans mod : capture d’écran et entrées Windows. Forge devient facultatif. | Exigence du joueur : tout client Java, vanilla ou moddé, solo ou serveur. |
 | 2026-12-11 | Qualification en jeu sur l’instance vanilla FTB (Minecraft 1.20.6), monde figé `MinecraftIA-Qualification` : Survie, Paisible, superflat, graine `minecraftia`, commandes autorisées pour l’opérateur seulement. | Demande du joueur : un seul monde nommé, restauré avant chaque essai ; ne pas toucher aux autres mondes. |
 | 2026-12-11 | L’outil s’adapte aux réglages du client (raccourcis, clavier, pause, entrée brute) sans les modifier. | Décision du joueur : il doit fonctionner sur n’importe quel client tel qu’il est configuré. |
