@@ -411,6 +411,17 @@ def black_frame(width=1280, height=720):
     return Fixture("window_black", Canvas(width, height, (0, 0, 0)).freeze(), gui_scale(width, height))
 
 
+def uniform_frame(color=(96, 96, 96), width=1280, height=720):
+    """Trame uniforme (fondu, chargement, fenêtre non rendue) d'une couleur donnée."""
+    return Fixture("window_uniform", Canvas(width, height, color).freeze(), gui_scale(width, height))
+
+
+def no_hud_frame(width=1280, height=720):
+    """Vue de monde non uniforme sans barre d'objets ni F3 (HUD masqué par F1, ou barre recouverte)."""
+    canvas = _world_canvas(width, height)
+    return Fixture("world_no_hud", canvas.freeze(), gui_scale(width, height))
+
+
 # ---------------------------------------------------------------------------------------------------
 # Trames capturées (fenêtre, curseur, horloge simulée)
 # ---------------------------------------------------------------------------------------------------

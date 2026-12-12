@@ -360,6 +360,15 @@ class TestF3Open(Bench):
         self.assertEqual(decision.expectation.after_seq, report.observation.seq)
         self.assertEqual(report.f3.state, F3State.CLOSED)
 
+    def test_blank_or_uniform_frames_never_get_the_f3_key(self):
+        for name, fixture in (("black", fx.black_frame()), ("grey", fx.uniform_frame()), ("no_hud", fx.no_hud_frame())):
+            bench = self.bench(fixture)
+            report = bench.read()
+            self.assertIsNot(report.f3.state, F3State.CLOSED, name)
+            decision = decide_f3_open(report, QWERTY, now=bench.clock())
+            self.assertFalse(decision.act, name)
+            self.assertIsNone(decision.plan, name)
+
     def test_never_pressed_when_f3_is_open_or_the_state_is_uncertain(self):
         bench = self.bench(WORLD)
         report = bench.read()

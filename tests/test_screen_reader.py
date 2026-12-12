@@ -212,6 +212,36 @@ class TestWorldAssembly(unittest.TestCase):
         self.assertIsNone(stranger.observation.to_engine().reading.phase)
 
 
+class TestBlankFrames(unittest.TestCase):
+    """Une trame noire ou uniforme n'est jamais une vue de jeu avec F3 fermé."""
+
+    def check_not_established(self, fixture):
+        result = read(fixture)
+        self.assertNotEqual(result.observation.interface.value, Interface.WORLD)
+        self.assertEqual(result.observation.interface.value, Interface.UNKNOWN)
+        self.assertIn("blank_frame", [p.code for p in result.observation.problems])
+        self.assertIsNot(result.f3.state, F3State.CLOSED)
+        self.assertIsNone(result.observation.menu)
+
+    def test_black_frame_is_not_a_game_view(self):
+        self.check_not_established(fx.black_frame())
+
+    def test_uniform_grey_frame_is_not_a_game_view(self):
+        self.check_not_established(fx.uniform_frame((96, 96, 96)))
+
+    def test_world_without_hotbar_does_not_conclude_f3_closed(self):
+        result = read(fx.no_hud_frame())  # F1 / barre recouverte : échec fermé, non établi
+        self.assertIsNot(result.f3.state, F3State.CLOSED)
+        self.assertIn("f3", [p.field for p in result.observation.problems])
+
+    def test_normal_game_view_with_f3_closed_is_unchanged(self):
+        result = read(world(f3=False))
+        self.assertEqual(result.observation.interface.value, Interface.WORLD)
+        self.assertEqual(result.f3.state, F3State.CLOSED)
+        self.assertEqual(result.observation.problems[:0], ())
+        self.assertNotIn("blank_frame", [p.code for p in result.observation.problems])
+
+
 class TestBurst(unittest.TestCase):
     def test_burst_must_be_two_distinct_frames_of_the_same_window(self):
         scene = world()

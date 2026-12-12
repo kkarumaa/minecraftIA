@@ -587,6 +587,12 @@ def _plain_f3(config, profile, captured):
                    style=config.f3_style, seq=captured.seq)
 
 
+def is_blank_frame(frame, spread=6):
+    """Vrai si la trame est noire ou quasi uniforme (écart max par canal <= ``spread``) : aucun contenu à lire."""
+    pixels = pixels_of(frame)
+    return bool((pixels.max(axis=(0, 1)).astype(np.int16) - pixels.min(axis=(0, 1)).astype(np.int16) <= spread).all())
+
+
 def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFrame, last: CapturedFrame, *,
                 session_prefix: str, memory: Memory | None = None) -> ScreenRead:
     """Assemble une ``ScreenRead`` depuis une rafale de deux trames. Ne lève que pour des paramètres invalides ;
@@ -639,6 +645,18 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
                                           f"menu de conteneur non accepté ({motif})")
             kind, menu = Interface.UNKNOWN, None
 
+    # -- trame vide (chargement, fondu, fenêtre non rendue) : jamais une vue de jeu -----------------------
+    blank = is_blank_frame(last.frame)
+    if blank and f3_last.state is F3State.CLOSED:
+        f3_last = dataclasses.replace(f3_last, state=F3State.UNKNOWN)  # rien à l'écran : « fermé » non concluant
+    if blank and kind is not Interface.UNKNOWN:
+        problems.append(Problem("blank_frame", "interface",
+                                "trame noire ou uniforme (chargement, transition, fenêtre non rendue) : "
+                                "interface non établie"))
+        interface_field = Field.valid(Interface.UNKNOWN, Source.SCREEN, 0.5, last.captured_at,
+                                      "trame noire ou uniforme : interface non établie")
+        kind, menu = Interface.UNKNOWN, None
+
     # -- monde : F3, immobilité, barre rapide, phase ---------------------------------------------------
     stationary = stationary_field(f3_first, f3_last, first, last)
     hud = None
@@ -646,6 +664,11 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
         hud = read_hud(last.frame, scale, captured_at=last.captured_at, style=config.hud,
                        ink=(config.f3_style.color,))
         problems.extend(hud.problems)
+        if f3_last.state is F3State.CLOSED and not hud.selected.ok:
+            # « Fermé » n'est concluant qu'avec un indice positif de la vue de jeu (barre d'objets retrouvée) :
+            # sinon (HUD masqué par F1, trame sombre, barre recouverte) l'absence de texte ne prouve rien.
+            problems.append(Problem("masked", "f3", "F3 fermé non concluant : barre d'objets non retrouvée"))
+            f3_last = dataclasses.replace(f3_last, state=F3State.UNKNOWN)
     partner = _f3_partner(config, f3_last, last_texts)
     position = f3_last.position.value if f3_last.position.ok else None
     dimension = f3_last.dimension.value if f3_last.dimension.ok else None

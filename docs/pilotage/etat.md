@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `bcaefe8` augmenté du lot E6.2 (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 904 tests, dont 1 sauté. Simulation uniquement pour E6.0 à E6.2 ; essais d’observation en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `98eec59` augmenté du refus des trames vides (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 910 tests, dont 1 sauté, deux fois sans échec (un échec isolé non reproduit chez le développeur). Simulation et rejeu des captures réelles ; essais d’observation en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs) et E6.1 (`runtime/screen_control.py` : exécution gardée des plans, relâchement, moniteur par session, squelette `ScreenControl`) et E6.2 (boucle d’entretien bornée `maintain_once` : pause, F3, stationnement, journal) livrés en simulation ; avant tout essai d’entretien en jeu, ne plus lire une trame noire comme vue de jeu F3 fermé ; puis qualification en direct de l’entretien (script local `captures/qualification-e6/entretien_direct.py`, accord du joueur), puis E6.3 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs) et E6.1 (`runtime/screen_control.py` : exécution gardée des plans, relâchement, moniteur par session, squelette `ScreenControl`) et E6.2 (boucle d’entretien bornée `maintain_once` : pause, F3, stationnement, journal) livrés en simulation ; trames vides refusées ; prochaine étape : qualification en direct de l’entretien (script local `captures/qualification-e6/entretien_direct.py`, accord du joueur), puis E6.3 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes
@@ -47,7 +47,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Dette et anomalies connues
 
-- Trame noire (chargement, transition) lue comme vue de jeu avec F3 fermé : l’entretien pourrait envoyer F3 à tort. Bloquant pour l’essai d’entretien en direct.
+- « F3 fermé » exige désormais la barre d’objets retrouvée : en mode F1 (HUD masqué), en spectateur ou barre recouverte, F3 est non établi et l’entretien n’agit pas (échec fermé, non qualifié). Un échec isolé de la suite, non reproduit, reste à surveiller.
 - `ScreenControl` : une sortie du processus sans `close()` (ou `with`) tue le moniteur sans relâcher les entrées ; un refus avant toute entrée (`InputAborted.emitted` vide) met encore l’action en incertitude dans `Engine.propose` (à traiter en E6.4) ; délai de stabilisation `settle` et confirmation légère par pixels à qualifier.
 - Pile portée : prouvée au stationnement par la quantité ou par une masse d’au moins 12 cellules GUI étrangères ; ce seuil, choisi par conception, a été confirmé en direct sur une torche seule ; d’autres objets restent à qualifier. La pile stationnée touche le cadre haut de la rangée de cases (`PARK_OFFSET`).
 - Première lecture à froid plus lente (~0,7 s de construction et d’imports) : réchauffer l’observateur au démarrage de session pour E6.

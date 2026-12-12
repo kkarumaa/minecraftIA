@@ -725,6 +725,13 @@ class MaintenanceCase(ControlCase):
 
 
 class TestMaintenanceLoop(MaintenanceCase):
+    def test_blank_frames_never_trigger_maintenance_input(self):
+        for fixture in (fx.black_frame(), fx.uniform_frame(), fx.no_hud_frame()):
+            self.build(fixture)
+            cycle = self.control.maintain_once()
+            self.assertNotEqual(cycle.status, "resolved")
+            self.assertEqual(self.sent(), [])
+
     def test_pause_read_then_one_escape_then_world_view_is_the_expected_effect(self):
         self.build(PAUSE, cursor=CursorState(True, (640, 360)))
         self.react(ESCAPE, to=WORLD)

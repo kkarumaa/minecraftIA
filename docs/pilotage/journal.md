@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Trames vides refusées
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Lever la dette bloquante : une trame noire lue comme vue de jeu F3 fermé.
+- **Réalisé** — `98eec59` poussé avec l’accord du joueur. `src/minecraftia/screen_reader.py` : `is_blank_frame`, interface non établie avec `blank_frame` ; F3 fermé seulement si la barre d’objets est retrouvée. Tests dans `test_screen_reader.py`, `test_screen_actions.py`, `test_screen_control.py` ; fixtures `uniform_frame`, `no_hud_frame`.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 910 tests, dont 1 sauté, deux passages sans échec. Rejeu des sessions réelles inchangé.
+- **Décisions** — Échec fermé en mode F1 et spectateur.
+- **Non terminé / blocages** — Qualification de l’entretien en direct (accord du joueur, monde restauré) ; échec isolé de la suite à surveiller.
+- **Passation** — Qualifier l’entretien en direct avec `captures/qualification-e6/entretien_direct.py`, puis E6.3.
+
 ## 2026-12-12 — Lot E6.2 : actions d’entretien
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
