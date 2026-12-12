@@ -63,6 +63,7 @@ from .screen_menus import (
     click_target,
     make_confirmation,
     read_interface,
+    slot_touches_cursor,
 )
 from .screen_observation import (
     BLOCKING_PROBLEMS,
@@ -114,8 +115,8 @@ class HudStyle:
       ``(interior, interior)`` de la case) : le monde y reste visible, assombri. Un canal d'un pixel de case VIDE vaut
       ``(186 x c + 69 x monde) / 255`` : au plus ``empty_max`` (107, 104, 82) quel que soit le monde et, hors du
       pourtour d'un pixel de la case, au moins ``empty_min`` (12, 12, 1). Tout pixel hors de cette bande est un objet
-      ou une surcouche. **Limite** : un objet dont tous les pixels restent dans la bande (charbon, obsidienne...)
-      n'est pas distinguable d'une case vide par la couleur seule ;
+      ou une surcouche. Dans la bande, des contours nets alignés sur les pixels GUI rendent la case ambiguë.
+      **Limite** : un objet assez peu contrasté pour se confondre avec le fond peut échapper aux deux contrôles ;
     - **main secondaire** (``hotbar_offhand_left.png``, 29 x 24 px, posé à ``offhand_dx`` de la barre) : dessinée
       SEULEMENT si la main secondaire porte un objet. Colonne 0 du cadre sombre (canaux <= ``offhand_dark``),
       colonne 1 d'un gris neutre (``offhand_gray``), colonne 21 sombre, sur les rangées de l'intérieur ;
@@ -157,16 +158,17 @@ class HudStyle:
 
 @dataclass(frozen=True)
 class ChestStateFormat:
-    """Propriétés du coffre visé, lignes qui suivent son identifiant dans F3 (hypothèse à qualifier).
+    """Propriétés du coffre visé, lignes qui suivent son identifiant dans F3.
 
-    ``right_turns_clockwise`` : la moitié « droite » d'un double coffre a son partenaire dans le sens horaire de sa
-    direction (``ChestBlock`` de 1.20 : à qualifier) ; la moitié « gauche » dans le sens antihoraire."""
+    En 1.20.6 vanilla, la moitié ``right`` orientée nord a son partenaire à l'ouest (rotation antihoraire vue de
+    dessus). La moitié ``left`` utilise la rotation opposée. ``right_turns_clockwise`` permet d'inverser cette règle
+    pour un autre format."""
 
     facing: re.Pattern = re.compile(r"facing: (?P<value>north|south|east|west)")
     kind: re.Pattern = re.compile(r"type: (?P<value>single|left|right)")
     chest_id: str = "minecraft:chest"
     max_lines: int = 8
-    right_turns_clockwise: bool = True
+    right_turns_clockwise: bool = False
 
     def __post_init__(self):
         for name in ("facing", "kind"):
@@ -295,8 +297,25 @@ def _selected_slots(pixels, left, top, scale, style):
     return found
 
 
+def _has_aligned_edges(core, scale):
+    """Repère des contours contrastés entre pixels GUI opaques, également possibles dans le fond du monde."""
+    rows, columns = core.shape[0] // scale, core.shape[1] // scale
+    blocks = core.reshape(rows, scale, columns, scale, 3)
+    colors = blocks[:, 0, :, 0, :]
+    flat = (blocks == colors[:, None, :, None, :]).all(axis=(1, 3, 4))
+    colors = colors.astype(np.int16)
+    # Sur cinq vues 1.20.6 à l'échelle 4 (trois vides, deux avec l'objet sombre), un écart de 16
+    # séparait ces échantillons. On exige au moins deux transitions par axe pour ignorer un bord isolé.
+    contrast = 16
+    across_columns = np.abs(np.diff(colors, axis=1)).max(axis=2)
+    across_rows = np.abs(np.diff(colors, axis=0)).max(axis=2)
+    horizontal = (across_columns >= contrast) & flat[:, 1:] & flat[:, :-1]
+    vertical = (across_rows >= contrast) & flat[1:, :] & flat[:-1, :]
+    return bool(horizontal.sum() >= 2 and vertical.sum() >= 2)
+
+
 def _main_hand(pixels, left, top, scale, style, index, ink):
-    """``'empty'``, ``'occupied'`` ou ``None`` (case recouverte) pour la case choisie."""
+    """``'empty'``, ``'occupied'`` ou ``None`` (case recouverte ou ambiguë) pour la case choisie."""
     x0 = left + style.pitch * index * scale
     a, b = style.interior * scale, (style.interior + style.interior_size) * scale
     inner = pixels[top + a:top + b, x0 + a:x0 + b]
@@ -308,7 +327,11 @@ def _main_hand(pixels, left, top, scale, style, index, ink):
                         ink, hole=(x0 + a, x0 + b, top + a, top + b))
     if covered:
         return None
-    return "occupied" if off_band else "empty"
+    if off_band:
+        return "occupied"
+    if scale == 1 or _has_aligned_edges(core, scale):
+        return None  # à 1×, aucun agrandissement du sprite à distinguer du fond
+    return "empty"
 
 
 def _off_hand(pixels, left, top, scale, style, ink):
@@ -338,20 +361,21 @@ def read_hud(frame, scale, *, captured_at, style: HudStyle = HudStyle(), ink=())
     """Mains vides : case choisie de la barre d'objets et main secondaire, lues sur une vue de jeu (rendu mesuré :
     ``HudStyle``). ``ink`` : couleurs du texte de F3, qui recouvre la barre quand il descend jusqu'à elle.
 
-    La case choisie est celle dont le repère de sélection est retrouvé (une seule, sinon illisible). Elle est « vide »
-    si son fond ne montre que le monde assombri, « occupée » sinon ; la main secondaire est vide si son cadre, que le
-    jeu ne dessine que pour un objet, est absent. Une case ou une main secondaire dont la lecture est recouverte
-    (texte de F3 à proximité) ou indécidable est illisible, jamais vide."""
+    La case choisie est celle dont le repère de sélection est retrouvé (une seule, sinon illisible). Teste la bande
+    de couleurs du fond assombri, puis les contours alignés sur la grille GUI quand la couleur seule ne tranche pas.
+    La main secondaire est vide si son cadre, que le jeu ne dessine que pour un objet, est absent. Un recouvrement
+    (texte de F3 à proximité), des contours ambigus ou l'absence de grille exploitable empêchent de conclure au vide."""
     if not frame_ok(frame) or type(scale) is not int or scale < 1:
         return _hud_unknown(captured_at, "trame ou échelle invalide")
     pixels = pixels_of(frame)
     gui_width, gui_height = -(-frame.width // scale), -(-frame.height // scale)  # arrondis en haut comme le jeu
     left = (gui_width // 2 - style.width // 2) * scale
     top = (gui_height - style.height) * scale
-    reach = style.interior + style.interior_size  # rangées de la barre que la lecture exige dans la trame
+    reach = style.interior + style.interior_size
     margin = style.overlay_margin * scale
     first = left + min(style.offhand_dx, style.selection_dx) * scale - margin
-    last = left + (style.pitch * (style.slots - 1) + style.selection_width + style.selection_dx) * scale
+    last_slot = style.pitch * (style.slots - 1) + max(reach, style.selection_width + style.selection_dx)
+    last = left + max(last_slot, style.offhand_dx + 22) * scale
     if (first < 0 or last > frame.width or top + style.selection_dy * scale < 0 or top + reach * scale > frame.height):
         return _hud_unknown(captured_at, "barre d'objets hors de la trame")
     found = _selected_slots(pixels, left, top, scale, style)
@@ -461,8 +485,7 @@ def needs_parking(reading: InterfaceReading, cursor: CursorState | None, scale):
     if cursor is None or not cursor.showing or cursor.client_xy is None:
         return True
     reach = cursor_reach(cursor, scale)
-    return any(rect.x < reach.right and reach.x < rect.right and rect.y < reach.bottom and reach.y < rect.bottom
-               for rect in layout.slots)
+    return any(slot_touches_cursor(rect, reach, scale) for rect in layout.slots)
 
 
 def _epoch_break(memory, current, max_speed):

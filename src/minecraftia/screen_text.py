@@ -188,14 +188,27 @@ class TemplateGlyphReader:
                      alphabet: str | None = None) -> Field[str]:
         return self._read(frame, rect, captured_at, alphabet, aligned=True)
 
+    def read_mask(self, ink: np.ndarray, *, captured_at: float) -> Field[str]:
+        """Lit le masque booléen d'une ligne à son origine exacte, avec tous les glyphes de la police."""
+        if (ink.ndim != 2 or ink.dtype != np.bool_ or ink.shape[0] != self.font.height
+                or not ink.any()):
+            return Field.unknown(Quality.UNREADABLE, captured_at, "masque de glyphes vide ou invalide")
+        return self._read_columns(self._pack_columns(ink), captured_at, None, aligned=False)
+
     # -- lecture ----------------------------------------------------------------------------------
 
     def _read(self, frame, rect, captured_at, alphabet, aligned):
         try:
             codes = self._columns(frame, rect)
-            if codes is None:
-                return Field.unknown(Quality.MASKED, captured_at, "aucun texte dans la région")
-            text = self._decode(codes, self.font.index(self.alphabet if alphabet is None else alphabet), aligned)
+        except _Reject as reject:
+            return Field.unknown(reject.quality, captured_at, reject.evidence)
+        if codes is None:
+            return Field.unknown(Quality.MASKED, captured_at, "aucun texte dans la région")
+        return self._read_columns(codes, captured_at, self.alphabet if alphabet is None else alphabet, aligned)
+
+    def _read_columns(self, codes, captured_at, alphabet, aligned):
+        try:
+            text = self._decode(codes, self.font.index(alphabet), aligned)
         except _Reject as reject:
             return Field.unknown(reject.quality, captured_at, reject.evidence)
         return Field.valid(text, Source.SCREEN, TEXT_CONFIDENCE, captured_at,
@@ -241,8 +254,12 @@ class TemplateGlyphReader:
             return None
         if stray[:, :int(glyph_cols[-1]) + 2].any():
             raise _Reject(Quality.UNREADABLE, "pixels de texte sans ombre (zone recouverte ?)")
-        weights = (1 << np.arange(height, dtype=np.uint32))[:, None]
-        return (accepted[:height].astype(np.uint32) * weights).sum(axis=0).tolist()
+        return self._pack_columns(accepted[:height])
+
+    @staticmethod
+    def _pack_columns(ink):
+        weights = (1 << np.arange(ink.shape[0], dtype=np.uint32))[:, None]
+        return (ink.astype(np.uint32) * weights).sum(axis=0).tolist()
 
     def ink_columns(self, frame: FrameLike, rect: Rect):
         """Par colonne de pixels d'interface de ``rect``, un pixel au moins de la couleur du texte (ou d'un accent) ?

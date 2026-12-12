@@ -19,6 +19,7 @@ import icon_fixtures as ic
 import screen_fixtures as fx
 from minecraftia.screen_contracts import Rect
 from minecraftia.screen_icons import (
+    TOOLTIP_STYLE,
     CalibrationMismatch,
     FingerprintIconReader,
     IconCalibration,
@@ -32,7 +33,7 @@ from minecraftia.screen_icons import (
 )
 from minecraftia.screen_observation import Field, Quality, Source
 from minecraftia.screen_reading import IconReader
-from minecraftia.screen_text import TemplateGlyphReader, TextStyle
+from minecraftia.screen_text import GlyphFont, TemplateGlyphReader, TextStyle
 from minecraftia.state import Uncertain
 
 T = 100.0
@@ -276,6 +277,51 @@ class LearningTests(unittest.TestCase):
             def read_text(self, frame, rect, *, captured_at, alphabet=None):
                 return Field.valid(self.text, Source.SCREEN, 0.95, captured_at)
         self.assertFalse(read_tooltip_name(frame, rect, [Fixed("a"), Fixed("b")], captured_at=T).ok)
+
+    def test_bordered_tooltip_reads_exact_ink_and_shadow_despite_tint(self):
+        reader = TemplateGlyphReader(FONT, 4, style=TOOLTIP_STYLE)
+        before = self.print_of(IRON, count=5)
+        for tinted in (False, True):
+            with self.subTest(tinted=tinted):
+                canvas, rect = ic.bordered_tooltip("Iron Ingot", tinted=tinted)
+                field = read_tooltip_name(canvas.freeze(), rect, [reader], captured_at=T)
+                self.assertEqual((field.ok, field.value), (True, "Iron Ingot"))
+                _, result = learn_from_hover(self.calibration, before, before, field, self.names)
+                self.assertEqual((result.status, result.item), (LearnStatus.LEARNED, IRON))
+
+    def test_bordered_tooltip_refuses_wrong_color_menu_or_additional_lines(self):
+        reader = TemplateGlyphReader(FONT, 4, style=TOOLTIP_STYLE)
+        for options in ({"color": (255, 255, 85)}, {"border": False}, {"second_line": True}):
+            with self.subTest(options=options):
+                canvas, rect = ic.bordered_tooltip("Coal", **options)
+                tip = read_tooltip_name(canvas.freeze(), rect, [reader], captured_at=T)
+                self.assertFalse(tip.ok)
+
+    def test_bordered_tooltip_refuses_partial_cell_missing_glyph_and_clipped_region(self):
+        reader = TemplateGlyphReader(FONT, 4, style=TOOLTIP_STYLE)
+        ink = next(i for i, pixel in enumerate(fx.FONT["l"]) if pixel)
+        for mask in ("partial_cell", "last_glyph", "short_region", "shifted"):
+            with self.subTest(mask=mask):
+                canvas, rect = ic.bordered_tooltip("Coal", tinted=True)
+                if mask == "partial_cell":
+                    x = rect.x + (3 * fx.ADVANCE + ink % fx.GLYPH_W) * 4
+                    y = rect.y + ink // fx.GLYPH_W * 4
+                    canvas.rect(x, y, 1, 1, (27, 12, 27))
+                elif mask == "last_glyph":
+                    canvas.rect(rect.x + 3 * fx.ADVANCE * 4, rect.y, fx.ADVANCE * 4, rect.height, (27, 12, 27))
+                elif mask == "short_region":
+                    rect = replace(rect, width=rect.width - fx.ADVANCE * 4)
+                else:
+                    rect = replace(rect, x=rect.x + 4)
+                tip = read_tooltip_name(canvas.freeze(), rect, [reader], captured_at=T)
+                self.assertFalse(tip.ok)
+
+    def test_bordered_tooltip_refuses_ambiguous_glyph_even_with_restricted_reader(self):
+        font = GlyphFont({**FONT.glyphs, "X": FONT.glyphs["C"]}, FONT.height)
+        reader = TemplateGlyphReader(font, 4, style=TOOLTIP_STYLE, alphabet="Coal")
+        canvas, rect = ic.bordered_tooltip("Coal", tinted=True)
+        tip = read_tooltip_name(canvas.freeze(), rect, [reader], captured_at=T)
+        self.assertFalse(tip.ok)
 
     def test_learn_then_identify_at_other_counts(self):
         before = self.print_of(IRON, count=5)

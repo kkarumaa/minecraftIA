@@ -137,7 +137,7 @@ class MenuStyle:
 
     slot: SlotStyle = DEFAULT_SLOT_STYLE
     count: TextStyle = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))  # mesuré sur 1.20.6 vanilla, 2026-12-12
-    title: TextStyle = TextStyle(color=(64, 64, 64), shadow=None)  # titre de conteneur : non mesuré
+    title: TextStyle = TextStyle(color=(63, 63, 63), shadow=None, accents=((64, 64, 64),))
     screen_title: TextStyle = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))  # mesuré, 2026-12-12
     button_text: TextStyle = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))  # mesuré, 2026-12-12
     buttons: ButtonStyle = ButtonStyle()
@@ -166,8 +166,8 @@ class MenuStyle:
     def palette(self):
         """Couleurs de la partie « propre » de l'interface (aucun objet porté n'y figure)."""
         slot = self.slot
-        colors = [slot.panel, slot.dark, slot.light, slot.fill, self.title.color, self.progress_empty,
-                  self.progress_full, *self.clean_colors]
+        colors = [slot.panel, slot.dark, slot.light, slot.fill, self.title.color, *self.title.accents,
+                  self.progress_empty, self.progress_full, *self.clean_colors]
         if slot.hover is not None:
             colors.append(slot.hover)
         return tuple(dict.fromkeys(colors))
@@ -442,7 +442,7 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
                           16 * scale, 16 * scale)
         # L'objet porté s'étend d'un px GUI au-delà de ses 16 px (ombre de la quantité) : zone d'influence 18 x 18.
         reach = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
-        hot = {i for i, rect in enumerate(layout.slots) if _intersects(rect, reach)}
+        hot = {i for i, rect in enumerate(layout.slots) if slot_touches_cursor(rect, reach, scale)}
     else:
         float_rect, hot = None, set()
         problems.append(Problem("cursor_unknown", "menu.cursor_empty",
@@ -457,7 +457,7 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
         return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
                                 layout, kind.value, tuple(problems), thumbs, parking)
 
-    title = _read_title(frame, layout, scale, style, font, captured_at)
+    title = _read_title(frame, pixels, layout, scale, style, font, captured_at)
     if title_hints is not None and title.ok and kind in title_hints and title.value not in title_hints[kind]:
         problems.append(Problem("title_unexpected", "menu.title", f"titre inattendu pour {kind.value}"))
     reader = TemplateGlyphReader(font, scale, style=style.count, alphabet=DIGITS)
@@ -487,6 +487,14 @@ def _intersects(a, b):
     return a.x < b.right and b.x < a.right and a.y < b.bottom and b.y < a.bottom
 
 
+def slot_touches_cursor(rect, reach, scale):
+    """L'icône et les bords bas et droit (quantité) sont exposés à la zone d'influence du curseur.
+
+    Les bords haut et gauche restent contrôlés séparément par la vérification du cadre.
+    """
+    return _intersects(Rect(rect.x + scale, rect.y + scale, 17 * scale, 17 * scale), reach)
+
+
 def _thumbnails(frame, layout, scale):
     return {i: slot_thumbnail(frame, rect, scale) for i, rect in enumerate(layout.slots) if layout.verified[i]}
 
@@ -496,13 +504,30 @@ def _unreadable_slot(index, rect, captured_at, why):
     return SlotReading(index, rect.center, unknown, unknown)
 
 
-def _read_title(frame, layout, scale, style, font, captured_at):
+def _read_title(frame, pixels, layout, scale, style, font, captured_at):
     reader = TemplateGlyphReader(font, scale, style=style.title)
     region = layout.region("title")
     rect = Rect(region.x, region.y, region.width, reader.line_height)
     if not rect.within(frame.width, frame.height):
         return Field.unknown(Quality.UNREADABLE, captured_at, "titre hors de la trame")
+    if layout.kind is Interface.CHEST and _title_obscured(pixels, rect, scale, style):
+        return Field.unknown(Quality.MASKED, captured_at, "bande sombre devant le titre (infobulle ?)")
     return reader.read_aligned(frame, rect, captured_at=captured_at)
+
+
+def _title_obscured(pixels, rect, scale, style):
+    """Un aplat sombre peut masquer une partie du titre et laisser un préfixe parfaitement lisible."""
+    block = pixels[rect.y:rect.bottom, rect.x:rect.right]
+    dark = block.max(axis=2) < max(style.slot.panel) // 2
+    ink = [style.title.color, *style.title.accents]
+    if style.title.shadow is not None:
+        ink.append(style.title.shadow)
+    for color in ink:
+        dark &= ~color_mask(block, color, style.title.tolerance)
+    cells = dark.reshape(rect.height // scale, scale, rect.width // scale, scale).all(axis=(1, 3))
+    # Une petite pointe de curseur ou une teinte diffuse ne forme pas une plage de 3 × 2 px GUI.
+    rows = cells[:, :-2] & cells[:, 1:-1] & cells[:, 2:]
+    return bool((rows[:-1] & rows[1:]).any())
 
 
 def _all_in(block, colors, tolerance=0):

@@ -305,6 +305,34 @@ class TestHud(unittest.TestCase):
         both, _ = self.hud(hotbar=hotbar, offhand=("minecraft:coal", 4), selected=2)
         self.assertIs(both.empty_hands.value, False)
 
+    def test_in_band_graphic_on_the_selected_slot_is_ambiguous(self):
+        for scale, width, height in ((2, 1280, 720), (3, 1920, 1080), (4, 1888, 1104)):
+            with self.subTest(scale=scale):
+                fixture = world(scale=scale, width=width, height=height, selected=4)
+                inner = fixture.rects["hotbar_4"]
+                # Deux teintes du HUD qui restent dans la bande d'une case vide, sans compteur de pile visible.
+                painted = paint(fixture, Rect(inner.x + 4 * scale, inner.y + 4 * scale, 7 * scale, 7 * scale),
+                                (23, 24, 25))
+                painted = paint(painted, Rect(inner.x + 5 * scale, inner.y + 5 * scale, 5 * scale, 5 * scale),
+                                (50, 46, 41))
+                reading = read_hud(painted.frame, scale, captured_at=T, ink=INK)
+                self.assertIsNone(reading.empty_hands.value)
+                self.assertEqual(reading.empty_hands.quality, Quality.UNREADABLE)
+                profile = fx.fictive_profile(scale, (width, height))
+                observed = read(painted, profile=profile, config=fx.reader_config(profile))
+                self.assertIsNone(observed.observation.world.empty_hands.value)
+                refusal(observed, "unreadable", field="empty_hands")
+
+    def test_scale_one_without_item_or_frame_evidence_is_unreadable(self):
+        empty, _ = self.hud(scale=1)
+        self.assertIsNone(empty.empty_hands.value)
+        self.assertEqual(empty.empty_hands.quality, Quality.UNREADABLE)
+        offhand, _ = self.hud(scale=1, offhand=("minecraft:torch", 1))
+        self.assertIs(offhand.empty_hands.value, False)
+        hotbar = [("minecraft:torch", 1)] + [None] * 8
+        main, _ = self.hud(scale=1, hotbar=hotbar)
+        self.assertIs(main.empty_hands.value, False)
+
     def test_selection_marker_missing_or_ambiguous_is_unreadable(self):
         fixture = fx.measured_hud_frame(2, 1280, 720, selected=1)
         left, top = hud_geometry(2, 1280, 720)
@@ -415,7 +443,7 @@ class RealHudCaptureTests(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1]
     CAPTURES = {"f3_open": "qualif3-20261212-001025", "f3_closed": "qualif2-20261212-001001"}
 
-    def read(self, folder):
+    def read(self, relative_path):
         from runtime.client_files import read_png
 
         from minecraftia.screen_f3 import F3_STYLE
@@ -423,7 +451,7 @@ class RealHudCaptureTests(unittest.TestCase):
         from minecraftia.screen_profile import ClientProfile
         from minecraftia.screen_text import font_from_glyph_sheet
 
-        capture, config = self.ROOT / "captures" / folder / "apres.png", self.ROOT / "config.local.json"
+        capture, config = self.ROOT / "captures" / relative_path, self.ROOT / "config.local.json"
         if not capture.is_file() or not config.is_file():
             self.skipTest("capture réelle ou config.local.json absents (fichiers locaux, non versionnés)")
         screen = json.loads(config.read_text(encoding="utf-8")).get("screen") or {}
@@ -446,7 +474,7 @@ class RealHudCaptureTests(unittest.TestCase):
     def test_real_bar_is_read_with_empty_hands_f3_open_or_closed(self):
         for name, folder in self.CAPTURES.items():
             with self.subTest(name):
-                result = self.read(folder)
+                result = self.read(Path(folder) / "apres.png")
                 self.assertEqual(result.observation.interface.value, Interface.WORLD)
                 hands = result.observation.world.empty_hands
                 self.assertTrue(hands.ok, hands.evidence)
@@ -455,9 +483,25 @@ class RealHudCaptureTests(unittest.TestCase):
                 self.assertNotIn("empty_hands", [p.field for p in result.observation.problems])
 
     def test_real_f3_capture_still_reads_the_targeted_block(self):
-        world = self.read(self.CAPTURES["f3_open"]).observation.world
+        world = self.read(Path(self.CAPTURES["f3_open"]) / "apres.png").observation.world
         self.assertEqual(world.target_block.value, (-5, -61, 11))
         self.assertTrue(world.target_type.ok)
+
+    def test_actual_coal_does_not_read_as_empty(self):
+        cases = {"mains-vides": (True, Quality.OK), "charbon-seul": (None, Quality.UNREADABLE),
+                 "deux-mains": (False, Quality.OK)}
+        for name, expected in cases.items():
+            with self.subTest(name):
+                result = self.read(Path("qualification-coffres") / f"{name}.png")
+                hands = result.observation.world.empty_hands
+                self.assertEqual((hands.value, hands.quality), expected)
+
+    def test_actual_right_half_facing_north_has_its_partner_to_the_west(self):
+        world = self.read(Path("qualification-coffres") / "visee-double.png").observation.world
+        self.assertTrue(world.target_block.ok)
+        self.assertTrue(world.target_chest_partner.ok)
+        shift = tuple(p - q for p, q in zip(world.target_chest_partner.value, world.target_block.value, strict=True))
+        self.assertEqual(shift, (-1, 0, 0))
 
 
 class TestChestPartner(unittest.TestCase):
@@ -479,16 +523,15 @@ class TestChestPartner(unittest.TestCase):
         self.assertEqual(field.source, Source.DERIVED)
 
     def test_halves_point_to_their_partner(self):
-        # Hypothèse du format (à qualifier) : droite = sens horaire, gauche = antihoraire.
-        cases = {("east", "right"): (102, 65, 101), ("east", "left"): (102, 65, 99),
-                 ("north", "right"): (103, 65, 100), ("north", "left"): (101, 65, 100),
-                 ("south", "right"): (101, 65, 100), ("west", "right"): (102, 65, 99)}
+        cases = {("east", "right"): (102, 65, 99), ("east", "left"): (102, 65, 101),
+                 ("north", "right"): (101, 65, 100), ("north", "left"): (103, 65, 100),
+                 ("south", "right"): (103, 65, 100), ("west", "right"): (102, 65, 101)}
         for (facing, kind), expected in cases.items():
             with self.subTest(facing=facing, kind=kind):
                 field = self.partner(self.lines(f"facing: {facing}", f"type: {kind}"))
                 self.assertEqual(field.value, expected)
-        flipped = ChestStateFormat(right_turns_clockwise=False)
-        self.assertEqual(self.partner(self.lines("facing: east", "type: right"), flipped).value, (102, 65, 99))
+        flipped = ChestStateFormat(right_turns_clockwise=True)
+        self.assertEqual(self.partner(self.lines("facing: east", "type: right"), flipped).value, (102, 65, 101))
 
     def test_missing_duplicate_or_foreign_lines_are_unreadable(self):
         cases = {"no facing": self.lines(facing=None), "no type": self.lines(kind=None),
@@ -512,7 +555,7 @@ class TestChestPartner(unittest.TestCase):
 
     def test_scene_double_chest_partner_comes_from_f3(self):
         scene = world(dataclasses.replace(SPEC, target_props=("facing: east", "type: left")))
-        self.assertEqual(read(scene).observation.world.target_chest_partner.value, (102, 65, 99))
+        self.assertEqual(read(scene).observation.world.target_chest_partner.value, (102, 65, 101))
 
     def test_other_targets_do_not_need_a_partner(self):
         scene = world(dataclasses.replace(SPEC, target_type="minecraft:stone", target_props=()))
@@ -569,7 +612,7 @@ class TestMenusAndMemory(unittest.TestCase):
                      config=fx.reader_config(profile))
         engine = after.observation.to_engine()
         self.assertEqual((engine.open_chest, engine.metadata["open_chest_partner"]),
-                         ((102, 65, 100), (102, 65, 99)))
+                         ((102, 65, 100), (102, 65, 101)))
         self.assertEqual(len(engine.chest_slots), 54)
 
     def test_menu_without_a_prior_look_has_no_identity_and_unknown_hands(self):

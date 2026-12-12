@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification le 2026-12-12 sur `42ee408`. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 675 tests, dont 1 sauté. L9 reste vérifié en simulation. L’essai sur Minecraft 1.20.6 vanilla (solo, FTB) a confirmé les visées de coffre et révélé deux échecs de lecture, dont un faux « mains vides ». Voir les mesures d’observation dans les sections 1.13 et 1.16 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification le 2026-12-12 sur `63f42cd` augmenté des corrections enregistrées avec cette mise à jour. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 687 tests, dont 1 sauté. Les corrections ont été rejouées sur les captures GDI de Minecraft 1.20.6 vanilla (solo, FTB). Voir les mesures et les limites en section 1.17 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Corriger le faux « mains vides » avec le charbon, le décalage d’ancrage des cases et la lecture des titres des coffres. Rejouer les captures de l’essai et vérifier les quantités, les infobulles et les icônes, puis requalifier sur la référence décorée restaurée avant chaque essai autorisé (section 1.16 d’[observation-ecran.md](../observation-ecran.md)).
+1. Requalifier les corrections de la barre d’objets et des coffres sur la référence décorée restaurée avant chaque essai autorisé. Mesurer l’état réel du curseur et la lecture du F3 assombri en vue de coffre. Les corrections ont été contrôlées hors jeu sur les captures de l’essai précédent (section 1.17 d’[observation-ecran.md](../observation-ecran.md)).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -51,9 +51,9 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 - Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.
 - Solo avec `pauseOnLostFocus` : le jeu se met en pause dès qu’il perd le premier plan ; E6 devra quitter l’écran de pause par une action bornée et vérifiée.
 - Phase jour/nuit (L9) : couleurs du ciel, reconnaissance du réveil, interruptions et dérive du compteur à qualifier en jeu. Un ciel masqué (notamment en vue de coffre) maintient la phase inconnue. Le sommeil par le backend écran attend E6 et cette qualification.
-- Barre d’objets : faux « mains vides » reproduit avec le charbon seul en main principale. La torche en main secondaire masque l’erreur dans le résultat combiné, car son cadre est reconnu. Recouper la case choisie avec l’identification d’icône ou le rendu de la main avant d’autoriser une action qui exige des mains vides.
-- Assemblage (L7) : `facing` et `type` ont permis d’interpréter les deux visées F3 relevées (coffre simple et moitié droite orientée nord d’un coffre double). Surbrillance au survol, `PARK_OFFSET`, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier. La garde du clic conserve le résiduel d’un contenu qui change puis revient entre deux trames.
-- Interfaces (L4) et icônes (L5) : coffres simple et double refusés dans les 12 rapports, avec et sans F3. Le décalage de grille masque le titre et invalide les positions de cases. Le profil de lecture, les quantités et l’apprentissage des icônes restent à valider après correction. Objets enchantés non identifiables.
+- Barre d’objets : le charbon seul est désormais indéterminé sur la capture qui produisait un faux « mains vides ». Les objets dont le rendu se confond avec le fond restent à traiter avant toute qualification d’une action qui exige des mains vides. À l’échelle 1, l’absence d’indice d’occupation laisse la main principale inconnue.
+- Assemblage (L7) : le sens du partenaire a été corrigé et vérifié sur la moitié droite orientée nord observée. Surbrillance au survol, stationnement du pointeur, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier. La garde du clic conserve le résiduel d’un contenu qui change puis revient entre deux trames.
+- Interfaces (L4) et icônes (L5) : titres et ancrage corrigés sur les captures rejouées. Les quatre infobulles de charbon ou de torche ont été lues avec régions repérées manuellement, et certaines cases restent inconnues sous des perturbations de teinte. Le pointeur réel, la localisation automatique des infobulles et les autres variantes restent à qualifier. Objets enchantés non identifiables.
 - Lecture F3 (L3) : position, vue, dimension et bloc visé ont été lus sur les captures 1.20.6. Les lignes masquées par `reducedDebugInfo`, la portée de 6 blocs et les autres variantes restent à qualifier. Dans les vues de coffre assombries, le lecteur signale aussi F3 fermé, alors qu’il reste visible sur les captures prises avec F3 affiché.
 - Profil client : lecture d’`options.txt` (échelle 4, touches physiques ZQSD sur AZERTY) confirmée sur l’instance vanilla 1.20.6. Échelle automatique et raccourci F3 atypique à qualifier ; version et chargeur non détectés lors du chargement du profil.
 - La session assistée (`mc.py session`) demande encore de confirmer « l’attaque désaffectée » : à reprendre avec la dette des raccourcis ci-dessous.
@@ -65,4 +65,4 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Accord sur le lot de corrections révélé par l’essai des coffres, des icônes et de la barre d’objets.
+- Autorisation pour les entrées d’un nouvel essai de qualification des coffres et de la barre d’objets.

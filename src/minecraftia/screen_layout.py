@@ -52,7 +52,7 @@ class SlotStyle:
     fill: tuple = (139, 139, 139)
     hover: tuple | None = (197, 197, 197)
     panel: tuple = (198, 198, 198)
-    overdraw: tuple = ((63, 63, 63),)
+    overdraw: tuple = ((62, 62, 62), (63, 63, 63), (252, 252, 252))
     tolerance: int = 0
 
     def __post_init__(self):
@@ -208,15 +208,13 @@ def _player_slots():
 
 
 def chest_template(rows, gap=CONTAINER_GAP):
-    """Coffre à ``rows`` rangées de 9 (3 = simple, 6 = double). ``gap`` : écart entre la dernière rangée du
-    conteneur et l'inventaire du joueur (14 px GUI : valeur de ``screen_policy.standard_container_geometry`` et des
-    fixtures ; un client vanilla pourrait en avoir 13, à qualifier)."""
+    """Coffre à ``rows`` rangées de 9 et écart ``gap`` entre les deux blocs de cases (13 px GUI en vanilla 1.20.6)."""
     top = -(GUI_PITCH * rows + gap)
     container = tuple(SlotSpec(GUI_PITCH * (i % 9), top + GUI_PITCH * (i // 9), True, "container")
                       for i in range(rows * 9))
-    gui_dy = top - 18
+    gui_dy = top - 17  # premier biseau à (7, 17) du coin du panneau en vanilla 1.20.6
     return MenuTemplate(name=f"chest{rows * 9}", kind=Interface.CHEST, slots=container + _player_slots(),
-                        gui=(-8, gui_dy, 176, 101 + GUI_PITCH * rows + gap), title=(0, gui_dy + 6, 160))
+                        gui=(-7, gui_dy, 176, 101 + GUI_PITCH * rows + gap), title=(1, gui_dy + 6, 160))
 
 
 def _inventory_template():
@@ -306,7 +304,7 @@ def measure_layout(frame, scale, *, style=DEFAULT_SLOT_STYLE, templates=DEFAULT_
     Un type est retenu si au moins ``min_match`` de ses cadres standard sont retrouvés, dont ``min_match`` de ceux
     qui le distinguent des autres (hors inventaire principal et barre rapide), si aucun cadre inexpliqué ne se
     trouve dans son fond et si le haut du fond mesuré (couleur du fond, colonnes de la marge gauche) est à la
-    hauteur prévue : c'est ce dernier test qui sépare un coffre simple d'un coffre double dont le haut est masqué.
+    hauteur prévue. Pour les coffres, les deux marges latérales doivent aussi être à la position prévue.
     Plusieurs types ou ancres également bons ⇒ ``ambiguous``."""
     pixels = pixels_of(frame)
     height, width = pixels.shape[:2]
@@ -363,7 +361,30 @@ def _score(template, anchor, scale, found, pixels, style, min_match):
         return None  # cadre inexpliqué dans le fond : disposition différente
     if not _panel_top_ok(pixels, template, anchor, scale, style):
         return "panel_mismatch"
+    if template.kind is Interface.CHEST and not _chest_panel_sides_ok(pixels, left, top, right, scale, style):
+        return "panel_mismatch"
     return matched
+
+
+def _chest_panel_sides_ok(pixels, left, top, right, scale, style):
+    """Confirme les deux bords du bandeau au-dessus des cases, même si une partie est couverte.
+
+    Chaque marge doit montrer le fond du panneau côté intérieur et une autre couleur juste à l'extérieur.
+    Le motif répété des cases seul ne suffit pas à exclure une ancre décalée d'une colonne.
+    """
+    start, stop = top + 5 * scale, top + 10 * scale
+    height, width = pixels.shape[:2]
+    if not (0 < left < right < width and 0 <= start < stop <= height):
+        return False
+    outside_left, outside_right = pixels[start:stop, left - 1:left], pixels[start:stop, right:right + 1]
+    inside_left = pixels[start:stop, left + 5 * scale:left + 7 * scale]
+    inside_right = pixels[start:stop, right - 7 * scale:right - 5 * scale]
+    for inside, outside in ((inside_left, outside_left), (inside_right, outside_right)):
+        internal = color_mask(inside, style.panel, style.tolerance).all(axis=1)
+        external = color_mask(outside, style.panel, style.tolerance)[:, 0]
+        if np.count_nonzero(internal & ~external) < 2 * scale:
+            return False
+    return True
 
 
 def _panel_top_ok(pixels, template, anchor, scale, style):

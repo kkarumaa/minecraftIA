@@ -256,10 +256,10 @@ def chest_frame(rows=3, scale=2, width=1280, height=720, slots=None, title="Ches
     left, top = (width - gui_w) // 2, (height - gui_h) // 2
     canvas.rect(left, top, gui_w, gui_h, PANEL)
     canvas.text(left + 8 * scale, top + 6 * scale, title, scale, (64, 64, 64), shadow=False)
-    origins = [(left + (8 + 18 * (i % 9)) * scale, top + (18 + 18 * (i // 9)) * scale) for i in range(rows * 9)]
-    inv_top = 18 + rows * 18 + 13
-    origins += [(left + (8 + 18 * (i % 9)) * scale, top + (inv_top + 18 * (i // 9)) * scale) for i in range(27)]
-    origins += [(left + (8 + 18 * i) * scale, top + (inv_top + 58) * scale) for i in range(9)]
+    origins = [(left + (7 + 18 * (i % 9)) * scale, top + (17 + 18 * (i // 9)) * scale) for i in range(rows * 9)]
+    inv_top = 17 + rows * 18 + 13
+    origins += [(left + (7 + 18 * (i % 9)) * scale, top + (inv_top + 18 * (i // 9)) * scale) for i in range(27)]
+    origins += [(left + (7 + 18 * i) * scale, top + (inv_top + 58) * scale) for i in range(9)]
     centers = []
     for (x, y), stack in zip(origins, slots, strict=True):
         draw_slot(canvas, x, y, scale)
@@ -511,8 +511,8 @@ def _menu_layout(kind):
     """``dict`` : container (cadres), player (36 cadres), size, title (texte, x ou None si centré), output, arrow."""
     if kind in ("chest27", "chest54"):
         rows = 3 if kind == "chest27" else 6
-        return {"container": _grid(8, 18, 9, rows),
-                "player": _grid(8, 31 + 18 * rows, 9, 3) + _grid(8, 89 + 18 * rows, 9, 1),
+        return {"container": _grid(7, 17, 9, rows),
+                "player": _grid(7, 30 + 18 * rows, 9, 3) + _grid(7, 88 + 18 * rows, 9, 1),
                 "size": (176, 114 + 18 * rows), "title": ("Chest" if rows == 3 else "Large Chest", 8),
                 "output": None, "arrow": None}
     player = _grid(7, 83, 9, 3) + _grid(7, 141, 9, 1)

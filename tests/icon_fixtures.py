@@ -69,6 +69,33 @@ def tooltip_frame(name, scale=2, color=fx.TEXT, width=400, height=120):
     return canvas.freeze(), Rect(10 * scale, 4 * scale, width_px, (fx.GLYPH_H + 1) * scale)
 
 
+def bordered_tooltip(name, scale=4, *, tinted=False, color=(252, 252, 252), border=True, second_line=False):
+    """Infobulle fictive avec liseré et teintes aux bornes des enveloppes mesurées."""
+    canvas = fx.Canvas(400, 120)
+    x, y = 10 * scale, 4 * scale
+    rect = Rect(x, y, (len(name) * fx.ADVANCE + 2) * scale, (fx.GLYPH_H + 1) * scale)
+    if border:
+        canvas.rect(x - 3 * scale, y - 3 * scale, rect.width + 4 * scale, rect.height + 5 * scale, (27, 12, 27))
+        canvas.rect(x, y - 3 * scale, rect.width, scale, (44, 8, 99))
+        canvas.rect(x - 3 * scale, y, scale, rect.height, (39, 20, 92))
+        canvas.rect(rect.right, y, scale, rect.height, (38, 6, 82))
+        if not second_line:
+            canvas.rect(x, rect.bottom + scale, rect.width, scale, (29, 6, 62))
+    for advance, char in enumerate(name):
+        canvas.glyph(x + (advance * fx.ADVANCE + 1) * scale, y + scale, char, scale, (62, 62, 62))
+    for advance, char in enumerate(name):
+        canvas.glyph(x + advance * fx.ADVANCE * scale, y, char, scale, color)
+    if tinted:
+        tones = {(252, 252, 252): (239, 245, 252), (62, 62, 62): (61, 67, 73), (27, 12, 27): (30, 23, 47)}
+        for row in range(y, rect.bottom):
+            for col in range(x, x + 2 * fx.ADVANCE * scale):
+                at = (row * canvas.width + col) * 3
+                rgb = tuple(canvas.pixels[at:at + 3])
+                if (row + col) % 3 and rgb in tones:
+                    canvas.pixels[at:at + 3] = bytes(tones[rgb])
+    return canvas, rect
+
+
 def client_profile(scale=2, packs=("vanilla",), language="en_us", version="1.20.6"):
     def config(value):
         return Field.valid(value, Source.CONFIG, 0.9, None, "test")

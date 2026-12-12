@@ -61,6 +61,16 @@ class TestSlotFrames(unittest.TestCase):
         self.assertEqual(len(slot_frames(fixture.frame, 2, STYLE)), 63)
         self.assertLess(len(slot_frames(fixture.frame, 2, SlotStyle(overdraw=())) ), 63)
 
+    def test_native_quantity_colors_can_overdraw_the_light_edges(self):
+        scale = 2
+        fixture = fx.menu_frame("chest27", scale, slots=[None] * 63)
+        slot = fixture.rects["slot_0"]
+        frame = painted(fixture, Rect(slot.right - scale, slot.bottom - 3 * scale, scale, scale), color=(252,) * 3)
+        fixture = fx.Fixture(fixture.name, frame, scale, fixture.truth, fixture.rects)
+        frame = painted(fixture, Rect(slot.right - 3 * scale, slot.bottom - scale, scale, scale), color=(62,) * 3)
+        self.assertIn((slot.x, slot.y), slot_frames(frame, scale))
+        self.assertNotIn((slot.x, slot.y), slot_frames(frame, scale, SlotStyle(overdraw=())))
+
     def test_legacy_chest_fixtures_with_unaligned_origin(self):
         fixture = fx.chest_variants()["chest_54_s3"]
         self.assertEqual(sorted(slot_frames(fixture.frame, 3, STYLE)),
@@ -177,6 +187,25 @@ class TestMeasureLayout(unittest.TestCase):
                    if r.x < cover.right and cover.x < r.right and r.y < cover.bottom and cover.y < r.bottom}
         self.assertTrue(touched >= set(layout.unverified) >= {1, 2, 3, 4})
         self.assertEqual(tuple(r.center for r in layout.slots), fixture.truth["centers"])
+
+    def test_missing_first_column_does_not_shift_the_chest_anchor(self):
+        for kind, scale, size in (("chest27", 2, (1280, 720)), ("chest54", 3, (1501, 983))):
+            with self.subTest(kind=kind, scale=scale):
+                fixture = fx.menu_frame(kind, scale, *size)
+                column = tuple(range(0, len(fixture.truth["slots"]), 9))
+                frame = painted(fixture, *(fixture.rects[f"slot_{i}"] for i in column), color=fx.PANEL)
+                result = measure(frame, scale)
+                self.assertEqual(result.reason, "ok")
+                self.assertEqual(result.layout.unverified, column)
+                self.assertEqual(tuple(rect.center for rect in result.layout.slots), fixture.truth["centers"])
+
+    def test_chest_without_visible_side_edge_refuses_the_anchor(self):
+        fixture = fx.menu_frame("chest27")
+        gui = fixture.rects["gui"]
+        frame = painted(fixture, Rect(gui.right, gui.y, 36, 24), color=fx.PANEL)
+        result = measure(frame, fixture.scale)
+        self.assertIsNone(result.layout)
+        self.assertEqual(result.reason, "panel_mismatch")
 
     def test_output_slot_without_standard_frame_is_still_measured(self):
         fixture = fx.menu_frame("crafting", plain_output=True)

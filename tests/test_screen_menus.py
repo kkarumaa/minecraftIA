@@ -456,7 +456,10 @@ class TestCursor(unittest.TestCase):
         self.assertTrue(reading.menu.cursor_empty.ok)
         self.assertIs(reading.menu.cursor_empty.value, False)
         self.assertEqual((reading.held.item.value, reading.held.count.value), ("minecraft:iron_ingot", 5))
-        self.assertEqual(stacks(reading), [expected(s) for s in fixture.truth["slots"]])  # les cases restent lisibles
+        expected_stacks = [expected(s) for s in fixture.truth["slots"]]
+        # L'ombre de la quantité portée tombe sur le bord supérieur de la dernière case de la première rangée.
+        expected_stacks[8] = "?"
+        self.assertEqual(stacks(reading), expected_stacks)
 
     def test_held_stack_without_a_label_counts_one(self):
         base = fx.menu_frame("chest27")
@@ -638,6 +641,19 @@ class TestPolicy(unittest.TestCase):
         reading = read(marked)
         self.assertFalse(reading.menu.title.ok)
         self.assertEqual(menu_acceptance(reading.menu, profile(), self.policy), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
+
+    def test_tooltip_cannot_turn_a_plugin_title_prefix_into_a_standard_title(self):
+        scale = 2
+        fixture = fx.menu_frame("chest27", scale, title="Chest Shop")
+        title = fixture.rects["title"]
+        allowed = ScreenPolicy(plugin_title_allowlist={"Chest Shop"}, require_parked_recheck=False)
+        self.assertEqual(menu_acceptance(read(fixture).menu, profile(), allowed), (True, ClickMotif.ALLOWED))
+        suffix_x = title.x + len("Chest ") * fx.ADVANCE * scale
+        covered = paint(fixture, Rect(suffix_x, title.y, 42 * scale, 16 * scale))
+        reading = read(covered)
+        self.assertEqual(reading.interface.value, Interface.CHEST)
+        self.assertEqual(reading.menu.title.quality, Quality.MASKED)
+        self.assertEqual(menu_acceptance(reading.menu, profile(), allowed), (False, ClickMotif.PLUGIN_MENU_UNKNOWN))
 
     def test_title_hint_mismatch_is_reported_not_refused_here(self):
         fixture = fx.menu_frame("chest27", title="Shop")

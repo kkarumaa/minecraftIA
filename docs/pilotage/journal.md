@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Corrections sur les captures de coffres et de barre
+
+- **Agent / modèle** — Codex au pilotage, `gpt-6.2-sol` au développement, `gpt-6-luna` à la vérification indépendante.
+- **Objectif de la session** — Corriger le faux « mains vides », l’ancrage des cases, les titres et les infobulles mesurés lors de l’essai précédent.
+- **Réalisé** — Détection des contours ambigus de la case choisie, sens corrigé du partenaire de coffre double après comparaison au journal de pose, marges du panneau et titres mesurés, contours et couleurs du profil d’infobulle commun. Les tests ajoutés couvrent les captures optionnelles et les cas simulés de masquage.
+- **Vérifications** — `ruff check`, `compileall`, `pip check` et `git diff --check` OK. `unittest` a exécuté 687 tests, dont 1 sauté. Rejeu des captures Minecraft 1.20.6 vanilla (solo, FTB), 8 titres garés et 4 triplets d’infobulle lus. Le charbon seul est devenu indéterminé. Aucun nouvel essai en jeu.
+- **Décisions** — Une case ambiguë ou un titre recouvert n’est pas utilisé comme preuve. Les scripts de relecture et les rapports restent dans `reports/qualification-coffres/`.
+- **Non terminé / blocages** — Pointeur réel, repérage automatique d’infobulle, lecture de F3 assombri dans les coffres et objets encore plus difficiles à distinguer du fond. Les transferts restent indisponibles pour ces observations.
+- **Passation** — Requalifier en lecture seule sur le monde décoré restauré après accord sur les entrées de l’essai, puis reprendre E6 conformément au plan.
+
 ## 2026-12-12 — Essai des coffres, des icônes et de la barre d’objets
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6.2-sol` au diagnostic hors jeu, `gpt-6-luna` à la vérification des rapports et captures.

@@ -40,6 +40,7 @@ import numpy as np
 
 from .screen_contracts import FrameLike, Rect, frame_ok
 from .screen_observation import Field, Quality, Source
+from .screen_text import TemplateGlyphReader, TextStyle
 from .state import Uncertain
 
 ALGORITHM = "icon-exact-1"
@@ -50,6 +51,7 @@ MAX_ENTRIES = 200_000
 PRINT = re.compile(r"[0-9a-f]{32}")
 ITEM_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 LANG_KEY = re.compile(r"(item|block)\.([a-z0-9_-]+)\.([a-z0-9_/-]+)")  # sans point dans le chemin : ni .desc ni .effect
+TOOLTIP_STYLE = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))
 
 
 class CalibrationMismatch(Uncertain):
@@ -332,18 +334,82 @@ def item_names_from_lang(lang: Mapping[str, str], *, ignore: Callable[[str], boo
     return ItemNames({name: tuple(sorted(ids)) for name, ids in names.items()})
 
 
+def _rgb_band(rgb, low, high):
+    return ((rgb >= low) & (rgb <= high)).all(axis=-1)
+
+
+def _read_common_tooltip(frame, rect, reader, captured_at):
+    """Infobulle à une ligne mesurée sur vanilla 1.20.6. Une autre présentation reste à qualifier."""
+    scale = reader.scale
+
+    def unreadable(detail):
+        return Field.unknown(Quality.UNREADABLE, captured_at, detail)
+
+    if not frame_ok(frame) or not isinstance(rect, Rect):
+        return unreadable("trame ou région d'infobulle invalide")
+    height, width = rect.height // scale, rect.width // scale
+    x, y, right, bottom = rect.x, rect.y, rect.right, rect.bottom
+    if (rect.height != reader.line_height or rect.width % scale or width < 3
+            or x < 3 * scale or y < 3 * scale
+            or right + scale > frame.width or bottom + 2 * scale > frame.height):
+        return unreadable("cadre complet de l'infobulle absent de la trame")
+
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    pixels = pixels.reshape(frame.height, frame.width, 3)
+    # Liserés violets à trois cellules du début du texte et deux après sa largeur.
+    # Le liseré du bas confirme que d'autres lignes ne sont pas cachées par le recadrage.
+    borders = (
+        (pixels[y - 3 * scale:y - 2 * scale, x:right], (38, 3, 93), (44, 9, 100)),
+        (pixels[bottom + scale:bottom + 2 * scale, x:right], (25, 2, 52), (33, 23, 81)),
+        (pixels[y:bottom, x - 3 * scale:x - 2 * scale], (30, 7, 83), (41, 35, 98)),
+        (pixels[y:bottom, right:right + scale], (28, 2, 59), (41, 8, 91)),
+    )
+    if not all(_rgb_band(region, low, high).all() for region, low, high in borders):
+        return unreadable("liserés de l'infobulle à une ligne non vérifiés")
+
+    line = pixels[y:bottom, x:right].reshape(height, scale, width, scale, 3)
+    # La teinte locale mesurée varie au sein d'une cellule. Chacun de ses sous-pixels doit
+    # rester dans la même classe, sans vote ni correction de la forme des lettres.
+    ink_pixels = _rgb_band(line, (239, 245, 252), TOOLTIP_STYLE.color)
+    shadow_pixels = _rgb_band(line, (61, 62, 62), (62, 67, 73))
+    background = _rgb_band(line, (18, 3, 18), (30, 23, 47))
+    if not (ink_pixels | shadow_pixels | background).all():
+        return unreadable("couleur non reconnue dans l'infobulle")
+    ink = ink_pixels.all(axis=(1, 3))
+    shadow = shadow_pixels.all(axis=(1, 3))
+    if (not np.array_equal(ink, ink_pixels.any(axis=(1, 3)))
+            or not np.array_equal(shadow, shadow_pixels.any(axis=(1, 3)))):
+        return unreadable("cellule d'encre ou d'ombre partiellement masquée")
+    expected_shadow = np.zeros_like(ink)
+    expected_shadow[1:, 1:] = ink[:-1, :-1]
+    if ink[-1].any() or not np.array_equal(shadow, expected_shadow & ~ink):
+        return unreadable("l'ombre ne correspond pas à l'encre de l'infobulle")
+
+    text = reader.read_mask(ink[:-1], captured_at=captured_at)
+    if text.ok and sum(reader.font.glyphs[ch].advance for ch in text.value) + 2 != width:
+        return unreadable("avance des glyphes incompatible avec les liserés de l'infobulle")
+    return text
+
+
 def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
     """Nom de la première ligne d'une infobulle, lu par un ou plusieurs ``TemplateGlyphReader`` (un par couleur
     de rareté). Au moins un doit lire ; toutes les lectures réussies doivent concorder, sinon illisible. Un nom
-    personnalisé (italique) ne correspond pas aux gabarits droits : illisible, donc jamais pris pour un objet."""
-    results = [reader.read_text(frame, rect, captured_at=captured_at) for reader in readers]
+    personnalisé (italique) ne correspond pas aux gabarits droits : illisible, donc jamais pris pour un objet.
+
+    Pour ``TOOLTIP_STYLE``, ``rect`` couvre la ligne à partir de l'origine du texte jusqu'au liseré droit exclu.
+    Ce style exige que le cadre de l'infobulle soit visible et qu'il borne une seule ligne.
+    """
+    results = [_read_common_tooltip(frame, rect, reader, captured_at)
+               if isinstance(reader, TemplateGlyphReader) and reader.style == TOOLTIP_STYLE
+               else reader.read_text(frame, rect, captured_at=captured_at)
+               for reader in readers]
     texts = {normalize_name(r.value) for r in results if r.ok}
     if len(texts) == 1 and next(iter(texts)):
         return Field.valid(texts.pop(), Source.SCREEN, ICON_CONFIDENCE, captured_at, "nom d'infobulle")
     if len(texts) > 1:
         return Field.unknown(Quality.UNREADABLE, captured_at, "lectures de l'infobulle discordantes")
-    worst = next((r.quality for r in results if r.quality is Quality.UNREADABLE), None) or Quality.MASKED
-    return Field.unknown(worst, captured_at, "nom d'infobulle illisible")
+    unreadable = next((r for r in results if r.quality is Quality.UNREADABLE), None)
+    return unreadable or Field.unknown(Quality.MASKED, captured_at, "nom d'infobulle illisible")
 
 
 def plan_hovers(slots: Sequence[tuple[int, IconPrint]], calibration: IconCalibration, *,
