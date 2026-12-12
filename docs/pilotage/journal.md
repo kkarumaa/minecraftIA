@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Règle du jour confirmé propre à la session
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la vérification, Sonnet au développement.
+- **Objectif de la session** — Appliquer la décision du joueur : la règle « un coffre exige le jour confirmé » est une contrainte de mission.
+- **Réalisé** — Clé facultative `require_day` (défaut vrai) dans `state.py`, appliquée par `screen_policy.py`, `screen_adapter.py`, `engine.py`, `interactions.py`, `navigation.py`, transmise par `mc.py` ; README ; 4 tests. Champ additif dans `asdict(config)` (protocole v1 compatible). Configuration locale de qualification à `false`.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 1096 tests, dont 1 sauté.
+- **Décisions** — Joueur : règle de mission. Chef de projet : la priorité du lit la nuit confirmée reste (règle de sommeil).
+- **Non terminé / blocages** — Reprendre la qualification d’E6.4 en direct.
+- **Passation** — Ouvrir, prendre, poser et fermer par `screen-session`.
+
 ## 2026-12-12 — Session d’opérateur en direct (E6.4)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

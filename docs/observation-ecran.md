@@ -198,7 +198,7 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 
 ### 1.12 Précisions apportées par le lot L8 (simulation)
 
-- Configuration : clé facultative `screen` (`instance_dir`, `plugin_titles`, `version`, `loader`, chemins de police et de langue, `assets_dir`/`assets_index`), validée par `Config.load` mais hors de `Config` pour que `asdict(config)`, `context.permissions` et les reçus Forge restent identiques ; chaque consommateur la lit par `load_screen_config`.
+- Configuration : clé facultative `screen` (`instance_dir`, `plugin_titles`, `version`, `loader`, chemins de police et de langue, `assets_dir`/`assets_index`), validée par `Config.load` mais hors de `Config` pour que `asdict(config)`, `context.permissions` et les reçus Forge restent identiques (depuis, seul le champ additif `require_day` s’y ajoute, voir execution-ecran.md 10.5) ; chaque consommateur la lit par `load_screen_config`.
 - Titres standard de coffre lus dans le fichier de langue (`container.chest`, `container.chestDouble`) ; valeurs codées en dur réduites à un repli `FALLBACK_STANDARD_TITLES` signalé par un `Problem`.
 - Protocole v1 : `context.observation` présent seulement si le backend fournit `observation_context()` (backend écran) ; simulation et Forge inchangés. Avant toute lecture : `observed: false`, `observe_only`.
 - Mémoire : `metadata.provenance` validé à l'enregistrement s'il est présent ; anciens instantanés relus sans changement.

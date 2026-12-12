@@ -195,8 +195,15 @@ class CapabilityRemoval:
                 "restores": self.restores}
 
 
-def capability_mask(observation, profile, names=None):
+PHASE_GATED = frozenset({"walk", "open", "transfer_exact"})  # retirées faute de phase tant que le jour est exigé
+
+
+def capability_mask(observation, profile, names=None, require_day=True):
     """Capacités retirées (``CapabilityRemoval``) pour une observation de rapport et un profil.
+
+    ``require_day`` (clé de session du même nom, ``True`` par défaut) : avec ``False``, ``walk``, ``open`` et
+    ``transfer_exact`` ne sont plus retirées faute de phase confirmée ; ``sleep`` garde ses exigences (phase et
+    ``day_tick``).
 
     Ordre de priorité : profil bloquant (options.txt illisible ⇒ aucune action de jeu, Q5), reducedDebugInfo
     (observation seule, Q6), fenêtre réduite, interface, puis champs requis par capacité. Une capacité
@@ -209,7 +216,7 @@ def capability_mask(observation, profile, names=None):
         return tuple(CapabilityRemoval(name, missing, str(reason), RESTORES[reason]) for name in names)
     removals = []
     for name in names:
-        missing, reason = _missing(observation, name)
+        missing, reason = _missing(observation, name, require_day)
         if missing:
             restores = RESTORES[reason]
             if set(missing) <= {"phase", "day_tick"}:
@@ -218,13 +225,17 @@ def capability_mask(observation, profile, names=None):
     return tuple(removals)
 
 
-def observation_context(removals, names=None):
-    """Valeur de ``context.observation`` du protocole v1 (additive, présente seulement avec le backend écran)."""
+def observation_context(removals, names=None, require_day=None):
+    """Valeur de ``context.observation`` du protocole v1 (additive, présente seulement avec le backend écran).
+    ``require_day`` non ``None`` ajoute la règle de session effective (clé additive ``require_day``)."""
     names = tuple(RULES) if names is None else tuple(names)
     removed = {r.name for r in removals}
     available = [name for name in names if name not in removed]
-    return {"mode": "actions" if available else "observe_only", "available": available,
-            "removed": [r.to_dict() for r in removals]}
+    context = {"mode": "actions" if available else "observe_only", "available": available,
+               "removed": [r.to_dict() for r in removals]}
+    if require_day is not None:
+        context["require_day"] = require_day
+    return context
 
 
 def _global_cause(observation, profile):
@@ -253,11 +264,13 @@ def _global_cause(observation, profile):
     return None
 
 
-def _missing(observation, name):
+def _missing(observation, name, require_day=True):
     world, menu = observation.world, observation.menu
     codes = {p.code for p in observation.problems}
     missing, worst = [], None
     for field_name in REQUIRED.get(name, WORLD_FIELDS):
+        if field_name == "phase" and not require_day and name in PHASE_GATED:
+            continue
         quality = (_phase_quality(observation, name, field_name) if field_name in {"phase", "day_tick"}
                    else _quality(world, menu, field_name))
         if quality is Quality.OK:

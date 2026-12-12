@@ -42,7 +42,14 @@ from minecraftia.screen_policy import (
     standard_titles_from_lang,
 )
 from minecraftia.simulation import make_simulation
-from minecraftia.state import Config, ScreenConfig, Uncertain, load_screen_config, parse_screen_config
+from minecraftia.state import (
+    Config,
+    ScreenConfig,
+    Uncertain,
+    load_require_day,
+    load_screen_config,
+    parse_screen_config,
+)
 from test_screen_observer import DATA, SPEC, FakeApi
 from test_screen_policy import menu
 from test_screen_policy import profile as policy_profile
@@ -104,7 +111,9 @@ class TestScreenConfig(TempCase):
 
     def test_config_load_validates_the_key_and_existing_files_stay_valid(self):
         before = Config.load(ROOT / "config.example.json")
-        self.assertEqual(set(dataclasses.asdict(before)), {"zone", "dimension", "bed", "chests", "window"})
+        self.assertEqual(set(dataclasses.asdict(before)),
+                         {"zone", "dimension", "bed", "chests", "window", "require_day"})
+        self.assertIs(before.require_day, True)
         screen = {"instance_dir": "C:/Fictif/instance", "plugin_titles": ["Boutique"]}
         path = write_config(self.tmp, screen=screen)
         loaded = Config.load(path)
@@ -114,6 +123,17 @@ class TestScreenConfig(TempCase):
         for bad in ({"screen": {"inconnue": 1}}, {"screen": "texte"}, {"screen": {"plugin_titles": [1]}}):
             with self.assertRaises(Uncertain):
                 Config.load(write_config(self.tmp, **bad))
+
+    def test_require_day_key_is_optional_boolean_and_defaults_to_true(self):
+        self.assertIs(Config.load(write_config(self.tmp)).require_day, True)
+        self.assertIs(Config.load(write_config(self.tmp, require_day=True)).require_day, True)
+        path = write_config(self.tmp, require_day=False)
+        self.assertIs(Config.load(path).require_day, False)
+        self.assertIs(load_require_day(path), False)
+        self.assertIs(load_require_day(None), True)
+        for bad in ("false", 0, 1, None, [], "jour"):
+            with self.assertRaises(Uncertain, msg=repr(bad)):
+                Config.load(write_config(self.tmp, require_day=bad))
 
     def test_screen_key_is_independent_of_window_key(self):
         path = write_config(self.tmp, window={"classes": ["GLFW30"]}, screen={"version": "0.0"})

@@ -108,6 +108,25 @@ def load_screen_config(path):
     return parse_screen_config(data.get("screen"))
 
 
+def parse_require_day(data):
+    """Valide la clé facultative ``require_day`` (booléen) ; absente, elle vaut ``True`` : un coffre exige le jour
+    confirmé (comportement historique, mission de la ferme à fer). ``False`` retire cette contrainte de mission."""
+    value = data.get("require_day", True)
+    if type(value) is not bool:
+        raise Uncertain("require_day doit être un booléen (true : un coffre exige le jour confirmé).")
+    return value
+
+
+def load_require_day(path):
+    """Lit uniquement la clé ``require_day`` d'un fichier de configuration (``True`` si le fichier ou la clé manque)."""
+    if path is None or not Path(path).is_file():
+        return True
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise Uncertain("Configuration JSON invalide.")
+    return parse_require_day(data)
+
+
 @dataclass(frozen=True)
 class Config:
     zone: Zone
@@ -115,6 +134,7 @@ class Config:
     bed: tuple | None
     chests: tuple
     window: WindowCriteria = WindowCriteria()
+    require_day: bool = True  # contrainte de session : un coffre (ouverture, transfert) exige le jour confirmé
 
     @classmethod
     def load(cls, path):
@@ -155,7 +175,7 @@ class Config:
         # La clé ``screen`` est validée ici mais n'entre pas dans ``Config`` : ``asdict(config)`` figure dans le
         # contexte de la manageuse et dans les reçus de qualification, qui ne doivent ni changer ni exposer de chemins.
         parse_screen_config(data.get("screen"))
-        return cls(zone, dimension, bed, chests, window)
+        return cls(zone, dimension, bed, chests, window, parse_require_day(data))
 
 
 @dataclass(frozen=True)

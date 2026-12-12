@@ -161,6 +161,39 @@ class TestCatalogueAndPreconditions(EngineCase):
         with self.assertRaises(Uncertain):
             plan_observed(self.config, chest_state, "transfer_exact", take)
 
+    def test_session_without_required_day_keeps_phase_gated_actions_with_unknown_phase(self):
+        config = dataclasses.replace(self.config, require_day=False)
+        adapter = self.make_adapter(require_day=False)
+        engine = Engine(config, adapter)
+        adapter.config = dataclasses.replace(adapter.config, phase=None)
+        state = engine.observe()
+        self.assertIsNone(state.reading.phase)
+        names = {item["name"] for item in engine.capabilities()}
+        self.assertGreaterEqual(names, {"look", "close", "navigate", "target", "walk", "open"})
+        self.assertNotIn("sleep", names)  # le sommeil garde ses exigences (phase et day_tick)
+        self.assertIs(adapter.capability_limits("open")["require_day"], False)
+        self.assertIs(adapter.context()["require_day"], False)
+        self.assertEqual(plan_observed(config, state, "open", {}).label, "open")
+        self.assertEqual(plan_observed(config, state, "walk", {"ms": 60}).label, "walk")
+        self.assertEqual(plan_observed(config, state, "target", {"target": config.chests[0]}).target,
+                         config.chests[0])
+        with self.assertRaises(Uncertain):
+            plan_observed(config, state, "sleep", {})
+        engine.observe()
+        scene = chest()
+        self.source.show(scene, parked(scene))
+        menu = engine.observe()
+        self.assertIn("transfer_exact", {item["name"] for item in engine.capabilities()})
+        take = {"direction": "take", "item": "minecraft:cobblestone", "quantity": 1}
+        self.assertEqual(plan_observed(config, menu, "transfer_exact", take).label, "transfer_exact")
+        # Les autres motifs de retrait restent : sans la règle, un menu illisible retire toujours le transfert.
+        self.assertTrue(adapter.capability_limits("open")["parked_recheck"])
+
+    def test_default_session_still_requires_the_day(self):
+        self.assertIs(self.config.require_day, True)
+        self.assertIs(self.adapter.capability_limits("open")["require_day"], True)
+        self.assertIs(self.adapter.context()["require_day"], True)
+
     def test_unknown_phase_after_open_does_not_hide_the_verified_effect(self):
         state = self.engine.observe()
         action = plan_observed(self.config, state, "open", {})

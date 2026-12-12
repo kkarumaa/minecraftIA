@@ -155,7 +155,7 @@ La capacité `look` existe (`dx`, `dy` entiers dans ±12, vérifiée par F3 : [e
 
 ### 3.5 Ouverture d'un coffre visé (A, `open`)
 
-- **Pré** ([engine.py:152-157](../src/minecraftia/engine.py), [interactions.py:236-242](../src/minecraftia/interactions.py)) : vue de jeu, jour confirmé, mains vides (barre lue), bloc visé de type `chest` (F3) dans `config.chests`, à portée < 4,5, partenaire du double coffre autorisé, F3 ouvert, `reducedDebugInfo` inactif.
+- **Pré** ([engine.py:152-157](../src/minecraftia/engine.py), [interactions.py:236-242](../src/minecraftia/interactions.py)) : vue de jeu, jour confirmé si la session l’exige (`require_day`, défaut vrai), mains vides (barre lue), bloc visé de type `chest` (F3) dans `config.chests`, à portée < 4,5, partenaire du double coffre autorisé, F3 ouvert, `reducedDebugInfo` inactif.
 - **E** : la liaison « utiliser » lue dans `options.txt` (`key.use`, par défaut bouton droit) : appui ≤ 80 ms puis relâchement. Si la liaison est un bouton de souris : `MOUSEEVENTF_RIGHTDOWN/UP` ; si c'est une touche : scancode. **Jamais** le bouton gauche. **Pas de déplacement du curseur** : le curseur est capturé par le jeu en vue de jeu.
 - **Confirmation légère avant l'appui** (6.2) : même cible `Targeted Block`, même fenêtre, joueur immobile, interface = WORLD, trame ≤ 250 ms (même seuil que la garde, par cohérence de famille, [observation-ecran.md 5.4](observation-ecran.md)).
 - **Eff / Preuve** : menu `CHEST` du même coffre : `verify_observed` exige l'identité dérivée (`open_chest`, partenaire) ; titre standard accepté ([engine.py:210-214](../src/minecraftia/engine.py)).
@@ -377,4 +377,5 @@ Monde restauré, accord du joueur. `mc.py screen-session --focus`, armée par `A
 - `maintain pause_exit` puis `maintain f3_open` : résolus, effet attendu.
 - `look 0 20.7` : interrompu à 5,3° (`unreadable`) par la cohérence F3 du bloc visé lointain (dette connue) ; rotation terminée par l’opérateur.
 - `open` : refusé sans entrée (`precondition`, « capacité indisponible ») : l’observation retire `open` faute de phase du jour confirmée (règle « un coffre exige le jour confirmé », issue de la mission de la ferme à fer). La phase n’est confirmée à l’écran qu’après observation du ciel et une suite continue depuis un réveil. Décision du joueur attendue sur la portée de cette règle. Prise, pose et fermeture non essayées par ce chemin.
+- **Décision du joueur (2026-12-12)** : la règle « un coffre exige le jour confirmé » est une contrainte de mission. Clé de session facultative `require_day` (défaut `true`, comportement antérieur) ; avec `false`, `open`, `walk`, `transfer_exact`, `navigate`/`target` vers un coffre, `take` et `deposit` ne demandent plus la phase ; `sleep` garde ses exigences et la priorité du lit la nuit confirmée reste. La configuration locale du monde de qualification pose `false`.
 

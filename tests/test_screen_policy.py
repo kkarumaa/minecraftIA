@@ -497,6 +497,28 @@ class TestCapabilityMask(unittest.TestCase):
                                 day_tick=ok(14000, source=Source.DERIVED))
         self.assertEqual(self.names(capability_mask(confirmed, profile())), {"open", "transfer_exact"})
 
+    def test_without_required_day_phase_alone_no_longer_removes_walk_open_or_transfer(self):
+        masked = observation(phase=bad(Quality.MASKED), day_tick=NOT_READ)
+        for flag in (True, None):  # explicite et valeur par défaut : inchangé
+            kwargs = {} if flag is None else {"require_day": flag}
+            self.assertEqual(self.names(capability_mask(masked, profile(), **kwargs)),
+                             {"walk", "open", "sleep", "transfer_exact"})
+        removals = capability_mask(masked, profile(), require_day=False)
+        self.assertEqual(self.names(removals), {"sleep"})
+        self.assertEqual(next(iter(removals)).missing, ("phase", "day_tick"))
+        night = observation(phase=ok("nuit", source=Source.DERIVED), day_tick=ok(14000, source=Source.DERIVED))
+        self.assertEqual(self.names(capability_mask(night, profile(), require_day=False)), set())
+        # Les autres motifs subsistent : cible illisible ou profil bloquant.
+        self.assertIn("open", self.names(capability_mask(
+            observation(phase=bad(Quality.MASKED), day_tick=NOT_READ, target_block=bad(Quality.MASKED)),
+            profile(), require_day=False)))
+        blocked = capability_mask(observation(Interface.WORLD), profile(key_codes=NOT_READ), require_day=False)
+        self.assertEqual(self.names(blocked), self.names(capability_mask(
+            observation(Interface.WORLD), profile(key_codes=NOT_READ))))
+        self.assertIn("open", self.names(blocked))
+        self.assertEqual(observation_context((), require_day=False)["require_day"], False)
+        self.assertNotIn("require_day", observation_context(()))
+
     def test_pause_chat_and_minimized_remove_everything(self):
         for interface in (Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN):
             removals = capability_mask(observation(interface), profile())

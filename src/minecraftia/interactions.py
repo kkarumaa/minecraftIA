@@ -20,11 +20,13 @@ def plan(config, reading, line, size):
     if command in {"open", "sleep"} and not args and reading.screen == "jeu" and reading.empty_hands:
         targets = config.chests if command == "open" else ((config.bed,) if config.bed is not None else ())
         phase = "jour" if command == "open" else "nuit"
-        if reading.phase == phase and reading.target in targets and near(reading, reading.target):
+        phase_ok = reading.phase == phase or command == "open" and not config.require_day
+        if phase_ok and reading.target in targets and near(reading, reading.target):
             if command == "sleep" and not config.zone.contains(tuple(v + 0.5 for v in config.bed), 2.5):
                 raise Uncertain("Marge insuffisante autour du lit pour le coucher et le réveil.")
             return Action(command, buttons=("right",))
-    if command in {"take", "deposit"} and len(args) == 2 and reading.screen == "coffre" and reading.phase == "jour":
+    if (command in {"take", "deposit"} and len(args) == 2 and reading.screen == "coffre"
+            and (reading.phase == "jour" or not config.require_day)):
         x, y = map(int, args)
         if 3 <= x < size[0] - 3 and 3 <= y < size[1] - 3:
             return Action(command, keys=("shift",), buttons=("left",), point=(x, y))

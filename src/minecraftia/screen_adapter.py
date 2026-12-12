@@ -44,8 +44,9 @@ class ScreenAdapter:
                  session_prefix: str | None = None, profile_factory: Callable | None = None,
                  clock: Callable = time.monotonic, sleep: Callable = time.sleep,
                  burst_gap: float = DEFAULT_BURST_GAP, parker: Callable | None = None, auto_park: bool = False,
-                 park_settle: float = DEFAULT_PARK_SETTLE, names: tuple | None = None):
-        if (not hasattr(source, "grab") or not hasattr(source, "guard") or not isinstance(profile, ClientProfile)
+                 park_settle: float = DEFAULT_PARK_SETTLE, names: tuple | None = None, require_day: bool = True):
+        if (type(require_day) is not bool or not hasattr(source, "grab") or not hasattr(source, "guard")
+                or not isinstance(profile, ClientProfile)
                 or not isinstance(config, ReaderConfig) or type(burst_gap) not in (int, float) or burst_gap < 0
                 or type(park_settle) not in (int, float) or park_settle < 0
                 or (parker is not None and not callable(parker))
@@ -57,6 +58,7 @@ class ScreenAdapter:
         self.names = tuple(RULES) if names is None else tuple(names)
         self.launch = uuid.uuid4().hex[:8]
         self.session_prefix = session_prefix
+        self.require_day = require_day  # règle de session ``require_day`` : un coffre exige le jour confirmé
         self.memory = Memory()
         self.last_read: ScreenRead | None = None
         self._removals = ()
@@ -81,7 +83,11 @@ class ScreenAdapter:
         if name == "transfer_exact":
             limits["stack"] = "Cases lues curseur garé ; clic de case précédé d'une relecture garée (section 5)."
         if name in {"navigate", "target"}:
-            limits["phase"] = "Un coffre exige le jour confirmé. Le lit reste accessible quelle que soit la phase."
+            limits["phase"] = ("Un coffre exige le jour confirmé. Le lit reste accessible quelle que soit la phase."
+                               if self.require_day else
+                               "La session n'exige pas le jour confirmé (require_day : false) : la phase ne limite "
+                               "pas l'accès à un coffre.")
+        limits["require_day"] = self.require_day
         return limits
 
     def guard(self):
@@ -133,7 +139,7 @@ class ScreenAdapter:
     def context(self):
         """Valeur additive de ``context.observation`` : mode, capacités offertes et retirées avec leur motif, profil,
         problèmes de la dernière lecture. Sérialisable en JSON."""
-        context = observation_context(self._removals, self.names)
+        context = observation_context(self._removals, self.names, self.require_day)
         read = self.last_read
         context["observed"] = read is not None
         if read is None:  # aucune lecture : aucune capacité n'est offerte (comme ``capabilities``), jamais « actions »
@@ -198,7 +204,7 @@ class ScreenAdapter:
 
     def _publish(self, read):
         self.last_read = read
-        self._removals = capability_mask(read.observation, self.profile, self.names)
+        self._removals = capability_mask(read.observation, self.profile, self.names, self.require_day)
 
 
 __all__ = ["DEFAULT_BURST_GAP", "DEFAULT_PARK_SETTLE", "ScreenAdapter"]

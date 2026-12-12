@@ -107,8 +107,10 @@ def observe_screen(args, screen, desktop, target, *, build=None, make_api=None, 
     hwnd = target["hwnd"]
     print(f"Placez Minecraft au premier plan dans les {args.wait:g} secondes.", file=sys.stderr)
     sleep(args.wait)
+    from minecraftia.state import load_require_day
+
     observer = build(hwnd, screen=screen, api=make_api(desktop), layout=make_layout(hwnd),
-                     calibration_dir=ROOT / "reports" / "screen")
+                     calibration_dir=ROOT / "reports" / "screen", require_day=load_require_day(args.config))
     read = observer.observe_report()
     try:
         read.observation.to_engine(now=clock(), max_age=MAX_AGE)
@@ -151,7 +153,7 @@ def screen_session_command(args, *, desktop=None, build=None, session=None, make
     hwnd = target["hwnd"]
     control = build(hwnd, desktop=desktop, target=target, screen=screen, layout=make_layout(hwnd),
                     calibration_dir=reports / "screen", aim_path=reports / "screen" / "aim.json",
-                    qualified=SESSION_QUALIFIED, start=False)
+                    qualified=SESSION_QUALIFIED, start=False, require_day=config.require_day)
     with control:  # verrou d'entrées unique de la session et moniteur de relâchement
         return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus)
 

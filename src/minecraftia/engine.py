@@ -140,7 +140,7 @@ def plan_observed(config, state, name, args):
     if name in {"navigate", "target"}:
         target = tuple(args["target"])
         if (reading.screen != "jeu" or target not in (*config.chests, config.bed)
-                or reading.phase != "jour" and target != config.bed):
+                or config.require_day and reading.phase != "jour" and target != config.bed):
             raise Uncertain("Ce bloc ne peut pas être approché ou visé dans ce contexte.")
         if name == "target" and not near(reading, target):
             raise Uncertain("Bloc hors de portée.")
@@ -152,7 +152,7 @@ def plan_observed(config, state, name, args):
         return Action(name, target=target)
     if name == "transfer_exact":
         partner = (state.metadata or {}).get("open_chest_partner")
-        if (reading.screen != "coffre" or reading.phase != "jour" or not state.cursor_empty
+        if (reading.screen != "coffre" or config.require_day and reading.phase != "jour" or not state.cursor_empty
                 or state.open_chest not in config.chests or partner is not None and partner not in config.chests
                 or not any(near(reading, block) for block in (state.open_chest, partner) if block is not None)):
             raise Uncertain("Le transfert exige un coffre autorisé à portée, de jour, et un curseur vide.")

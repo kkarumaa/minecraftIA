@@ -56,7 +56,7 @@ def plan_move(config, reading, command, args):
         return Action(command, delta=(dx, dy))
     if command != "walk" or len(args) != 1:
         raise Uncertain("Utiliser walk MILLISECONDES ou look DX DY.")
-    if reading.phase is None:
+    if reading.phase is None and config.require_day:
         raise Uncertain("La marche exige de connaître la phase pour vérifier la priorité du lit.")
     duration = int(args[0])
     if not 50 <= duration <= 120:
