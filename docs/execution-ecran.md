@@ -354,3 +354,13 @@ Monde restauré avant la série, accord du joueur. Le moteur a lui-même sorti l
 - **Cohérence F3** : regard à l’horizontale, le bloc visé à ≈ 18 blocs est jugé incompatible avec la position (`inconsistent`, `target_block`) ; toute lecture est alors bloquée. F3 affiche pourtant un bloc visé jusqu’à ≈ 20 blocs : seuil à revoir.
 - **Clic gardé** : 16 charbons en case d’objets 0, coffre ouvert. Le moteur gare puis survole la case ; la garde refuse sans clic (`content_changed` : case non vérifiable sur la trame survolée). La case survolée est surlignée et une info-bulle apparaît : la lecture d’une case survolée n’est pas encore prise en charge, la garde ne peut donc jamais aboutir. Refus fermé conforme ; clic non qualifié.
 - **Correctif (simulation et rejeu)** : voile de survol mesuré sur captures réelles à l’échelle 4 : 0x80FFFFFF sur l’intérieur 16×16 px GUI de la case, objet et nombre compris, écart nul sur 4096 pixels. L’info-bulle ne recouvrait que le biseau de la case, ce qui rendait la case non vérifiée. La garde exige désormais que l’intérieur de la case survolée soit exactement celui de la trame garée de référence sous le voile : preuve du survol, du contenu inchangé et de l’absence de recouvrement. Rejeu : trois cases survolées réelles acceptées (charbon avec info-bulle, vide d’inventaire, vide de coffre) ; autre case, absence de voile, référence altérée d’un pixel : refusés. À qualifier en direct.
+
+### 10.3 Clic gardé en direct (2026-12-12, code `2c8e451` puis correctif)
+
+Même partie, accord du joueur. Regard du moteur pour recentrer la vue sur le coffre (11 impulsions, 0,0 / 20,7).
+
+- **Prise, premier essai** : refus sans clic `stale_capture` : la dernière confirmation avait 312 ms au contrôle, car le séquenceur calculait les confirmations antérieures après l’avoir capturée. Correctif : ce travail précède la dernière capture.
+- **Prise après correctif** : 16 charbons pris en case 54 par un clic gardé unique ; âges au contrôle 172 ms, puis 93 ms pour la trame prise par l’exécuteur juste avant l’appui (limite 250 ms) ; garde à relâchement 0,875 s. Effet visible : pile portée au pointeur, case 54 et barre d’objets vides. La preuve d’effet par relecture reste à E6.4 (les relectures du script, sans stationnement, ne lisent pas la case).
+- **Pose d’une pile portée** : refus sans clic (`frames_discordant`) : la pile portée est dessinée sur la case survolée, dont l’intérieur ne peut égaler la référence. Poser exige une preuve propre (pile portée sur la case) ; non qualifié.
+- Fermeture du coffre : la pile portée revient dans l’inventaire (vanilla).
+

@@ -139,14 +139,16 @@ class ClickSequencer:
         size = observation.window.size
         hovered = self._look_at(center, cell, size)
         away = self._look_at(read.parking_point, cell, size, parked=True)
-        last = self._look_at(center, cell, size)
         # Lecture stricte de la seule case survolée : son intérieur doit être celui de la trame garée sous le voile
         # mesuré (voir ``hovered_slot_thumbnail``). Sinon la vignette reste vide et la garde refuse.
         if cell.contains(away.cursor.client_xy):  # la référence ne doit jamais être une trame survolée
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "La trame de référence garée a le curseur sur la case.")
         reference = away.frame
+        # Tout le travail sur les trames antérieures précède la dernière capture : en direct, le faire après la
+        # vieillissait au-delà de ``max_capture_age`` (312 ms mesurés) et la garde refusait toujours.
         first_confirmation = self._hovered(hovered, reference, cell, index)
         parked_conf = parked_confirmation(away, self.profile, index, style=self.style, templates=self.templates)
+        last = self._look_at(center, cell, size)
         last_confirmation = self._hovered(last, reference, cell, index)
         confirmations = [first_confirmation, parked_conf, last_confirmation]
         hovered_reading = read_interface(last.frame, self.profile, captured_at=last.captured_at, cursor=last.cursor,

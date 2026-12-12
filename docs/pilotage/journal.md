@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Clic gardé qualifié en direct (prise)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux opérations en jeu et au correctif.
+- **Objectif de la session** — Qualifier le clic gardé en direct : prendre puis reposer le charbon.
+- **Réalisé** — `2c8e451` poussé avec l’accord du joueur. Correctif `screen_click.py` : les confirmations antérieures sont calculées avant la dernière capture (refus `stale_capture` à 312 ms en direct). Prise qualifiée (trame de l’exécuteur à 93 ms de l’appui). Pose refusée sans clic, pile portée sur la case. Section 10.3 de `docs/execution-ecran.md`.
+- **Vérifications** — `ruff check`, `compileall`, `git diff --check` OK ; 1015 tests, dont 1 sauté.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Preuve de la pose d’une pile portée ; jeu ouvert, monde modifié (charbon).
+- **Passation** — Prouver la pose, puis E6.4.
+
 ## 2026-12-12 — Lecture stricte de la case survolée
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux captures en jeu et à la vérification, Sonnet au développement.
