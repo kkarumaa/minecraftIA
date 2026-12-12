@@ -221,6 +221,10 @@ Lecture seule, plus trois entrées envoyées à la main avec l'accord explicite 
 - `check_state` accepte une phase inconnue. La fermeture d'un coffre, la rotation sur place et l'approche ou la visée du lit restent admissibles si leurs autres préconditions passent. L'approche, la visée et l'ouverture d'un coffre ainsi que le transfert exigent le jour. Le pas assisté exige une phase connue pour appliquer la priorité du lit. La vérification d'un effet peut aboutir si ses preuves restent lisibles alors que le ciel est masqué après l'action.
 - Un appel ponctuel de `mc.py observe` n'établit aucun réveil de référence. L'exécution du backend écran relève d'E6. Une qualification devra vérifier que la continuité et la lecture du ciel restent possibles avec les réglages effectifs du client, notamment pendant l'ouverture d'un coffre et au réveil.
 
+### 1.15 Préparation du décor de qualification (2026-12-12)
+
+La sauvegarde `MinecraftIA-Qualification` a été restaurée et un coffre simple, un coffre double et un lit rouge y ont été installés. Les trois éléments ont été vérifiés visuellement sur Minecraft 1.20.6 vanilla en solo, puis le monde a été enregistré et quitté. Le gel de la copie de référence attend l’accord du joueur. La qualification des interfaces, des icônes et de la barre d’objets avec les mains occupées reste à faire.
+
 ## 2. Découpage capture → lecture → état
 
 ```

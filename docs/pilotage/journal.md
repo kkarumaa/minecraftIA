@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Installation du décor de qualification
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6-luna` à la vérification de la sauvegarde.
+- **Objectif de la session** — Installer les coffres et le lit dans la sauvegarde de qualification restaurée.
+- **Réalisé** — Restauration depuis la référence, avec comparaison des 18 fichiers copiés et conservation de la sauvegarde précédente hors de `saves`. Installation d’un coffre simple, d’un coffre double et d’un lit rouge par commandes d’opérateur dans le monde solo, puis sauvegarde et retour au menu titre.
+- **Vérifications** — Décor vu sur Minecraft 1.20.6 vanilla en solo (FTB). Relecture indépendante après la sortie du monde : verrou libéré, `level.dat` et une région diffèrent de la référence. `git diff --check` OK. Aucun code modifié.
+- **Décisions** — L’accord couvre l’installation dans ce monde. Le gel de la nouvelle référence fait l’objet d’un accord distinct.
+- **Non terminé / blocages** — Gel de la référence et qualification des interfaces, des icônes et de la barre d’objets avec les deux mains occupées.
+- **Passation** — Conserver la sauvegarde décorée jusqu’au gel. Après gel, restaurer cette référence avant chaque essai et obtenir l’autorisation d’envoyer les entrées de cet essai.
+
 ## 2026-12-12 — Lot L9 de l’observation par écran
 
 - **Agent / modèle** — Codex au pilotage, `gpt-6.2-sol` au développement et `gpt-6-luna` à la vérification.

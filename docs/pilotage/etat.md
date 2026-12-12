@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification le 2026-12-12 sur `94ca9f9` augmenté du lot L9 enregistré avec cette mise à jour. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 675 tests, dont 1 sauté. L9 est vérifié en simulation. Les premières mesures sur Minecraft 1.20.6 vanilla (solo, FTB) restent consignées en section 1.13 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `94ca9f9` augmenté du lot L9, livré dans `85ba215`. `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 675 tests, dont 1 sauté. L9 est vérifié en simulation. Sur `85ba215`, le décor a été vérifié visuellement dans Minecraft 1.20.6 vanilla (solo, FTB), puis l’enregistrement a été contrôlé sur disque. Les mesures d’observation restent consignées en section 1.13 d’[observation-ecran.md](../observation-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Restaurer le [monde de qualification](../monde-qualification.md) dans l’instance vanilla FTB Minecraft 1.20.6, puis installer le décor de test (coffres, lit). Obtenir l’autorisation explicite du joueur avant toute entrée pour l’essai concerné et son accord distinct pour figer la nouvelle référence. Restaurer la référence avant chaque essai de qualification des interfaces de coffre, des icônes et de la barre d’objets avec un objet dans chaque main. Vérifier le cas d’un objet très sombre (section 1.13 d’[observation-ecran.md](../observation-ecran.md)).
+1. Obtenir l’accord du joueur pour figer le décor installé dans le [monde de qualification](../monde-qualification.md) sur l’instance vanilla FTB Minecraft 1.20.6. Avant chaque essai, restaurer cette référence et obtenir l’autorisation explicite du joueur pour les entrées de l’essai concerné. Qualifier les interfaces des coffres simple et double, les icônes et la barre d’objets avec un objet dans chaque main, dont un objet très sombre (sections 1.13 et 1.15 d’[observation-ecran.md](../observation-ecran.md)).
 2. E6 (`ScreenControl`) : sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 3. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
@@ -65,4 +65,4 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Autorisation pour l’essai d’installation du décor dans `MinecraftIA-Qualification`. Le gel de la nouvelle référence fera l’objet d’un accord distinct.
+- Le coffre simple, le coffre double et le lit sont installés et enregistrés dans la sauvegarde active de `MinecraftIA-Qualification`. Le gel de la nouvelle référence attend l’accord du joueur.

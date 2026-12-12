@@ -26,6 +26,8 @@ L’état initial figé est conservé dans `worlds/MinecraftIA-Qualification/` �
 
 Quand un décor de test stable sera installé (coffres, lit, zone balisée), le faire évoluer volontairement : quitter le monde, recopier le dossier vers la référence, et consigner le changement dans le [journal de pilotage](pilotage/journal.md).
 
+Le 2026-12-12, un coffre simple, un coffre double et un lit rouge ont été installés et enregistrés dans la sauvegarde de l’instance FTB. Le passage de cette sauvegarde en référence attend l’accord du joueur. Conserver cette sauvegarde jusqu’au gel, car restaurer la référence actuelle remettrait le décor dans son état initial.
+
 ## Restaurer avant un essai
 
 Minecraft doit être fermé ou revenu au menu titre (monde quitté).
