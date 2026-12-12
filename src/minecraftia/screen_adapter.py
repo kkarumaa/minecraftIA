@@ -20,9 +20,12 @@ explicitement par ``observe_report(park=True)`` ou ``observe_parked()``.
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 
 from .engine import MAX_AGE, RULES
 from .screen_contracts import CapturedFrame, FrameSource
+from .screen_observation import Field, Problem, Quality, Source
+from .screen_phase import PhaseMemory
 from .screen_policy import capability_mask, observation_context
 from .screen_profile import ClientProfile
 from .screen_reader import Memory, ReaderConfig, ScreenRead, read_screen
@@ -77,10 +80,16 @@ class ScreenAdapter:
                 limits["removed"] = removal.to_dict()
         if name == "transfer_exact":
             limits["stack"] = "Cases lues curseur garé ; clic de case précédé d'une relecture garée (section 5)."
+        if name in {"navigate", "target"}:
+            limits["phase"] = "Un coffre exige le jour confirmé. Le lit reste accessible quelle que soit la phase."
         return limits
 
     def guard(self):
-        self.source.guard()
+        try:
+            self.source.guard()
+        except Uncertain:
+            self._break_phase_continuity()
+            raise
 
     def observe(self):
         """``Observation`` du moteur, ou ``Uncertain`` (``ScreenUncertain`` avec un code) : jamais de valeur devinée."""
@@ -104,12 +113,16 @@ class ScreenAdapter:
         fois ; ``None`` suit ``auto_park``. Le rapport est conservé pour ``capabilities`` et ``context`` même si
         ``to_engine`` refuse ensuite."""
         park = self.auto_park if park is None else park
-        read = self._read()
-        if park and read.needs_parking and read.parking_point is not None and self.parker is not None:
-            self.source.guard()
-            self.parker(tuple(read.parking_point))
-            self.source.guard()
-            read = self._read(not_before=self.clock() + self.park_settle)
+        try:
+            read = self._read()
+            if park and read.needs_parking and read.parking_point is not None and self.parker is not None:
+                self.source.guard()
+                self.parker(tuple(read.parking_point))
+                self.source.guard()
+                read = self._read(not_before=self.clock() + self.park_settle)
+        except Uncertain:
+            self._break_phase_continuity()
+            raise
         self._publish(read)
         return read
 
@@ -157,8 +170,22 @@ class ScreenAdapter:
         self._refresh_profile(last)
         read = read_screen(self.config, self.profile, first, last, session_prefix=self._prefix(last),
                            memory=self.memory)
+        if not 0 <= self.clock() - first.captured_at <= MAX_AGE:
+            detail = "horodatage de capture hors de la fenêtre d'observation"
+            unknown = Field.unknown(Quality.STALE, last.captured_at, detail, source=Source.DERIVED)
+            observation = read.observation
+            problems = (*read.problems, Problem("stale", "captured_at", detail))
+            observation = replace(observation, world=replace(observation.world, phase=unknown, day_tick=unknown),
+                                  problems=problems)
+            read = replace(read, observation=observation, memory=replace(read.memory, phase=PhaseMemory()),
+                           problems=problems)
         self.memory = read.memory
         return read
+
+    def _break_phase_continuity(self):
+        self.memory = replace(self.memory, phase=PhaseMemory())
+        self.last_read = None
+        self._removals = ()
 
     def _prefix(self, frame: CapturedFrame):
         if self.session_prefix is not None:

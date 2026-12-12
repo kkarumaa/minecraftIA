@@ -323,7 +323,7 @@ class TestContextObservation(TempCase):
         observation = after["observation"]
         self.assertEqual((observation["observed"], observation["mode"]), (True, "actions"))
         self.assertIn("open", observation["available"])
-        self.assertEqual(observation["removed"], [])
+        self.assertEqual({entry["name"] for entry in observation["removed"]}, {"sleep"})
         self.assertEqual(set(after) - {"observation", "capabilities"}, V1_CONTEXT_KEYS - {"capabilities"})
         # Les autres clés ont la forme de la simulation.
         reference = self.simulation_session().context()
@@ -455,13 +455,15 @@ class TestObserveCommand(ObserverCase):
         self.target = {"hwnd": 1001, "pid": 4242, "title": "Fictif", "class_name": "GLFW30", "executable": "j.exe"}
         self.slept = []
 
-    def run_observe(self, screen=None, **options):
+    def run_observe(self, screen=None, *, reader_options=None, **options):
         screen = self.screen() if screen is None else screen
         options.setdefault("sleep", self.slept.append)
         options.setdefault("clock", self.clock)
 
         def build(hwnd, **kwargs):
             kwargs.pop("calibration_dir")
+            if reader_options is not None:
+                kwargs["reader_options"] = reader_options
             return self.build(kwargs.pop("screen"), **kwargs)
 
         return self.cli.observe_screen(self.args, screen, self.desktop, self.target, build=build,
@@ -503,6 +505,18 @@ class TestObserveCommand(ObserverCase):
         self.assertEqual(result["report"]["interface"]["value"], "pause")
         self.assertEqual((result["engine"]["accepted"], result["engine"]["code"]), (False, "unsupported_interface"))
         self.assertEqual(result["capabilities"]["mode"], "observe_only")
+
+    def test_one_shot_cli_does_not_invent_a_wake(self):
+        reader = fx.reader_config(PROFILE)
+        self.api.fixture = fx.with_sky(self.api.fixture, "jour")
+        result = self.run_observe(reader_options={"f3_style": reader.f3_style, "menu_style": reader.menu_style})
+        self.assertEqual(result["engine"], {"accepted": True})
+        for field in ("phase", "day_tick"):
+            self.assertIsNone(result["report"]["world"][field]["value"])
+        self.assertIn("indice visuel jour", result["report"]["world"]["phase"]["evidence"])
+        self.assertIn("look", result["capabilities"]["available"])
+        self.assertNotIn("sleep", result["capabilities"]["available"])
+        self.assertEqual(result["inputs_sent"], 0)
 
     def test_game_not_in_the_foreground_or_emergency_stop_gives_an_error_and_no_capture(self):
         self.api.state["foreground"] = False

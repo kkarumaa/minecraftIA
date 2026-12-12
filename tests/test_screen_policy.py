@@ -53,7 +53,7 @@ def world(**changes):
         position=ok((12.5, 64.0, -7.25)), yaw=ok(180.0), pitch=ok(10.0), dimension=ok("minecraft:overworld"),
         target_block=ok((3, 64, -5)), target_type=ok("chest"), stationary=ok(True, source=Source.DERIVED),
         empty_hands=ok(True, source=Source.DERIVED), phase=ok("jour", source=Source.DERIVED),
-        target_chest_partner=ok(None))
+        day_tick=ok(3000, source=Source.DERIVED), target_chest_partner=ok(None))
     return dataclasses.replace(base, **changes)
 
 
@@ -430,9 +430,9 @@ class TestCapabilityMask(unittest.TestCase):
     def names(self, removals):
         return {r.name for r in removals}
 
-    def test_nominal_keeps_everything(self):
-        self.assertEqual(capability_mask(observation(Interface.WORLD), profile()), ())
-        self.assertEqual(capability_mask(observation(), profile()), ())
+    def test_recouped_day_removes_only_sleep(self):
+        self.assertEqual(self.names(capability_mask(observation(Interface.WORLD), profile())), {"sleep"})
+        self.assertEqual(self.names(capability_mask(observation(), profile())), {"sleep"})
         context = observation_context(())
         self.assertEqual(context["mode"], "actions")
         self.assertEqual(set(context["available"]), set(RULES))
@@ -476,13 +476,26 @@ class TestCapabilityMask(unittest.TestCase):
 
     def test_unreadable_slot_removes_transfer_only(self):
         removals = capability_mask(observation(menu_reading=menu(unreadable=True)), profile())
-        self.assertEqual(self.names(removals), {"transfer_exact"})
-        self.assertEqual(removals[0].missing, ("menu.slots",))
+        self.assertEqual(self.names(removals), {"sleep", "transfer_exact"})
+        self.assertEqual(removals[-1].missing, ("menu.slots",))
 
     def test_unknown_chest_identity_removes_transfer_only(self):
         broken = dataclasses.replace(menu(), open_chest=bad(Quality.UNREADABLE, T))
         removals = capability_mask(observation(menu_reading=broken), profile())
-        self.assertEqual((self.names(removals), removals[0].missing), ({"transfer_exact"}, ("menu.open_chest",)))
+        self.assertEqual((self.names(removals), removals[-1].missing),
+                         ({"sleep", "transfer_exact"}, ("menu.open_chest",)))
+
+    def test_unconfirmed_phase_only_removes_phase_dependent_capabilities(self):
+        for phase, tick in ((bad(Quality.MASKED), NOT_READ),
+                            (ok("nuit", source=Source.DERIVED), ok(3000, source=Source.DERIVED)),
+                            (ok("jour", source=Source.DERIVED), ok(14000, source=Source.DERIVED))):
+            obs = observation(phase=phase, day_tick=tick)
+            removals = capability_mask(obs, profile())
+            self.assertEqual(self.names(removals), {"walk", "open", "sleep", "transfer_exact"})
+            self.assertEqual(next(r for r in removals if r.name == "sleep").missing, ("phase", "day_tick"))
+        confirmed = observation(phase=ok("nuit", source=Source.DERIVED),
+                                day_tick=ok(14000, source=Source.DERIVED))
+        self.assertEqual(self.names(capability_mask(confirmed, profile())), {"open", "transfer_exact"})
 
     def test_pause_chat_and_minimized_remove_everything(self):
         for interface in (Interface.PAUSE, Interface.CHAT, Interface.OTHER_SCREEN):
@@ -508,7 +521,7 @@ class TestCapabilityMask(unittest.TestCase):
     def test_mask_is_recomputed_when_f3_reopens(self):
         closed = observation(Interface.WORLD, position=bad(Quality.MASKED))
         self.assertTrue(capability_mask(closed, profile()))
-        self.assertEqual(capability_mask(observation(Interface.WORLD), profile()), ())
+        self.assertEqual(self.names(capability_mask(observation(Interface.WORLD), profile())), {"sleep"})
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """Contrat d'observation par écran (lot 0, section 1 de docs/observation-ecran.md).
 
 Chaque valeur porte sa source et sa qualité. Une valeur non validée devient inconnue (``value=None``) :
-``to_engine`` ne la devine jamais et lève ``ScreenUncertain``.
+``to_engine`` la transmet comme inconnue si elle est facultative.
 """
 
 import math
@@ -15,6 +15,11 @@ from .state import Reading, Uncertain, vector
 
 DIMENSION = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 DAY_LENGTH = 24000
+TICKS_PER_SECOND = 20
+MAX_PHASE_FRAME_GAP = 1.0  # s, hypothèse de continuité à qualifier
+DAY_END = 12000
+SLEEP_START = 12542  # seuil indicatif par temps clair
+SLEEP_END = 22500   # arrêt prudent avant l'aurore
 PLAYER_SLOTS = 36
 CHEST_SIZES = (27, 54)
 
@@ -203,7 +208,7 @@ class ScreenObservation:
         needed = {"interface": self.interface, "position": world.position, "yaw": world.yaw,
                   "pitch": world.pitch, "dimension": world.dimension, "target_block": world.target_block,
                   "target_type": world.target_type, "stationary": world.stationary,
-                  "empty_hands": world.empty_hands, "phase": world.phase}
+                  "empty_hands": world.empty_hands}
         if menu is not None:
             needed["menu.kind"] = menu.kind
         _require(needed)
@@ -222,7 +227,8 @@ class ScreenObservation:
         yaw = float(_valid(world.yaw, "yaw", _angle(180)))
         pitch = float(_valid(world.pitch, "pitch", _angle(90)))
         dimension = _valid(world.dimension, "dimension", lambda v: isinstance(v, str) and DIMENSION.fullmatch(v))
-        phase = _valid(world.phase, "phase", lambda v: v in ("jour", "nuit"))
+        if self.field_is_current(world.phase):
+            _valid(world.phase, "phase", lambda v: v in ("jour", "nuit"))
         stationary = _valid(world.stationary, "stationary", _boolean)
         hands = _valid(world.empty_hands, "empty_hands", _boolean)
         target = _valid(world.target_block, "target_block", _optional(_block))
@@ -233,8 +239,9 @@ class ScreenObservation:
             _require({"target_chest_partner": world.target_chest_partner})
             target_partner = _valid(world.target_chest_partner, "target_chest_partner", _optional(_block))
             target_partner = None if target_partner is None else tuple(target_partner)
-        day_tick = world.day_tick.value if (world.day_tick.ok and type(world.day_tick.value) is int
+        day_tick = world.day_tick.value if (self.field_is_current(world.day_tick) and type(world.day_tick.value) is int
                                             and 0 <= world.day_tick.value < DAY_LENGTH) else None
+        phase = self.confirmed_phase()
         reading = Reading(position, yaw, pitch, dimension,
                           phase, SCREEN_NAME.get(interface, "autre"), stationary, hands, target, day_tick)
 
@@ -242,6 +249,7 @@ class ScreenObservation:
         cursor_empty = False  # inconnu : le sens sûr
         menu_id = None
         used = dict(needed)
+        used["phase"] = world.phase if phase is not None else NOT_READ
         if menu is not None:
             cursor_empty = menu.cursor_empty.value if menu.cursor_empty.ok and type(menu.cursor_empty.value) is bool \
                 else False
@@ -266,6 +274,32 @@ class ScreenObservation:
                            captured_at=self.captured_at, size=(width, height), target_type=target_type,
                            open_chest=open_chest, chest_slots=chest, player_slots=player,
                            cursor_empty=cursor_empty, metadata=metadata)
+
+    def field_is_current(self, field):
+        return field.ok and field.captured_at is not None and field.captured_at >= self.captured_at
+
+    def confirmed_phase(self):
+        """Phase transférable au moteur si le recoupement provient de la même rafale."""
+        phase, tick = self.world.phase, self.world.day_tick
+        if (self.field_is_current(phase) and self.field_is_current(tick)
+                and phase.source is Source.DERIVED and tick.source is Source.DERIVED
+                and phase.captured_at == tick.captured_at and phase.value == phase_for_tick(tick.value)):
+            return phase.value
+        return None
+
+
+def phase_for_tick(tick):
+    """Fenêtres prudentes selon le compteur estimé, à recouper avec le ciel."""
+    if type(tick) is not int or not 0 <= tick < DAY_LENGTH:
+        return None
+    # Deux intervalles de capture aux bornes, arrondi d'un tick et 1 % de dérive nominale.
+    # Une hypothèse de simulation en l'absence de TPS observé.
+    margin = 2 * MAX_PHASE_FRAME_GAP * TICKS_PER_SECOND + 1 + tick * 0.01
+    if tick + margin < DAY_END:
+        return "jour"
+    if SLEEP_START + margin <= tick <= SLEEP_END - margin:
+        return "nuit"
+    return None
 
 
 def _require(named):

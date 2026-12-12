@@ -14,11 +14,11 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import screen_fixtures as fx
-from minecraftia.engine import Engine, Stopped, plan_observed
+from minecraftia.engine import Engine, Stopped, plan_observed, verify_observed
 from minecraftia.screen_adapter import ScreenAdapter
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_menus import read_interface
-from minecraftia.screen_observation import ScreenUncertain
+from minecraftia.screen_observation import Field, ScreenUncertain, Source
 from minecraftia.screen_policy import ClickMotif, ScreenPolicy, click_permission
 from minecraftia.screen_reader import click_target_with_parked, hovered_confirmation, parked_confirmation
 from minecraftia.state import Config, Uncertain
@@ -134,6 +134,58 @@ class TestCatalogueAndPreconditions(EngineCase):
         state = self.engine.observe()
         with self.assertRaises(Uncertain):
             self.adapter.execute(plan_observed(self.config, state, "open", {}), state)
+
+    def test_unknown_phase_keeps_only_phase_independent_actions_plannable(self):
+        self.adapter.config = dataclasses.replace(self.adapter.config, phase=None)
+        state = self.engine.observe()
+        self.assertIsNone(state.reading.phase)
+        self.assertEqual(self.names(), {"look", "close", "navigate", "target"})
+        self.assertEqual(plan_observed(self.config, state, "look", {"dx": 2, "dy": 0}).label, "look")
+        approach = dataclasses.replace(state, reading=dataclasses.replace(state.reading, position=(101.5, 65.0, 101.5)))
+        for name in ("navigate", "target"):
+            self.assertEqual(plan_observed(self.config, approach, name, {"target": self.config.bed}).target,
+                             self.config.bed)
+            with self.assertRaises(Uncertain):
+                plan_observed(self.config, state, name, {"target": self.config.chests[0]})
+        for name, args in (("walk", {"ms": 60}), ("open", {}), ("sleep", {})):
+            with self.subTest(name=name), self.assertRaises(Uncertain):
+                plan_observed(self.config, state, name, args)
+        chest_state = self.open_menu()
+        self.assertEqual(plan_observed(self.config, chest_state, "close", {}).label, "close")
+        take = {"direction": "take", "item": "minecraft:cobblestone", "quantity": 1}
+        with self.assertRaises(Uncertain):
+            plan_observed(self.config, chest_state, "transfer_exact", take)
+
+    def test_unknown_phase_after_open_does_not_hide_the_verified_effect(self):
+        state = self.engine.observe()
+        action = plan_observed(self.config, state, "open", {})
+        self.adapter.config = dataclasses.replace(self.adapter.config, phase=None)
+        scene = chest()
+        self.source.show(scene, parked(scene))
+        after = self.engine.observe()
+        self.assertIsNone(after.reading.phase)
+        verify_observed(self.config, state, after, action)
+
+    def test_sleep_requires_night_and_a_concordant_counter_near_the_authorized_bed(self):
+        self.engine.observe()
+        bed_spec = dataclasses.replace(SPEC, position=(103.5, 65.0, 103.5), pitch=48.2,
+                                       target=self.config.bed, target_type="minecraft:red_bed", target_props=())
+        self.source.show(fx.with_sky(world(bed_spec), "nuit"))
+        for day_tick, authorized in ((3000, False), (13500, True)):
+            with self.subTest(day_tick=day_tick):
+                def nocturnal(first, last, tick=day_tick):
+                    return (Field.valid("nuit", Source.DERIVED, 0.9, last.captured_at),
+                            Field.valid(tick, Source.DERIVED, 0.9, last.captured_at))
+
+                self.adapter.config = dataclasses.replace(self.adapter.config, phase=nocturnal)
+                state = self.engine.observe()
+                self.assertEqual(state.target_type, "bed")
+                self.assertEqual("sleep" in self.names(), authorized)
+                if authorized:
+                    self.assertEqual(plan_observed(self.config, state, "sleep", {}).target, self.config.bed)
+                else:
+                    with self.assertRaises(Uncertain):
+                        plan_observed(self.config, state, "sleep", {})
 
 
 class TestRefusals(EngineCase):

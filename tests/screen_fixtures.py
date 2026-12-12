@@ -726,6 +726,25 @@ def menu_scene(fixture, spec=None, name=None):
                    rects={**overlay_f3.rects, **fixture.rects})
 
 
+def with_sky(fixture, phase=None, *, render_id=0):
+    """Ciel et variation de rendu fictifs pour les suites chronologiques de L9."""
+    width, height = fixture.frame.width, fixture.frame.height
+    canvas = Canvas(width, height)
+    canvas.pixels = bytearray(fixture.frame.rgb)
+    left, right = width * 36 // 100, width * 64 // 100
+    if phase == "jour":
+        for y in range(height * 6 // 100, height * 27 // 100):
+            step = 60 * y // height
+            canvas.rect(left, y, right - left, 1, (95 + step, 145 + step, 225))
+    if phase == "nuit":
+        canvas.rect(left, height * 6 // 100, right - left, height * 27 // 100 - height * 6 // 100, (8, 12, 27))
+        for y in range(height * 7 // 100, height * 26 // 100, 8):
+            for x in range(left + (y % 7), right - 1, 13):
+                canvas.rect(x, y, 1, 1, (170, 172, 181))
+    canvas.rect(width - 1, height - 1, 1, 1, (23, render_id % 256, 21))
+    return replace(fixture, frame=canvas.freeze())
+
+
 # ---------------------------------------------------------------------------------------------------
 # Lot L7 : source de trames à horloge réelle, profil, lecteur d'icônes et configuration de lecture fictifs
 # ---------------------------------------------------------------------------------------------------
@@ -804,9 +823,10 @@ def fictive_icon_reader(profile, items=FICTIVE_ITEMS):
 
 
 def day_phase(first, last):
-    """Source de phase fictive (lot L9 non livré) : toujours « jour »."""
-    from minecraftia.screen_observation import NOT_READ, Field, Source
-    return Field.valid("jour", Source.DERIVED, 0.9, last.captured_at, "phase fictive"), NOT_READ
+    """Source de phase recoupée fictive pour tester les autres composants."""
+    from minecraftia.screen_observation import Field, Source
+    return (Field.valid("jour", Source.DERIVED, 0.9, last.captured_at, "phase fictive"),
+            Field.valid(3000, Source.DERIVED, 0.9, last.captured_at, "compteur fictif"))
 
 
 def reader_config(profile, **changes):

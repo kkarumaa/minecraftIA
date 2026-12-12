@@ -285,6 +285,36 @@ class TestRuntimeWiring(unittest.TestCase):
             observer.observe()
         self.assertEqual(self.api.captures, 0)
 
+    def test_loss_of_focus_discards_the_wake_even_without_a_capture(self):
+        reader = fx.reader_config(PROFILE)
+        observer = self.build(reader_options={"f3_style": reader.f3_style, "menu_style": reader.menu_style})
+        bed_spec = dataclasses.replace(SPEC, target_type="minecraft:red_bed", target_props=())
+        world = fx.world_scene(bed_spec)
+        self.api.fixture = fx.with_sky(world, "nuit")
+        self.assertIsNone(observer.observe().reading.phase)
+        bed = fx.menu_scene(fx.bed_frame(), bed_spec)
+        self.api.cursor_value = (True, (640, 360))
+        for offset in range(11):
+            self.clock.advance(0.5)
+            self.api.fixture = fx.with_sky(bed, render_id=offset)
+            observer.observe_report()
+        self.clock.advance(0.5)
+        self.api.fixture = fx.with_sky(world, "jour")
+        self.api.cursor_value = (False, (0, 0))
+        self.assertEqual(observer.observe().reading.day_tick, 0)
+        self.assertIn("open", observer.capabilities)
+        seq = observer.source.seq
+        self.api.state["foreground"] = False
+        with self.assertRaises(Uncertain):
+            observer.observe()
+        self.assertEqual(observer.source.seq, seq)
+        self.assertEqual(observer.capabilities, ())
+        self.api.state["foreground"] = True
+        self.clock.advance(0.2)
+        state = observer.observe().reading
+        self.assertEqual((state.phase, state.day_tick), (None, None))
+        self.assertNotIn("open", observer.capabilities)
+
     def test_missing_options_means_no_capability(self):
         empty = self.tmp / "empty"
         empty.mkdir()

@@ -170,11 +170,32 @@ class TestWorldAssembly(unittest.TestCase):
         refusal(result, "stale", now=T + 1.6)
         self.assertIsNotNone(result.observation.to_engine(now=T + 0.5))
 
-    def test_unknown_phase_is_masked_until_l9(self):
-        result = read(world(), config=dataclasses.replace(CONFIG, phase=ReaderConfig.__dataclass_fields__[
-            "phase"].default))
+    def test_single_burst_without_a_wake_keeps_phase_and_counter_unknown(self):
+        result = read(world(), config=dataclasses.replace(CONFIG, phase=None))
         self.assertFalse(result.observation.world.phase.ok)
-        refusal(result, "masked")
+        self.assertFalse(result.observation.world.day_tick.ok)
+        self.assertIsNone(result.observation.to_engine().reading.phase)
+
+    def test_pixel_and_menu_sequence_reanchors_only_this_screen_session(self):
+        config = dataclasses.replace(CONFIG, phase=None)
+        bed_spec = dataclasses.replace(SPEC, target_type="minecraft:red_bed", target_props=())
+        night = read(fx.with_sky(world(bed_spec), "nuit"), config=config)
+        self.assertEqual(night.observation.world.target_type.value, "bed")
+        self.assertIn("indice visuel nuit", night.observation.world.phase.evidence)
+        self.assertIsNone(night.observation.to_engine().reading.phase)
+        reading = night
+        scene = fx.menu_scene(fx.bed_frame(), bed_spec)
+        for offset in range(1, 12):
+            reading = read(fx.with_sky(scene, render_id=offset), memory=reading.memory, config=config,
+                           cursor=CursorState(True, (640, 360)), at=T + offset / 2, seq=2 * offset + 1)
+            self.assertEqual(reading.observation.interface.value, Interface.BED)
+        day = fx.with_sky(world(bed_spec), "jour")
+        first, last = burst(day, at=T + 6, seq=25)
+        awake = read_screen(config, PROFILE, first, last, session_prefix="scr-test", memory=reading.memory)
+        observed = awake.observation.to_engine().reading
+        self.assertEqual((observed.phase, observed.day_tick), ("jour", 0))
+        stranger = read_screen(config, PROFILE, first, last, session_prefix="autre-session", memory=reading.memory)
+        self.assertIsNone(stranger.observation.to_engine().reading.phase)
 
 
 class TestBurst(unittest.TestCase):
@@ -569,10 +590,17 @@ class TestMenusAndMemory(unittest.TestCase):
         self.assertEqual(after.observation.menu.open_chest.quality, Quality.MASKED)
 
     def test_player_moving_while_the_menu_is_open_is_inconsistent(self):
-        _, opened = self.open_chest()
+        config = dataclasses.replace(CONFIG, phase=None)
+        before = read(world(), config=config)
+        seeded = dataclasses.replace(before.memory, phase=dataclasses.replace(before.memory.phase, wake_at=T - 1))
+        closed = chest()
+        opened = read(closed, cursor=parked(closed), memory=seeded, seq=3, config=config)
+        self.assertTrue(opened.observation.world.day_tick.ok)
         scene = chest(dataclasses.replace(SPEC, position=(100.6, 65.0, 100.5)))
-        moved = read(scene, cursor=parked(scene), memory=opened.memory, at=T + 1, seq=10)
+        moved = read(scene, cursor=parked(scene), memory=opened.memory, at=T + 1, seq=5, config=config)
         self.assertIn(("inconsistent", "menu.open_chest"), {(p.code, p.field) for p in moved.observation.problems})
+        self.assertIsNone(moved.memory.phase.wake_at)
+        self.assertFalse(moved.observation.world.day_tick.ok)
         refusal(moved, "inconsistent")
 
     def test_looking_at_something_else_clears_the_menu_memory(self):

@@ -154,14 +154,16 @@ def policy_from_language(lang, *, plugin_titles=(), base=None):
 # (a) Masque de capacités
 # ---------------------------------------------------------------------------------------------------
 
-WORLD_FIELDS = ("position", "yaw", "pitch", "dimension", "phase", "stationary")  # phase : assouplie par L9
+WORLD_FIELDS = ("position", "yaw", "pitch", "dimension", "stationary")
+PHASE_FIELDS = WORLD_FIELDS + ("phase",)
 TARGET_FIELDS = ("target_block", "target_type", "empty_hands")
 F3_FIELDS = frozenset({"position", "yaw", "pitch", "dimension", "target_block", "target_type"})
 REQUIRED = {
-    "open": WORLD_FIELDS + TARGET_FIELDS,
-    "sleep": WORLD_FIELDS + TARGET_FIELDS,
+    "walk": PHASE_FIELDS,
+    "open": PHASE_FIELDS + TARGET_FIELDS,
+    "sleep": PHASE_FIELDS + TARGET_FIELDS + ("day_tick",),
     "close": WORLD_FIELDS + ("menu.cursor_empty",),
-    "transfer_exact": WORLD_FIELDS + ("menu.cursor_empty", "menu.slots", "menu.open_chest"),
+    "transfer_exact": PHASE_FIELDS + ("menu.cursor_empty", "menu.slots", "menu.open_chest"),
 }
 RESTORES = {
     ProfileReason.UNKNOWN_KEYS: "Rendre options.txt lisible : les raccourcis ne sont jamais supposés.",
@@ -209,7 +211,10 @@ def capability_mask(observation, profile, names=None):
     for name in names:
         missing, reason = _missing(observation, name)
         if missing:
-            removals.append(CapabilityRemoval(name, missing, str(reason), RESTORES[reason]))
+            restores = RESTORES[reason]
+            if set(missing) <= {"phase", "day_tick"}:
+                restores = "Observer le ciel et une suite continue depuis un réveil pour confirmer la phase requise."
+            removals.append(CapabilityRemoval(name, missing, str(reason), restores))
     return tuple(removals)
 
 
@@ -253,12 +258,28 @@ def _missing(observation, name):
     codes = {p.code for p in observation.problems}
     missing, worst = [], None
     for field_name in REQUIRED.get(name, WORLD_FIELDS):
-        quality = _quality(world, menu, field_name)
+        quality = (_phase_quality(observation, name, field_name) if field_name in {"phase", "day_tick"}
+                   else _quality(world, menu, field_name))
         if quality is Quality.OK:
             continue
         missing.append(field_name)
         worst = _worse(worst, _reason(field_name, quality, codes))
     return tuple(missing), worst
+
+
+def _phase_quality(observation, name, field_name):
+    item = getattr(observation.world, field_name)
+    if not item.ok:
+        return item.quality
+    if not observation.field_is_current(item):
+        return Quality.STALE
+    phase = observation.confirmed_phase()
+    if field_name == "day_tick" and phase is not None:
+        return Quality.OK  # le compteur est exploitable même quand il confirme le jour
+    if (phase is None or phase != "jour" and name in {"open", "transfer_exact"}
+            or phase != "nuit" and name == "sleep"):
+        return Quality.MASKED
+    return Quality.OK
 
 
 def _quality(world, menu, field_name):

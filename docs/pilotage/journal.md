@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lot L9 de l’observation par écran
+
+- **Agent / modèle** — Codex au pilotage, `gpt-6.2-sol` au développement et `gpt-6-luna` à la vérification.
+- **Objectif de la session** — Déduire la phase jour/nuit en recoupant des indices de ciel et un compteur depuis le dernier réveil, puis accepter une phase inconnue pour les actions qui en sont indépendantes.
+- **Réalisé** — Lecture et suivi de la phase dans `src/minecraftia/screen_phase.py`, intégration au lecteur, à l’adaptateur et à la politique écran, garde par action dans le moteur, tests d’observation et d’exécution simulées. La reprise a corrigé dans `etat.md` les étapes déjà réalisées sur l’instance FTB et l’ordre des prochains chantiers.
+- **Vérifications** — `ruff check`, `compileall` et `pip check` OK. `unittest` a exécuté 675 tests, dont 1 sauté. Parcours `observe` testé avec trames et dépendances simulées. Aucun nouvel essai dans Minecraft.
+- **Décisions** — Une pause, une perte de focus observée ou une rupture dans la suite de trames invalide le compteur. Le sommeil nécessite un recoupement nocturne. `mc.py observe` reste en lecture seule et le backend écran attend E6 pour `json`, `mcp` et `memory`.
+- **Non terminé / blocages** — Seuils et continuité à qualifier sur le client réel, y compris au réveil et quand un coffre masque le ciel. Cas de l’objet très sombre à vérifier lors de la qualification de la barre.
+- **Passation** — Restaurer `MinecraftIA-Qualification` dans l’instance vanilla FTB Minecraft 1.20.6. Obtenir l’autorisation d’installer le décor lors de l’essai, puis l’accord distinct pour figer sa référence.
+
 ## 2026-12-12 — Barre d’objets et bulles sur captures réelles
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (corrections), Haiku (vérifications).

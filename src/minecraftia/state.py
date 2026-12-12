@@ -164,7 +164,7 @@ class Reading:
     yaw: float
     pitch: float
     dimension: str
-    phase: str
+    phase: str | None  # Une observation écran peut laisser la phase inconnue.
     screen: str
     stationary: bool
     empty_hands: bool

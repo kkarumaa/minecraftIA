@@ -105,7 +105,8 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
       (``lang`` : mapping déjà lu, ou ``lang_loader(langue)`` : lecteur ; sans eux, ``screen.lang_path`` ou
       ``screen.assets_dir``), avec ``plugin_titles`` comme liste blanche (Q10). Langue illisible : titres de repli
       et ``Problem`` dans ``context["resources"]`` ;
-    - ``reader_options`` : champs de ``ReaderConfig`` (formats F3, styles, phase, ``max_speed``…) ;
+    - ``reader_options`` : champs de ``ReaderConfig`` (formats F3, styles, ``max_speed``…). En usage normal la
+      phase est recoupée dans la mémoire de cet observateur, vide lors d'un nouvel appel à ``observe`` en CLI ;
     - ``adapter_options`` : ``parker``, ``auto_park``, ``burst_gap``, ``clock``, ``sleep``, ``session_prefix``,
       ``names``.
     """
@@ -129,7 +130,8 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
             from runtime.minecraft_control import Windows  # import tardif : Windows seulement
 
             api = DesktopApi(Windows())
-        source = Win32FrameSource(api, hwnd)
+        timing = {name: adapter_options[name] for name in ("clock", "sleep") if name in adapter_options}
+        source = Win32FrameSource(api, hwnd, **timing)
     if font is None:
         if font_path is None:
             raise Uncertain("Fournir la police du client (feuille de glyphes) ou une GlyphFont.")

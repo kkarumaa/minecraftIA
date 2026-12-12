@@ -36,13 +36,13 @@ RULES = {
 }
 
 ACTION_EVIDENCE = {
-    "walk": ("Vue de jeu, trajet dégagé, marge du pas. De nuit, direction du lit.",
+    "walk": ("Phase connue, vue de jeu, trajet dégagé et marge du pas. De nuit, direction du lit.",
              "Déplacement vers l’avant dans la marge, caméra stable, joueur arrêté."),
     "look": ("Vue de jeu, deltas non nuls dans les limites et hors butée.",
              "Position stable, variation des angles dans le sens demandé."),
-    "navigate": ("Bloc autorisé, trajet dégagé et marge du pas. De nuit, seul le lit est permis.",
+    "navigate": ("Bloc autorisé, trajet dégagé et marge du pas. Un coffre exige le jour.",
                  "Un pas horizontal d’au plus un bloc dans la direction du bloc, dans la zone."),
-    "target": ("Bloc autorisé à portée en vue de jeu. De nuit, seul le lit est permis.",
+    "target": ("Bloc autorisé à portée en vue de jeu. Un coffre exige le jour.",
                "Position stable, coordonnées et type du bloc visé confirmés."),
     "open": ("Jour, vue de jeu, mains vides et coffre autorisé effectivement visé à portée.",
              "Position et caméra stables, menu du même coffre."),
@@ -128,7 +128,7 @@ def plan_observed(config, state, name, args):
     if name in {"navigate", "target"}:
         target = tuple(args["target"])
         if (reading.screen != "jeu" or target not in (*config.chests, config.bed)
-                or reading.phase == "nuit" and target != config.bed):
+                or reading.phase != "jour" and target != config.bed):
             raise Uncertain("Ce bloc ne peut pas être approché ou visé dans ce contexte.")
         if name == "target" and not near(reading, target):
             raise Uncertain("Bloc hors de portée.")

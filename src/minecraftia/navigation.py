@@ -27,7 +27,7 @@ class Action:
 def check_state(config, reading):
     position = vector(reading.position, 3)
     yaw, pitch = vector((reading.yaw, reading.pitch), 2)
-    if (reading.dimension != config.dimension or reading.phase not in {"jour", "nuit"}
+    if (reading.dimension != config.dimension or reading.phase not in (None, "jour", "nuit")
             or reading.stationary is not True or not -180 <= yaw <= 180 or not -90 <= pitch <= 90
             or not config.zone.contains(position, ORIGIN_ERROR + POSITION_ERROR)):
         raise Uncertain("Position, angles, dimension, phase ou immobilité hors des limites configurées.")
@@ -56,6 +56,8 @@ def plan_move(config, reading, command, args):
         return Action(command, delta=(dx, dy))
     if command != "walk" or len(args) != 1:
         raise Uncertain("Utiliser walk MILLISECONDES ou look DX DY.")
+    if reading.phase is None:
+        raise Uncertain("La marche exige de connaître la phase pour vérifier la priorité du lit.")
     duration = int(args[0])
     if not 50 <= duration <= 120:
         raise Uncertain("La marche dure entre 50 et 120 ms.")

@@ -317,12 +317,27 @@ class RefusalTests(unittest.TestCase):
 
     def test_each_required_field_refuses_each_quality(self):
         for name in ("position", "yaw", "pitch", "dimension", "target_block", "target_type", "stationary",
-                     "empty_hands", "phase"):
+                     "empty_hands"):
             for quality in (Quality.UNREADABLE, Quality.MASKED, Quality.STALE, Quality.INCONSISTENT):
                 with self.subTest(field=name, quality=quality):
                     exc = self.refused(observation(world=world(**{name: bad(quality)})), quality.value)
                     self.assertIn(name, exc.names)
 
+    def test_unavailable_or_stale_phase_is_optional(self):
+        for field in (bad(Quality.MASKED), bad(Quality.INCONSISTENT), ok("jour", at=T - 1)):
+            self.assertIsNone(observation(world=world(phase=field)).to_engine().reading.phase)
+
+    def test_phase_requires_a_concordant_counter_from_the_same_frame(self):
+        for label, tick in (("jour", 14000), ("nuit", 1000), ("nuit", 12542), ("jour", None), ("nuit", None)):
+            with self.subTest(label=label, tick=tick):
+                reading = observation(world=world(phase=ok(label, source=Source.DERIVED),
+                                                    day_tick=ok(tick, source=Source.DERIVED))).to_engine().reading
+                self.assertIsNone(reading.phase)
+        old = world(phase=ok("nuit", source=Source.DERIVED),
+                    day_tick=ok(14000, at=T - 1, source=Source.DERIVED))
+        self.assertIsNone(observation(world=old).to_engine().reading.phase)
+        nightly = world(phase=ok("nuit", source=Source.DERIVED), day_tick=ok(14000, source=Source.DERIVED))
+        self.assertEqual(observation(world=nightly).to_engine().reading.phase, "nuit")
     def test_worst_quality_wins(self):
         obs = observation(world=world(position=bad(Quality.MASKED), yaw=bad(Quality.INCONSISTENT)))
         self.assertEqual(self.refused(obs, "inconsistent").names, ("position", "yaw"))

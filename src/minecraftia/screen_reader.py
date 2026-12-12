@@ -23,8 +23,8 @@ Règles de cohérence :
   du bloc visé affichées par F3 (``ChestStateFormat``, hypothèse à qualifier) ;
 - **continuité** : saut de position impossible, changement de dimension, de profil ou de fenêtre ouvrent une nouvelle
   époque (``Memory.epoch``) donc un nouvel identifiant de session : le moteur impose alors une reconnexion ;
-- **phase** : fournie par une ``PhaseSource`` injectée (lot L9) ; sans elle la phase est inconnue (``masked``) et
-  ``to_engine`` refuse, comme le prévoit la section 1.7.
+- **phase** : le ciel est comparé à l'estimation issue d'un réveil mis en évidence dans la même session.
+  Les actions indépendantes de la phase restent admissibles quand le recoupement est impossible.
 
 Tout ce qui touche la barre rapide (``HudStyle``) et les propriétés du bloc visé est une hypothèse à qualifier sur
 1.20.6, remplaçable par configuration.
@@ -65,6 +65,7 @@ from .screen_menus import (
     read_interface,
 )
 from .screen_observation import (
+    BLOCKING_PROBLEMS,
     NOT_READ,
     Field,
     Interface,
@@ -74,6 +75,7 @@ from .screen_observation import (
     Source,
     WorldReading,
 )
+from .screen_phase import PhaseMemory, PhaseSample, read_phase
 from .screen_policy import ClickConfirmation, ClickTarget, ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile
 from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
@@ -86,17 +88,11 @@ FACING_VECTORS = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1
 
 
 # ---------------------------------------------------------------------------------------------------
-# Phase (lot L9) et styles
+# Styles et injection pour la simulation
 # ---------------------------------------------------------------------------------------------------
 
 PhaseSource = Callable[[CapturedFrame, CapturedFrame], "tuple[Field, Field]"]
-"""``(first, last) -> (phase, day_tick)`` : champs ``WorldReading`` ; fournie par L9 (``screen_phase``)."""
-
-
-def unknown_phase(first, last):
-    """Source de phase par défaut : la phase n'est pas encore lue (lot L9), donc inconnue (``masked``)."""
-    gone = Field.unknown(Quality.MASKED, last.captured_at, "phase jour/nuit non lue (lot L9)")
-    return gone, Field.unknown(Quality.MASKED, last.captured_at, "compteur de jour non lu (lot L9)")
+"""Source de valeurs simulées : ``(first, last) -> (phase, day_tick)``."""
 
 
 @dataclass(frozen=True)
@@ -195,13 +191,14 @@ class ReaderConfig:
     hud: HudStyle = HudStyle()
     chest_state: ChestStateFormat = ChestStateFormat()
     policy: ScreenPolicy = field(default_factory=ScreenPolicy.strict)
-    phase: PhaseSource = unknown_phase
+    phase: PhaseSource | None = None  # cas simulés ; par défaut le ciel et le compteur sont recoupés
     max_open_gap: float = 5.0  # s entre le dernier regard sur le coffre et l'ouverture de son menu
     max_speed: float = 100.0  # blocs/s : au-delà, saut de position (téléportation) et nouvelle époque
 
     def __post_init__(self):
         if (not isinstance(self.font, GlyphFont) or not isinstance(self.policy, ScreenPolicy)
-                or not callable(self.phase) or type(self.max_open_gap) not in (int, float) or self.max_open_gap <= 0
+                or self.phase is not None and not callable(self.phase)
+                or type(self.max_open_gap) not in (int, float) or self.max_open_gap <= 0
                 or type(self.max_speed) not in (int, float) or self.max_speed <= 0):
             raise Uncertain("Configuration du lecteur d'écran invalide.")
 
@@ -250,6 +247,7 @@ class Memory:
     menu: MenuMemory | None = None
     hands: tuple | None = None  # (empty_hands, captured_at) du dernier regard en vue de jeu
     last: LastSeen | None = None
+    phase: PhaseMemory = PhaseMemory()
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -612,8 +610,6 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
             and f3_last.target_block.value is not None and scale is not None:
         partner = chest_partner(last_texts, config.f3_format, config.chest_state, f3_last.target_block.value,
                                 last.captured_at)
-    phase, day_tick = config.phase(first, last)
-
     position = f3_last.position.value if f3_last.position.ok else None
     dimension = f3_last.dimension.value if f3_last.dimension.ok else None
     current = LastSeen(last.seq, last.captured_at, position, dimension, profile.fingerprint,
@@ -629,12 +625,22 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     menu = memory_out["menu"]
     memory = dataclasses.replace(memory_out["memory"], last=current)
 
+    session_id = f"{session_prefix}-{memory.epoch}"
+    if config.phase is None:
+        phase, day_tick, phase_memory = read_phase(
+            memory.phase, _phase_sample(first, first_kind, f3_first), _phase_sample(last, kind, f3_last),
+            context=(session_id, profile.fingerprint, dimension),
+            valid=not any(problem.code in BLOCKING_PROBLEMS for problem in problems))
+        memory = dataclasses.replace(memory, phase=phase_memory)
+    else:
+        phase, day_tick = config.phase(first, last)
+
     world = WorldReading(position=f3_last.position, yaw=f3_last.yaw, pitch=f3_last.pitch,
                          dimension=f3_last.dimension, target_block=f3_last.target_block,
                          target_type=f3_last.target_type, stationary=stationary, empty_hands=hands, phase=phase,
                          day_tick=day_tick, target_chest_partner=partner)
     observation = ScreenObservation(
-        session_id=f"{session_prefix}-{memory.epoch}", seq=last.seq, captured_at=first.captured_at,
+        session_id=session_id, seq=last.seq, captured_at=first.captured_at,
         window=last.window, profile_fingerprint=profile.fingerprint, world=world, menu=menu,
         problems=_unique(problems), interface=interface_field)
 
@@ -646,6 +652,11 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
                                             "cases inconnues sous le curseur : garer le curseur et relire")]))
     return ScreenRead(observation, deep, f3_last, hud, memory, last.cursor, want_parking, parking, reason,
                       observation.problems)
+
+
+def _phase_sample(capture, kind, f3):
+    bed = f3.target_block.value if f3.target_type.ok and f3.target_type.value == "bed" and f3.target_block.ok else None
+    return PhaseSample(capture, kind, f3.dimension.value, f3.position.value, bed)
 
 
 def _unique(problems):
@@ -764,5 +775,5 @@ def click_target_with_parked(hovered: InterfaceReading, parked: InterfaceReading
 __all__ = [
     "ChestStateFormat", "HudReading", "HudStyle", "Memory", "PhaseSource", "ReaderConfig", "ScreenRead",
     "chest_partner", "click_target_with_parked", "hovered_confirmation", "needs_parking", "parked_confirmation",
-    "read_hud", "read_screen", "stationary_field", "unknown_phase",
+    "read_hud", "read_screen", "stationary_field",
 ]
