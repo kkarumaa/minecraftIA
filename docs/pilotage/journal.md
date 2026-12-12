@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Session d’opérateur en direct (E6.4)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier E6.4 en direct par `mc.py screen-session`.
+- **Réalisé** — `3efaaf3` poussé avec l’accord du joueur ; monde restauré. Entretien résolu par la session. `open` refusé sans entrée : capacité retirée faute de jour confirmé. Configuration locale du monde de qualification créée (ignorée). Section 10.5 de `docs/execution-ecran.md`.
+- **Vérifications** — Journaux JSONL locaux sous `reports/` ; aucun code modifié.
+- **Décisions** — Aucune ; décision du joueur attendue sur la règle du jour confirmé.
+- **Non terminé / blocages** — Ouverture, prise, pose et fermeture par la session ; jeu ouvert, monde modifié (16 charbons donnés, vue tournée).
+- **Passation** — Après la décision du joueur, reprendre la qualification d’E6.4.
+
 ## 2026-12-12 — Lot E6.4 : open, close, prise et pose prouvées, `screen-session`
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la vérification, Sonnet au développement.

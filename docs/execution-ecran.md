@@ -370,3 +370,11 @@ Même partie, accord du joueur. Regard du moteur pour recentrer la vue sur le co
 
 `open`, `close` et `look` passent par `Engine.propose` (planificateur `make_planner` sur `plan_for`, limité aux actions qualifiées) ; leur preuve est `Engine.confirm` / `Engine.reconcile`. Prise et pose restent hors catalogue (N3) : `ScreenControl.pickup_slot` / `place_slot` enchaînent lecture garée, clic gardé, stationnement, relectures distinctes et `verify_pickup` / `verify_place` (contenu de la case, curseur, quantité portée si lisible, autres cases inchangées, au plus 4 non lues). Un refus avant toute entrée rend `refused` / `precondition` sans état en attente ; une entrée émise reste incertaine et se réconcilie. `mc.py screen-session` : session d’opérateur armée par la saisie `ARMER`, journal JSONL sous `reports/`. Aucune de ces actions n’est encore qualifiée en direct par ce chemin.
 
+### 10.5 Session d’opérateur en direct (2026-12-12, code `3efaaf3`)
+
+Monde restauré, accord du joueur. `mc.py screen-session --focus`, armée par `ARMER`, une session par série de commandes ; configuration locale propre au monde de qualification (zone et coffre de référence, fichier ignoré), celle de `config.local.json` décrivant la zone d’une autre mission.
+
+- `maintain pause_exit` puis `maintain f3_open` : résolus, effet attendu.
+- `look 0 20.7` : interrompu à 5,3° (`unreadable`) par la cohérence F3 du bloc visé lointain (dette connue) ; rotation terminée par l’opérateur.
+- `open` : refusé sans entrée (`precondition`, « capacité indisponible ») : l’observation retire `open` faute de phase du jour confirmée (règle « un coffre exige le jour confirmé », issue de la mission de la ferme à fer). La phase n’est confirmée à l’écran qu’après observation du ciel et une suite continue depuis un réveil. Décision du joueur attendue sur la portée de cette règle. Prise, pose et fermeture non essayées par ce chemin.
+
