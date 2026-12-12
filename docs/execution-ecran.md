@@ -328,3 +328,13 @@ N12. **Qualification en direct : opérateur et autorisation.** Qui tient F8 pend
 - **Dépendances** : aucune nouvelle ; numpy déjà retenu (Q1).
 - **Dépôt** : aucune capture réelle, aucun actif Minecraft ; tests avec trames et `FakeDesktop` fictifs.
 - **Protocole v1, mémoire, formats** : additifs seulement (5.3) ; migration non requise.
+
+## 10. Qualification en direct de l’entretien (2026-12-12)
+
+Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré ; code `f9d9564` ; script local `captures/qualification-e6/entretien_direct.py`, une action par appel, journaux JSON sous `captures/qualification-e6/journaux/`. Accord du joueur pour la série.
+
+- **Sortie de pause** : décision `pause_exit` sur `pause_visible`, une Échap émise par le moteur, vue de jeu relue : effet attendu (résolu en une relecture).
+- **Ouverture de F3** : décision `f3_open` sur `f3_closed`, une F3 émise, F3 lu ouvert : effet attendu. Nouvel appel : rien à faire, aucune seconde bascule.
+- **Stationnement** : coffre vide ouvert, pointeur sur une case : `not_needed` (aucune case dont la lecture dépend du curseur) ; à requalifier avec des piles dans le coffre.
+- **Constat** : la lecture échoue (`read_failed`) quand le jeu n’est pas au premier plan ; la décision de focus (N10) n’est donc jamais atteinte depuis l’arrière-plan. Le premier plan a été donné par l’opérateur avant chaque appel. À traiter : donner le premier plan avant la lecture d’entretien, sans entrée de jeu.
+

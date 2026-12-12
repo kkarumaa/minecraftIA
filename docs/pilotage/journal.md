@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Entretien qualifié en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Premières entrées émises par le moteur : sortie de pause, F3, stationnement.
+- **Réalisé** — `f9d9564` poussé avec l’accord du joueur. Monde restauré. Sortie de pause et ouverture de F3 résolues avec effet vérifié ; pas de seconde bascule de F3. Stationnement non déclenché sur coffre vide. Section 10 de `docs/execution-ecran.md`.
+- **Vérifications** — Journaux JSON locaux ; aucun code modifié.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Lecture impossible hors premier plan, donc focus N10 jamais atteint ; stationnement à requalifier avec des piles. Monde modifié (coffre ouvert puis fermé), jeu ouvert.
+- **Passation** — Donner le premier plan avant la lecture d’entretien, requalifier le stationnement, puis E6.3.
+
 ## 2026-12-12 — Trames vides refusées
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
