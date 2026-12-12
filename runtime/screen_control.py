@@ -126,7 +126,9 @@ class MaintenanceEntry:
 
     index: int
     at: float  # monotonic de l'observateur
-    kind: str  # decision | input | verification | read_failed | aborted | suspended | resumed
+    # decision | input | verification | read_failed | focus | focus_failed | focus_skipped | aborted | suspended
+    # | resumed
+    kind: str
     action: str
     reason: str
     detail: str = ""
@@ -631,17 +633,28 @@ class ScreenControl:
 
     # -- entretien de session (E6.2) ---------------------------------------------------------------------
 
-    def maintain_once(self, only=None):
+    def maintain_once(self, only=None, *, focus=False):
         """Un cycle d'entretien borné, interne (N1) : lecture fraîche, vérification des tentatives en attente, puis
         **au plus une** action (pause, F3, stationnement, dans cet ordre) par ``maintain``, relecture et vérification
         (``verify_*`` puis ``reconcile``) sur au plus ``max_rereads`` lectures distinctes. Aucun renvoi : une tentative
         sans preuve reste consommée (N2, N6) et seule une lecture montrant que le but est atteint ou quitté l'efface.
         ``only`` restreint à une action. Suspendu, le cycle ne lit ni n'envoie rien jusqu'à ``resume_maintenance``.
-        Une entrée interrompue après un envoi lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement."""
+        Une entrée interrompue après un envoi lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement.
+
+        ``focus`` (désactivé par défaut : voler le premier plan est visible pour le joueur, l'appelant le demande
+        explicitement) : avant la lecture, donne le premier plan à la fenêtre cible par ``desktop.focus`` si elle n'y
+        est pas, sans aucune entrée de jeu, sous les mêmes gardes (arrêt d'urgence, identité ; fenêtre réduite : rien).
+        Cet appel tient lieu du focus de N10 : si le premier plan est perdu ensuite, l'action est refusée, jamais
+        redemandée. Un échec rend ``refused`` (``focus_failed``), sans entrée ni tentative consommée."""
         if only is not None and only not in MAINTENANCE_ACTIONS:
             raise Uncertain(f"Entretien : action inconnue {only!r}.")
         if self.suspended is not None:
             return MaintenanceCycle("suspended", reason=self.suspended)
+        focused = False
+        if focus:
+            focused, refusal = self.focus_before_read()
+            if refusal is not None:
+                return refusal
         read = self._read_for_maintenance()
         if read is None:
             return MaintenanceCycle("none", reason="read_failed")
@@ -655,6 +668,10 @@ class ScreenControl:
             waiting = [name for name, verdict in results.items() if verdict.next is Next.REREAD]
             return MaintenanceCycle("waiting" if waiting else "none", waiting[0] if waiting else "nothing_to_do",
                                     decisions=decisions)
+        if focused and decision.focus_first:  # N10 : le focus de ce cycle est déjà donné, jamais un second
+            self._journal("aborted", action, "focus_lost",
+                          "Premier plan perdu après le focus du cycle : aucune entrée.")
+            return MaintenanceCycle("refused", action, "focus_lost", decisions=decisions)
         try:
             outcome = self.maintain(decision)
         except InputAborted as error:
@@ -669,6 +686,44 @@ class ScreenControl:
         if action == "park":
             self._arm_park(decision, outcome.ended_at)
         return self._confirm(action, decisions)
+
+    def focus_before_read(self):
+        """Donne le premier plan à la fenêtre cible, sans entrée de jeu. Rend ``(donné, refus)`` : ``donné`` vaut vrai
+        si ``desktop.focus`` a été appelé avec succès ; ``refus`` est un ``MaintenanceCycle`` ``refused`` (jamais
+        d'entrée, aucune tentative consommée) ou ``none`` pour une fenêtre réduite. L'arrêt d'urgence lève ``Stopped``.
+        Sans ``describe`` sur le bureau, l'état n'est pas lisible : aucun focus n'est tenté."""
+        desktop, target = self.inputs.desktop, self.inputs.target
+        try:
+            desktop.check_stop()
+        except ControlError as error:
+            self._journal("aborted", "", "stopped", str(error))
+            raise Stopped(str(error)) from error
+        describe = getattr(desktop, "describe", None)
+        if describe is None:
+            return False, None
+        try:
+            state = describe(target["hwnd"])
+        except (ControlError, OSError) as error:
+            self._journal("focus_failed", "", "focus_failed", f"Fenêtre illisible : {error}")
+            return False, MaintenanceCycle("refused", reason="focus_failed")
+        if state.get("pid") != target.get("pid"):
+            self._journal("focus_failed", "", "window_changed", "L'identité de la fenêtre a changé : aucun focus.")
+            return False, MaintenanceCycle("refused", reason="window_changed")
+        if state.get("minimized"):
+            self._journal("focus_skipped", "", "window_minimized", "Fenêtre réduite : aucun focus, aucune entrée.")
+            return False, MaintenanceCycle("none", reason="window_minimized")
+        if state.get("foreground"):
+            return False, None
+        try:
+            desktop.focus(target)
+        except ControlError as error:
+            if str(error).startswith(STOP_PREFIX):
+                self._journal("aborted", "", "stopped", str(error))
+                raise Stopped(str(error)) from error
+            self._journal("focus_failed", "", "focus_failed", str(error))
+            return False, MaintenanceCycle("refused", reason="focus_failed")
+        self._journal("focus", "", "focused", "Premier plan donné avant la lecture (aucune entrée de jeu).")
+        return True, None
 
     def resume_maintenance(self):
         """Lève la suspension (décision de l'opérateur ou de la manageuse) et oublie les preuves déjà classées ; les

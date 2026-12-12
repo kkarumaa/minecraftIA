@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Premier plan avant la lecture d’entretien
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku et le pilote à la vérification.
+- **Objectif de la session** — Lever le constat en direct : lecture impossible hors premier plan.
+- **Réalisé** — `48ce2d6` poussé avec l’accord du joueur. `runtime/screen_control.py` : `focus_before_read`, option `maintain_once(focus=...)` ; 8 tests `TestFocusBeforeRead` ; `FakeDesktop.describe`. Option `--focus` du script local.
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK (Haiku) ; 919 tests, dont 1 sauté (pilote : Haiku avait interrompu la suite en prenant pour une entrée réelle le message simulé de `mc.py screen-read`).
+- **Décisions** — Premier plan désactivé par défaut : l’appelant l’active explicitement.
+- **Non terminé / blocages** — Qualification en direct du premier plan et du stationnement avec des piles ; jeu ouvert, monde modifié.
+- **Passation** — Qualifier en direct, puis E6.3.
+
 ## 2026-12-12 — Entretien qualifié en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

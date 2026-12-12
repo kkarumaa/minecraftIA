@@ -928,6 +928,8 @@ class FakeDesktop:
         self.modifiers, self.focus_error, self.locks = [], None, []
         self.box = (0, 0, 1280, 720)
         self.on_input = None  # rappel(événement) après chaque entrée appliquée : fait réagir la scène simulée
+        # état lu par ``describe`` ; ``focus`` rend ``foreground`` vrai
+        self.foreground, self.minimized, self.pid = True, False, 4242
 
     @staticmethod
     def error(message):
@@ -948,10 +950,14 @@ class FakeDesktop:
         if self.lost_focus_at is not None and self.clock() >= self.lost_focus_at:
             raise self.error("Minecraft lost focus or its window identity changed.")
 
+    def describe(self, hwnd):
+        return {"hwnd": hwnd, "pid": self.pid, "foreground": self.foreground, "minimized": self.minimized}
+
     def focus(self, target):
         self.events.append(("focus",))
         if self.focus_error:
             raise self.error(self.focus_error)
+        self.foreground = True
 
     def client_box(self, target):
         return self.box

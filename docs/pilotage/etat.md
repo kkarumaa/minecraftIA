@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-12.
-Dernière vérification du code le 2026-12-12 sur `98eec59` augmenté du refus des trames vides (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 910 tests, dont 1 sauté, deux fois sans échec (un échec isolé non reproduit chez le développeur). Simulation et rejeu des captures réelles ; essais d’observation en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md).
+Dernière vérification du code le 2026-12-12 sur `48ce2d6` augmenté du premier plan avant lecture (commité avec cette mise à jour) : `ruff check`, `compileall`, `pip check` et `git diff --check` OK ; `unittest` a exécuté 919 tests, dont 1 sauté. Simulation ; essais en direct en section 1.20 d’[observation-ecran.md](../observation-ecran.md) et section 10 d’[execution-ecran.md](../execution-ecran.md).
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs) et E6.1 (`runtime/screen_control.py` : exécution gardée des plans, relâchement, moniteur par session, squelette `ScreenControl`) et E6.2 (boucle d’entretien bornée `maintain_once` : pause, F3, stationnement, journal) livrés en simulation ; trames vides refusées ; sortie de pause et ouverture de F3 qualifiées en direct (section 10 d’[execution-ecran.md](../execution-ecran.md)) ; reste : premier plan avant la lecture d’entretien, stationnement avec des piles, puis qualification en direct de l’entretien (script local `captures/qualification-e6/entretien_direct.py`, accord du joueur), puis E6.3 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
+1. E6 (`ScreenControl`) : interface validée ([execution-ecran.md](../execution-ecran.md)) ; E6.0 (contrats purs) et E6.1 (`runtime/screen_control.py` : exécution gardée des plans, relâchement, moniteur par session, squelette `ScreenControl`) et E6.2 (boucle d’entretien bornée `maintain_once` : pause, F3, stationnement, journal) livrés en simulation ; trames vides refusées ; sortie de pause et ouverture de F3 qualifiées en direct (section 10 d’[execution-ecran.md](../execution-ecran.md)) ; premier plan avant lecture livré en simulation (`maintain_once(focus=True)`) ; reste : le qualifier en direct, stationnement avec des piles, puis qualification en direct de l’entretien (script local `captures/qualification-e6/entretien_direct.py`, accord du joueur), puis E6.3 à E6.6 ; sortie de pause par une action bornée et vérifiée, séquence de la garde du clic, stationnement du curseur et qualification des actions une par une avec les réglages effectifs du client.
 2. Détecter automatiquement les chemins de la police et du fichier de langue depuis l’instance.
 
 ## Décisions structurantes

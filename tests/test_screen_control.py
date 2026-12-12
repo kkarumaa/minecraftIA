@@ -903,6 +903,109 @@ class TestMaintenanceLoop(MaintenanceCase):
         self.assertLessEqual(len(self.control.journal), 1000)
 
 
+class TestFocusBeforeRead(MaintenanceCase):
+    """Premier plan donné avant la lecture d'entretien : jamais d'entrée de jeu, un seul focus par cycle."""
+
+    def background(self, fixture=PAUSE, **options):
+        self.build(fixture, cursor=CursorState(True, (640, 360)), **options)
+        self.react(ESCAPE, to=WORLD)
+        desktop, bench = self.desktop, self.bench
+        desktop.foreground, bench.window = False, fx.window(foreground=False)
+
+        def guard():  # comme l'observateur réel : une fenêtre au second plan n'est pas lisible
+            if desktop.foreground is False:
+                raise Uncertain("La fenêtre du client n'est plus au premier plan.")
+        bench.guard = guard
+        real_focus = desktop.focus
+
+        def focus(target):
+            real_focus(target)
+            if not desktop.focus_error:
+                bench.window = fx.window()
+        desktop.focus = focus
+
+    def test_without_the_option_a_background_window_is_not_read(self):
+        self.background()
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.reason), ("none", "read_failed"))
+        self.assertNotIn(("focus",), self.log)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_background_window_is_focused_then_read_then_decided_then_input(self):
+        self.background()
+        cycle = self.control.maintain_once(focus=True)
+        self.assertEqual((cycle.status, cycle.action), ("resolved", "pause_exit"))
+        self.assertEqual(self.log.count(("focus",)), 1)  # un seul focus : celui de la lecture
+        first_grab = next(i for i, event in enumerate(self.log) if event[0] == "grab")
+        self.assertLess(self.log.index(("focus",)), first_grab)
+        self.assertLess(first_grab, self.log.index(("key", ESCAPE, True)))
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])
+        self.assertIn(("focus", ""), self.kinds())
+
+    def test_a_refused_focus_is_refused_without_input_or_consumed_attempt(self):
+        self.background()
+        self.desktop.focus_error = "Windows did not grant focus to Minecraft."
+        cycle = self.control.maintain_once(focus=True)
+        self.assertEqual((cycle.status, cycle.reason), ("refused", "focus_failed"))
+        self.assertEqual(self.sent(), [])
+        self.assertEqual([e for e in self.log if e[0] == "grab"], [])
+        self.assertIsNone(self.control.maintenance.pause)
+        self.assertIn(("focus_failed", ""), self.kinds())
+        self.desktop.focus_error = None  # tentative non consommée : le cycle suivant peut aboutir
+        self.assertEqual(self.control.maintain_once(focus=True).status, "resolved")
+
+    def test_an_already_foreground_window_is_not_focused(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)))
+        self.react(ESCAPE, to=WORLD)
+        self.assertEqual(self.control.maintain_once(focus=True).status, "resolved")
+        self.assertNotIn(("focus",), self.log)
+
+    def test_the_stop_flag_prevents_focus_and_input(self):
+        self.background()
+        self.desktop.stop_file = True
+        with self.assertRaises(Stopped):
+            self.control.maintain_once(focus=True)
+        self.assertEqual(self.log, [])
+
+    def test_a_minimized_window_is_neither_focused_nor_read(self):
+        self.background()
+        self.desktop.minimized = True
+        cycle = self.control.maintain_once(focus=True)
+        self.assertEqual((cycle.status, cycle.reason), ("none", "window_minimized"))
+        self.assertEqual(self.log, [])
+
+    def test_a_changed_window_identity_is_refused(self):
+        self.background()
+        self.desktop.pid = 1
+        cycle = self.control.maintain_once(focus=True)
+        self.assertEqual((cycle.status, cycle.reason), ("refused", "window_changed"))
+        self.assertEqual(self.log, [])
+
+    def test_foreground_lost_after_the_focus_is_refused_not_refocused(self):
+        self.background()
+        # Le focus aboutit, mais la lecture montre déjà une fenêtre redevenue au second plan (lecture permissive).
+        self.bench.guard = lambda: None
+
+        def focus(target):
+            self.log.append(("focus",))
+            self.bench.window = fx.window(foreground=False)
+        self.desktop.focus = focus
+        cycle = self.control.maintain_once(focus=True)
+        self.assertEqual((cycle.status, cycle.reason), ("refused", "focus_lost"))
+        self.assertEqual(self.log.count(("focus",)), 1)
+        self.assertEqual(self.sent(), [])
+
+    def test_no_focus_during_the_plan_and_one_per_cycle(self):
+        self.background()
+        self.control.maintain_once(focus=True)
+        self.assertEqual(self.log.count(("focus",)), 1)
+        first = self.log.index(("key", ESCAPE, True))
+        self.assertNotIn(("focus",), self.log[first:])
+        self.desktop.foreground, self.bench.window = False, fx.window(foreground=False)
+        self.control.maintain_once(focus=True)
+        self.assertEqual(self.log.count(("focus",)), 2)  # un focus par cycle, pas plus
+
+
 class TestFactory(unittest.TestCase):
     def test_build_from_injected_parts_without_windows(self):
         clock = fx.FakeClock(100.0)
