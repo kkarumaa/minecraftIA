@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Lot E6.2 : actions d’entretien
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.
+- **Objectif de la session** — Livrer le lot E6.2 de [execution-ecran.md](../execution-ecran.md).
+- **Réalisé** — `bcaefe8` poussé avec l’accord du joueur. `runtime/screen_control.py` : `maintain_once`, `MaintenanceCycle`, suspension collante et `resume_maintenance`, journal en mémoire borné ; 16 tests dans `tests/test_screen_control.py` ; rappel `FakeDesktop.on_input`. Script local non exécuté `captures/qualification-e6/entretien_direct.py` (à blanc par défaut).
+- **Vérifications** — `ruff check`, `compileall`, `pip check`, `git diff --check` OK ; 904 tests, dont 1 sauté. Aucune entrée réelle.
+- **Décisions** — Un refus avant tout envoi ne consomme pas la tentative ; une entrée interrompue suspend l’entretien.
+- **Non terminé / blocages** — Trame noire lue comme vue de jeu F3 fermé (dette bloquante pour l’essai en direct) ; `reread_delay` et `settle` à mesurer.
+- **Passation** — Corriger la trame noire, puis qualifier l’entretien en direct avec l’accord du joueur.
+
 ## 2026-12-12 — Lot E6.1 : `ScreenControl` runtime
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification.

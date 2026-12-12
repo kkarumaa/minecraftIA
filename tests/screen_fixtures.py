@@ -916,6 +916,7 @@ class FakeDesktop:
         self.stop_at, self.stop_file, self.lost_focus_at = None, False, None
         self.modifiers, self.focus_error, self.locks = [], None, []
         self.box = (0, 0, 1280, 720)
+        self.on_input = None  # rappel(événement) après chaque entrée appliquée : fait réagir la scène simulée
 
     @staticmethod
     def error(message):
@@ -958,6 +959,8 @@ class FakeDesktop:
             raise self.error("SendInput failed (Win32 error 0)")
         if code is not None and applying:
             (self.down.add if pressed else self.down.discard)(code)
+        if self.on_input is not None and not failing:
+            self.on_input(event)
         if failing:
             self.failed = True
             raise self.error("SendInput result is uncertain")

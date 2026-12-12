@@ -54,6 +54,12 @@ SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(1
 QWERTY = fx.options_profile("options_default_qwerty.txt")
 PAUSE = fx.menu_scene(fx.pause_frame(), SPEC)
 WORLD = fx.world_scene(SPEC)
+NO_F3 = fx.world_scene(SPEC, f3=False)
+CHEST = fx.menu_scene(fx.menu_frame("chest27"), SPEC)
+SHOP = fx.menu_scene(fx.menu_frame("chest27", title="Shop"), SPEC)
+HIDDEN = CursorState(False, None)
+OVER_SLOT = CursorState(True, CHEST.truth["centers"][1])
+F3_KEY = 0x3D
 ALLOWED = (True, ClickMotif.ALLOWED)
 ESCAPE, SHIFT, W_KEY = 0x01, 0x2A, 0x11
 TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
@@ -703,6 +709,193 @@ class TestScreenControl(ControlCase):
             ScreenControl(self.bench.adapter, self.control.inputs, settle=-1)
 
 
+class MaintenanceCase(ControlCase):
+    """Boucle d'entretien : la scène simulée réagit (ou non) aux entrées reçues par ``FakeDesktop``."""
+
+    def react(self, key=None, *, to=None, cursor=HIDDEN, point=False):
+        def on_input(event):
+            if key is not None and event == ("key", key, True):
+                self.bench.fixture, self.bench.cursor = to, cursor
+            if point and event[0] == "point":
+                self.bench.cursor = CursorState(True, (event[1], event[2]))
+        self.desktop.on_input = on_input
+
+    def kinds(self):
+        return [(entry.kind, entry.action) for entry in self.control.journal]
+
+
+class TestMaintenanceLoop(MaintenanceCase):
+    def test_pause_read_then_one_escape_then_world_view_is_the_expected_effect(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)))
+        self.react(ESCAPE, to=WORLD)
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.action, cycle.effect, cycle.reason),
+                         ("resolved", "pause_exit", "expected", "world_view"))
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])
+        self.assertEqual(self.desktop.down, set())
+        self.assertIsNone(self.control.maintenance.pause)  # but atteint : l'apparition est close
+        # Rien d'autre à faire ensuite : F3 est déjà ouvert, aucune entrée.
+        self.assertEqual(self.control.maintain_once().status, "none")
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_a_second_pause_frame_never_opens_a_second_escape(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)), max_rereads=1)
+        first = self.control.maintain_once()
+        self.assertEqual((first.status, first.reason), ("unresolved", "pause_persists"))
+        second = self.control.maintain_once()  # nouvelle lecture de la pause : deuxième absence, aucune entrée
+        self.assertEqual((second.status, second.reason), ("suspended", "pause_exit:pause_persists"))
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])
+        self.assertEqual(self.control.maintain_once().status, "suspended")
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_a_persistent_pause_suspends_after_two_absent_readings(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)))
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.rereads), ("suspended", 2))
+        self.assertEqual(self.control.suspended, "pause_exit:pause_persists")
+        self.assertEqual(len(self.sent()), 2)
+        reads = self.bench.seq
+        self.assertEqual(self.control.maintain_once().status, "suspended")
+        self.assertEqual(self.bench.seq, reads)  # suspendu : ni lecture ni entrée
+        self.control.resume_maintenance()
+        self.assertEqual(self.control.maintain_once(only="pause_exit").status, "waiting")  # tentative déjà consommée
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_f3_closed_gives_one_f3_then_confirmation_and_it_is_never_closed(self):
+        self.build(NO_F3)
+        self.react(F3_KEY, to=WORLD)
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.action, cycle.effect), ("resolved", "f3_open", "expected"))
+        self.assertEqual(self.sent(), [("key", F3_KEY, True), ("key", F3_KEY, False)])
+        self.assertEqual(self.control.maintain_once().status, "none")  # ouvert : jamais de touche de fermeture
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_unconfirmed_f3_is_never_toggled_a_second_time(self):
+        self.build(NO_F3, max_rereads=1)
+        first = self.control.maintain_once()
+        self.assertEqual((first.status, first.reason), ("unresolved", "f3_still_closed"))
+        for _ in range(3):
+            self.control.maintain_once()
+        self.assertEqual(self.sent(), [("key", F3_KEY, True), ("key", F3_KEY, False)])
+        self.assertEqual(self.control.suspended, "f3_open:f3_still_closed")
+
+    def test_cursor_over_chest_cells_is_parked_without_click_or_key(self):
+        self.build(CHEST, cursor=OVER_SLOT)
+        self.react(point=True)
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.action, cycle.reason), ("resolved", "park", "parked"))
+        events = self.sent()
+        self.assertEqual([event[0] for event in events], ["point"])
+        self.assertFalse([event for event in self.log if event[0] in ("key", "button")])
+        self.assertEqual(self.control.maintain_once().status, "none")  # curseur garé : rien de plus
+
+    def test_an_unknown_menu_gets_no_input_at_all(self):
+        self.build(SHOP, cursor=OVER_SLOT)
+        cycle = self.control.maintain_once()
+        self.assertEqual(cycle.status, "none")
+        self.assertEqual(self.log, [])
+        self.assertTrue(all(not act for _, act, _ in cycle.decisions))
+
+    def test_unreadable_shortcuts_send_nothing_not_even_escape(self):
+        for scene, cursor in ((PAUSE, CursorState(True, (640, 360))), (NO_F3, HIDDEN), (CHEST, OVER_SLOT)):
+            self.build(scene, cursor=cursor, profile=fx.options_profile("options_truncated.txt"))
+            cycle = self.control.maintain_once()
+            self.assertEqual(cycle.status, "none")
+            self.assertEqual({reason for _, _, reason in cycle.decisions}, {"profile_blocking"})
+            self.assertEqual(self.log, [])
+
+    def test_f8_in_the_middle_releases_and_stops(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)))
+        def f8_after_press(event):
+            if event == ("key", ESCAPE, True):
+                self.desktop.stop_file = True
+        self.desktop.on_input = f8_after_press
+        with self.assertRaises(Stopped):
+            self.control.maintain_once()
+        self.assertEqual(self.desktop.down, set())  # Échap relâché malgré l'arrêt
+        self.assertIsNotNone(self.control.maintenance.pause)  # tentative consommée : aucun renvoi
+        self.assertTrue(self.control.suspended.startswith("pause_exit:stopped"))
+        reads = self.bench.seq
+        self.assertEqual(self.control.maintain_once().status, "suspended")
+        self.assertEqual(self.bench.seq, reads)
+        self.assertIn(("aborted", "pause_exit"), self.kinds())
+        self.assertIn(("key", ESCAPE, False), self.sent())
+
+    def test_a_refusal_before_any_input_does_not_consume_or_suspend(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)), age=0.6)  # trame de confirmation trop ancienne
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.reason), ("refused", "stale_input"))
+        self.assertIsNone(self.control.suspended)
+        self.assertIsNone(self.control.maintenance.pause)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_background_window_is_focused_once_before_the_escape(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)), win=fx.window(foreground=False))
+        self.react(ESCAPE, to=WORLD)
+        self.assertEqual(self.control.maintain_once().status, "resolved")
+        self.assertEqual(self.log.count(("focus",)), 1)
+        self.assertLess(self.log.index(("focus",)), self.log.index(("key", ESCAPE, True)))
+
+    def test_at_most_one_maintenance_action_per_call(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)))
+        self.react(ESCAPE, to=NO_F3)  # après la pause, F3 est fermé : une autre action devient possible
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.action), ("resolved", "pause_exit"))
+        self.assertEqual(self.sent(), [("key", ESCAPE, True), ("key", ESCAPE, False)])  # pas de F3 dans ce cycle
+        self.react(F3_KEY, to=WORLD)
+        self.assertEqual(self.control.maintain_once().action, "f3_open")  # F3 seulement à l'appel suivant
+        self.assertEqual(len(self.sent()), 4)
+
+    def test_a_minimized_window_or_a_failed_read_gives_no_input(self):
+        self.build(NO_F3, win=fx.window(minimized=True))
+        cycle = self.control.maintain_once()
+        self.assertEqual(cycle.status, "none")
+        self.assertEqual({reason for _, _, reason in cycle.decisions}, {"window_minimized"})
+        self.assertEqual(self.log, [])
+
+        def unreadable(park=None):
+            raise Uncertain("illisible")
+        self.build(NO_F3)
+        self.control.observer.observe_report = unreadable
+        cycle = self.control.maintain_once()
+        self.assertEqual((cycle.status, cycle.reason), ("none", "read_failed"))
+        self.assertEqual(self.log, [])
+        self.assertIn(("read_failed", ""), self.kinds())
+
+    def test_a_bad_restriction_is_refused(self):
+        self.build(WORLD)
+        with self.assertRaises(Uncertain):
+            self.control.maintain_once(only="walk")
+
+    def test_the_journal_records_every_decision_input_and_verification(self):
+        self.build(PAUSE, cursor=CursorState(True, (640, 360)))
+        self.react(ESCAPE, to=WORLD)
+        self.control.maintain_once()
+        entries = self.control.journal_dicts()
+        self.assertEqual([(e["kind"], e["action"]) for e in entries],
+                         [("decision", "pause_exit"), ("input", "pause_exit"), ("verification", "pause_exit")])
+        decision, sent, proof = entries
+        self.assertTrue(decision["act"])
+        self.assertEqual(decision["reason"], "pause_visible")
+        self.assertEqual((proof["effect"], proof["next"], proof["reason"]), ("expected", "continue", "world_view"))
+        self.assertGreater(proof["read_seq"], decision["read_seq"])
+        self.assertEqual([e["index"] for e in entries], [1, 2, 3])
+        self.assertGreater(sent["at"], decision["at"])
+        import json
+        json.dumps(entries, allow_nan=False)
+        # Un cycle sans action journalise les refus des trois décisions, dans l'ordre pause, F3, stationnement.
+        self.control.maintain_once()
+        later = [e for e in self.control.journal_dicts() if e["index"] > 3]
+        self.assertEqual([(e["action"], e["act"]) for e in later],
+                         [("pause_exit", False), ("f3_open", False), ("park", False)])
+
+    def test_the_journal_is_bounded(self):
+        self.build(WORLD)
+        for _ in range(400):
+            self.control.maintain_once()
+        self.assertLessEqual(len(self.control.journal), 1000)
+
+
 class TestFactory(unittest.TestCase):
     def test_build_from_injected_parts_without_windows(self):
         clock = fx.FakeClock(100.0)
@@ -758,7 +951,10 @@ class TestArchitecture(unittest.TestCase):
         tree = ast.parse((ROOT / "runtime" / "screen_control.py").read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
                     and (node.module or "").startswith("minecraftia.screen_") for alias in node.names}
-        self.assertFalse({name for name in imported if name.startswith(("decide_", "verify_", "plan_"))})
+        self.assertFalse({name for name in imported if name.startswith("plan_")})  # E6.2 : les plans restent dans src
+        # La boucle d'entretien (E6.2) appelle les décisions et vérifications de ``screen_actions`` sans les redéfinir.
+        defined = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        self.assertFalse({name for name in defined if name.startswith(("decide_", "verify_", "plan_"))})
 
 
 class FakeUser32:

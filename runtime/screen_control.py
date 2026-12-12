@@ -15,8 +15,10 @@ Couche de plateforme du backend ``ScreenControl`` : elle rejoue sous garde les `
   ``minecraft_control`` restent inchangés. Sa boucle (``monitor_loop``) est pure et testable sans processus.
 - ``ScreenControl`` compose le ``ScreenObserver`` (``observe``, ``guard``, ``context``… délégués) et ajoute
   ``validate``, ``execute``, ``maintain`` et ``capabilities`` (masque d'observation ∩ actions qualifiées). Dans ce
-  lot, ``execute`` et ``maintain`` n'exécutent que des plans fournis ; les actions d'entretien (E6.2) et les clics
-  (E6.3) viennent ensuite. ``ScreenObserver.execute`` refuse toujours : ``mc.py observe`` est inchangé.
+  lot, ``execute`` et ``maintain`` n'exécutent que des plans fournis ; ``maintain_once`` (E6.2) y ajoute la boucle
+  d'entretien interne (pause, F3, stationnement) et son journal en mémoire ; les clics (E6.3) viennent ensuite.
+  ``ScreenObserver.execute`` refuse toujours :
+  ``mc.py observe`` est inchangé.
 
 Une entrée émise, même partiellement, appelle ``after_input(..., ended_at=fin réelle)`` (``maintain``) : la tentative
 est consommée et la preuve ne vaut que pour des trames postérieures à cette fin.
@@ -26,7 +28,8 @@ import multiprocessing as MP
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
 
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
@@ -34,8 +37,24 @@ from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
 from minecraftia.engine import Stopped
-from minecraftia.screen_actions import Decision, MaintenanceState, action_limits, after_input
+from minecraftia.screen_actions import (
+    Decision,
+    Effect,
+    MaintenanceState,
+    Next,
+    action_limits,
+    after_input,
+    decide_f3_open,
+    decide_park,
+    decide_pause_exit,
+    observe_state,
+    reconcile,
+    verify_f3_open,
+    verify_parked,
+    verify_pause_exit,
+)
 from minecraftia.screen_input import (
+    DEFAULT_FIXED_KEYS,
     DEFAULT_LIMITS,
     InputPlan,
     InputRefused,
@@ -52,6 +71,10 @@ DEADLINE_MARGIN = 2.0  # s, délai de grâce du moniteur au-delà de la durée d
 OVERRUN = 0.5  # s, dépassement toléré de la durée déclarée du plan avant abandon
 MONITOR_POLL = 0.02  # s, période de surveillance du moniteur
 MONITOR_START_TIMEOUT = 10.0  # s, démarrage d'un processus spawn
+JOURNAL_MAX = 1000  # entrées conservées en mémoire pour la consultation (les plus anciennes sont oubliées)
+MAX_REREADS = 3  # relectures au plus après une entrée d'entretien (deux absences concordantes suffisent à suspendre)
+REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence mesurée ; à qualifier)
+MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 F8_VK = 0x77
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
 
@@ -95,6 +118,40 @@ class MaintenanceResult:
     reason: str
     label: str = ""
     ended_at: float | None = None
+
+
+@dataclass(frozen=True)
+class MaintenanceEntry:
+    """Ligne du journal d'entretien (en mémoire, sérialisable) : décision, entrée émise, vérification ou arrêt."""
+
+    index: int
+    at: float  # monotonic de l'observateur
+    kind: str  # decision | input | verification | read_failed | aborted | suspended | resumed
+    action: str
+    reason: str
+    detail: str = ""
+    act: bool | None = None
+    read_seq: int | None = None
+    effect: str | None = None
+    next: str | None = None
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class MaintenanceCycle:
+    """Issue d'un appel à ``maintain_once`` : ``none`` (rien à faire), ``waiting`` (tentative en attente de preuve,
+    rien envoyé), ``resolved`` (effet prouvé), ``unresolved`` (borne de relectures atteinte, jamais de renvoi),
+    ``refused`` (entrée refusée avant tout envoi) ou ``suspended`` (entretien suspendu, la manageuse en est informée).
+    """
+
+    status: str
+    action: str = ""
+    reason: str = ""
+    effect: str | None = None
+    rereads: int = 0
+    decisions: tuple = ()  # ((action, a agi, motif), ...) dans l'ordre d'évaluation
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -455,13 +512,20 @@ class ScreenControl:
 
     qualification = "screen_operator_trial"
 
-    def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0):
-        if not isinstance(inputs, ScreenInputs) or not hasattr(observer, "observe") or settle < 0:
+    def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
+                 fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY):
+        if (not isinstance(inputs, ScreenInputs) or not hasattr(observer, "observe") or settle < 0
+                or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
         self.observer, self.inputs, self.qualified = observer, inputs, frozenset(qualified)
         self.planner, self.limits, self.settle = planner, limits, settle
+        self.fixed, self.policy = fixed, policy
+        self.max_rereads, self.reread_delay = max_rereads, reread_delay
         self.maintenance = MaintenanceState()
         self.last_input = None
+        self.journal = deque(maxlen=JOURNAL_MAX)  # entretien : décisions, entrées et vérifications (en mémoire)
+        self.suspended = None  # motif ``action:code`` tant que l'entretien est suspendu
+        self._park, self._checks, self._count = None, {}, 0
         self._lock = None
 
     # -- cycle de vie ------------------------------------------------------------------------------------
@@ -565,6 +629,160 @@ class ScreenControl:
         self._settle()
         return MaintenanceResult("done", decision.reason, decision.plan.label, report.ended_at)
 
+    # -- entretien de session (E6.2) ---------------------------------------------------------------------
+
+    def maintain_once(self, only=None):
+        """Un cycle d'entretien borné, interne (N1) : lecture fraîche, vérification des tentatives en attente, puis
+        **au plus une** action (pause, F3, stationnement, dans cet ordre) par ``maintain``, relecture et vérification
+        (``verify_*`` puis ``reconcile``) sur au plus ``max_rereads`` lectures distinctes. Aucun renvoi : une tentative
+        sans preuve reste consommée (N2, N6) et seule une lecture montrant que le but est atteint ou quitté l'efface.
+        ``only`` restreint à une action. Suspendu, le cycle ne lit ni n'envoie rien jusqu'à ``resume_maintenance``.
+        Une entrée interrompue après un envoi lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement."""
+        if only is not None and only not in MAINTENANCE_ACTIONS:
+            raise Uncertain(f"Entretien : action inconnue {only!r}.")
+        if self.suspended is not None:
+            return MaintenanceCycle("suspended", reason=self.suspended)
+        read = self._read_for_maintenance()
+        if read is None:
+            return MaintenanceCycle("none", reason="read_failed")
+        results = dict(self._verify(read))
+        self.maintenance = observe_state(self.maintenance, read)
+        self._prune()
+        if self.suspended is not None:
+            return MaintenanceCycle("suspended", reason=self.suspended)
+        action, decision, decisions = self._decide(read, only)
+        if decision is None:
+            waiting = [name for name, verdict in results.items() if verdict.next is Next.REREAD]
+            return MaintenanceCycle("waiting" if waiting else "none", waiting[0] if waiting else "nothing_to_do",
+                                    decisions=decisions)
+        try:
+            outcome = self.maintain(decision)
+        except InputAborted as error:
+            self._journal("aborted", action, error.code, f"entrée émise : {error.emitted} ; {error}")
+            if not error.emitted and not isinstance(error, Stopped):
+                return MaintenanceCycle("refused", action, error.code, decisions=decisions)
+            if error.emitted and action == "park":
+                self._arm_park(decision, error.ended_at)
+            self._suspend(action, error.code, str(error))
+            raise
+        self._journal("input", action, decision.reason, f"{outcome.label} terminé", at=outcome.ended_at)
+        if action == "park":
+            self._arm_park(decision, outcome.ended_at)
+        return self._confirm(action, decisions)
+
+    def resume_maintenance(self):
+        """Lève la suspension (décision de l'opérateur ou de la manageuse) et oublie les preuves déjà classées ; les
+        tentatives consommées restent consommées : aucune touche n'est renvoyée pour la même apparition."""
+        previous, self.suspended = self.suspended, None
+        self._checks.clear()
+        self._journal("resumed", "", "resumed", f"Suspension levée ({previous})." if previous else "Aucune suspension.")
+
+    def journal_dicts(self):
+        return [entry.to_dict() for entry in self.journal]
+
+    def _confirm(self, action, decisions):
+        last = None
+        for count in range(1, self.max_rereads + 1):
+            self._pause(self.reread_delay)
+            read = self._read_for_maintenance()
+            if read is None:
+                continue
+            verdicts = dict(self._verify(read))
+            self.maintenance = observe_state(self.maintenance, read)
+            self._prune()
+            last = verdicts.get(action, last)
+            if last is not None and (last.effect is Effect.EXPECTED or last.next is Next.SUSPEND):
+                status = "resolved" if last.effect is Effect.EXPECTED else "suspended"
+                return MaintenanceCycle(status, action, last.code, last.effect.value, count, decisions)
+        return MaintenanceCycle("unresolved", action, "no_proof" if last is None else last.code,
+                                None if last is None else last.effect.value, self.max_rereads, decisions)
+
+    def _decide(self, read, only):
+        observer, now = self.observer, self.observer.clock()
+        policy = self.policy if self.policy is not None else observer.config.policy
+        state, options = self.maintenance, {"now": now, "limits": self.limits}
+        calls = {
+            "pause_exit": lambda: decide_pause_exit(read, observer.profile, state, fixed=self.fixed, **options),
+            "f3_open": lambda: decide_f3_open(read, observer.profile, state, fixed=self.fixed, **options),
+            "park": lambda: decide_park(read, observer.profile, policy, state, **options),
+        }
+        decisions = []
+        for action in MAINTENANCE_ACTIONS:
+            if only is not None and action != only:
+                continue
+            decision = calls[action]()
+            decisions.append((action, decision.act, decision.reason))
+            self._journal("decision", action, decision.reason, decision.detail, act=decision.act,
+                          read_seq=read.observation.seq, at=now)
+            if decision.act:
+                return action, decision, tuple(decisions)
+        return None, None, tuple(decisions)
+
+    def _pending(self):
+        state = self.maintenance
+        if state.pause is not None:
+            yield "pause_exit", state.pause, verify_pause_exit
+        if state.f3 is not None:
+            yield "f3_open", state.f3, verify_f3_open
+        if self._park is not None:
+            yield "park", self._park, verify_parked
+
+    def _verify(self, read):
+        """Classe l'effet de chaque tentative en attente sur cette lecture ; ``[(action, verdict)]``. Une lecture qui
+        n'est pas distincte de l'entrée n'est pas comptée comme une preuve."""
+        results = []
+        for action, expectation, verify in list(self._pending()):
+            check = verify(expectation, read)
+            checks = self._checks.setdefault(action, [])
+            if check.code != "not_distinct":
+                checks.append(check)
+            verdict = reconcile(checks) if checks else check
+            self._journal("verification", action, verdict.code, verdict.detail, read_seq=read.observation.seq,
+                          effect=verdict.effect.value, next=verdict.next.value)
+            if action == "park" and (verdict.effect is Effect.EXPECTED or verdict.next is not Next.REREAD
+                                     or verdict.code == "menu_changed"):
+                self._park = None
+            if verdict.next is Next.SUSPEND:
+                self._suspend(action, verdict.code, verdict.detail)
+            results.append((action, verdict))
+        return results
+
+    def _prune(self):
+        active = {name for name, _, _ in self._pending()}
+        for name in [name for name in self._checks if name not in active]:
+            del self._checks[name]
+
+    def _arm_park(self, decision, ended_at):
+        expectation = decision.expectation
+        self._park = replace(expectation, not_before=max(expectation.not_before, ended_at + self.settle))
+        self._checks.pop("park", None)
+
+    def _suspend(self, action, code, detail):
+        if self.suspended is None:
+            self.suspended = f"{action}:{code}"
+            self._journal("suspended", action, code, detail)
+
+    def _read_for_maintenance(self):
+        """Lecture sans stationnement automatique ; ``None`` si illisible (journalisé). L'arrêt d'urgence remonte."""
+        try:
+            return self.observer.observe_report(park=False)
+        except Stopped:
+            raise
+        except Uncertain as error:
+            self._journal("read_failed", "", getattr(error, "code", "unreadable"), str(error))
+            return None
+
+    def _pause(self, seconds):
+        if seconds > 0:
+            getattr(self.observer, "sleep", time.sleep)(seconds)
+
+    def _journal(self, kind, action, reason, detail="", *, at=None, **fields):
+        self._count += 1
+        clock = getattr(self.observer, "clock", time.monotonic)
+        self.journal.append(MaintenanceEntry(self._count, clock() if at is None else at, kind, action, str(reason),
+                                             detail, **{k: v for k, v in fields.items()
+                                                        if k in ("act", "read_seq", "effect", "next")}))
+
     # -- interne -----------------------------------------------------------------------------------------
 
     def _plan(self, action, before):
@@ -588,6 +806,7 @@ class ScreenControl:
 
 def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,
                          qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
+                         fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                          **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
@@ -613,11 +832,13 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
     source_hwnd = getattr(observer.source, "hwnd", None)
     if source_hwnd is not None and inputs.target.get("hwnd") != source_hwnd:
         raise Uncertain("La fenêtre des entrées doit être celle de la source de trames.")
-    control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle)
+    control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
+                            fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay)
     return control.start() if start else control
 
 
 __all__ = [
-    "Holds", "InputAborted", "InputReport", "InputStopped", "MaintenanceResult", "ScreenControl", "ScreenInputs",
+    "Holds", "InputAborted", "InputReport", "InputStopped", "MaintenanceCycle", "MaintenanceEntry",
+    "MaintenanceResult", "ScreenControl", "ScreenInputs",
     "SessionMonitor", "build_screen_control", "monitor_loop", "release_codes", "run_monitor",
 ]
