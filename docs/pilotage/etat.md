@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-11.
-Dernière vérification : 2026-12-12, sur `5d19d4f` augmenté des corrections de la première qualification (commitées avec cette mise à jour) : `ruff check` OK ; `unittest` 640 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK. Simulation, plus lecture de captures réelles de Minecraft 1.20.6 vanilla (solo, instance FTB).
+Dernière vérification : 2026-12-12, sur `24944f8` augmenté de la lecture de la barre d’objets et des bulles (commitée avec cette mise à jour) : `ruff check` OK ; `unittest` 655 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK. Simulation, plus lecture de captures réelles de Minecraft 1.20.6 vanilla (solo, instance FTB).
 
 ## Exigences et état de livraison
 
@@ -27,9 +27,8 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. Corriger la lecture des mains vides sur la vraie barre d’objets et rendre « illisible » un `Targeted Block` entièrement masqué, à partir des captures de la première qualification ; puis relancer `mc.py observe` en jeu (voir la section 1.13 d’[observation-ecran.md](../observation-ecran.md)).
-2. Installer le décor de test (coffres, lit) dans le monde de qualification, figer une nouvelle référence, puis qualifier les interfaces de coffre et les icônes.
-3. Lot L9 (phase jour/nuit et assouplissement de `check_state`), puis E6 (`ScreenControl` : exécution des entrées sur ce backend, séquence de la garde du clic, stationnement du curseur).
+1. Restaurer le monde de qualification, puis installer le décor de test (coffres, lit) dans le monde de qualification, figer une nouvelle référence, puis qualifier en jeu les interfaces de coffre, les icônes et la barre d’objets avec un objet dans chaque main (voir la section 1.13 d’[observation-ecran.md](../observation-ecran.md)).
+2. Lot L9 (phase jour/nuit et assouplissement de `check_state`), puis E6 (`ScreenControl` : exécution des entrées sur ce backend, séquence de la garde du clic, stationnement du curseur).
 3. Dès qu’une session en jeu est possible, qualifier en priorité la lecture F3 (ombre du texte, couleurs, formats des lignes, géométrie) : toutes les valeurs par défaut de L3 sont des hypothèses. Trancher en L7 le code de refus des écrans sans menu (pause, mort, chat : `inconsistent` aujourd’hui, `masked` ou code dédié proposé). Avant L3 : faire valider au joueur l’installation de numpy (version épinglée dans `requirements.txt`).
 3. Qualifier la détection de fenêtre (processus Java, classe `GLFW30`, lecture de l’exécutable) sur l’instance vanilla FTB, sans envoyer d’entrée.
 4. Qualifier la capture et la lecture F3 sur l’instance vanilla de l’application FTB, dans le [monde de qualification](../monde-qualification.md) restauré. Installer d’abord le décor de test (coffres, lit) et figer une nouvelle référence.
@@ -54,7 +53,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 - Détection de fenêtre (`src/minecraftia/window_selection.py`) vérifiée seulement avec des fenêtres simulées : la classe `GLFW30` et la lecture de l’exécutable du processus de l’instance FTB restent à qualifier ; les clients d’une autre bibliothèque de fenêtrage exigent la clé `window`.
 - Chemins de la police (`ascii.png`) et du fichier de langue à configurer à la main dans la clé `screen` : détection automatique depuis l’instance (jar, index d’actifs, lanceur) à faire et à qualifier.
 - Solo avec `pauseOnLostFocus` : le jeu se met en pause dès qu’il perd le premier plan ; E6 devra quitter l’écran de pause par une action bornée et vérifiée.
-- Lecture F3 : une ligne `Targeted Block` entièrement recouverte est lue comme « rien n’est visé » (confiance 0,8) au lieu d’illisible ; mains vides illisibles sur la vraie barre d’objets.
+- Barre d’objets : un objet très sombre dans la case choisie peut être lu comme une case vide (faux « mains vides ») ; objet tenu jamais capturé en jeu. Recouper avec l’identification d’icônes (L5) ou le rendu de la main avant d’autoriser une action qui exige des mains vides.
 - Assemblage (L7) : géométrie de la barre rapide, lignes F3 `facing`/`type` du coffre, rendu de la surbrillance au survol, `PARK_OFFSET`, seuils `burst_gap`, `max_open_gap`, `max_speed` et latence réelle de capture à qualifier ; garde du clic : résiduel d’un contenu qui change puis revient entre deux trames.
 - Interfaces (L4) et icônes (L5) : couleurs du biseau et du fond, positions des cases, écart de 13 px, écrans sans cases, curseur système en jeu, zones de quantité et de durabilité, stabilité des icônes 3D et du reflet, infobulles, noms ambigus du fichier de langue : à qualifier sur 1.20.6. Objets enchantés non identifiables.
 - Lecture F3 (L3) : couleurs, présence de l’ombre, formats des lignes, géométrie, lignes masquées par `reducedDebugInfo` et portée de 6 blocs à qualifier sur 1.20.6 ; `target_chest_partner` non produit (coffre visé refusé).

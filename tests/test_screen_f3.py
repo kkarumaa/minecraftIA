@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import re
 import sys
@@ -25,7 +26,9 @@ from minecraftia.screen_f3 import (
     F3State,
     F3Verdict,
     OpenReason,
+    assemble_f3,
     decide_f3_open,
+    find_toasts,
     read_f3,
     scan_f3,
     verify_f3_opened,
@@ -572,6 +575,118 @@ class Vanilla1206RenderTests(unittest.TestCase):
         self.assertIs(vanilla_read(vanilla_frame(VANILLA_LEFT, behind)).target_block.quality, Quality.INCONSISTENT)
 
 
+# ---------------------------------------------------------------------------------------------------
+# Ligne du bloc visé absente : « rien n'est visé » seulement si la zone où elle serait est libre
+# ---------------------------------------------------------------------------------------------------
+
+SKY_RIGHT = ["Java: 21 64bit", "Mem: 40 400/1000MB", "Allocated: 19 1164MB", "Off-heap: 190MB",
+             "CPU: 32x AMD Ryzen 9 16-Core Processor", None, "Display: 1888x1104 (NVIDIA Corporation)",
+             "NVIDIA GeForce RTX 4090/PCIe/SSE2", "3.2.0 NVIDIA 621.14"]  # regard vers le ciel : aucune ligne de bloc
+SHORT_TARGET = "Targeted Block: 1, 64, 4"  # 144 px d'interface : tient sous une bulle de 160
+NEAR_LEFT = ["Minecraft 1.20.6 (1.20.6/vanilla)"] + [None] * 7 + ["minecraft:overworld FC: 0", None,
+             "XYZ: 1.500 / 64.00000 / 2.500", "Block: 1 64 2 [1 0 2]", None,
+             "Facing: south (Towards positive Z) (0.0 / 30.0)"]  # cible (1, 64, 4) cohérente avec le regard
+
+
+def toast_scene(left, right, *, slot=0, visible=160):
+    return fx.measured_toast(vanilla_frame(left, right), slot, visible=visible)
+
+
+class AbsentTargetTests(unittest.TestCase):
+    """Une ligne entièrement recouverte ne laisse aucun pixel de texte : son absence ne vaut « rien n'est visé » que si
+    la zone attendue (les rangées qui suivent la dernière ligne de droite lue) est vérifiablement libre de bulle."""
+
+    def test_looking_at_the_sky_without_overlay_is_a_valid_nothing(self):
+        reading = vanilla_read(vanilla_frame(VANILLA_LEFT, SKY_RIGHT))
+        self.assertIs(reading.state, F3State.OPEN)
+        for field in (reading.target_block, reading.target_type):
+            self.assertTrue(field.ok)
+            self.assertIsNone(field.value)
+            self.assertEqual(field.confidence, 0.8)
+        self.assertEqual(reading.problems, ())
+        self.assertEqual(reading.position.value, VANILLA_TRUTH["position"])
+
+    def test_bubble_covering_the_whole_line_makes_the_absence_unprovable(self):
+        # lignes de droite lues au-dessus d'une bulle (rangée 2) qui recouvre entièrement la ligne attendue
+        right = ["Java: 21 64bit", "Mem: 40 400/1000MB", "Allocated: 19 1164MB", "Off-heap: 190MB",
+                 "CPU: 32x AMD Ryzen 9 16-Core Processor", None, None, None, SHORT_TARGET]
+        covered = toast_scene(NEAR_LEFT, right, slot=2)
+        scan = scan_f3(covered.frame, TemplateGlyphReader(FONT, 4, style=F3_STYLE), DEFAULT_GEOMETRY, T)
+        self.assertNotIn(("right", 8), scan.texts)  # aucun pixel de texte : la ligne est invisible
+        self.assertEqual(scan.unreadable["right"], 0)  # et rien d'illisible ne la trahit
+        reading = vanilla_read(covered)
+        self.assertTrue(reading.position.ok)
+        for field in (reading.target_block, reading.target_type):
+            self.assertFalse(field.ok)
+            self.assertIs(field.quality, Quality.UNREADABLE)
+        self.assertIn(("unreadable", "target_block"), [(p.code, p.field) for p in reading.problems])
+        self.assertTrue(any("bulle" in p.detail for p in reading.problems if p.field == "target_block"))
+        self.assertTrue(reading.position.ok and reading.yaw.ok)  # les autres champs ne sont pas touchés
+        # la même scène sans la bulle : le bloc visé est lu
+        self.assertEqual(vanilla_read(vanilla_frame(NEAR_LEFT, right)).target_block.value, (1, 64, 4))
+
+    def test_every_right_line_hidden_under_bubbles_is_unprovable(self):
+        reading = vanilla_read(toast_scene(VANILLA_LEFT, [None] * 3))
+        self.assertIs(reading.target_block.quality, Quality.UNREADABLE)
+
+    def test_bubble_over_the_top_lines_is_a_covering_too(self):
+        # bulle du haut, lignes de droite lues dessous : la place exacte de la ligne est inconnue, rien n'est prouvé
+        right = [None] * 4 + SKY_RIGHT[4:]
+        reading = vanilla_read(toast_scene(VANILLA_LEFT, right))
+        self.assertIs(reading.target_block.quality, Quality.UNREADABLE)
+        free = vanilla_read(vanilla_frame(VANILLA_LEFT, right))  # la même scène sans bulle : zone libre
+        self.assertTrue(free.target_block.ok)
+        self.assertIsNone(free.target_block.value)
+
+    def test_bubble_still_sliding_in_is_a_covering_too(self):
+        right = ["Java: 21 64bit", "Mem: 40 400/1000MB", "Allocated: 19 1164MB", "Off-heap: 190MB",
+                 "CPU: 32x AMD Ryzen 9 16-Core Processor", None, None, None, SHORT_TARGET]
+        sliding = toast_scene(NEAR_LEFT, right, slot=2, visible=40)
+        self.assertIs(vanilla_read(sliding).target_block.quality, Quality.UNREADABLE)
+
+    def test_zone_follows_the_side_of_the_target_line(self):
+        """La zone attendue est celle de la colonne de la cible : une bulle à droite ne cache pas une cible à gauche."""
+        plain = vanilla_frame(VANILLA_LEFT, SKY_RIGHT)
+        scan = scan_f3(plain.frame, TemplateGlyphReader(FONT, 4, style=F3_STYLE), DEFAULT_GEOMETRY, T)
+        self.assertEqual(scan.toasts, ())
+        prof = profile(4, (1888, 1104), version="1.20.6")
+        bubble = ((1248, 332, 1888, 460),)  # sur les rangées qui suivent la dernière ligne de droite (rangée 8)
+        self.assertEqual(scan.absence_zone("right"), (1888 - 1040, 0, 1888, 440))
+        for side, hidden in (("right", True), ("left", False)):
+            with self.subTest(side):
+                tampered = dataclasses.replace(scan, toasts=bubble)
+                reading = assemble_f3(tampered, None, prof, T, 1, F3Format(target_side=side), F3Checks())
+                self.assertEqual(reading.target_block.ok, not hidden)
+        # une bulle plus bas que la zone (sous les rangées qui suivent la dernière ligne) ne gêne pas ; au-dessus, si
+        for toasts, ok in ((((1248, 600, 1888, 728),), True), (((1248, 0, 1888, 128),), False)):
+            reading = assemble_f3(dataclasses.replace(scan, toasts=toasts), None, prof, T, 1, F3Format(), F3Checks())
+            self.assertEqual(reading.target_block.ok, ok, toasts)
+        # sans trame connue, l'absence n'est pas établie
+        blind = dataclasses.replace(scan, layout=None)
+        self.assertFalse(assemble_f3(blind, None, prof, T, 1, F3Format(), F3Checks()).target_block.ok)
+
+    def test_toast_detector_on_measured_and_degraded_renders(self):
+        plain = vanilla_frame(VANILLA_LEFT, SKY_RIGHT)
+        self.assertEqual(find_toasts(plain.frame, 4), ())
+        for slot in (0, 1, 4):
+            with self.subTest(slot):
+                found = find_toasts(fx.measured_toast(plain, slot).frame, 4)
+                self.assertEqual(found, ((1888 - 640, slot * 128, 1888, slot * 128 + 128),))
+        sliding = find_toasts(fx.measured_toast(plain, 1, visible=50).frame, 4)
+        self.assertEqual(sliding, ((1888 - 200, 128, 1888, 256),))
+        two = fx.measured_toast(fx.measured_toast(plain, 0), 1)
+        self.assertEqual(len(find_toasts(two.frame, 4)), 2)
+        self.assertEqual(find_toasts("trame", 4), ())
+        self.assertEqual(find_toasts(plain.frame, 0), ())
+        black = fx.Fixture("black", fx.Canvas(1888, 1104, (0, 0, 0)).freeze(), 4)
+        self.assertEqual(find_toasts(black.frame, 4), ())  # un monde noir n'est pas une bulle
+
+    def test_fictive_f3_layouts_without_a_target_stay_conclusive(self):
+        fixture = fx.f3_frame(spec=fx.F3Spec(target=None))
+        self.assertIsNone(read(fixture).target_block.value)
+        self.assertTrue(read(fixture).target_block.ok)
+
+
 class RealCaptureTests(unittest.TestCase):
     """Capture réelle de 1.20.6 vanilla (non versionnée : ``captures/`` est ignoré) ; sautée si elle est absente."""
 
@@ -606,6 +721,8 @@ class RealCaptureTests(unittest.TestCase):
         self.assertEqual(scan.texts[("right", 12)], "minecraft:grass_block")
         self.assertNotIn(("left", 22), scan.texts)  # étiquettes qui recouvrent « Debug charts » : jamais lue tronquée
         self.assertFalse(any(side == "right" and slot < 4 for side, slot in scan.texts))  # sous la bulle de tutoriel
+        self.assertEqual(scan.toasts, ((1888 - 640, 0, 1888, 128),))  # la bulle est reconnue : 160 x 32 px d'interface
+        self.assertEqual(find_toasts(frame, 4), scan.toasts)
 
 
 class OpenDecisionTests(unittest.TestCase):

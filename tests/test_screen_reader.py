@@ -222,58 +222,221 @@ class TestBurst(unittest.TestCase):
             ReaderConfig(font="police")
 
 
-class TestHud(unittest.TestCase):
-    def hud(self, **options):
-        fixture = fx.hud_frame(2, 1280, 720, **options)
-        return read_hud(fixture.frame, 2, captured_at=T), fixture
+INK = (fx.TEXT,)  # couleur du texte de F3 des fixtures
 
-    def test_both_hands_empty(self):
-        reading, _ = self.hud(selected=4)
-        self.assertEqual((reading.selected.value, reading.empty_hands.value), (4, True))
-        self.assertEqual(reading.empty_hands.source, Source.DERIVED)
-        self.assertLess(reading.empty_hands.confidence, 1.0)
+
+def hud_geometry(scale, width, height):
+    """``(gauche, haut)`` de la barre d'objets, écrits ici comme le jeu les calcule (largeur d'interface arrondie en
+    haut), indépendamment de ``read_hud``."""
+    gui_w, gui_h = -(-width // scale), -(-height // scale)
+    return (gui_w // 2 - 91) * scale, (gui_h - 22) * scale
+
+
+class TestHud(unittest.TestCase):
+    """Barre d'objets au rendu MESURÉ sur 1.20.6 vanilla (2026-12-12) : voir ``fx.measured_hud_frame``."""
+
+    def hud(self, scale=2, width=1280, height=720, ink=INK, **options):
+        fixture = fx.measured_hud_frame(scale, width, height, **options)
+        return read_hud(fixture.frame, scale, captured_at=T, ink=ink), fixture
+
+    def test_both_hands_empty_on_every_slot_and_scale(self):
+        for scale, width, height in ((2, 1280, 720), (3, 1920, 1080), (4, 1888, 1104), (2, 1277, 719)):
+            for selected in (0, 4, 8):
+                with self.subTest(scale=scale, size=(width, height), selected=selected):
+                    reading, _ = self.hud(scale, width, height, selected=selected)
+                    self.assertEqual((reading.selected.value, reading.empty_hands.value), (selected, True))
+                    self.assertTrue(reading.empty_hands.ok)
+                    self.assertEqual(reading.empty_hands.source, Source.DERIVED)
+                    self.assertLess(reading.empty_hands.confidence, 1.0)
+                    self.assertEqual(reading.problems, ())
+
+    def test_the_translucent_slot_background_stays_empty_on_any_world(self):
+        # Un canal d'une case vide ne dépasse jamais ``empty_max`` : même sur un monde blanc (ciel, neige).
+        for world in ((255, 255, 255), (200, 220, 255), (90, 130, 60), (20, 20, 20)):
+            with self.subTest(world=world):
+                reading, _ = self.hud(selected=2, world=world)
+                self.assertTrue(reading.empty_hands.ok)
+                self.assertIs(reading.empty_hands.value, True)
+
+    def test_measured_constants_match_the_fixture(self):
+        style = HudStyle()
+        self.assertEqual((style.width, style.height, style.pitch, style.slots), (182, 22, 20, 9))
+        top_world = max(fx.HOTBAR_TINT[i] * fx.HOTBAR_ALPHA // 255 + 69 + 1 for i in (0,))
+        self.assertGreaterEqual(style.empty_max[0], top_world)  # monde blanc + teinte de l'intérieur
+        self.assertLess(max(style.empty_max), 128)  # bien en dessous d'un objet clair
+        left, top = hud_geometry(4, 1888, 1104)
+        self.assertEqual((left, top), (580, 1016))  # les valeurs mesurées sur la capture réelle
+        fixture = fx.measured_hud_frame(4, 1888, 1104)
+        self.assertEqual(fixture.rects["hotbar_0"], Rect(left + 12, top + 12, 64, 64))
 
     def test_item_in_the_selected_slot_or_the_offhand(self):
         hotbar = [None] * 9
         hotbar[2] = ("minecraft:torch", 1)
-        self.assertFalse(self.hud(hotbar=hotbar, selected=2)[0].empty_hands.value)
+        reading, _ = self.hud(hotbar=hotbar, selected=2)
+        self.assertTrue(reading.empty_hands.ok)
+        self.assertIs(reading.empty_hands.value, False)
         # Un objet dans une autre case de la barre n'occupe pas la main.
-        self.assertTrue(self.hud(hotbar=hotbar, selected=3)[0].empty_hands.value)
-        self.assertFalse(self.hud(offhand=("minecraft:coal", 4), selected=3)[0].empty_hands.value)
+        self.assertIs(self.hud(hotbar=hotbar, selected=3)[0].empty_hands.value, True)
+        for item in ("minecraft:coal", "minecraft:iron_ingot", "minecraft:stick"):
+            reading, _ = self.hud(offhand=(item, 4), selected=3)
+            self.assertTrue(reading.empty_hands.ok, item)
+            self.assertIs(reading.empty_hands.value, False, item)
+        both, _ = self.hud(hotbar=hotbar, offhand=("minecraft:coal", 4), selected=2)
+        self.assertIs(both.empty_hands.value, False)
 
     def test_selection_marker_missing_or_ambiguous_is_unreadable(self):
-        fixture = fx.hud_frame(2, 1280, 720, selected=1)
-        left = (1280 - 182 * 2) // 2
-        top = 720 - 23 * 2
-        hidden = paint(fixture, Rect(left + 20 * 1 * 2, top - 2, 44, 2), (30, 30, 30))
-        result = read_hud(hidden.frame, 2, captured_at=T)
+        fixture = fx.measured_hud_frame(2, 1280, 720, selected=1)
+        left, top = hud_geometry(2, 1280, 720)
+        # rangée noire du repère recouverte : aucune case choisie
+        hidden = paint(fixture, Rect(left + 20 * 1 * 2 - 2, top - 2, 48, 2), (30, 60, 30))
+        result = read_hud(hidden.frame, 2, captured_at=T, ink=INK)
         self.assertFalse(result.empty_hands.ok)
         self.assertEqual(result.empty_hands.quality, Quality.UNREADABLE)
-        both = paint(fixture, Rect(left + 20 * 5 * 2, top - 2, 44, 2), (255, 255, 255))
-        both = paint(both, Rect(left + 20 * 5 * 2, top + 42, 44, 2), (255, 255, 255))
-        self.assertFalse(read_hud(both.frame, 2, captured_at=T).empty_hands.ok)
+        self.assertFalse(result.selected.ok)
+        # un second repère : ambiguïté
+        other = fx.measured_hud_frame(2, 1280, 720, selected=6)
+        both = paint(fixture, Rect(left + 20 * 6 * 2 - 2, top - 2, 48, 2), (0, 0, 0))
+        both = paint(both, Rect(left + 20 * 6 * 2, top, 44, 2), (213, 232, 208))
+        self.assertFalse(read_hud(both.frame, 2, captured_at=T, ink=INK).empty_hands.ok)
+        self.assertTrue(read_hud(other.frame, 2, captured_at=T, ink=INK).empty_hands.ok)
 
-    def test_covered_frames_are_never_read_as_empty(self):
-        fixture = fx.hud_frame(2, 1280, 720, selected=0)
-        left = (1280 - 182 * 2) // 2
-        top = 720 - 23 * 2
-        selected_cell = Rect(left + 2, top + 2, 36, 36)
-        self.assertFalse(read_hud(paint(fixture, selected_cell).frame, 2, captured_at=T).empty_hands.ok)
-        offhand = Rect(left - 58, top + 2, 36, 36)
-        self.assertFalse(read_hud(paint(fixture, offhand).frame, 2, captured_at=T).empty_hands.ok)
-        # Une main occupée reste établie même si l'autre est masquée : elle n'est pas vide.
-        occupied = fx.hud_frame(2, 1280, 720, selected=0, hotbar=[("minecraft:torch", 1)] + [None] * 8)
-        covered = paint(occupied, offhand)
-        self.assertFalse(read_hud(covered.frame, 2, captured_at=T).empty_hands.value)
+    def test_text_over_the_bar_is_never_read_as_empty(self):
+        """F3 qui descend jusqu'à la barre : la case choisie ou la main secondaire recouverte est illisible."""
+        scale = 2
+        left, top = hud_geometry(scale, 1280, 720)
 
-    def test_other_scales_and_invalid_input(self):
-        fixture = fx.hud_frame(3, 1920, 1080, selected=8)
+        def inked(fixture, x, y, width=24):
+            canvas = fx.Canvas(1280, 720)
+            canvas.pixels = bytearray(fixture.frame.rgb)
+            canvas.rect(x, y, width * scale, 5 * scale, fx.TEXT)  # trait de la couleur du texte de F3
+            return canvas.freeze()
+
+        fixture = fx.measured_hud_frame(scale, 1280, 720, selected=3)
+        cases = {
+            "contre la case choisie": (left + 20 * 3 * scale + 24 * scale, top + 6 * scale),
+            "sur la case voisine": (left + 20 * 4 * scale, top + 6 * scale),
+            "à gauche de la main secondaire": (left - 50 * scale, top + 6 * scale),
+            "sur la main secondaire": (left - 29 * scale, top + 6 * scale),
+        }
+        for name, (x, y) in cases.items():
+            with self.subTest(name):
+                reading = read_hud(inked(fixture, x, y), scale, captured_at=T, ink=INK)
+                self.assertFalse(reading.empty_hands.ok)
+                self.assertEqual(reading.empty_hands.quality, Quality.UNREADABLE)
+                self.assertEqual([p.code for p in reading.problems], ["unreadable"])
+        # trop loin pour toucher la case ou la main secondaire : la lecture reste établie
+        far = inked(fixture, left + 20 * 8 * scale, top + 6 * scale, 12)
+        self.assertIs(read_hud(far, scale, captured_at=T, ink=INK).empty_hands.value, True)
+
+    def test_text_over_an_occupied_slot_is_unreadable_not_occupied(self):
+        scale = 2
+        left, top = hud_geometry(scale, 1280, 720)
+        hotbar = [None] * 9
+        hotbar[0] = ("minecraft:torch", 1)
+        fixture = fx.measured_hud_frame(scale, 1280, 720, hotbar=hotbar, selected=0)
+        self.assertIs(read_hud(fixture.frame, scale, captured_at=T, ink=INK).empty_hands.value, False)
+        canvas = fx.Canvas(1280, 720)
+        canvas.pixels = bytearray(fixture.frame.rgb)
+        canvas.rect(left + 20 * scale + 2 * scale, top + 6 * scale, 20 * scale, 5 * scale, fx.TEXT)
+        self.assertFalse(read_hud(canvas.freeze(), scale, captured_at=T, ink=INK).empty_hands.ok)
+        # sans la couleur du texte de F3 en argument, rien ne dit que c'est du texte : la case reste occupée
+        self.assertIs(read_hud(canvas.freeze(), scale, captured_at=T).empty_hands.value, False)
+
+    def test_covered_slot_or_offhand_is_never_read_as_empty(self):
+        scale = 2
+        left, top = hud_geometry(scale, 1280, 720)
+        fixture = fx.measured_hud_frame(scale, 1280, 720, selected=0)
+        # surcouche sombre opaque sur l'intérieur de la case choisie (infobulle) : hors de la bande du fond d'une case
+        covered = paint(fixture, Rect(left + 3 * scale, top + 3 * scale, 16 * scale, 16 * scale))
+        self.assertIsNot(read_hud(covered.frame, scale, captured_at=T, ink=INK).empty_hands.value, True)
+        # surcouche claire (bulle, texte, cœurs) : objet ou recouvrement, jamais vide
+        light = paint(fixture, Rect(left + 3 * scale, top + 3 * scale, 16 * scale, 16 * scale), (230, 230, 230))
+        self.assertIsNot(read_hud(light.frame, scale, captured_at=T, ink=INK).empty_hands.value, True)
+        # cadre de la main secondaire à demi masqué : ni vide ni occupée
+        with_offhand = fx.measured_hud_frame(scale, 1280, 720, selected=0, offhand=("minecraft:coal", 2))
+        masked = paint(with_offhand, Rect(left - 29 * scale, top + 3 * scale, 6 * scale, 16 * scale), fx.TOOLTIP)
+        result = read_hud(masked.frame, scale, captured_at=T, ink=INK)
+        self.assertFalse(result.empty_hands.ok)
+        self.assertEqual(result.empty_hands.quality, Quality.UNREADABLE)
+        # main occupée + main secondaire masquée : la main occupée reste établie
+        occupied = fx.measured_hud_frame(scale, 1280, 720, selected=0, hotbar=[("minecraft:torch", 1)] + [None] * 8,
+                                         offhand=("minecraft:coal", 2))
+        masked = paint(occupied, Rect(left - 29 * scale, top + 3 * scale, 6 * scale, 16 * scale), fx.TOOLTIP)
+        self.assertIs(read_hud(masked.frame, scale, captured_at=T, ink=INK).empty_hands.value, False)
+
+    def test_dark_pixels_where_the_offhand_frame_would_be_are_undecidable(self):
+        scale = 2
+        left, top = hud_geometry(scale, 1280, 720)
+        fixture = fx.measured_hud_frame(scale, 1280, 720, selected=0)
+        shade = paint(fixture, Rect(left - 29 * scale, top + 5 * scale, 2 * scale, 6 * scale), (0, 0, 0))  # monde noir
+        result = read_hud(shade.frame, scale, captured_at=T, ink=INK)
+        self.assertFalse(result.empty_hands.ok)
+        self.assertEqual(result.empty_hands.quality, Quality.UNREADABLE)
+        black_world, _ = self.hud(selected=0, world=(0, 0, 0))
+        self.assertFalse(black_world.empty_hands.ok)  # monde entièrement noir : cadre absent non prouvable
+
+    def test_bar_outside_the_frame_or_invalid_input(self):
+        fixture = fx.measured_hud_frame(3, 1920, 1080, selected=8)
         reading = read_hud(fixture.frame, 3, captured_at=T)
         self.assertEqual((reading.selected.value, reading.empty_hands.value), (8, True))
         self.assertFalse(read_hud(fixture.frame, 2, captured_at=T).empty_hands.ok)  # mauvaise échelle
         self.assertFalse(read_hud("trame", 2, captured_at=T).empty_hands.ok)
-        with self.assertRaises(Uncertain):
-            HudStyle(width=0)
+        tiny = fx.Canvas(200, 40).freeze()
+        self.assertFalse(read_hud(tiny, 2, captured_at=T).empty_hands.ok)
+        for bad in ({"width": 0}, {"empty_max": (1, 2)}, {"offhand_gray": (200, 100)}, {"interior": 30}):
+            with self.assertRaises(Uncertain):
+                HudStyle(**bad)
+
+
+class RealHudCaptureTests(unittest.TestCase):
+    """Captures réelles de 1.20.6 vanilla (non versionnées : ``captures/`` est ignoré) ; sautées si absentes."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+    CAPTURES = {"f3_open": "qualif3-20261212-001025", "f3_closed": "qualif2-20261212-001001"}
+
+    def read(self, folder):
+        from runtime.client_files import read_png
+
+        from minecraftia.screen_f3 import F3_STYLE
+        from minecraftia.screen_observation import Field
+        from minecraftia.screen_profile import ClientProfile
+        from minecraftia.screen_text import font_from_glyph_sheet
+
+        capture, config = self.ROOT / "captures" / folder / "apres.png", self.ROOT / "config.local.json"
+        if not capture.is_file() or not config.is_file():
+            self.skipTest("capture réelle ou config.local.json absents (fichiers locaux, non versionnés)")
+        screen = json.loads(config.read_text(encoding="utf-8")).get("screen") or {}
+        if not screen.get("font_path") or not Path(screen["font_path"]).exists():
+            self.skipTest("police du client introuvable (clé screen.font_path)")
+        font = font_from_glyph_sheet(read_png(screen["font_path"], screen.get("font_member")))
+        sheet = read_png(capture)
+        frame = fx.FakeFrame(sheet.width, sheet.height, bytes(sheet.data))
+
+        def config_field(value):
+            return Field.valid(value, Source.CONFIG, 0.9, None, "capture réelle")
+        profile = ClientProfile(
+            resolution=(sheet.width, sheet.height), version=config_field("1.20.6"), language=config_field("en_us"),
+            gui_scale=Field.valid(4, Source.DERIVED, 1.0, None, "capture réelle"),
+            resource_packs=config_field(("vanilla",)), key_codes=config_field((("key.forward", 0x11),)),
+            reduced_debug_info=config_field(False))
+        first, last = burst(frame, win=fx.window(sheet.width, sheet.height))
+        return read_screen(ReaderConfig(font=font, f3_style=F3_STYLE), profile, first, last, session_prefix="real")
+
+    def test_real_bar_is_read_with_empty_hands_f3_open_or_closed(self):
+        for name, folder in self.CAPTURES.items():
+            with self.subTest(name):
+                result = self.read(folder)
+                self.assertEqual(result.observation.interface.value, Interface.WORLD)
+                hands = result.observation.world.empty_hands
+                self.assertTrue(hands.ok, hands.evidence)
+                self.assertIs(hands.value, True)
+                self.assertEqual(result.hud.selected.value, 0)  # case 1 sélectionnée
+                self.assertNotIn("empty_hands", [p.field for p in result.observation.problems])
+
+    def test_real_f3_capture_still_reads_the_targeted_block(self):
+        world = self.read(self.CAPTURES["f3_open"]).observation.world
+        self.assertEqual(world.target_block.value, (-5, -61, 11))
+        self.assertTrue(world.target_type.ok)
 
 
 class TestChestPartner(unittest.TestCase):

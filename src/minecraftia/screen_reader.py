@@ -36,7 +36,9 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .screen_contracts import CapturedFrame, CursorState, Rect, frame_ok, region
+import numpy as np
+
+from .screen_contracts import CapturedFrame, CursorState, Rect, frame_ok
 from .screen_f3 import (
     DEFAULT_CHECKS,
     DEFAULT_FORMAT,
@@ -51,7 +53,7 @@ from .screen_f3 import (
     read_f3,
     scan_f3,
 )
-from .screen_layout import DEFAULT_SLOT_STYLE, DEFAULT_TEMPLATES, SlotStyle, color_mask, pixels_of, slot_frames
+from .screen_layout import DEFAULT_TEMPLATES, color_mask, pixels_of
 from .screen_menus import (
     DEFAULT_STYLE as DEFAULT_MENU_STYLE,
 )
@@ -99,31 +101,61 @@ def unknown_phase(first, last):
 
 @dataclass(frozen=True)
 class HudStyle:
-    """Barre rapide et main secondaire, en px d'interface (hypothèse à qualifier ; remplaçable).
+    """Barre d'objets et main secondaire, en px d'interface. **Mesuré sur 1.20.6 vanilla, 2026-12-12** (captures
+    réelles, échelle 4, zone cliente 1888 x 1104, recoupé avec ``hotbar.png``, ``hotbar_selection.png`` et
+    ``hotbar_offhand_left.png`` du client) ; remplaçable, à qualifier pour chaque autre version ou pack de ressources.
 
-    La barre fait ``width`` de large, centrée, ``bottom`` px au-dessus du bas de l'écran ; la case ``i`` est à
-    ``first_dx + pitch * i`` du bord gauche de la barre et ``slot_dy`` sous son haut ; le repère de la case choisie
-    est une bande de ``selection`` (couleur) de ``selection_width`` px au-dessus (``-1``) et en dessous (``21``) de la
-    barre, devant la case. La main secondaire est à ``offhand_dx`` du bord gauche de la barre."""
+    Géométrie vanilla : largeur d'interface ``ceil(largeur / échelle)``, barre de ``width x height`` (182 x 22) à
+    ``x = largeur_interface // 2 - 91`` et ``y = hauteur_interface - 22``, case ``n`` à ``pitch * n`` (pas de 20) du
+    bord gauche. Rendu mesuré :
+
+    - **repère de la case choisie** (``hotbar_selection.png``, 24 x 23 px, posé à ``(-1, -1)`` de la case) : opaque sur
+      son pourtour, sa rangée 0 est du noir pur (``selection_edge``, 24 px) et sa rangée 1 est claire (canaux de
+      195 à 255, ``selection_light``) de la colonne 1 à la colonne 21 ; sur une case non choisie, la rangée juste
+      au-dessus de la barre est le monde et la première rangée de la barre est noire : ce couple n'existe que sous le
+      repère ;
+    - **fond d'une case** : translucide (teinte olive ``c`` à l'opacité 186/255, intérieur de 16 x 16 px à
+      ``(interior, interior)`` de la case) : le monde y reste visible, assombri. Un canal d'un pixel de case VIDE vaut
+      ``(186 x c + 69 x monde) / 255`` : au plus ``empty_max`` (107, 104, 82) quel que soit le monde et, hors du
+      pourtour d'un pixel de la case, au moins ``empty_min`` (12, 12, 1). Tout pixel hors de cette bande est un objet
+      ou une surcouche. **Limite** : un objet dont tous les pixels restent dans la bande (charbon, obsidienne...)
+      n'est pas distinguable d'une case vide par la couleur seule ;
+    - **main secondaire** (``hotbar_offhand_left.png``, 29 x 24 px, posé à ``offhand_dx`` de la barre) : dessinée
+      SEULEMENT si la main secondaire porte un objet. Colonne 0 du cadre sombre (canaux <= ``offhand_dark``),
+      colonne 1 d'un gris neutre (``offhand_gray``), colonne 21 sombre, sur les rangées de l'intérieur ;
+    - **texte de F3** : une couleur d'encre de F3 (argument ``ink`` de ``read_hud``) posée à moins de
+      ``overlay_margin`` px d'interface d'une case la dit recouverte."""
 
     width: int = 182
-    bottom: int = 23
-    first_dx: int = 1
+    height: int = 22
     pitch: int = 20
-    slot_dy: int = 1
-    selection_color: tuple = (255, 255, 255)
-    selection_width: int = 22
-    selection_rows: tuple = (-1, 21)
+    slots: int = 9
+    selection_dx: int = -1
+    selection_dy: int = -1
+    selection_width: int = 24
+    selection_edge: tuple = (0, 0, 0)
+    selection_light: int = 195
+    interior: int = 3
+    interior_size: int = 16
+    empty_max: tuple = (107, 104, 82)
+    empty_min: tuple = (12, 12, 1)
     offhand_dx: int = -29
-    slot: SlotStyle = DEFAULT_SLOT_STYLE
+    offhand_dark: int = 8
+    offhand_gray: tuple = (138, 172)
+    overlay_margin: int = 8
 
     def __post_init__(self):
-        ints = (self.width, self.bottom, self.first_dx, self.pitch, self.slot_dy, self.selection_width,
-                self.offhand_dx, *self.selection_rows)
-        if (any(type(v) is not int for v in ints) or self.width < 18 or self.bottom < 1 or self.pitch < 18
-                or self.selection_width < 1 or len(self.selection_rows) != 2
-                or not (isinstance(self.selection_color, tuple) and len(self.selection_color) == 3)
-                or not isinstance(self.slot, SlotStyle)):
+        ints = (self.width, self.height, self.pitch, self.slots, self.selection_dx, self.selection_dy,
+                self.selection_width, self.selection_light, self.interior, self.interior_size, self.offhand_dx,
+                self.offhand_dark, self.overlay_margin)
+        if (any(type(v) is not int for v in ints) or self.width < 18 or self.height < 18 or self.pitch < 18
+                or self.slots < 1 or self.selection_width < 4 or self.interior < 0 or self.interior_size < 4
+                or self.interior + self.interior_size > self.height or self.overlay_margin < 0
+                or not (isinstance(self.selection_edge, tuple) and len(self.selection_edge) == 3)
+                or not all(isinstance(c, tuple) and len(c) == 3 and all(type(v) is int and 0 <= v <= 255 for v in c)
+                           for c in (self.empty_max, self.empty_min))
+                or not (isinstance(self.offhand_gray, tuple) and len(self.offhand_gray) == 2
+                        and 0 <= self.offhand_gray[0] <= self.offhand_gray[1] <= 255)):
             raise Uncertain("Style de barre rapide invalide.")
 
 
@@ -225,13 +257,6 @@ class Memory:
 # ---------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class _Crop:
-    width: int
-    height: int
-    rgb: bytes
-
-
-@dataclass(frozen=True)
 class HudReading:
     empty_hands: Field
     selected: Field  # indice de la case choisie (0..8)
@@ -243,56 +268,113 @@ def _hud_unknown(captured_at, why, quality=Quality.UNREADABLE):
     return HudReading(gone, gone, (Problem(quality.value, "empty_hands", why),))
 
 
-def _slot_state(frame, pixels, rect, scale, style):
-    """``'empty'``, ``'occupied'`` ou ``None`` (cadre non retrouvé) pour une case de la barre rapide."""
-    if not rect.within(frame.width, frame.height):
+def _ink_near(pixels, x0, x1, y0, y1, ink, hole=None):
+    """Vrai si une couleur d'``ink`` apparaît dans la fenêtre (px, bornes hautes exclues), sauf dans ``hole``
+    ``(x0, x1, y0, y1)`` : le texte de F3 posé sur ou contre une case la recouvre."""
+    if not ink:
+        return False
+    x0, y0 = max(x0, 0), max(y0, 0)
+    window = pixels[y0:y1, x0:x1]
+    mask = np.zeros(window.shape[:2], dtype=bool)
+    for color in ink:
+        mask |= color_mask(window, color)
+    if hole is not None:
+        hx0, hx1, hy0, hy1 = hole
+        mask[max(hy0 - y0, 0):max(hy1 - y0, 0), max(hx0 - x0, 0):max(hx1 - x0, 0)] = False
+    return bool(mask.any())
+
+
+def _selected_slots(pixels, left, top, scale, style):
+    """Indices des cases dont le repère de sélection est retrouvé (rangée 0 noire, rangée 1 claire)."""
+    found = []
+    for index in range(style.slots):
+        x = left + (style.pitch * index + style.selection_dx) * scale
+        edge = pixels[top + style.selection_dy * scale:top + (style.selection_dy + 1) * scale,
+                      x:x + style.selection_width * scale]
+        light = pixels[top:top + scale, x + scale:x + (style.selection_width - 2) * scale]
+        if bool(color_mask(edge, style.selection_edge).all()) and bool((light >= style.selection_light).all()):
+            found.append(index)
+    return found
+
+
+def _main_hand(pixels, left, top, scale, style, index, ink):
+    """``'empty'``, ``'occupied'`` ou ``None`` (case recouverte) pour la case choisie."""
+    x0 = left + style.pitch * index * scale
+    a, b = style.interior * scale, (style.interior + style.interior_size) * scale
+    inner = pixels[top + a:top + b, x0 + a:x0 + b]
+    core = pixels[top + a + scale:top + b - scale, x0 + a + scale:x0 + b - scale]  # sans le pourtour d'un pixel
+    off_band = (bool((inner > np.array(style.empty_max, dtype=np.uint8)).any())
+                or bool((core < np.array(style.empty_min, dtype=np.uint8)).any()))
+    margin = style.overlay_margin * scale
+    covered = _ink_near(pixels, x0 - margin, x0 + style.pitch * scale + margin, top - scale, top + style.height * scale,
+                        ink, hole=(x0 + a, x0 + b, top + a, top + b))
+    if covered:
         return None
-    if (0, 0) not in slot_frames(_Crop(rect.width, rect.height, region(frame, rect)), scale, style):
+    return "occupied" if off_band else "empty"
+
+
+def _off_hand(pixels, left, top, scale, style, ink):
+    """``'occupied'`` (cadre de la main secondaire retrouvé), ``'empty'`` (aucun cadre et fenêtre libre) ou ``None``.
+
+    Le jeu ne dessine le cadre que si la main secondaire porte un objet : son absence ne prouve une main vide que si
+    rien ne peut le cacher (aucun texte de F3 à proximité) et si aucun pixel sombre ne pourrait être un bord."""
+    x = left + style.offhand_dx * scale
+    a, b = style.interior * scale, (style.interior + style.interior_size) * scale
+    columns = {c: pixels[top + a:top + b, x + c * scale:x + (c + 1) * scale] for c in (0, 1, 21)}
+    dark = (style.offhand_dark,) * 3
+    lo, hi = style.offhand_gray
+    frame = (bool((columns[0] <= dark).all()) and bool((columns[21] <= dark).all())
+             and bool(((columns[1] >= lo) & (columns[1] <= hi)).all())
+             and bool((np.ptp(columns[1].astype(np.int16), axis=2) <= 1).all()))
+    if frame:
+        return "occupied"
+    if bool((columns[0] <= dark).any()) or bool((columns[21] <= dark).any()):
+        return None  # un bord sombre à demi visible : cadre masqué ou monde très sombre, indécidable
+    margin = style.overlay_margin * scale
+    if _ink_near(pixels, x - margin, x + 22 * scale + margin, top - scale, top + style.height * scale, ink):
         return None
-    inner = pixels[rect.y + scale:rect.y + 17 * scale, rect.x + scale:rect.x + 17 * scale]
-    uniform = bool(color_mask(inner, style.fill, style.tolerance).all())
-    return "empty" if uniform else "occupied"
+    return "empty"
 
 
-def read_hud(frame, scale, *, captured_at, style: HudStyle = HudStyle()) -> HudReading:
-    """Mains vides : case choisie de la barre rapide et main secondaire, lues sur une vue de jeu.
+def read_hud(frame, scale, *, captured_at, style: HudStyle = HudStyle(), ink=()) -> HudReading:
+    """Mains vides : case choisie de la barre d'objets et main secondaire, lues sur une vue de jeu (rendu mesuré :
+    ``HudStyle``). ``ink`` : couleurs du texte de F3, qui recouvre la barre quand il descend jusqu'à elle.
 
-    La case choisie est celle dont les deux bandes de repère sont entièrement de la couleur de sélection (une
-    seule, sinon illisible) ; une case est « vide » si son cadre est retrouvé et son intérieur d'une seule
-    couleur de fond. Cadre introuvable (infobulle, pack, main secondaire absente) ⇒ illisible, jamais vide."""
+    La case choisie est celle dont le repère de sélection est retrouvé (une seule, sinon illisible). Elle est « vide »
+    si son fond ne montre que le monde assombri, « occupée » sinon ; la main secondaire est vide si son cadre, que le
+    jeu ne dessine que pour un objet, est absent. Une case ou une main secondaire dont la lecture est recouverte
+    (texte de F3 à proximité) ou indécidable est illisible, jamais vide."""
     if not frame_ok(frame) or type(scale) is not int or scale < 1:
         return _hud_unknown(captured_at, "trame ou échelle invalide")
     pixels = pixels_of(frame)
-    left = (frame.width - style.width * scale) // 2
-    top = frame.height - style.bottom * scale
-    up, down = (top + row * scale for row in style.selection_rows)
-    selected = []
-    for index in range(9):
-        x = left + style.pitch * index * scale
-        width = style.selection_width * scale
-        if not (0 <= x and x + width <= frame.width and 0 <= up and down + scale <= frame.height):
-            return _hud_unknown(captured_at, "barre rapide hors de la trame")
-        bands = (pixels[up:up + scale, x:x + width], pixels[down:down + scale, x:x + width])
-        if all(bool(color_mask(band, style.selection_color).all()) for band in bands):
-            selected.append(index)
-    if len(selected) != 1:
-        return _hud_unknown(captured_at, f"{len(selected)} repères de sélection retrouvés : case choisie non établie")
-    index = selected[0]
-    cell = Rect(left + (style.first_dx + style.pitch * index) * scale, top + style.slot_dy * scale,
-                18 * scale, 18 * scale)
-    hand = _slot_state(frame, pixels, cell, scale, style.slot)
-    selected_field = Field.valid(index, Source.SCREEN, 0.9, captured_at, "repère de sélection de la barre rapide")
-    if hand is None:
-        return _hud_unknown(captured_at, "cadre de la case choisie introuvable")
-    if hand == "occupied":
-        empty = Field.valid(False, Source.DERIVED, DERIVED_CONFIDENCE, captured_at, "case choisie occupée")
+    gui_width, gui_height = -(-frame.width // scale), -(-frame.height // scale)  # arrondis en haut comme le jeu
+    left = (gui_width // 2 - style.width // 2) * scale
+    top = (gui_height - style.height) * scale
+    reach = style.interior + style.interior_size  # rangées de la barre que la lecture exige dans la trame
+    margin = style.overlay_margin * scale
+    first = left + min(style.offhand_dx, style.selection_dx) * scale - margin
+    last = left + (style.pitch * (style.slots - 1) + style.selection_width + style.selection_dx) * scale
+    if (first < 0 or last > frame.width or top + style.selection_dy * scale < 0 or top + reach * scale > frame.height):
+        return _hud_unknown(captured_at, "barre d'objets hors de la trame")
+    found = _selected_slots(pixels, left, top, scale, style)
+    if len(found) != 1:
+        return _hud_unknown(captured_at, f"{len(found)} repères de sélection retrouvés : case choisie non établie")
+    index = found[0]
+    selected_field = Field.valid(index, Source.SCREEN, 0.9, captured_at, "repère de sélection de la barre d'objets")
+    main = _main_hand(pixels, left, top, scale, style, index, tuple(ink))
+    off = _off_hand(pixels, left, top, scale, style, tuple(ink))
+    if main == "occupied":
+        why = "case choisie occupée"
+    elif off == "occupied":
+        why = "main secondaire occupée"
+    elif main == "empty" and off == "empty":
+        empty = Field.valid(True, Source.DERIVED, DERIVED_CONFIDENCE, captured_at,
+                            "case choisie et main secondaire vides (aucun cadre de main secondaire)")
         return HudReading(empty, selected_field)
-    off = Rect(left + style.offhand_dx * scale, top + style.slot_dy * scale, 18 * scale, 18 * scale)
-    second = _slot_state(frame, pixels, off, scale, style.slot)
-    if second is None:
-        return _hud_unknown(captured_at, "main secondaire non retrouvée : vide ou masquée, indécidable")
-    empty = Field.valid(second == "empty", Source.DERIVED, DERIVED_CONFIDENCE, captured_at,
-                        "case choisie vide ; main secondaire " + ("vide" if second == "empty" else "occupée"))
+    else:
+        what = "case choisie" if main is None else "main secondaire"
+        return _hud_unknown(captured_at, f"{what} recouverte ou indécidable : jamais prise pour vide")
+    empty = Field.valid(False, Source.DERIVED, DERIVED_CONFIDENCE, captured_at, why)
     return HudReading(empty, selected_field)
 
 
@@ -522,7 +604,8 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     stationary = stationary_field(f3_first, f3_last, first, last)
     hud = None
     if kind is Interface.WORLD and scale is not None:
-        hud = read_hud(last.frame, scale, captured_at=last.captured_at, style=config.hud)
+        hud = read_hud(last.frame, scale, captured_at=last.captured_at, style=config.hud,
+                       ink=(config.f3_style.color,))
         problems.extend(hud.problems)
     partner = NOT_READ
     if f3_last.target_type.ok and f3_last.target_type.value == "chest" and f3_last.target_block.ok \

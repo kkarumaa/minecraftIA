@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Barre d’objets et bulles sur captures réelles
+
+- **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agent Sonnet (corrections), Haiku (vérifications).
+- **Objectif de la session :** traiter les deux écarts restants de la première qualification.
+- **Réalisé :** `src/minecraftia/screen_reader.py` (`HudStyle` mesuré, lecture des mains), `src/minecraftia/screen_f3.py` (`find_toasts`, absence de `Targeted Block` non concluante sous une bulle), fixtures et tests (`tests/screen_fixtures.py`, `tests/test_screen_reader.py`, `tests/test_screen_f3.py`). Sprites du jar 1.20.6 lus en lecture seule pour recouper les mesures. Section 1.13 de `docs/observation-ecran.md` mise à jour.
+- **Vérifications :** `ruff check` OK ; `unittest` 655 tests OK, 1 sauté ; `compileall` OK ; `pip check` OK. Captures réelles 1.20.6 : `empty_hands = True` validé, bloc visé toujours lu.
+- **Décisions :** échec fermé de l’absence de bloc visé sous une bulle.
+- **Non terminé / blocages :** objet tenu non capturé ; risque d’objet sombre lu comme case vide (dette). Monde de qualification à restaurer.
+- **Passation :** restaurer le monde, installer le décor de test, qualifier coffres, icônes et barre avec objets.
+
 ## 2026-12-12 — Première qualification en jeu de l’observation par écran
 
 - **Agent / modèle :** Claude Code (Opus 5.5) en chef de projet ; sous-agents Sonnet (configuration locale, qualification, corrections), Haiku (vérifications).

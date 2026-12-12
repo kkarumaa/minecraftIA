@@ -33,7 +33,11 @@ MAX_XZ = 30_000_000.0  # limite du monde (bordure maximale), au-delà la lecture
 MAX_Y = 32768.0
 FULL_CONFIDENCE = 1.0  # champ recoupé par une autre ligne
 LINE_CONFIDENCE = 0.95  # une ligne lue par gabarits exacts, non recoupée
-ABSENCE_CONFIDENCE = 0.8  # absence de ligne de bloc visé : « rien n'est visé »
+ABSENCE_CONFIDENCE = 0.8  # absence de ligne de bloc visé : « rien n'est visé » (seulement si la zone est libre)
+ABSENCE_ZONE_ROWS = 3  # rangées après la dernière ligne lue de la colonne : où la ligne absente serait au plus bas
+ABSENCE_ZONE_WIDTH = 260  # largeur (px d'interface) de la zone : « Targeted Block: -30000000, -64, -30000000 » tient
+TOAST_WIDTH, TOAST_HEIGHT, TOAST_SLOTS = 160, 32, 5  # bulles (toasts) en haut à droite, les unes sous les autres
+TOAST_MIN_RUN = 4  # largeur minimale (px d'interface) d'une bulle qui glisse encore hors de l'écran
 POSITION_NOT_CROSSED = 0.9  # position lue sans la ligne « Block » pour la recouper
 F3_KEY = "key.keyboard.f3"  # touche physique fixe en vanilla (pas un raccourci d'options.txt) ; surchargeable
 DIRECTIONS = {"north": 180.0, "east": -90.0, "south": 0.0, "west": 90.0}  # lacet central de chaque direction
@@ -216,9 +220,27 @@ class _Scan:
     texts: dict = field(default_factory=dict)  # (côté, ligne) -> texte
     unreadable: dict = field(default_factory=lambda: {"left": 0, "right": 0})
     lines: int = 0
+    toasts: tuple = ()  # rectangles des bulles (toasts) reconnues sur la trame
+    layout: tuple | None = None  # (largeur, hauteur, échelle, première ligne, pas) : où une ligne absente serait
 
     def unreadable_on(self, side):
         return sum(self.unreadable.values()) if side == "any" else self.unreadable[side]
+
+    def absence_zone(self, side):
+        """Rectangle (px) de la colonne ``side`` où une bulle pourrait cacher la ligne absente : depuis le haut de
+        l'écran jusqu'aux rangées qui suivent sa dernière ligne lue (depuis la dernière ligne de n'importe quelle
+        colonne si celle-ci n'en montre aucune). La ligne attendue serait dans les dernières rangées, mais la position
+        exacte n'est pas connue (autant de lignes que le client en affiche) : tout ce qui est au-dessus compte.
+        ``None`` : trame inconnue."""
+        if self.layout is None:
+            return None
+        width, height, scale, first, pitch = self.layout
+        slots = [slot for (column, slot) in self.texts if column == side] or [slot for (_, slot) in self.texts]
+        last = max(slots) if slots else -1
+        y1 = min(height, (first + (last + 1 + ABSENCE_ZONE_ROWS) * pitch) * scale)
+        span = min(width, ABSENCE_ZONE_WIDTH * scale)
+        x0, x1 = (width - span, width) if side == "right" else (0, span)
+        return (x0, 0, x1, y1)
 
 
 def read_f3(frame, profile: ClientProfile, *, captured_at, font: GlyphFont, format: F3Format = DEFAULT_FORMAT,
@@ -242,7 +264,8 @@ def scan_f3(frame, reader, geometry, captured_at):
     cols = frame.width // scale
     mid = int(frame.width * geometry.split) // scale
     gap = reader.word_gap if geometry.gap is None else geometry.gap
-    scan = _Scan()
+    scan = _Scan(toasts=find_toasts(frame, scale),
+                 layout=(frame.width, frame.height, scale, geometry.first_line_y, geometry.pitch))
     for slot in range(geometry.max_lines):
         top = (geometry.first_line_y + slot * geometry.pitch) * scale
         if top + height > frame.height:
@@ -266,6 +289,39 @@ def scan_f3(frame, reader, geometry, captured_at):
                 scan.unreadable[side] += 1
                 scan.lines += 1
     return scan
+
+
+def find_toasts(frame, scale):
+    """Rectangles ``(x, y, x1, y1)`` des bulles (toasts : tutoriel, recette, succès, système) posées en haut à droite.
+
+    **Mesuré sur 1.20.6 vanilla, 2026-12-12** (capture réelle de la bulle de tutoriel ; ``tutorial.png``,
+    ``recipe.png``, ``system.png`` et ``advancement.png`` du client) : une bulle fait 160 x 32 px d'interface, collée
+    au bord droit, la ``k``-ième à ``y = 32 k`` ; son pourtour est une ligne de noir pur (0, 0, 0) d'un pixel
+    d'interface sur les quatre côtés, avec un intérieur coloré. Une bulle qui glisse encore (visible en partie) montre
+    ses rangées noires du haut et du bas collées au bord droit sur sa largeur visible : elle est reconnue de même. Un
+    monde noir ne montre pas l'intérieur coloré : il n'est pas pris pour une bulle. Seule la bulle de tutoriel a été
+    vue en jeu ; les trois autres reposent sur les sprites du client."""
+    if not frame_ok(frame) or type(scale) is not int or scale < 1:
+        return ()
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3).reshape(
+        frame.height, frame.width, 3)
+    found, band = [], scale
+    for slot in range(TOAST_SLOTS):
+        y = slot * TOAST_HEIGHT * scale
+        if y + TOAST_HEIGHT * scale > frame.height:
+            break
+        runs = []
+        for row in (y, y + (TOAST_HEIGHT - 1) * scale):
+            black = (pixels[row:row + band] == 0).all(axis=(0, 2))
+            # longueur de la série de colonnes noires collée au bord droit
+            runs.append(int(black.size - np.flatnonzero(~black)[-1] - 1) if not black.all() else black.size)
+        run = min(runs)
+        if run < TOAST_MIN_RUN * scale:
+            continue
+        inner = pixels[y + scale:y + 2 * scale, frame.width - run + 2 * scale:frame.width - 2 * scale]
+        if inner.size and bool((inner != 0).any()):
+            found.append((frame.width - run, y, frame.width, y + TOAST_HEIGHT * scale))
+    return tuple(found)
 
 
 def _plan_row(ink, cols, mid, gap):
@@ -434,6 +490,27 @@ def _orientation(one, absent, fail, captured_at, fmt):
             Field.valid(pitch, Source.SCREEN, LINE_CONFIDENCE, captured_at, "tangage de la ligne d'orientation"))
 
 
+def _absence_hidden(scan, fmt):
+    """Motif pour lequel l'absence de la ligne du bloc visé n'est pas établie, ou ``None`` si la zone où elle serait
+    est vérifiablement libre : aucune bulle (toast) reconnue ne recouvre la colonne, du haut de l'écran aux rangées
+    qui suivent sa dernière ligne lue (la place exacte de la ligne dépend du nombre de lignes du client). Une ligne
+    entièrement recouverte ne laisse aucun pixel de texte : sans cette preuve, son absence se confondrait avec « rien
+    n'est visé ». Seules les bulles sont reconnues (à étendre : barre latérale, sous-titres) ; trame inconnue ⇒ non
+    établie."""
+    sides = ("left", "right") if fmt.target_side == "any" else (fmt.target_side,)
+    for side in sides:
+        zone = scan.absence_zone(side)
+        if scan.layout is None:
+            return "ligne absente, zone attendue non vérifiable : « rien n'est visé » non établi"
+        if zone is None:
+            continue
+        x0, y0, x1, y1 = zone
+        for bx0, by0, bx1, by1 in scan.toasts:
+            if bx0 < x1 and x0 < bx1 and by0 < y1 and y0 < by1:
+                return "ligne absente, mais une bulle recouvre la zone où elle serait : « rien n'est visé » non établi"
+    return None
+
+
 def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks):
     status, entry = one("target")
     if status == "dup":
@@ -445,6 +522,10 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
             return gone, gone
         if scan.unreadable_on(fmt.target_side):
             bad = fail("target_block", Quality.UNREADABLE, "ligne absente, une ligne illisible pourrait être celle-ci")
+            return bad, bad
+        hidden = _absence_hidden(scan, fmt)
+        if hidden is not None:
+            bad = fail("target_block", Quality.UNREADABLE, hidden)
             return bad, bad
         return (Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at, "aucune ligne de bloc visé"),
                 Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at, "aucune ligne de bloc visé"))

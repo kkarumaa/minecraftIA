@@ -319,6 +319,82 @@ def hud_frame(scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=
     return Fixture(name, canvas.freeze(), scale, truth, rects)
 
 
+# Rendu de la barre d'objets de 1.20.6 vanilla MESURÉ le 2026-12-12 (captures réelles, échelle 4, 1888 x 1104 ;
+# sprites ``hotbar``, ``hotbar_selection`` et ``hotbar_offhand_left`` du client). Les nombres sont écrits ici
+# indépendamment de ceux de ``HudStyle`` : un test compare les deux. Dessin simplifié mais fidèle sur ce que la
+# lecture exploite : barre de 182 x 22 px à ``largeur_interface // 2 - 91`` et ``hauteur_interface - 22``, fond d'une
+# case = noir teinté d'olive (39, 37, 5) à l'opacité 186/255 posé sur le monde, repère de sélection de 24 x 23 px à
+# (-1, -1) (rangée 0 noire, rangées claires), cadre de la main secondaire (29 x 24 px, à -29) dessiné seulement si elle
+# porte un objet.
+HOTBAR_ALPHA = 186
+HOTBAR_TINT = (39, 37, 5)
+HOTBAR_FRAME = (110, 110, 110)
+SELECTION_LIGHT = (213, 232, 208)
+
+
+def _blend_interior(canvas, x, y, scale):
+    """Fond d'une case : 16 x 16 px d'interface de ``HOTBAR_TINT`` à l'opacité 186/255 sur ce que la trame montre."""
+    for yy in range(y, y + 16 * scale):
+        start, end = (yy * canvas.width + x) * 3, (yy * canvas.width + x + 16 * scale) * 3
+        row = canvas.pixels[start:end]
+        canvas.pixels[start:end] = bytes((HOTBAR_TINT[i % 3] * HOTBAR_ALPHA + v * (255 - HOTBAR_ALPHA)) // 255
+                                         for i, v in enumerate(row))
+
+
+def measured_hud_frame(scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=None, name="hud",
+                       world=BACKGROUND):
+    """Barre d'objets au rendu mesuré de 1.20.6 vanilla ; ``hotbar`` : 9 entrées (item, quantité) ou None ;
+    ``offhand`` : (item, quantité) ou None (alors aucun cadre de main secondaire)."""
+    hotbar = hotbar or [None] * 9
+    canvas = Canvas(width, height, world)
+    gui_w, gui_h = -(-width // scale), -(-height // scale)
+    left, top = (gui_w // 2 - 91) * scale, (gui_h - 22) * scale
+    canvas.rect(left, top, 182 * scale, 22 * scale, HOTBAR_FRAME)
+    canvas.rect(left, top, 182 * scale, scale, (0, 0, 0))
+    canvas.rect(left, top + 21 * scale, 182 * scale, scale, (0, 0, 0))
+    canvas.rect(left, top, scale, 22 * scale, (0, 0, 0))
+    canvas.rect(left + 181 * scale, top, scale, 22 * scale, (0, 0, 0))
+    rects = {}
+    for i in range(9):
+        x, y = left + (20 * i + 3) * scale, top + 3 * scale
+        _blend_interior(canvas, x, y, scale)
+        if hotbar[i] is not None:
+            draw_stack(canvas, x - scale, y - scale, scale, *hotbar[i])
+        rects[f"hotbar_{i}"] = Rect(x, y, 16 * scale, 16 * scale)
+    sx, sy = left + (20 * selected - 1) * scale, top - scale
+    for dx, dy, w, h in ((1, 1, 22, 3), (1, 20, 22, 3), (1, 1, 3, 22), (20, 1, 3, 22)):
+        canvas.rect(sx + dx * scale, sy + dy * scale, w * scale, h * scale, SELECTION_LIGHT)
+    canvas.rect(sx, sy, 24 * scale, scale, (0, 0, 0))
+    ox = left - 29 * scale
+    if offhand is not None:
+        canvas.rect(ox, top, 22 * scale, 22 * scale, HOTBAR_FRAME)
+        canvas.rect(ox, top, 22 * scale, scale, (0, 0, 0))
+        canvas.rect(ox, top + 21 * scale, 22 * scale, scale, (0, 0, 0))
+        canvas.rect(ox, top, scale, 22 * scale, (0, 0, 0))
+        canvas.rect(ox + 21 * scale, top, scale, 22 * scale, (0, 0, 0))
+        canvas.rect(ox + scale, top + scale, scale, 20 * scale, (147, 147, 147))
+        _blend_interior(canvas, ox + 3 * scale, top + 3 * scale, scale)
+        draw_stack(canvas, ox + 2 * scale, top + 2 * scale, scale, *offhand)
+    rects["offhand"] = Rect(ox + 3 * scale, top + 3 * scale, 16 * scale, 16 * scale)
+    truth = {"hotbar": tuple(hotbar), "selected": selected, "offhand": offhand,
+             "empty_hands": hotbar[selected] is None and offhand is None}
+    return Fixture(name, canvas.freeze(), scale, truth, rects)
+
+
+def measured_toast(fixture, slot=0, *, visible=160):
+    """Copie de ``fixture`` avec une bulle (toast) au rendu mesuré : 160 x 32 px d'interface collée au bord droit, la
+    ``slot``-ième sous le haut ; pourtour de noir pur d'un pixel, bande de (170, 170, 170), intérieur (222, 222, 222).
+    ``visible`` : largeur visible en px d'interface (une bulle qui glisse encore hors de l'écran)."""
+    scale = fixture.scale
+    canvas = Canvas(fixture.frame.width, fixture.frame.height)
+    canvas.pixels = bytearray(fixture.frame.rgb)
+    x, y = fixture.frame.width - visible * scale, slot * 32 * scale
+    canvas.rect(x, y, visible * scale, 32 * scale, (0, 0, 0))
+    canvas.rect(x + scale, y + scale, (visible - 2) * scale, 30 * scale, (170, 170, 170))
+    canvas.rect(x + 3 * scale, y + 3 * scale, (visible - 6) * scale, 26 * scale, (222, 222, 222))
+    return replace(fixture, frame=canvas.freeze())
+
+
 def pause_frame(scale=2, width=1280, height=720):
     """Écran avec curseur et boutons dangereux : ne doit jamais être pris pour un inventaire."""
     canvas = Canvas(width, height, (20, 26, 22))
@@ -633,7 +709,7 @@ def f3_boxes(f3):
 def world_scene(spec=None, scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=None, f3=True,
                 name="world_scene"):
     """Vue de jeu fictive : barre rapide au bas et F3 en haut à gauche (``spec`` : ``F3Spec``)."""
-    hud = hud_frame(scale, width, height, hotbar, selected, offhand, name)
+    hud = measured_hud_frame(scale, width, height, hotbar, selected, offhand, name)
     if not f3:
         return hud
     overlay_f3 = f3_frame(width, height, scale, spec or F3Spec(), name)
