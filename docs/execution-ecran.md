@@ -402,3 +402,12 @@ La confirmation du dernier survol et la construction de la cible utilisent la m�
 
 Sur dix rejeux avant et dix après, avec les mêmes captures client de pose à l’échelle GUI 4, le délai médian entre la remise de la trame du dernier survol et la décision de garde est passé de **203 ms à 93 ms**. Le rejeu exclut la capture GDI et l’envoi d’entrées. Le coût total et la séquence opérateur restent à vérifier en jeu.
 
+### 10.9 Reprise en jeu après l’optimisation Q7
+
+Essai autorisé sur le code `0be41e0`, dans `MinecraftIA-Qualification` restauré avant lancement (22 fichiers comparés). Minecraft Java 1.20.6 vanilla en solo, instance FTB. L’opérateur a préparé 16 charbons par le chat et sélectionné une case vide. Une lecture F3 a confirmé la visée sur le coffre avant d’armer `screen-session`.
+
+- `open` et `pickup` ont été confirmés dans la même session. La première trame de la rafale qui prouve l’ouverture arrive à **172 ms** après la fin de l’entrée. La pile portée est lue « objet inconnu, 16 ».
+- La garde a autorisé le clic de `place`, au seuil Q7 de **250 ms**. Le clic a été émis une fois. Deux relectures ont rendu `interface_uncertain`, puis la session s’est arrêtée avant `close` avec la preuve de pose en attente.
+- Une capture passive ultérieure montre que la géométrie du coffre est reconnue et que la case source est vide. Une bande sombre recouvre le titre, vraisemblablement l’infobulle de la case de destination sous le curseur. Le lecteur publie une interface inconnue et ne demande pas le stationnement. La destination et le curseur restent non établis. Les captures et journaux sont conservés dans les dossiers locaux ignorés.
+- Il reste à résoudre le stationnement après pose lorsqu’une infobulle masque le titre. L’identification du menu et la preuve de l’effet devront être rétablies avant toute nouvelle action. La durée minimale de stabilisation après `open` reste à mesurer.
+

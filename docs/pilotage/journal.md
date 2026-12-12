@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Clic de pose émis sous la garde Q7
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Requalifier la séquence E6.4 après l’optimisation de la garde du clic.
+- **Réalisé** — Sauvegarde de référence restaurée et vérifiée. Ouverture et prise de la pile de 16 charbons sans identifiant prouvées dans une seule `screen-session`. Pose émise sous la garde Q7 puis suspendue faute d’interface établie. Section 10.9 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `0be41e0`. Première trame de preuve d’ouverture à 172 ms. Capture passive après la suspension. Géométrie du coffre reconnue, bande sombre sur le titre, stationnement non demandé. `git diff --check` sur les documents modifiés.
+- **Décisions** — Arrêt de la séquence après suspension de la preuve. Aucun renvoi du clic.
+- **Non terminé / blocages** — La preuve de pose et la fermeture restent à qualifier. Monde modifié, coffre ouvert, état de la destination et du curseur non établi par le moteur.
+- **Passation** — Reproduire hors jeu la relecture du titre masqué à partir des captures locales. Proposer une reprise de stationnement qui conserve les validations Q7 et Q10. Restaurer le monde avant le prochain essai autorisé.
+
 ## 2026-12-12 — Suppression de la relecture géométrique Q7
 
 - **Agent / modèle** — Codex à l’intégration, GPT-6.2 Sol au développement, GPT-6 Luna à la vérification indépendante.
