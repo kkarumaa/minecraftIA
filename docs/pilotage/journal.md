@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Reprise de la qualification d’E6.4 en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Ouvrir, prendre, poser et fermer par `screen-session` avec `require_day: false`.
+- **Réalisé** — `open` émis et coffre ouvert, preuve lue trop tôt (`settle` 0) ; prise, pose et fermeture refusées sans entrée (objet non identifié, mains non établies). Section 10.5 de `docs/execution-ecran.md`.
+- **Vérifications** — Journaux JSONL locaux ; aucun code modifié.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Trois écarts simulation/jeu à corriger ; usage à 90 % de la fenêtre de 5 h, aucun nouvel agent lancé. Jeu ouvert, coffre fermé, monde modifié.
+- **Passation** — Corriger `settle` d’`open`, la préparation de prise/pose sans identité d’objet et les mains coffre ouvert, puis requalifier.
+
 ## 2026-12-12 — Règle du jour confirmé propre à la session
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à la vérification, Sonnet au développement.
