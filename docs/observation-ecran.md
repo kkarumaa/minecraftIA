@@ -243,6 +243,15 @@ Minecraft 1.20.6 vanilla, solo FTB, référence décorée restaurée, captures G
 
 Ces résultats proviennent d’une relecture hors jeu. L’état réel du curseur n’est pas enregistré dans les PNG, et F3 reste illisible derrière le panneau de coffre assombri. Une lecture de titre ou de cases ne suffit donc pas à établir l’identité du coffre ouvert pour le moteur ni à autoriser un transfert.
 
+### 1.18 Requalification en direct (2026-12-12)
+
+Essai sur `d7f5e33`, Minecraft Java 1.20.6 vanilla en solo via FTB, sur la référence décorée restaurée. Les 17 rafales GDI natives (34 trames, 2752 × 1104, échelle effective 4) proviennent du parcours `observe` en lecture seule. Le harnais local enregistre l’état du curseur Win32 de chaque trame. L’opérateur a utilisé la molette pour positionner le curseur dans les interfaces, sans porter de pile. Les données restent sous `captures/requalification-coffres/` et `reports/requalification-coffres/`.
+
+- **Barre et visées** — En direct, `empty_hands` donne `true` avec les mains vides, `UNREADABLE` avec le charbon seul, puis `false` avec la torche en main secondaire. Le curseur Win32 est masqué dans ces vues de jeu. Les deux visées F3 de coffre sont acceptées, et le partenaire à l’ouest est confirmé pour la moitié droite orientée nord observée.
+- **Titres et cases** — 8 des 12 vues de coffre publient `Chest` ou `Large Chest` et les 24 quantités attendues. Hors du panneau, tous les cadres sont retrouvés (63/63 pour le simple, 90/90 pour le double) et le curseur reste inconnu. Au centre du bandeau, 60/63 et 87/90 cadres sont vérifiés. Les deux vues près du point de stationnement calculé sont refusées (`geometry_not_standard`). Dans les deux vues de survol, l’infobulle masque une partie du titre et le menu reste refusé (`plugin_menu_unknown`).
+- **Curseur réel et F3 en coffre** — Les six vues reconnues où le pointeur est dans le panneau signalent à tort une pile portée (`cursor_empty = false`). La flèche et le halo bleu visibles dans les pixels GDI suivent la position Win32 et recouvrent des zones utilisées pour lire le fond et les biseaux. La provenance du halo reste à établir. Dans les 12 vues de coffre, F3 est classé fermé alors que ses lignes assombries sont encore visibles. Le moteur refuse ces vues et le catalogue ne propose aucune action.
+- **Infobulles hors jeu** — Deux séquences annotées avec confirmation opérateur d’un curseur vide et zone d’infobulle repérée à la main permettent d’apprendre `Coal` et `Torch`. La relecture identifie ensuite 12 piles sur 12 dans quatre captures distinctes. La preuve porte sur les glyphes et les empreintes. L’acquisition automatique de la zone et la preuve du curseur vide restent à établir.
+
 ## 2. Découpage capture → lecture → état
 
 ```

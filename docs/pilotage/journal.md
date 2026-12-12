@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Requalification en direct des coffres et de la barre
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6.2-sol` au harnais local et à la relecture, `gpt-6-luna` à la vérification indépendante.
+- **Objectif de la session** — Vérifier en direct les corrections de `d7f5e33` sur la référence décorée et mesurer le pointeur réel.
+- **Réalisé** — Référence de 22 fichiers restaurée et contrôlée avant l’essai sur Minecraft Java 1.20.6 vanilla en solo (FTB). Dix-sept rafales avec état Win32 du pointeur ont été enregistrées par le parcours `observe` en lecture seule. L’opérateur a quitté le monde à la fin de l’essai. Captures et harnais dans les dossiers locaux ignorés.
+- **Vérifications** — Zéro entrée émise par le backend. Les trois états de mains et les deux visées F3 sont conformes. 8/12 vues de coffre acceptées par le lecteur de menus, 24/24 quantités attendues sur ces vues. Deux infobulles apprises hors jeu avec zones repérées et confirmation du curseur vide par l’opérateur. Le moteur refuse les vues de coffre. 525 tests écran exécutés, dont 1 sauté, sans échec. `git diff --check` OK. Détails en section 1.18 d’[observation-ecran.md](../observation-ecran.md). Aucun code de production modifié.
+- **Décisions** — Distinguer lecture de menu et preuve exploitable par le moteur. Le pointeur est effectivement visible dans les pixels, et sa zone d’influence doit rendre le résultat indéterminé lorsque l’objet porté ne peut pas être distingué du recouvrement.
+- **Non terminé / blocages** — Faux signal de pile portée, échecs de géométrie près du stationnement calculé et F3 assombri illisible en coffre. Localisation automatique des infobulles à qualifier.
+- **Passation** — Exploiter les captures et l’état réel du curseur pour traiter ces écarts avant de qualifier un transfert.
+
 ## 2026-12-12 — Corrections sur les captures de coffres et de barre
 
 - **Agent / modèle** — Codex au pilotage, `gpt-6.2-sol` au développement, `gpt-6-luna` à la vérification indépendante.
