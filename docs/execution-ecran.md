@@ -387,3 +387,12 @@ Monde restauré, accord du joueur. `mc.py screen-session --focus`, armée par `A
 - En vue de jeu, l’indice de la case choisie et l’état de la main secondaire sont conservés indépendamment de la lecture combinée des mains. Le coffre permet de relire la case grâce à cet indice. Une déclaration de mains vides exige aussi la preuve de la main secondaire, reportée de la dernière vue de jeu.
 - Il reste à qualifier le parcours `open → pickup → place → close` dans un seul processus sur l’instance FTB vanilla 1.20.6 en solo, après restauration de `MinecraftIA-Qualification` et accord du joueur.
 
+### 10.7 Qualification partielle des correctifs E6.4 en direct
+
+Essai autorisé sur le code `40cfe66`, dans `MinecraftIA-Qualification` restauré avant lancement (22 fichiers comparés). Minecraft Java 1.20.6 vanilla en solo, instance FTB. L’opérateur a préparé 16 charbons par le chat et sélectionné une case vide. Une première tentative d’`open` a été refusée avant entrée, faute de cible F3 lisible. L’opérateur a ensuite réglé la visée à la souris et confirmé le coffre autorisé dans F3.
+
+- `open` a été confirmé par la première rafale de preuve de la session. Sa première trame arrive **172 ms** après la fin de l’entrée, avec 150 ms de délai et 20 ms de marge d’horloge. C’est une borne observée pour cet essai. La durée minimale de stabilisation n’a pas été mesurée.
+- `pickup` a confirmé la case source vide et les **16 charbons portés**, toujours sans identifiant d’objet. Une autre case est restée illisible autour du point de stationnement.
+- `place` a préparé la pose de la pile, puis la garde a refusé avant clic (`stale_capture`, limite de **250 ms**). La session s’est arrêtée avant `close`. Le coffre reste ouvert et la pile est portée.
+- Sur deux anciennes captures client à l’échelle GUI 4, dix mesures par opération ont donné environ 95 ms de médiane pour la confirmation du survol et 95 ms pour la relecture géométrique supplémentaire. Leur exécution successive a pris 196 ms de médiane et jusqu’à 221 ms hors capture et envoi. Le point exact du dépassement en direct reste à déterminer. Examiner la suppression de la relecture redondante tout en conservant la preuve et la limite Q7, puis restaurer le monde avant un nouvel essai autorisé.
+

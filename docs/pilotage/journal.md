@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Ouverture et prise E6.4 confirmées en direct
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier `open`, prise, pose et `close` par `screen-session` après accord du joueur.
+- **Réalisé** — Restauration vérifiée du monde de référence, préparation de 16 charbons, sélection d’une case vide et visée du coffre. Une tentative de lecture F3 a refusé `open` avant entrée. Après réglage de la visée, la session de qualification a prouvé `open` et la prise de la pile sans identifiant. Section 10.7 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `40cfe66`. Première trame de la rafale qui prouve l’ouverture à 172 ms après l’entrée. Pose refusée avant clic pour `stale_capture`. Mesures hors jeu sur des captures client existantes et `git diff --check`.
+- **Décisions** — Arrêt de la séquence au refus de pose. La limite Q7 de 250 ms reste la borne de travail pour le diagnostic.
+- **Non terminé / blocages** — Pose et fermeture par la session. Jeu ouvert, coffre ouvert, pile au curseur, sauvegarde de qualification modifiée.
+- **Passation** — Réduire le travail après la capture de garde et vérifier en simulation. Obtenir l’autorisation du prochain essai, restaurer le monde et rejouer la séquence complète.
+
 ## 2026-12-12 — Correctifs E6.4 en simulation
 
 - **Agent / modèle** — Codex au pilotage et à l’intégration, GPT-6.2 Sol au développement, GPT-6 Luna à la vérification indépendante.
