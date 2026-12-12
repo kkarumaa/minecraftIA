@@ -18,9 +18,8 @@ Règles de cohérence :
   ``UNKNOWN``, menu retiré, ``Problem`` explicite. Les cases ne sont lues complètes que curseur garé
   (``ScreenRead.needs_parking`` demande le stationnement, que le flux d'observation exécute) ;
 - **état dérivé** : ``open_chest`` (DERIVED) est le bloc visé en vue de jeu, conservé tant que le même menu reste ouvert
-  et que le joueur n'a pas bougé ; ``empty_hands`` en menu de coffre est le dernier état lu en vue de jeu avant
-  l'ouverture, recoupé avec la case de la barre du panneau qui correspond à la case choisie (occupée ⇒ ``False`` ;
-  illisible ou index inconnu ⇒ jamais ``True``) ; la main secondaire n'y est pas visible et reste celle du report ;
+  et que le joueur n'a pas bougé. Dans un coffre, la main principale est recoupée avec la case choisie de la barre
+  du panneau. La main secondaire, masquée, dépend toujours de la dernière preuve en vue de jeu.
   ``target_chest_partner`` se déduit des propriétés du bloc visé affichées par F3
   (``ChestStateFormat``, hypothèse à qualifier) ;
 - **continuité** : saut de position impossible, changement de dimension, de profil ou de fenêtre ouvrent une nouvelle
@@ -40,7 +39,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .screen_contracts import CapturedFrame, CursorState, Rect, frame_ok
+from .screen_contracts import CapturedFrame, CursorState, FrameLike, Rect, frame_ok
 from .screen_f3 import (
     DEFAULT_CHECKS,
     DEFAULT_FORMAT,
@@ -236,6 +235,7 @@ class MenuMemory:
     empty_hands: bool | None
     confirmed_at: float | None = None  # dernière lecture confirmant ce menu ; expirée au-delà de max_open_gap
     selected: int | None = None  # case choisie de la barre (0..8) lue en vue de jeu ; interne, jamais persistée
+    offhand_empty: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -253,7 +253,7 @@ class Memory:
     epoch: int = 0
     world: WorldMemory | None = None
     menu: MenuMemory | None = None
-    hands: tuple | None = None  # (empty_hands, captured_at, case choisie ou None) du dernier regard en vue de jeu
+    hands: tuple | None = None  # (empty_hands, captured_at, case choisie, offhand_empty) de la dernière vue de jeu
     last: LastSeen | None = None
     phase: PhaseMemory = PhaseMemory()
 
@@ -267,6 +267,7 @@ class HudReading:
     empty_hands: Field
     selected: Field  # indice de la case choisie (0..8)
     problems: tuple = ()
+    offhand_empty: bool | None = None
 
 
 def _hud_unknown(captured_at, why, quality=Quality.UNREADABLE):
@@ -389,8 +390,10 @@ def read_hud(frame, scale, *, captured_at, style: HudStyle = HudStyle(), ink=())
         return _hud_unknown(captured_at, f"{len(found)} repères de sélection retrouvés : case choisie non établie")
     index = found[0]
     selected_field = Field.valid(index, Source.SCREEN, 0.9, captured_at, "repère de sélection de la barre d'objets")
-    main = _main_hand(pixels, left, top, scale, style, index, tuple(ink))
-    off = _off_hand(pixels, left, top, scale, style, tuple(ink))
+    ink = tuple(ink)
+    main = _main_hand(pixels, left, top, scale, style, index, ink)
+    off = _off_hand(pixels, left, top, scale, style, ink)
+    offhand_empty = None if off is None else off == "empty"
     if main == "occupied":
         why = "case choisie occupée"
     elif off == "occupied":
@@ -398,12 +401,13 @@ def read_hud(frame, scale, *, captured_at, style: HudStyle = HudStyle(), ink=())
     elif main == "empty" and off == "empty":
         empty = Field.valid(True, Source.DERIVED, DERIVED_CONFIDENCE, captured_at,
                             "case choisie et main secondaire vides (aucun cadre de main secondaire)")
-        return HudReading(empty, selected_field)
+        return HudReading(empty, selected_field, offhand_empty=offhand_empty)
     else:
         what = "case choisie" if main is None else "main secondaire"
-        return _hud_unknown(captured_at, f"{what} recouverte ou indécidable : jamais prise pour vide")
+        unknown = _hud_unknown(captured_at, f"{what} recouverte ou indécidable : jamais prise pour vide")
+        return dataclasses.replace(unknown, selected=selected_field, offhand_empty=offhand_empty)
     empty = Field.valid(False, Source.DERIVED, DERIVED_CONFIDENCE, captured_at, why)
-    return HudReading(empty, selected_field)
+    return HudReading(empty, selected_field, offhand_empty=offhand_empty)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -530,6 +534,7 @@ class ScreenRead:
     parking_point: tuple | None
     epoch_break: str | None = None
     problems: tuple = field(default_factory=tuple)  # copie de observation.problems, pour le diagnostic
+    reference: FrameLike | None = field(default=None, repr=False, compare=False)  # preuve visuelle interne de coffre
 
 
 class _LineCache(TemplateGlyphReader):
@@ -721,7 +726,7 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
             [*observation.problems, Problem("cursor_not_parked", "menu.slots",
                                             "cases inconnues sous le curseur : garer le curseur et relire")]))
     return ScreenRead(observation, deep, f3_last, hud, memory, last.cursor, want_parking, parking, reason,
-                      observation.problems)
+                      observation.problems, last.frame if kind is Interface.CHEST else None)
 
 
 def _phase_sample(capture, kind, f3):
@@ -770,31 +775,27 @@ def _unique(problems):
 
 
 def _carried_hands(kept, menu, at):
-    """Mains reportées de la dernière vue de jeu, recoupées avec la barre d'objets visible dans le panneau du coffre.
-
-    La case de la barre qui correspond à la case choisie (index lu en vue de jeu) est relue dans le menu : occupée ⇒
-    ``False`` ; vide ⇒ le report ``True`` est maintenu ; illisible (pile flottante, infobulle, cadre non vérifié) ou
-    index inconnu ⇒ ``True`` n'est pas établi. Un report ``False`` n'est jamais promu en ``True`` : la case relue
-    vide ne prouve rien sur la main secondaire, invisible dans un coffre (``False`` conservé). La main secondaire
-    reste celle de la dernière vue de jeu (limite : un échange par touche de main secondaire sur une case survolée
-    n'est pas vu). Hors coffre (``menu`` ``None``), le report est repris tel quel."""
+    """Recoupe la case choisie en vue de jeu avec la barre du coffre et garde la preuve de main secondaire à part."""
     if menu is None:
+        if kept.empty_hands is None:
+            return Field.unknown(Quality.MASKED, at, "mains non connues en vue de jeu avant l'ouverture")
         return Field.valid(kept.empty_hands, Source.DERIVED, CARRIED_CONFIDENCE, at,
                            "dernier état lu en vue de jeu, conservé pendant l'ouverture du menu")
     state = hotbar_slot_state(menu, kept.selected)
-    if state == "occupied":
+    if state == "occupied" or kept.offhand_empty is False:
+        why = ("case choisie de la barre occupée, relue dans le panneau du menu" if state == "occupied" else
+               "main secondaire occupée, établie en vue de jeu avant l'ouverture")
+        return Field.valid(False, Source.DERIVED, CARRIED_CONFIDENCE, at, why)
+    if kept.empty_hands is False:
         return Field.valid(False, Source.DERIVED, CARRIED_CONFIDENCE, at,
-                           "case choisie de la barre occupée, relue dans le panneau du menu")
-    if not kept.empty_hands:
-        return Field.valid(False, Source.DERIVED, CARRIED_CONFIDENCE, at,
-                           "dernier état lu en vue de jeu (mains non vides), conservé ; "
-                           "case choisie de la barre non relue occupée")
-    if state == "empty":
+                           "dernier état lu en vue de jeu (mains non vides), conservé par prudence")
+    if state == "empty" and (kept.offhand_empty is True or kept.empty_hands is True):
         return Field.valid(True, Source.DERIVED, CARRIED_CONFIDENCE, at,
-                           "case choisie de la barre relue vide dans le panneau ; main secondaire : dernier état "
-                           "lu en vue de jeu")
+                           "case choisie relue vide dans le panneau ; main secondaire : dernier état lu en vue de jeu")
     if kept.selected is None:
         return Field.unknown(Quality.MASKED, at, "case choisie inconnue : mains vides non confirmées sous le menu")
+    if state == "empty":
+        return Field.unknown(Quality.MASKED, at, "main secondaire non établie avant l'ouverture du menu")
     return Field.unknown(Quality.UNREADABLE, at, "case choisie de la barre illisible dans le menu "
                                                  "(pile flottante, infobulle ou case non vérifiée) : jamais prise "
                                                  "pour vide")
@@ -815,7 +816,9 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
             world = WorldMemory(first.captured_at, tuple(position), dimension, tuple(f3.target_block.value),
                                 None if partner.value is None else tuple(partner.value))
         selected = hud.selected.value if hud is not None and hud.selected.ok else None
-        carried = (hands.value, at, selected) if hands.ok else None
+        offhand_empty = hud.offhand_empty if hud is not None else None
+        carried = ((hands.value, at, selected, offhand_empty)
+                   if hands.ok or selected is not None or offhand_empty is not None else None)
         return hands, {"menu": None, "memory": dataclasses.replace(memory, world=world, menu=None, hands=carried)}
     if kind is None or kind is Interface.UNKNOWN or menu is None:
         # Interface inconnue ou sans menu : rien n'est dérivé et le menu précédent est considéré comme quitté :
@@ -849,17 +852,15 @@ def _hands_and_chest(config, memory, kind, menu, hud, f3, stationary, partner, p
             opened = (world.block, world.partner)
         kept = MenuMemory(menu.fingerprint, tuple(position), dimension, opened[0] if opened else None,
                           opened[1] if opened else None, memory.hands[0] if recent else None, at,
-                          memory.hands[2] if recent and len(memory.hands) > 2 else None)
+                          memory.hands[2] if recent and len(memory.hands) > 2 else None,
+                          memory.hands[3] if recent and len(memory.hands) > 3 else None)
         world = None  # consommée : elle ne peut servir qu'à un seul menu
     if problem is not None:
         problems.append(problem)
     if kept is None:
         gone = Field.unknown(Quality.MASKED, at, "mains non connues : aucune vue de jeu avant l'ouverture")
         return gone, {"menu": menu, "memory": dataclasses.replace(memory, menu=None, world=None)}
-    if kept.empty_hands is None:
-        hands = Field.unknown(Quality.MASKED, at, "mains non connues : aucune vue de jeu récente avant l'ouverture")
-    else:
-        hands = _carried_hands(kept, menu if kind is Interface.CHEST else None, at)
+    hands = _carried_hands(kept, menu if kind is Interface.CHEST else None, at)
     if kind is Interface.CHEST:
         if kept.open_chest is None:
             chest = partner_field = Field.unknown(Quality.MASKED, at, "coffre ouvert non identifié")

@@ -97,9 +97,9 @@ class ScreenAdapter:
             self._break_phase_continuity()
             raise
 
-    def observe(self):
+    def observe(self, *, not_before=0.0):
         """``Observation`` du moteur, ou ``Uncertain`` (``ScreenUncertain`` avec un code) : jamais de valeur devinée."""
-        read = self.observe_report()
+        read = self.observe_report(not_before=not_before)
         return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE)
 
     def observe_parked(self):
@@ -112,7 +112,7 @@ class ScreenAdapter:
 
     # -- diagnostic ------------------------------------------------------------------------------------
 
-    def observe_report(self, park=None) -> ScreenRead:
+    def observe_report(self, park=None, *, not_before=0.0) -> ScreenRead:
         """Lecture complète (``ScreenObservation`` avec ses ``problems``), sans décision d'action.
 
         ``park`` : ``True`` gare le curseur si des cases en dépendent et qu'un ``parker`` existe, puis relit une seule
@@ -120,7 +120,7 @@ class ScreenAdapter:
         ``to_engine`` refuse ensuite."""
         park = self.auto_park if park is None else park
         try:
-            read = self._read()
+            read = self._read(not_before=not_before)
             if park and read.needs_parking and read.parking_point is not None and self.parker is not None:
                 self.source.guard()
                 self.parker(tuple(read.parking_point))
@@ -167,6 +167,8 @@ class ScreenAdapter:
     def _grab_burst(self, not_before=0.0):
         self.source.guard()
         first = self.source.grab(not_before=not_before)
+        if first.captured_at < not_before:
+            raise Uncertain("Rafale de preuve capturée avant la fin de la stabilisation.")
         self.source.guard()
         last = self.source.grab(not_before=first.captured_at + self.burst_gap)
         return first, last

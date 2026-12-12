@@ -578,7 +578,8 @@ def _tint(canvas, x, y, w, h):
 
 
 def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, cover_slot=None, cursor=None,
-               held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None, carried=None):
+               held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None, carried=None,
+               matching_stack_sprites=False):
     """Interface fictive à cases : ``kind`` ∈ chest27, chest54, inventory, crafting, furnace.
 
     ``slots`` : (item, count) ou None par indice (conteneur d'abord, puis 36 cases du joueur ; inventaire :
@@ -617,7 +618,10 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
         else:
             draw_slot(canvas, x, y, scale)
         if stack is not None:
-            draw_stack(canvas, x, y, scale, *stack)
+            if matching_stack_sprites:
+                draw_carried(canvas, x + scale, y + scale, scale, *stack)
+            else:
+                draw_stack(canvas, x, y, scale, *stack)
         centers.append((x + 9 * scale, y + 9 * scale))
     rects = {"gui": Rect(left, top, gui_w * scale, gui_h * scale),
              "title": Rect(left + text_x * scale, top + 6 * scale, text_width(text, scale), GLYPH_H * scale)}
@@ -1080,6 +1084,7 @@ class HoverSource:
         self.clock, self.spec, self.age, self.tick = clock, spec, age, tick
         self.hide_in_world = hide_in_world  # vue de jeu : curseur système capturé par le jeu (non visible)
         self.carried = carried  # pile portée au pointeur (``draw_carried``) ; ``None`` : curseur vide
+        self.matching_stack_sprites = False
         self.tooltip, self.veil = tooltip, veil  # info-bulle sous le curseur ; ``veil=False`` : survol non surligné
         self.slots, self.title, self.world, self.on_grab = slots, title, False, None
         self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
@@ -1107,7 +1112,8 @@ class HoverSource:
 
     def fixture(self):
         key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world,
-               self.tooltip, self.veil, self.carried, self.cursor.client_xy if self.carried else None)
+               self.tooltip, self.veil, self.carried, self.cursor.client_xy if self.carried else None,
+               self.matching_stack_sprites)
         if key not in self._cache:
             if self.world:
                 self._cache[key] = world_scene(self.spec)
@@ -1119,8 +1125,9 @@ class HoverSource:
                     options = {"hover_slot": hovered, "tooltip": self.tooltip}
                 if self.carried is not None:
                     options.update(carried=self.carried, cursor=self.cursor.client_xy)
-                self._cache[key] = menu_scene(menu_frame("chest27", slots=self.slots, title=self.title, **options),
-                                              self.spec)
+                fixture = menu_frame("chest27", slots=self.slots, title=self.title,
+                                     matching_stack_sprites=self.matching_stack_sprites, **options)
+                self._cache[key] = menu_scene(fixture, self.spec)
         return self._cache[key]
 
     def grab(self, *, not_before=0.0):

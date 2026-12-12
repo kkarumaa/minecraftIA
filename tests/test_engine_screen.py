@@ -22,7 +22,7 @@ from minecraftia.engine import Engine, Stopped, plan_observed, refused_before_in
 from minecraftia.screen_adapter import ScreenAdapter
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON, InputRefused
-from minecraftia.screen_menus import read_interface
+from minecraftia.screen_menus import NullIconReader, read_interface
 from minecraftia.screen_observation import Field, ScreenUncertain, Source
 from minecraftia.screen_policy import ClickMotif, ScreenPolicy, click_permission
 from minecraftia.screen_reader import click_target_with_parked, hovered_confirmation, parked_confirmation
@@ -456,6 +456,105 @@ class ExecutionCase(unittest.TestCase):
 
 
 class TestExecutionEndToEnd(ExecutionCase):
+    def test_open_waits_before_capturing_the_first_proof_frame(self):
+        ready_at = None
+
+        def delayed_input(event):
+            nonlocal ready_at
+            self.game(event)
+            if event == ("button", RIGHT_BUTTON, True):
+                ready_at = time.monotonic() + 0.12
+
+        def render(source, _):
+            if ready_at is not None:
+                source.world = time.monotonic() < ready_at
+
+        self.desktop.on_input, self.source.on_grab = delayed_input, render
+        self.engine.observe()
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        emitted, proof = [entry for entry in self.control.journal if entry.action == "open"]
+        self.assertEqual((emitted.reason, proof.reason), ("open_emitted", "first_proof_burst"))
+        self.assertGreaterEqual(proof.at, emitted.at + self.control.open_settle)
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
+
+    def test_open_stays_uncertain_if_the_interface_changes_during_the_proof_burst(self):
+        opening_frames = []
+
+        def render(source, n):
+            if self.game.effects == ["open"]:
+                source.world = not opening_frames
+                opening_frames.append(n)
+
+        self.source.on_grab = render
+        self.engine.observe()
+        opened = self.propose("open")
+        self.assertEqual((opened["status"], opened["code"]), ("uncertain", "effect_unverified"), opened)
+        self.assertIsNotNone(self.engine.pending)
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
+
+    def test_open_preserves_a_longer_existing_stabilization_delay(self):
+        self.control.settle = 0.30
+        self.engine.observe()
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        emitted, proof = [entry for entry in self.control.journal if entry.action == "open"]
+        self.assertGreaterEqual(proof.at - emitted.at, 0.28)  # pas de l'horloge monotone Windows
+
+    def test_open_and_close_surround_a_proven_anonymous_pickup_and_placement(self):
+        self.control.observer.config = dataclasses.replace(self.control.observer.config, icons=NullIconReader())
+        self.source.matching_stack_sprites = True
+        self.source.slots[54] = ("minecraft:coal", 16)
+        self.engine.observe()
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        taken = self.control.pickup_slot(54)
+        self.assertEqual((taken.status, taken.reason), ("done", "pickup_done"), taken)
+        self.assertEqual(self.control.carried, (None, 16))
+        placed = self.control.place_slot(0)
+        self.assertEqual((placed.status, placed.reason), ("done", "place_done"), placed)
+        closed = self.propose("close")
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 2)
+        self.assertIsNone(self.control.carried)
+
+    def test_anonymous_pickup_does_not_confirm_a_different_sprite_with_the_same_count(self):
+        self.control.observer.config = dataclasses.replace(self.control.observer.config, icons=NullIconReader())
+        self.source.matching_stack_sprites = True
+        self.source.slots[54] = ("minecraft:coal", 16)
+
+        def replace_carried(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.carried = ("minecraft:iron_ingot", 16)
+
+        self.desktop.on_input = replace_carried
+        self.engine.observe()
+        self.assertEqual(self.propose("open")["status"], "confirmed")
+        taken = self.control.pickup_slot(54)
+        self.assertEqual((taken.status, taken.reason), ("suspended", "stack_visual_mismatch"), taken)
+        self.assertIsNotNone(self.control.stack_pending)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+
+    def test_anonymous_placement_refuses_a_sprite_changed_since_preparation_without_clicking(self):
+        self.control.observer.config = dataclasses.replace(self.control.observer.config, icons=NullIconReader())
+        self.source.matching_stack_sprites = True
+        self.engine.observe()
+        self.assertEqual(self.propose("open")["status"], "confirmed")
+        self.source.carried = ("minecraft:coal", 16)
+        self.source.cursor = CursorState(True, self.source.park)
+
+        def substitute_at_hover(event):
+            self.game(event)
+            if event == ("point", *self.source.centers[0]):
+                self.source.carried = ("minecraft:iron_ingot", 16)
+
+        self.desktop.on_input = substitute_at_hover
+        placed = self.control.place_slot(0)
+        self.assertEqual((placed.status, placed.reason), ("refused", "content_changed"), placed)
+        self.assertEqual(self.presses(LEFT_BUTTON), [])
+        self.assertIsNone(self.control.stack_pending)
+
     def test_open_take_place_close_each_proven_by_a_distinct_reading(self):
         offered = {item["name"] for item in self.engine.capabilities()}
         self.assertEqual(offered, set())  # rien n'est offert avant la première lecture

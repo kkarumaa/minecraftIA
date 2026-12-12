@@ -17,7 +17,7 @@ Règles de la section 8, appliquées ici :
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from .engine import MAX_AGE, RULES
@@ -37,9 +37,11 @@ from .screen_input import (
     plan_pulse_look,
     plan_shift_click,
 )
+from .screen_menus import carried_zone, region_thumbnail, same_stack_rendering
 from .screen_observation import BLOCKING_PROBLEMS, Interface
 from .screen_policy import ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile, ProfileReason
+from .screen_reader import ScreenRead
 
 PARK_TOLERANCE = 2  # px : écart admis entre le point de stationnement demandé et le curseur relu
 
@@ -461,27 +463,32 @@ MAX_UNREAD_SLOTS = 4  # cases non lues (avant ou après) tolérées : la pile po
 class StackExpectation(Expectation):
     """Preuve attendue d'un clic de case. ``slot`` : case cliquée ; ``item`` et ``count`` : pile prise ou posée ;
     ``before`` : contenu de chaque case du menu à la lecture garée qui motive le clic (``None`` : vide,
-    ``(objet, quantité)``, ``False`` : non lue)."""
+    ``(objet, quantité)`` ou ``(None, quantité, vignette)`` : pile, ``False`` : non lue).
+    Une pile anonyme exige aussi la trame d'avant le clic pour la preuve visuelle."""
 
     slot: int = -1
-    item: str = ""
+    item: str | None = None
     count: int = 0
     before: tuple = ()
+    visual_before: ScreenRead | None = field(default=None, repr=False, compare=False)
 
 
-def _content(slot):
-    """``(objet, quantité)`` d'une case lue, ``None`` si vide, ``False`` si illisible ou incohérente."""
-    if not (slot.item.ok and slot.count.ok):
+def _content(slot, thumbnail):
+    if not slot.count.ok:
         return False
     item, count = slot.item.value, slot.count.value
+    occupied = type(count) is int and count > 0
+    if not slot.item.ok:
+        return (None, count, thumbnail) if occupied and thumbnail else False
     if item is None:
         return None if not count else False
-    return (item, count) if type(count) is int and count > 0 else False
+    return (item, count) if occupied else False
 
 
-def slot_contents(menu):
+def slot_contents(menu, thumbnails=None):
     """Contenu de chaque case du menu (voir ``StackExpectation.before``)."""
-    return tuple(_content(slot) for slot in menu.slots)
+    thumbnails = {} if thumbnails is None else thumbnails
+    return tuple(_content(slot, thumbnails.get(slot.index)) for slot in menu.slots)
 
 
 def prepare_stack(name, read, index, *, carried=None, fallback=None):
@@ -490,37 +497,66 @@ def prepare_stack(name, read, index, *, carried=None, fallback=None):
     (``InputRefused``, code ``stack_precondition``) si le menu, la case, le curseur ou les quantités ne sont pas lus
     avec certitude.
 
-    Prise (``pickup_stack``) : case source occupée, curseur vide. Pose (``place_stack``) : pile portée connue
-    (``carried`` ``(objet, quantité)`` fourni, sinon la lecture de l'objet porté, sinon ``fallback`` : la pile que
-    l'appelant a prouvée prise), case de destination **vide** (fusion et échange sortent du premier lot)."""
+    Prise : case source occupée, curseur vide. Pose : pile portée et case de destination vide. En l'absence
+    d'identifiant d'objet, la quantité doit être lue et la pile prouvée visuellement après le clic."""
     if name not in ("pickup_stack", "place_stack") or type(index) is not int:
         raise InputRefused("stack_precondition", "Prise ou pose d'une case : action et indice entiers attendus.")
     observation = read.observation
     menu = observation.menu
     if _interface(observation) is not Interface.CHEST or menu is None or not 0 <= index < len(menu.slots):
         raise InputRefused("stack_precondition", "Aucun menu de coffre lu, ou case hors du menu.")
-    before = slot_contents(menu)
+    before = slot_contents(menu, read.interface.thumbnails)
     if before[index] is False or not menu.cursor_empty.ok or before.count(False) > MAX_UNREAD_SLOTS:
         raise InputRefused("stack_precondition", "Case, quantités ou curseur non lus avec certitude : aucun clic.")
     content, cursor_empty = before[index], menu.cursor_empty.value
     if name == "pickup_stack":
         if content is None or cursor_empty is not True:
             raise InputRefused("stack_precondition", "Prise : case source occupée et curseur vide exigés.")
-        item, count = content
+        item, count = content[:2]
     else:
         if cursor_empty is not False or content is not None:
             raise InputRefused("stack_precondition", "Pose : pile portée et case de destination vide exigées.")
         held = read.interface.held
         if carried is None and held is not None and held.item.ok and held.count.ok and held.item.value is not None:
             carried = (held.item.value, held.count.value)
-        if carried is None:
+        if carried is None and fallback is not None and not (
+                isinstance(fallback, tuple) and len(fallback) == 2 and fallback[0] is None):
             carried = fallback
-        if (not isinstance(carried, tuple) or len(carried) != 2 or not isinstance(carried[0], str)
-                or type(carried[1]) is not int or carried[1] <= 0):
-            raise InputRefused("stack_precondition", "Pose : la pile portée n'est pas connue (objet et quantité).")
-        item, count = carried
+        if carried is None:
+            item, count = None, held.count.value if held is not None and held.count.ok else None
+        else:
+            if not isinstance(carried, tuple) or len(carried) != 2 or not isinstance(carried[0], str):
+                raise InputRefused("stack_precondition", "Pose : objet et quantité attendus pour la pile fournie.")
+            item, count = carried
+    if type(count) is not int or count <= 0:
+        raise InputRefused("stack_precondition", "La quantité de la pile n'est pas connue.")
+    if item is None and (not _has_stack_picture(read)
+                         or not observation.field_is_current(observation.world.position)
+                         or not observation.field_is_current(observation.world.dimension)
+                         or any(problem.code in BLOCKING_PROBLEMS for problem in observation.problems)):
+        raise InputRefused("stack_precondition", "Pile anonyme : confirmer le contexte et lire la trame garée.")
     return StackExpectation(name, -1, 0.0, fingerprint=menu.fingerprint, slot=index, item=item, count=count,
-                            before=before)
+                            before=before, visual_before=read if item is None else None)
+
+
+def _has_stack_picture(read):
+    return (read.reference is not None and read.interface.layout is not None and not read.needs_parking
+            and read.cursor.showing and read.cursor.client_xy is not None)
+
+
+def _anonymous_stack_matches(expectation, report):
+    before = expectation.visual_before
+    if not _has_stack_picture(report):
+        return False
+    pickup = expectation.action == "pickup_stack"
+    occupied, empty = (before, report) if pickup else (report, before)
+    layout = occupied.interface.layout
+    slot = layout.slots[expectation.slot]
+    carried = carried_zone(empty.cursor.client_xy, layout.scale)
+    if slot.x < carried.right and carried.x < slot.right and slot.y < carried.bottom and carried.y < slot.bottom:
+        return False
+    return same_stack_rendering((occupied.reference, empty.reference, slot),
+                                (empty.reference, occupied.reference, carried), layout.scale)
 
 
 def arm_stack(prepared, expectation):
@@ -547,10 +583,22 @@ def _verify_stack(expectation, report):
     if interface is not Interface.CHEST or menu is None or menu.fingerprint != expectation.fingerprint:
         return EffectCheck(Effect.AMBIGUOUS, "menu_changed", "Le menu cliqué n'est plus le menu lu : aucun renvoi.",
                            Next.SUSPEND)
+    if expectation.visual_before is not None:
+        initial = expectation.visual_before.observation
+        if (initial.session_id != observation.session_id or not initial.window.same_window(observation.window)
+                or initial.profile_fingerprint != observation.profile_fingerprint
+                or not initial.world.dimension.ok or not observation.world.dimension.ok
+                or initial.world.dimension.value != observation.world.dimension.value
+                or not initial.world.position.ok or not observation.world.position.ok
+                or initial.world.position.value != observation.world.position.value
+                or initial.menu.open_chest.ok and (not menu.open_chest.ok or
+                                                   initial.menu.open_chest.value != menu.open_chest.value)):
+            return EffectCheck(Effect.AMBIGUOUS, "menu_changed", "Le contexte du clic a changé : aucun renvoi.",
+                               Next.SUSPEND)
     if report.needs_parking or any(p.code == "cursor_not_parked" for p in observation.problems):
         return EffectCheck(Effect.AMBIGUOUS, "not_parked", "Curseur sur des cases : garer le pointeur avant de relire.",
                            Next.REREAD)
-    after = slot_contents(menu)
+    after = slot_contents(menu, report.interface.thumbnails)
     if (len(after) != len(expectation.before) or after[expectation.slot] is False or not menu.cursor_empty.ok):
         return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", "Case cliquée, quantités ou curseur non lus : relire.",
                            Next.REREAD)
@@ -562,19 +610,32 @@ def _verify_stack(expectation, report):
         return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", f"{len(unread)} cases non lues : relire.", Next.REREAD)
     others = all(old == new for i, (old, new) in enumerate(zip(expectation.before, after, strict=True))
                  if i != expectation.slot and i not in unread)
-    content, stack, empty = after[expectation.slot], (expectation.item, expectation.count), menu.cursor_empty.value
+    content, empty = after[expectation.slot], menu.cursor_empty.value
+    stack = expectation.before[expectation.slot] if expectation.action == "pickup_stack" else (
+        expectation.item, expectation.count)
     held = report.interface.held
     if expectation.action == "pickup_stack":
         done = content is None and empty is False and others
         absent = content == stack and empty is True and others
     else:
-        done = content == stack and empty is True and others
+        placed = content == stack if expectation.item is not None else (
+            content is not None and content[1] == expectation.count)
+        done = placed and empty is True and others
         absent = content is None and empty is False and others
     if done:
         if (expectation.action == "pickup_stack" and held is not None and held.count.ok
                 and held.count.value is not None and held.count.value != expectation.count):
             return EffectCheck(Effect.AMBIGUOUS, "carried_mismatch",
                                "La quantité portée lue diffère de la pile prise : suspendre.", Next.SUSPEND)
+        if expectation.visual_before is not None:
+            missing_count = expectation.action == "pickup_stack" and (
+                held is None or not held.count.ok or held.count.value is None)
+            if missing_count or not _has_stack_picture(report):
+                return EffectCheck(Effect.AMBIGUOUS, "unreadable_stack", "Vignette ou quantité non lue : relire.",
+                                   Next.REREAD)
+            if not _anonymous_stack_matches(expectation, report):
+                return EffectCheck(Effect.AMBIGUOUS, "stack_visual_mismatch",
+                                   "Vignette différente entre la case et la pile portée : suspendre.", Next.SUSPEND)
         detail = ("Case source vide, pile portée prouvée, autres cases inchangées."
                   if expectation.action == "pickup_stack" else
                   "Pile dans la case de destination, curseur vide, autres cases inchangées.")
@@ -582,6 +643,16 @@ def _verify_stack(expectation, report):
             detail += f" {len(unread)} case(s) non lue(s) avant ou après (résiduel)."
         return EffectCheck(Effect.EXPECTED, expectation.action.removesuffix("_stack") + "_done", detail,
                            Next.CONTINUE)
+    if absent and expectation.visual_before is not None and expectation.action == "place_stack":
+        initial = expectation.visual_before
+        if (held is None or not held.count.ok or held.count.value != expectation.count or not _has_stack_picture(report)
+                or initial.cursor.client_xy != report.cursor.client_xy):
+            absent = False
+        else:
+            scale = report.interface.layout.scale
+            crop = carried_zone(report.cursor.client_xy, scale)
+            absent = (crop.within(report.reference.width, report.reference.height)
+                      and region_thumbnail(initial.reference, crop) == region_thumbnail(report.reference, crop))
     if absent:
         return EffectCheck(Effect.ABSENT, expectation.action.removesuffix("_stack") + "_absent",
                            "L'état d'avant le clic est relu : ne pas recliquer, relire au-delà de la latence.",
@@ -592,15 +663,14 @@ def _verify_stack(expectation, report):
 
 def verify_pickup(expectation, report):
     """Prise : case source vide, pile portée prouvée (``cursor_empty`` faux, quantité lue concordante si lisible),
-    toutes les autres cases lues inchangées (donc la somme des cases lues diminuée de la pile). Absente : état d'avant.
-    Autre : ambigu, suspension."""
+    toutes les autres cases lues inchangées. Sans identifiant, la vignette et la quantité doivent correspondre."""
     if not isinstance(expectation, StackExpectation) or expectation.action != "pickup_stack":
         return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de prise invalide.", Next.SUSPEND)
     return _verify_stack(expectation, report)
 
 
 def verify_place(expectation, report):
-    """Pose : case de destination ``(objet, quantité)``, curseur vide, autres cases lues inchangées."""
+    """Pose : pile dans la case de destination (par identité ou vignette, et quantité), curseur vide."""
     if not isinstance(expectation, StackExpectation) or expectation.action != "place_stack":
         return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de pose invalide.", Next.SUSPEND)
     return _verify_stack(expectation, report)
@@ -681,23 +751,24 @@ SHEETS = {sheet.name: sheet for sheet in (
             "Confirmation légère juste avant l'appui (trame ≤ 500 ms)."),
            "key.use du profil (bouton droit par défaut) : un appui, un relâchement ; jamais le bouton gauche.",
            ("appui ≤ 80 ms", "aucun déplacement du curseur"), "Le menu du coffre visé s'ouvre.",
-           "Menu CHEST du même coffre (identité dérivée, partenaire du double coffre).",
+           "Rafale distincte après stabilisation : menu du coffre visé, partenaire du double coffre recoupé.",
            "Ouverture ambiguë : incertain ; vérifier si un menu est ouvert avant toute fermeture."),
     _sheet("pickup_stack", "qualification", 7,
            ("Garde du clic favorable (lecture garée, survol, relecture garée, survol).",
-            "Curseur vide, case source lue."),
+            "Curseur vide, case source lue. Sans identifiant, vignette garée et quantité lisibles."),
            "Clic gauche physique de menu : un appui, un relâchement.",
            ("appui ≤ 80 ms", "capture → appui ≤ 250 ms", "2 trames"),
            "La pile de la case source est portée.",
-           "Case source vide, curseur non vide, somme des inventaires visibles diminuée de la pile.",
+           "Case source vide et pile portée. Sans identifiant, vignette et quantité recoupées entre case et curseur.",
            "État inconnu : incertain, aucun second clic ; trois issues : rien, fait, autre (suspend).",
            scope=PlanScope.MENU),
     _sheet("place_stack", "qualification", 7,
-           ("Garde du clic favorable.", "Pile portée, case de destination vide lue."),
+           ("Garde du clic favorable.",
+            "Pile portée, case vide lue. Sans identifiant, vignette garée et quantité lisibles."),
            "Clic gauche physique de menu : un appui, un relâchement.",
            ("appui ≤ 80 ms", "capture → appui ≤ 250 ms", "2 trames"),
            "La pile portée est posée dans la case vide.",
-           "Case de destination (objet, quantité), curseur vide, somme conservée.",
+           "Case de destination : identité ou vignette, quantité concordante, curseur vide.",
            "État inconnu : incertain, aucun second clic ; une pile portée est laissée au joueur.",
            scope=PlanScope.MENU),
     _sheet("transfer_exact", "catalogue", 8,

@@ -813,6 +813,44 @@ class TestMenusAndMemory(unittest.TestCase):
             self.assertTrue(hands.ok)
             self.assertIs(hands.value, False)
 
+    def test_menu_uses_the_most_recent_selected_slot_after_the_player_switches_slots(self):
+        stack = [("minecraft:coal", 16)] + [None] * 8
+        initial = read(world(hotbar=stack))
+        changed = read(world(hotbar=stack, selected=3), memory=initial.memory, at=T + 1, seq=10)
+        scene = chest(slots=chest_slots({0: stack[0]}))
+        after = read(scene, cursor=parked(scene), memory=changed.memory, at=T + 2, seq=12)
+        self.assertEqual(after.memory.menu.selected, 3)
+        self.assertIs(after.observation.world.empty_hands.value, True)
+
+    def test_a_missing_offhand_read_never_makes_an_empty_hotbar_prove_empty_hands(self):
+        before = read(world())
+        memory = dataclasses.replace(before.memory, hands=(None, T, 0, None))
+        scene = chest()
+        after = read(scene, cursor=parked(scene), memory=memory)
+        self.assertFalse(after.observation.world.empty_hands.ok)
+        refusal(after, "masked", field="empty_hands")
+
+    def test_an_explicitly_occupied_offhand_stays_occupied_with_an_empty_selected_slot(self):
+        before = read(world(offhand=("minecraft:torch", 1)))
+        scene = chest()
+        after = read(scene, cursor=parked(scene), memory=before.memory)
+        self.assertIs(after.observation.world.empty_hands.value, False)
+
+    def test_menu_can_read_the_new_selected_slot_when_only_its_world_content_is_ambiguous(self):
+        stack = [("minecraft:coal", 16)] + [None] * 8
+        initial = read(world(hotbar=stack))
+        changed = world(selected=4, hotbar=stack)
+        slot = changed.rects["hotbar_4"]
+        changed = paint(changed, Rect(slot.x + 8, slot.y + 8, 14, 14), (23, 24, 25))
+        changed = paint(changed, Rect(slot.x + 10, slot.y + 10, 10, 10), (50, 46, 41))
+        last = read(changed, memory=initial.memory, at=T + 1, seq=10)
+        self.assertFalse(last.observation.world.empty_hands.ok)
+        self.assertEqual(last.hud.selected.value, 4)
+        self.assertIs(last.hud.offhand_empty, True)
+        scene = chest(slots=chest_slots({0: stack[0]}))
+        after = read(scene, cursor=parked(scene), memory=last.memory, at=T + 2, seq=12)
+        self.assertIs(after.observation.world.empty_hands.value, True)
+
     def test_hotbar_reading_applies_to_the_chest_menu_only_and_never_persists(self):
         _, opened = self.open_chest()
         self.assertEqual(opened.memory.menu.selected, 0)

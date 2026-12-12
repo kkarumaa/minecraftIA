@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Correctifs E6.4 en simulation
+
+- **Agent / modèle** — Codex au pilotage et à l’intégration, GPT-6.2 Sol au développement, GPT-6 Luna à la vérification indépendante.
+- **Objectif de la session** — Corriger les trois écarts de la qualification partielle de `screen-session` et remettre à jour la feuille de route.
+- **Réalisé** — Barrière de capture après `open` et horodatages dans le journal. Prise et pose d’une pile sans identifiant prouvées par son rendu et sa quantité, avec garde avant la pose. Conservation séparée de la case choisie et de la preuve de main secondaire. Régressions, README et section 10.6 d’`execution-ecran.md`.
+- **Vérifications** — Sur `c47b698` avec les correctifs, `unittest` a exécuté 1 106 tests, dont un sauté, sans échec. Ruff, `compileall`, `pip check` et `git diff --check` ont réussi. Revue indépendante et 404 tests ciblés. Séquence `screen-session` à quatre commandes en simulation et rejeu des captures garées existantes pour la preuve visuelle.
+- **Décisions** — Délai d’ouverture provisoire de 150 ms avec 20 ms de marge d’horloge Windows, à mesurer en jeu. L’identité de la pile reste inconnue après la preuve visuelle.
+- **Non terminé / blocages** — Autorisation d’essai en attente. Le dernier état en jeu signalé est un coffre fermé dans un monde modifié.
+- **Passation** — Après autorisation, restaurer `MinecraftIA-Qualification` et qualifier l’ouverture, la prise, la pose et la fermeture avec une seule `screen-session` sur l’instance FTB vanilla 1.20.6. Relever le délai de stabilisation, puis poursuivre E6.5.
+
 ## 2026-12-12 — Reprise de la qualification d’E6.4 en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

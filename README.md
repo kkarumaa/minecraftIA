@@ -172,11 +172,11 @@ La configuration porte la clé `screen` (voir ci-dessus) et la zone des coffres 
 | `maintain [pause_exit\|f3_open\|park]` | Un cycle d’entretien : sortie de pause, ouverture de F3 ou stationnement du pointeur (au plus une entrée), puis relecture et preuve. |
 | `look <lacet°> <tangage°>` | Regard par impulsions bornées, chacune prouvée par F3. |
 | `open`, `close` | Ouverture du coffre visé et fermeture (Échap), par le même circuit de validation que les autres origines (`Engine.propose`). |
-| `pickup <case>`, `place <case> [<objet> <quantité>]` | Prise de la pile d’une case, pose de la pile portée dans une case vide, par un clic gauche **gardé** ; le pointeur est garé puis relu pour prouver l’effet (case source vide et pile portée, ou case de destination et curseur vide). |
+| `pickup <case>`, `place <case> [<objet> <quantité>]` | Prend la pile d’une case ou pose la pile portée dans une case vide par un clic gauche **gardé**. Le pointeur est garé puis la session relit la case et le curseur. Si l’objet est inconnu, la preuve exige que la vignette et la quantité correspondent entre la case et la pile portée. |
 | `reconcile`, `resume` | Relit sans entrée un effet resté sans preuve ; lève une suspension après examen. |
 | `observe`, `status`, `help`, `quit` | Lecture seule, état, aide, fin. |
 
-Aucune entrée n’est renvoyée automatiquement : un effet absent, ambigu ou une entrée interrompue bloque toute autre action jusqu’à `reconcile` (ou `resume`). **Qualification** : l’entretien, le regard et le clic gardé de prise et de pose sont qualifiés en direct (sections 10 à 10.3 de [execution-ecran.md](docs/execution-ecran.md)) ; la preuve d’effet par relecture, `open` et `close` ne le sont qu’en simulation et restent à qualifier en direct sur l’instance vanilla.
+Aucune entrée n’est renvoyée automatiquement. Un effet absent, ambigu ou une entrée interrompue bloque toute autre action jusqu’à `reconcile` (ou `resume`). Gardez le processus ouvert pendant toute la séquence `open`, `pickup`, `place`, `close` afin de conserver les preuves en attente. L’entretien, le regard et le clic gardé de prise et de pose ont été qualifiés en direct. La qualification de la séquence complète avec `screen-session` reste partielle. [Bilan de qualification](docs/execution-ecran.md#106-correctifs-de-la-session-e64-en-simulation)
 
 ## Préparer une zone et une session
 

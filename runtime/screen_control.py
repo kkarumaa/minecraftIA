@@ -103,6 +103,8 @@ REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence 
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
+OPEN_SETTLE = 0.15  # s, estimation de trois ticks de 50 ms pour stabiliser le rendu, à mesurer en jeu
+MAX_OPEN_SETTLE = 0.50  # s, borne du délai explicite avant la rafale qui prouve une ouverture
 F8_VK = 0x77
 SESSION_QUALIFIED = ("open", "close")  # actions du moteur que la session d'opérateur exécute (essai opérateur)
 ARM_WORD = "ARMER"
@@ -622,15 +624,17 @@ class ScreenControl:
 
     ``observer`` : ``ScreenObserver`` (ou ``ScreenAdapter``) ; ``inputs`` : ``ScreenInputs`` ; ``qualified`` : noms
     des actions que ce backend peut exécuter (vide dans ce lot : aucune capacité n'est offerte) ; ``planner`` :
-    ``(action, observation) -> InputPlan`` ; ``settle`` : s de stabilisation entre la fin de l'entrée et la
-    première trame de preuve (à qualifier)."""
+    ``(action, observation) -> InputPlan`` ; ``settle`` : s de stabilisation générale ; ``open_settle`` : délai
+    minimal propre à la preuve d'ouverture (à qualifier), compté depuis la fin de l'entrée."""
 
     qualification = "screen_operator_trial"
 
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
-                 aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE):
+                 aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
+                 open_settle=OPEN_SETTLE):
         if (not isinstance(inputs, ScreenInputs) or not hasattr(observer, "observe") or settle < 0
+                or type(open_settle) not in (int, float) or not 0 <= open_settle <= MAX_OPEN_SETTLE
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
         self.observer, self.inputs, self.qualified = observer, inputs, frozenset(qualified)
@@ -648,10 +652,12 @@ class ScreenControl:
         self._park, self._checks, self._count = None, {}, 0
         self._lock = None
         self.aim, self.aim_limits, self.aim_path, self.look_settle = aim, aim_limits, aim_path, look_settle
+        self.open_settle = open_settle
+        self._open_ended_at = None  # entrée d'ouverture émise, première rafale de preuve encore attendue
         self.last_click = None  # ``ClickRecord`` du dernier clic émis
         self.last_look = None  # ``LookResult`` du dernier regard
         self.stack_pending = None  # ``StackPending`` : clic de case émis dont l'effet n'est pas encore prouvé
-        self.carried = None  # ``(objet, quantité)`` de la dernière pile dont la prise est prouvée, jusqu'à sa pose
+        self.carried = None  # ``(objet ou None, quantité)`` de la dernière pile prise et prouvée, jusqu'à sa pose
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
 
     # -- cycle de vie ------------------------------------------------------------------------------------
@@ -703,7 +709,22 @@ class ScreenControl:
         return limits
 
     def observe(self):
-        return self.observer.observe()
+        if self._open_ended_at is None:
+            return self.observer.observe()
+        ended_at = self._open_ended_at
+        not_before = ended_at + self.open_settle + NOT_BEFORE_MARGIN
+        previous = self.observer.last_read
+        try:
+            return self.observer.observe(not_before=not_before)
+        finally:
+            read = self.observer.last_read
+            if read is not None and read is not previous:
+                self._open_ended_at = None
+                first = read.observation.captured_at
+                self._journal("verification", "open", "first_proof_burst",
+                              f"Délai avant la première trame : {first - ended_at:.3f} s ; "
+                              f"stabilisation demandée (à qualifier) : {self.open_settle:.3f} s.",
+                              at=first, read_seq=read.observation.seq)
 
     def observe_parked(self):
         return self.observer.observe_parked()
@@ -727,8 +748,19 @@ class ScreenControl:
     def execute(self, action, before):
         """Exécute le plan de ``action`` ; lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement."""
         plan = self._plan(action, before)
-        self.last_input = self.inputs.run(plan)
+        try:
+            self.last_input = self.inputs.run(plan)
+        except InputAborted as error:
+            if action.label == "open" and error.emitted:
+                self._track_open(error.ended_at)
+            raise
+        if action.label == "open":
+            self._track_open(self.last_input.ended_at)
         self._settle()
+
+    def _track_open(self, ended_at):
+        self._open_ended_at = ended_at
+        self._journal("input", "open", "open_emitted", "Fin de l'entrée d'ouverture.", at=ended_at)
 
     def maintain(self, decision):
         """Exécute le plan d'une décision d'entretien (``screen_actions.decide_*``) puis consomme la tentative
@@ -968,14 +1000,14 @@ class ScreenControl:
 
     # -- clic de menu gardé (E6.3) -----------------------------------------------------------------------
 
-    def click_slot(self, read, index, *, shift=False):
+    def click_slot(self, read, index, *, shift=False, verify_carried=False):
         """Garde puis clic gauche (Maj + clic si ``shift``) sur la case ``index`` de ``read`` (lecture complète curseur
         garé), par ``ClickSequencer`` : refus fermé sans clic si la garde échoue, relâchement après tout échec. Rend le
         ``ClickOutcome`` ; **ne conclut pas** sur l'effet : l'appelant le prouve par une lecture distincte
         (``outcome.attempt.expectation``). Une entrée émise, même partielle, consomme la tentative (``last_click``) et
         interdit tout second clic automatique."""
         try:
-            outcome = self._sequencer().click(read, index, shift=shift)
+            outcome = self._sequencer().click(read, index, shift=shift, verify_carried=verify_carried)
         except InputRefused as error:
             attempt = getattr(error, "attempt", None)
             if attempt is not None:
@@ -1005,8 +1037,8 @@ class ScreenControl:
 
     def place_slot(self, index, *, carried=None):
         """Pose la pile portée dans la case **vide** ``index`` (clic gauche gardé) puis la prouve (``verify_place``).
-        ``carried`` : ``(objet, quantité)`` si la lecture de l'objet porté ne le donne pas ; à défaut, la pile dont la
-        prise a été prouvée."""
+        ``carried`` : ``(objet, quantité)`` facultatif. Sans objet identifié, la quantité et la vignette garée
+        prouvent la pose."""
         return self._stack("place_stack", index, carried)
 
     def reconcile_stack(self):
@@ -1033,10 +1065,11 @@ class ScreenControl:
         except InputRefused as error:
             self._journal("decision", name, error.code, str(error), act=False, read_seq=read.observation.seq)
             return self._stacked(StackResult("refused", error.code, name, index))
-        self._journal("decision", name, "slot_guarded", f"{prepared.item} x{prepared.count}", act=True,
+        self._journal("decision", name, "slot_guarded", f"{prepared.item or 'vignette anonyme'} x{prepared.count}",
+                      act=True,
                       read_seq=read.observation.seq)
         try:
-            outcome = self.click_slot(read, index)
+            outcome = self.click_slot(read, index, verify_carried=name == "place_stack" and prepared.item is None)
         except InputRefused as error:
             attempt = getattr(error, "attempt", None)
             if getattr(error, "emitted", False) and attempt is not None:  # entrée émise : preuve en attente
@@ -1239,13 +1272,14 @@ class ScreenControl:
 def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,
                          qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
                          fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
-                         aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, **observer_options):
+                         aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, open_settle=OPEN_SETTLE, **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
     - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
     - ``inputs`` ou ``desktop`` (``Windows`` par défaut) + ``target`` (fenêtre choisie par ``hwnd``) + ``monitor``
       (``SessionMonitor`` par défaut) ;
     - ``start`` : prend le verrou d'entrées et démarre le moniteur ; le fermer par ``close()`` ou ``with`` ;
+    - ``open_settle`` : s entre l'entrée d'ouverture et sa rafale de preuve (réglable pour la qualification) ;
     - ``aim_path`` : fichier local ignoré de la calibration du regard (aucune écriture sans lui).
 
     Le HWND du ``target`` doit être celui de la source de trames de l'observateur."""
@@ -1267,7 +1301,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
         raise Uncertain("La fenêtre des entrées doit être celle de la source de trames.")
     control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
                             fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
-                            aim_limits=aim_limits)
+                            aim_limits=aim_limits, open_settle=open_settle)
     return control.start() if start else control
 
 

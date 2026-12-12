@@ -1242,7 +1242,7 @@ class TestStack(StackCase):
         self.source.carried = ("minecraft:cobblestone", 64)  # pile déjà portée avant la session, objet non lisible
         self.source.slots[1] = None
         self.source.cursor = CursorState(True, self.source.park)
-        refused = self.control.place_slot(5)
+        refused = self.control.place_slot(5, carried=("minecraft:cobblestone", 0))
         self.assertEqual((refused.status, refused.reason), ("refused", "stack_precondition"))
         self.assertEqual(self.left_presses(), [])
         done = self.control.place_slot(5, carried=("minecraft:cobblestone", 64))

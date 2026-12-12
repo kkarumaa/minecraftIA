@@ -638,9 +638,17 @@ class TestStackProof(Bench):
         carrying = self.before(slots_with(s1=None), COBBLE)[1]
         refused(self, "stack_precondition", prepare_stack, "pickup_stack", carrying, 27)  # curseur non vide
 
-    def test_a_placement_needs_a_known_carried_stack_and_an_empty_destination(self):
+    def test_a_placement_needs_a_carried_quantity_and_an_empty_destination(self):
         bench, read = self.before(slots_with(s1=None), COBBLE)
-        refused(self, "stack_precondition", prepare_stack, "place_stack", read, 5)  # objet porté inconnu de la lecture
+        anonymous = prepare_stack("place_stack", read, 5)
+        self.assertEqual((anonymous.item, anonymous.count), (None, 64))
+        self.assertIs(anonymous.visual_before, read)
+        held = dataclasses.replace(read.interface.held, count=read.interface.held.item)  # quantité non lue
+        unknown = dataclasses.replace(read, interface=dataclasses.replace(read.interface, held=held))
+        refused(self, "stack_precondition", prepare_stack, "place_stack", unknown, 5)
+        masked = dataclasses.replace(read.observation.world, position=held.count)
+        unknown = dataclasses.replace(read, observation=dataclasses.replace(read.observation, world=masked))
+        refused(self, "stack_precondition", prepare_stack, "place_stack", unknown, 5)
         prepared = prepare_stack("place_stack", read, 5, fallback=COBBLE)
         self.assertEqual((prepared.item, prepared.count), COBBLE)
         explicit = prepare_stack("place_stack", read, 5, carried=("minecraft:coal", 64))

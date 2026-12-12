@@ -39,8 +39,15 @@ from .screen_input import (
     plan_shift_click,
 )
 from .screen_layout import DEFAULT_TEMPLATES
+from .screen_menus import (
+    CARRIED_TOLERANCE,
+    carried_zone,
+    hovered_slot_thumbnail,
+    hovered_target,
+    read_interface,
+    same_stack_rendering,
+)
 from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
-from .screen_menus import hovered_slot_thumbnail, hovered_target, read_interface
 from .screen_observation import Interface
 from .screen_policy import ClickMotif, ScreenPolicy, click_permission, menu_acceptance
 from .screen_profile import ClientProfile
@@ -129,7 +136,7 @@ class ClickSequencer:
 
     # -- API ---------------------------------------------------------------------------------------------
 
-    def click(self, read, index, *, shift=False, label=None):
+    def click(self, read, index, *, shift=False, label=None, verify_carried=False):
         """Garde puis clic gauche (Maj + clic si ``shift``) sur la case ``index`` de la lecture ``read`` (lecture
         complète curseur garé). Rend un ``ClickOutcome`` ou lève ``InputRefused`` (``InputAborted`` après une entrée
         interrompue, avec l'attribut ``attempt``) ; jamais de seconde tentative."""
@@ -144,6 +151,8 @@ class ClickSequencer:
         if cell.contains(away.cursor.client_xy):  # la référence ne doit jamais être une trame survolée
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "La trame de référence garée a le curseur sur la case.")
         reference = away.frame
+        if verify_carried:
+            self._verify_carried_reference(read, hovered, away)
         # Tout le travail sur les trames antérieures précède la dernière capture : en direct, le faire après la
         # vieillissait au-delà de ``max_capture_age`` (312 ms mesurés) et la garde refusait toujours.
         carried = away.cursor.client_xy if self._carries_a_stack(observation) else None
@@ -230,6 +239,21 @@ class ClickSequencer:
         qu'une pile dessinée sur la case met en échec (refus)."""
         field = observation.menu.cursor_empty
         return bool(field.ok and field.value is False)
+
+    def _verify_carried_reference(self, read, hovered, away):
+        """Lie la pile anonyme préparée à la référence garée utilisée par les confirmations Q7."""
+        scale = read.interface.layout.scale
+        expected = carried_zone(read.cursor.client_xy, scale)
+        current = carried_zone(away.cursor.client_xy, scale)
+        hover = carried_zone(hovered.cursor.client_xy, scale)
+        margin = CARRIED_TOLERANCE * scale
+        for park in (expected, current):
+            if (park.x < hover.right + margin and hover.x - margin < park.right
+                    and park.y < hover.bottom + margin and hover.y - margin < park.bottom):
+                raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Fond de la pile garée recouvert pendant le survol.")
+        if read.reference is None or not same_stack_rendering((read.reference, hovered.frame, expected),
+                                                              (away.frame, hovered.frame, current), scale):
+            raise _refuse(ClickMotif.CONTENT_CHANGED, "La pile portée a changé depuis la préparation de la pose.")
 
     def _hovered(self, captured, reference, cell, index, carried=None):
         """Confirmation d'une trame survolée dont la vignette est celle de la case **vérifiée** sous le voile (lecture

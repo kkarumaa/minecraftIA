@@ -415,11 +415,14 @@ def _fingerprint(kind, template, scale, anchor, size):
 def slot_thumbnail(frame, rect, scale):
     """Vignette d'une case : empreinte de son intérieur (16 x 16 px GUI). Identique d'une trame à l'autre tant que
     la case et le survol ne changent pas ; à comparer entre trames où le curseur n'a pas bougé."""
-    pixels = pixels_of(frame)
     inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
-    if not inner.within(frame.width, frame.height):
+    return region_thumbnail(frame, inner)
+
+
+def region_thumbnail(frame, rect):
+    if not rect.within(frame.width, frame.height):
         raise Uncertain("Vignette hors de la trame.")
-    block = pixels[inner.y:inner.bottom, inner.x:inner.right]
+    block = pixels_of(frame)[rect.y:rect.bottom, rect.x:rect.right]
     return hashlib.sha256(block.tobytes()).hexdigest()[:16]
 
 
@@ -799,6 +802,30 @@ def carried_zone(xy, scale):
             or any(type(v) is not int for v in xy)):
         raise Uncertain("Pile portée : position du pointeur ou échelle invalide.")
     return Rect((xy[0] // scale - 9) * scale, (xy[1] // scale - 9) * scale, 18 * scale, 18 * scale)
+
+
+def same_stack_rendering(first, second, scale):
+    """Compare deux rendus de pile ``(trame occupée, trame du fond, rectangle)`` sous un même gabarit.
+
+    Une couleur n'est comparée que là où la pile modifie le fond. Le masque entier et toutes ses couleurs doivent
+    coïncider, à la translation près déjà admise pour une pile portée. Le rectangle de 18 px GUI inclut le nombre.
+    """
+    samples = []
+    for frame, background, rect in (first, second):
+        if any(not rect.within(image.width, image.height) for image in (frame, background)):
+            return False
+        area = np.s_[rect.y:rect.bottom, rect.x:rect.right]
+        crop = pixels_of(frame)[area]
+        rows, columns = np.nonzero((crop != pixels_of(background)[area]).any(axis=2))
+        if len(rows) < CARRIED_MIN_CELLS * scale * scale:
+            return False
+        samples.append((rows, columns, crop[rows, columns]))
+    (y0, x0, rgb0), (y1, x1, rgb1) = samples
+    if not np.array_equal(rgb0, rgb1):
+        return False
+    return (any(np.array_equal(x0, x1 + step * scale) for step in range(-CARRIED_TOLERANCE, CARRIED_TOLERANCE + 1))
+            and any(np.array_equal(y0, y1 + step * scale)
+                    for step in range(-CARRIED_TOLERANCE, CARRIED_TOLERANCE + 1)))
 
 
 def _carried_overlay(sprite, opaque, zone, inner):
