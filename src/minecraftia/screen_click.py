@@ -146,10 +146,11 @@ class ClickSequencer:
         reference = away.frame
         # Tout le travail sur les trames antérieures précède la dernière capture : en direct, le faire après la
         # vieillissait au-delà de ``max_capture_age`` (312 ms mesurés) et la garde refusait toujours.
-        first_confirmation = self._hovered(hovered, reference, cell, index)
+        carried = away.cursor.client_xy if self._carries_a_stack(observation) else None
+        first_confirmation = self._hovered(hovered, reference, cell, index, carried)
         parked_conf = parked_confirmation(away, self.profile, index, style=self.style, templates=self.templates)
         last = self._look_at(center, cell, size)
-        last_confirmation = self._hovered(last, reference, cell, index)
+        last_confirmation = self._hovered(last, reference, cell, index, carried)
         confirmations = [first_confirmation, parked_conf, last_confirmation]
         hovered_reading = read_interface(last.frame, self.profile, captured_at=last.captured_at, cursor=last.cursor,
                                          style=self.style, templates=self.templates, contents=False)
@@ -170,7 +171,7 @@ class ClickSequencer:
 
         def confirm(frame):
             """Dernier contrôle, sur la trame que l'exécuteur prend lui-même juste avant l'appui."""
-            final = self._hovered(frame, reference, cell, index)
+            final = self._hovered(frame, reference, cell, index, carried)
             _require(click_permission(observation, frame.cursor, self.clock(), self.policy, profile=self.profile,
                                       current_window=frame.window, confirmations=(*confirmations, final),
                                       target=target, hold=hold), self._proof_failures)
@@ -222,13 +223,24 @@ class ClickSequencer:
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Point de stationnement absent ou sur la case.")
         return cell, cell.center
 
-    def _hovered(self, captured, reference, cell, index):
+    @staticmethod
+    def _carries_a_stack(observation):
+        """Vrai si la lecture garée a **prouvé** une pile portée (``cursor_empty`` lu faux) : la preuve de la case
+        survolée est alors celle de ``carried_slot_thumbnail``. Un état non prouvé garde la preuve sans pile portée,
+        qu'une pile dessinée sur la case met en échec (refus)."""
+        field = observation.menu.cursor_empty
+        return bool(field.ok and field.value is False)
+
+    def _hovered(self, captured, reference, cell, index, carried=None):
         """Confirmation d'une trame survolée dont la vignette est celle de la case **vérifiée** sous le voile (lecture
-        stricte de la seule case survolée) ; vignette ``None`` si la preuve échoue : la garde refuse alors."""
+        stricte de la seule case survolée) ; vignette ``None`` si la preuve échoue : la garde refuse alors.
+        ``carried`` : position client du pointeur sur la référence garée quand une pile est portée (pose : case vide
+        recouverte de la pile lue sur la référence, voir ``carried_slot_thumbnail``)."""
         item = hovered_confirmation(captured, self.profile, index, style=self.style, templates=self.templates)
         try:
-            thumbnail = hovered_slot_thumbnail(captured.frame, reference, cell, self.profile.gui_scale.value,
-                                               style=self.style)
+            thumbnail = hovered_slot_thumbnail(
+                captured.frame, reference, cell, self.profile.gui_scale.value, style=self.style,
+                carried=None if carried is None else (carried, captured.cursor.client_xy))
         except Uncertain as error:
             self._proof_failures.append(str(error))
             thumbnail = None

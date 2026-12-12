@@ -753,9 +753,12 @@ def veil_pixels(block, alpha):
     return ((wide * (255 - alpha) + 255 * alpha + 127) // 255).astype(np.uint8)
 
 
-def hovered_slot_thumbnail(hovered, parked, rect, scale, *, style: MenuStyle = DEFAULT_STYLE):
+def hovered_slot_thumbnail(hovered, parked, rect, scale, *, style: MenuStyle = DEFAULT_STYLE, carried=None):
     """Vignette **vérifiée** de la case ``rect`` sur la trame survolée ``hovered``, comparée à la trame de référence
     ``parked`` (curseur hors de la case) : lecture stricte de la seule case survolée.
+
+    ``carried`` : ``None`` (aucune pile portée, chemin de la prise) ou ``(curseur garé, curseur survolé)`` en pixels
+    client quand une pile est portée : voir ``carried_slot_thumbnail``.
 
     L'intérieur de la case, sur ``hovered``, doit être **exactement** celui de ``parked`` sous le voile mesuré
     (``veil_pixels``). Cela prouve à la fois que la case est survolée (voile présent), que son contenu (vide, ou même
@@ -765,6 +768,8 @@ def hovered_slot_thumbnail(hovered, parked, rect, scale, *, style: MenuStyle = D
     if not frame_ok(hovered) or not frame_ok(parked) or (hovered.width, hovered.height) != (parked.width,
                                                                                             parked.height):
         raise Uncertain("Case survolée : trames invalides ou de tailles différentes.")
+    if carried is not None:
+        return carried_slot_thumbnail(hovered, parked, rect, scale, carried[0], carried[1], style=style)
     inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
     if not inner.within(hovered.width, hovered.height):
         raise Uncertain("Case survolée hors de la trame.")
@@ -778,6 +783,98 @@ def hovered_slot_thumbnail(hovered, parked, rect, scale, *, style: MenuStyle = D
         raise Uncertain("Case survolée : intérieur différent de la référence sous le voile (pas de voile, contenu "
                         "modifié ou recouvrement).")
     return slot_thumbnail(hovered, rect, scale)
+
+
+CARRIED_MIN_CELLS = 12  # px GUI au moins que la pile portée doit couvrir (comme la lecture du curseur)
+CARRIED_MIN_VEIL_CELLS = 16  # px GUI au moins de la case, hors pile portée, qui doivent montrer le voile
+CARRIED_TOLERANCE = 1  # px GUI : écart toléré entre la pile dessinée et celle que le pointeur lu impose (à qualifier)
+
+
+def carried_zone(xy, scale):
+    """Zone dessinée par une pile portée quand le pointeur est en ``xy`` (pixels client) : la vignette de 16 x 16 px
+    GUI est posée en (x // échelle - 8, y // échelle - 8), plus un px GUI autour pour l'ombre de la quantité (mesuré
+    sur 1.20.6 : pile portée au pointeur, case survolée centrée = vignette exactement sur son intérieur). Rend un
+    ``Rect`` de 18 x 18 px GUI."""
+    if (type(scale) is not int or scale <= 0 or not isinstance(xy, (tuple, list)) or len(xy) != 2
+            or any(type(v) is not int for v in xy)):
+        raise Uncertain("Pile portée : position du pointeur ou échelle invalide.")
+    return Rect((xy[0] // scale - 9) * scale, (xy[1] // scale - 9) * scale, 18 * scale, 18 * scale)
+
+
+def _carried_overlay(sprite, opaque, zone, inner):
+    """Recouvrement de la pile (``sprite``, ``opaque`` : pixels de sa ``zone``) sur ``inner`` : indices des pixels de
+    l'intérieur recouverts et leurs couleurs, ou ``None`` si la zone ne touche pas l'intérieur."""
+    x0, y0 = max(inner.x, zone.x), max(inner.y, zone.y)
+    x1, y1 = min(inner.right, zone.right), min(inner.bottom, zone.bottom)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    mask = opaque[y0 - zone.y:y1 - zone.y, x0 - zone.x:x1 - zone.x]
+    colors = sprite[y0 - zone.y:y1 - zone.y, x0 - zone.x:x1 - zone.x]
+    return (y0 - inner.y, x0 - inner.x), mask, colors
+
+
+def carried_slot_thumbnail(hovered, parked, rect, scale, parked_xy, hovered_xy, *, style: MenuStyle = DEFAULT_STYLE,
+                           tolerance=CARRIED_TOLERANCE):
+    """Vignette **vérifiée** de la case ``rect`` survolée alors qu'une pile est **portée** (pose).
+
+    Minecraft dessine la case, le voile de survol sur son intérieur, puis la pile portée par-dessus, au pointeur
+    (``carried_zone``). La preuve est un modèle exact à partir de la seule trame de référence ``parked`` (pointeur garé
+    en ``parked_xy`` : la pile y est dessinée) :
+
+    - la pile portée est lue sur la référence : ses pixels sont ceux de sa zone qui diffèrent de la **même zone sur la
+      trame survolée** (où la pile n'y est plus) ; au moins ``CARRIED_MIN_CELLS`` px GUI, et les zones de la
+      référence et de la trame survolée ne se recouvrent pas ;
+    - la case est **vide** sur la référence (remplissage uni ; fusion et échange ne sont pas prouvés : refusés) et la
+      zone de la pile garée ne la touche pas ;
+    - l'intérieur de la case sur la trame survolée égale **exactement** le voile appliqué à la référence, recouvert des
+      pixels de la pile portée placée là où ``hovered_xy`` l'impose, à ``tolerance`` px GUI près (le reste de la pile,
+      hors de la case, n'est pas contrôlé) ;
+    - au moins ``CARRIED_MIN_VEIL_CELLS`` px GUI de la case, non recouverts par la pile, montrent le voile : sans voile
+      visible, le survol n'est pas prouvé.
+
+    ``Uncertain`` au moindre écart (autre pile, autre nombre, case non vide, pointeur loin de la case, absence de
+    voile, info-bulle ou autre recouvrement). Rend ``slot_thumbnail(hovered, rect, scale)``."""
+    if type(tolerance) is not int or not 0 <= tolerance <= 2:
+        raise Uncertain("Pile portée : tolérance invalide.")
+    inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
+    parked_zone, hovered_zone = carried_zone(parked_xy, scale), carried_zone(hovered_xy, scale)
+    for zone in (inner, parked_zone, hovered_zone):
+        if not zone.within(hovered.width, hovered.height):
+            raise Uncertain("Pile portée : zone hors de la trame.")
+    reach = Rect(hovered_zone.x - tolerance * scale, hovered_zone.y - tolerance * scale,
+                 hovered_zone.width + 2 * tolerance * scale, hovered_zone.height + 2 * tolerance * scale)
+    if _intersects(parked_zone, reach) or _intersects(parked_zone, inner):
+        raise Uncertain("Pile portée : la pile garée recouvre la case survolée ou la pile survolée.")
+    before_pixels, after_pixels = pixels_of(parked), pixels_of(hovered)
+    sprite = before_pixels[parked_zone.y:parked_zone.bottom, parked_zone.x:parked_zone.right]
+    background = after_pixels[parked_zone.y:parked_zone.bottom, parked_zone.x:parked_zone.right]
+    opaque = (sprite != background).any(axis=2)
+    if int(opaque.sum()) < CARRIED_MIN_CELLS * scale * scale:
+        raise Uncertain("Pile portée : aucune pile lisible à l'emplacement du pointeur garé.")
+    before = before_pixels[inner.y:inner.bottom, inner.x:inner.right]
+    if not _all_in(before, [style.slot.fill], style.slot.tolerance):
+        raise Uncertain("Pile portée : la case visée n'est pas vide sur la référence (fusion et échange non prouvés).")
+    veiled = veil_pixels(before, style.hover_alpha)
+    veil_seen = (veiled != before).any(axis=2)
+    after = after_pixels[inner.y:inner.bottom, inner.x:inner.right]
+    minimum = CARRIED_MIN_VEIL_CELLS * scale * scale
+    shifts = sorted(((dx, dy) for dx in range(-tolerance, tolerance + 1) for dy in range(-tolerance, tolerance + 1)),
+                    key=lambda shift: abs(shift[0]) + abs(shift[1]))
+    for dx, dy in shifts:
+        zone = Rect(hovered_zone.x + dx * scale, hovered_zone.y + dy * scale, hovered_zone.width, hovered_zone.height)
+        overlay = _carried_overlay(sprite, opaque, zone, inner)
+        if overlay is None:
+            continue
+        (iy, ix), mask, colors = overlay
+        expected = veiled.copy()
+        window = expected[iy:iy + mask.shape[0], ix:ix + mask.shape[1]]
+        window[mask] = colors[mask]
+        covered = np.zeros(before.shape[:2], dtype=bool)
+        covered[iy:iy + mask.shape[0], ix:ix + mask.shape[1]] = mask
+        if int((veil_seen & ~covered).sum()) >= minimum and np.array_equal(expected, after):
+            return slot_thumbnail(hovered, rect, scale)
+    raise Uncertain("Pile portée : intérieur de la case différent de la référence sous le voile et la pile portée "
+                    "(autre pile, autre nombre, voile absent ou trop caché, case occupée ou recouverte).")
 
 
 def hovered_target(reading: InterfaceReading, index, thumbnail) -> ClickTarget:

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Preuve de pose d’une pile portée
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux captures en jeu et à la vérification, Sonnet au développement.
+- **Objectif de la session** — Permettre à la garde du clic de poser une pile portée.
+- **Réalisé** — `d3f8c6f` poussé avec l’accord du joueur. Quatre captures réelles d’une pile portée (locales, ignorées), prise par le moteur. `screen_menus.py` : `carried_zone`, `carried_slot_thumbnail`, constantes `CARRIED_*`, argument `carried` de `hovered_slot_thumbnail` ; `screen_click.py` : preuve de pose ; 27 tests.
+- **Vérifications** — `ruff check`, `compileall`, `git diff --check` OK ; 1042 tests, dont 1 sauté ; rejeu conforme.
+- **Décisions** — Tolérance de position de la pile portée à 1 px GUI, contenu exact (décision technique du chef de projet, mesures à l’appui).
+- **Non terminé / blocages** — Qualifier la pose en direct ; jeu ouvert, monde modifié (charbon).
+- **Passation** — Qualifier la pose, puis E6.4.
+
 ## 2026-12-12 — Clic gardé qualifié en direct (prise)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux opérations en jeu et au correctif.

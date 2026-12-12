@@ -240,6 +240,20 @@ def draw_stack(canvas, x, y, scale, item, count):
         canvas.text(x + 17 * scale - text_width(label, scale), y + 17 * scale - GLYPH_H * scale, label, scale)
 
 
+def draw_carried(canvas, x, y, scale, item, count):
+    """Pile **portée** fictive, comme le client la dessine au pointeur : vignette de 16 x 16 px GUI dont les coins sont
+    transparents (losange opaque, comme une icône qui ne remplit pas sa case), puis la quantité en bas à droite.
+    ``(x, y)`` : coin haut-gauche de la vignette (``(curseur // échelle - 8) * échelle``)."""
+    main, edge = icon_color(item)
+    for row in range(16):
+        for column in range(16):
+            if abs(column - 7.5) + abs(row - 7.5) <= 9:
+                canvas.rect(x + column * scale, y + row * scale, scale, scale, edge if row < 4 else main)
+    if count > 1:
+        label = str(count)
+        canvas.text(x + 16 * scale - text_width(label, scale), y + 16 * scale - GLYPH_H * scale, label, scale)
+
+
 def chest_frame(rows=3, scale=2, width=1280, height=720, slots=None, title="Chest", cover_slot=None,
                 cursor_item=None, name=None):
     """Interface de coffre fictive. ``slots`` : liste de (item, count) ou None (vide) de longueur
@@ -550,7 +564,7 @@ def _tint(canvas, x, y, w, h):
 
 
 def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, cover_slot=None, cursor=None,
-               held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None):
+               held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None, carried=None):
     """Interface fictive à cases : ``kind`` ∈ chest27, chest54, inventory, crafting, furnace.
 
     ``slots`` : (item, count) ou None par indice (conteneur d'abord, puis 36 cases du joueur ; inventaire :
@@ -560,6 +574,7 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     four (0..1). ``plain_output`` : case de résultat sans biseau (cadre non standard). ``tooltip`` : info-bulle
     de la case survolée ; ``True`` la pose comme le client (bord gauche contre le bord droit de l'intérieur de la
     case, au-dessus du curseur, donc sur le biseau droit seulement) ; ``(dx, dy)`` en px GUI décale cette position.
+    ``carried`` : pile portée au curseur (``draw_carried``, coins transparents, dessinée au-dessus du voile).
     """
     layout = _menu_layout(kind)
     container, player = layout["container"], layout["player"]
@@ -613,9 +628,11 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     if held is not None and cursor is not None:
         fx, fy = (cursor[0] // scale - 8) * scale, (cursor[1] // scale - 8) * scale
         draw_stack(canvas, fx - scale, fy - scale, scale, *held)
+    if carried is not None and cursor is not None:
+        draw_carried(canvas, (cursor[0] // scale - 8) * scale, (cursor[1] // scale - 8) * scale, scale, *carried)
     park = (left + 156 * scale, top + 9 * scale)  # point neutre : fond du bandeau supérieur, à droite du titre
     truth = {"kind": kind, "slots": tuple(slots), "centers": tuple(centers), "scale": scale, "title": text,
-             "container": len(container), "held": held, "cursor": cursor, "progress": progress,
+             "container": len(container), "held": held, "carried": carried, "cursor": cursor, "progress": progress,
              "output": layout["output"], "park": park}
     return Fixture(name or f"{kind}_s{scale}", canvas.freeze(), scale, truth, rects)
 
@@ -1045,8 +1062,9 @@ class HoverSource:
     fait avancer l'horloge simulée à chaque capture ; ``age`` vieillit les trames."""
 
     def __init__(self, clock, spec, *, slots=None, title=None, age=0.0, tick=0.01, log=None, hwnd=None, tooltip=None,
-                 veil=True):
+                 veil=True, carried=None):
         self.clock, self.spec, self.age, self.tick = clock, spec, age, tick
+        self.carried = carried  # pile portée au pointeur (``draw_carried``) ; ``None`` : curseur vide
         self.tooltip, self.veil = tooltip, veil  # info-bulle sous le curseur ; ``veil=False`` : survol non surligné
         self.slots, self.title, self.world, self.on_grab = slots, title, False, None
         self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
@@ -1074,7 +1092,7 @@ class HoverSource:
 
     def fixture(self):
         key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world,
-               self.tooltip, self.veil)
+               self.tooltip, self.veil, self.carried, self.cursor.client_xy if self.carried else None)
         if key not in self._cache:
             if self.world:
                 self._cache[key] = world_scene(self.spec)
@@ -1084,6 +1102,8 @@ class HoverSource:
                     options = {"hover_slot": hovered if self.veil else None}
                 else:
                     options = {"hover_slot": hovered, "tooltip": self.tooltip}
+                if self.carried is not None:
+                    options.update(carried=self.carried, cursor=self.cursor.client_xy)
                 self._cache[key] = menu_scene(menu_frame("chest27", slots=self.slots, title=self.title, **options),
                                               self.spec)
         return self._cache[key]

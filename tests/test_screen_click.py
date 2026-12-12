@@ -43,8 +43,11 @@ class EmittedAbort(InputRefused):
 class Rig:
     """Lecture complète d'un coffre curseur garé, source de trames qui suit le curseur, faux déplacement et appui."""
 
-    def __init__(self, *, slots=None, title=None, policy=None, press_fails=None, land=True, **options):
-        self.scene = fx.menu_scene(fx.menu_frame("chest27", slots=slots, title=title), SPEC)
+    def __init__(self, *, slots=None, title=None, policy=None, press_fails=None, land=True, carried=None, **options):
+        park = fx.menu_frame("chest27").truth["park"]
+        options = {**options, "carried": carried}
+        self.scene = fx.menu_scene(fx.menu_frame("chest27", slots=slots, title=title, carried=carried,
+                                                 cursor=park if carried else None), SPEC)
         self.bench = fx.ReportBench(self.scene, PROFILE, CursorState(True, self.scene.truth["park"]))
         self.clock, self.events = self.bench.clock, []
         self.source = fx.HoverSource(self.clock, SPEC, slots=slots, title=title, log=self.events, **options)
@@ -316,6 +319,83 @@ class TestStrictHoveredSlot(unittest.TestCase):
         rig.sequencer._look_at = lambda point, cell, size, *, parked=False: rig.source.grab() if rig.source.__setattr__(
             "cursor", CursorState(True, center)) is None else None
         self.refused(rig, ("parked_recheck_missing",))
+
+
+class TestCarriedStackPose(unittest.TestCase):
+    """Pose d'une pile portée : la case visée est prouvée vide et survolée sous la pile lue sur la référence garée."""
+
+    COAL = ("minecraft:coal", 16)
+    TARGET = 3  # case vide du coffre simulé
+
+    def refused(self, rig, codes, slot=TARGET):
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(rig.read, slot)
+        self.assertIn(caught.exception.code, codes)
+        self.assertEqual(rig.buttons(), [])
+        self.assertFalse(hasattr(caught.exception, "attempt"))
+        return caught.exception
+
+    def test_the_reference_reads_a_carried_stack(self):
+        rig = Rig(carried=self.COAL)
+        self.assertIs(rig.read.observation.menu.cursor_empty.value, False)
+
+    def test_a_pose_on_an_empty_slot_is_guarded_and_clicked_exactly_once(self):
+        rig = Rig(carried=self.COAL)
+        center = rig.read.interface.layout.slots[self.TARGET].center
+        outcome = rig.sequencer.click(rig.read, self.TARGET)
+        self.assertEqual(rig.buttons(), [("button_down", LEFT_BUTTON), ("button_up", LEFT_BUTTON)])
+        self.assertEqual(len(rig.plans), 1)
+        self.assertEqual([e for e in rig.events if e[0] == "point"],
+                         [("point", *center), ("point", *rig.read.parking_point), ("point", *center)])
+        self.assertEqual((outcome.attempt.slot, outcome.attempt.frames, outcome.permission[0]), (self.TARGET, 4, True))
+        last_move = max(index for index, event in enumerate(rig.events) if event[0] == "point")
+        self.assertEqual({event[0] for event in rig.events[last_move + 1:]}, {"grab", "button_down", "button_up"})
+
+    def test_a_pose_on_an_occupied_slot_is_refused_without_a_click(self):
+        rig = Rig(carried=self.COAL)  # case 1 : cobblestone dans le coffre simulé
+        self.refused(rig, ("frames_discordant",), slot=SLOT)
+        rig = Rig(slots=[None] * 3 + [("minecraft:coal", 5)] + [None] * 59, carried=self.COAL)
+        error = self.refused(rig, ("frames_discordant",))
+        self.assertIn("vide", str(error))
+
+    def test_another_stack_or_count_on_the_hovered_frames_is_refused(self):
+        for other in (("minecraft:coal", 15), ("minecraft:iron_ingot", 16)):
+            rig = Rig(carried=self.COAL)
+            rig.source.on_grab = lambda source, n, other=other: setattr(
+                source, "carried", other if n in (1, 3) else self.COAL)
+            self.refused(rig, ("frames_discordant", "content_changed"))
+
+    def test_the_stack_changing_on_the_press_frame_is_refused_without_an_emission(self):
+        rig = Rig(carried=self.COAL)
+        rig.source.on_grab = lambda source, n: setattr(source, "carried", ("minecraft:coal", 15) if n >= 4
+                                                       else self.COAL)
+        self.refused(rig, ("frames_discordant",))
+        self.assertEqual(len(rig.plans), 1)  # refus sur la trame de l'exécuteur : rien n'est émis
+
+    def test_a_hovered_frame_without_veil_or_with_a_tooltip_over_the_slot_is_refused(self):
+        self.refused(Rig(carried=self.COAL, veil=False), ("frames_discordant",))
+        self.refused(Rig(carried=self.COAL, tooltip=(-6, 0)), ("frames_discordant",))
+
+    def test_the_stack_not_following_the_pointer_is_refused(self):
+        rig = Rig(carried=self.COAL)
+        center = rig.read.interface.layout.slots[self.TARGET].center
+        rig.source.on_grab = lambda source, n: setattr(source, "carried", None) if n >= 3 else None
+        self.refused(rig, ("frames_discordant",))
+        self.assertEqual(rig.events[0], ("point", *center))
+
+    def test_a_pointer_that_does_not_reach_the_cell_is_refused(self):
+        rig = Rig(carried=self.COAL, land=False)
+        self.refused(rig, ("cursor_outside_cell",))
+
+    def test_without_a_proven_carried_stack_the_take_path_is_unchanged(self):
+        rig = Rig()
+        self.assertIs(rig.read.observation.menu.cursor_empty.value, True)
+        rig.sequencer.click(rig.read, SLOT)
+        self.assertEqual(len(rig.buttons()), 2)
+        # Une pile dessinée à l'écran alors que la lecture garée n'en a pas prouvé : la preuve de la prise la refuse.
+        rig = Rig()
+        rig.source.carried = self.COAL
+        self.refused(rig, ("frames_discordant",), slot=self.TARGET)
 
 
 class TestFailureAfterTheClick(unittest.TestCase):

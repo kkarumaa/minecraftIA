@@ -2,6 +2,7 @@ import dataclasses
 import sys
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ from minecraftia.screen_menus import (
     ChatStyle,
     MenuStyle,
     NullIconReader,
+    carried_slot_thumbnail,
     click_target,
     find_buttons,
     hovered_slot_thumbnail,
@@ -967,6 +969,139 @@ class TestHoveredSlotStrictReading(unittest.TestCase):
             hovered_slot_thumbnail(hovered.frame, parked.frame, Rect(1270, 710, 36, 36), 2)
         with self.assertRaises(Uncertain):
             MenuStyle(hover_alpha=0)
+
+
+class TestCarriedStackStrictReading(unittest.TestCase):
+    """Case survolée sous une pile portée (pose) : voile sous la pile, pile lue sur la référence garée, case vide."""
+
+    COAL = ("minecraft:coal", 16)
+    SLOT = 3
+
+    def frames(self, *, slots=None, hovered_slots=None, parked_carried=COAL, carried=COAL, offset=(0, 0), **options):
+        park = fx.menu_frame("chest27").truth["park"]
+        parked = fx.menu_frame("chest27", slots=slots, cursor=park, carried=parked_carried)
+        rect = parked.rects[f"slot_{self.SLOT}"]
+        pointer = (rect.center[0] + offset[0] * 2, rect.center[1] + offset[1] * 2)
+        hovered = fx.menu_frame("chest27", slots=hovered_slots or slots, hover_slot=self.SLOT, cursor=pointer,
+                                carried=carried, **options)
+        return parked, hovered, rect, park, pointer
+
+    def proof(self, **kwargs):
+        parked, hovered, rect, park, pointer = self.frames(**kwargs)
+        return hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(park, pointer)), hovered, rect
+
+    def refuses(self, **kwargs):
+        with self.assertRaises(Uncertain):
+            self.proof(**kwargs)
+
+    def test_the_fixture_matches_the_measured_composition(self):
+        """Voile sous la pile portée, pile au pointeur, coins de la vignette transparents : la case montre les deux."""
+        parked, hovered, rect, park, pointer = self.frames()
+        inner = hovered.frame.rgb
+        width = hovered.frame.width
+        corner = (rect.y + 2) * width * 3 + (rect.x + 2) * 3
+        self.assertEqual(tuple(inner[corner:corner + 3]), fx.HOVER_FILL)  # coin transparent : voile sur le remplissage
+        middle = (rect.y + 18) * width * 3 + (rect.x + 18) * 3
+        self.assertNotEqual(tuple(inner[middle:middle + 3]), fx.HOVER_FILL)  # pile au-dessus
+
+    def test_a_carried_stack_over_an_empty_hovered_slot_is_proven(self):
+        thumbnail, hovered, rect = self.proof()
+        self.assertEqual(thumbnail, slot_thumbnail(hovered.frame, rect, 2))
+
+    def test_the_strict_proof_without_a_carried_stack_refuses_the_same_frames(self):
+        parked, hovered, rect, _, _ = self.frames()
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2)
+
+    def test_the_carried_stack_must_be_exactly_the_one_read_on_the_reference(self):
+        for other in (("minecraft:coal", 15), ("minecraft:coal", 1), ("minecraft:iron_ingot", 16)):
+            self.refuses(carried=other)
+
+    def test_a_stack_that_is_not_carried_on_the_hovered_frame_is_refused(self):
+        self.refuses(carried=None)
+
+    def test_a_reference_without_a_carried_stack_is_refused(self):
+        self.refuses(parked_carried=None)
+
+    def test_an_occupied_target_slot_is_refused(self):
+        slots = [None] * 3 + [("minecraft:coal", 16)] + [None] * 59
+        self.refuses(slots=slots)
+        self.refuses(slots=[None] * 3 + [("minecraft:iron_ingot", 5)] + [None] * 59)
+
+    def test_a_target_slot_emptied_or_filled_meanwhile_is_refused(self):
+        self.refuses(hovered_slots=[None] * 3 + [("minecraft:coal", 3)] + [None] * 59)
+
+    def test_a_hovered_frame_without_veil_is_refused(self):
+        parked, _, rect, park, pointer = self.frames()
+        plain = fx.menu_frame("chest27", cursor=pointer, carried=self.COAL)
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(plain.frame, parked.frame, rect, 2, carried=(park, pointer))
+
+    def test_the_veil_of_another_slot_is_not_the_target_s(self):
+        parked, _, rect, park, pointer = self.frames()
+        other = fx.menu_frame("chest27", hover_slot=4, cursor=pointer, carried=self.COAL)
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(other.frame, parked.frame, rect, 2, carried=(park, pointer))
+
+    def test_a_veil_hidden_by_the_stack_proves_nothing(self):
+        with unittest.mock.patch("minecraftia.screen_menus.CARRIED_MIN_VEIL_CELLS", 200):
+            self.refuses()
+
+    def test_a_tooltip_or_any_overlay_on_the_interior_is_refused(self):
+        for offset in ((-6, 0), (-12, 4), (-8, 6)):
+            self.refuses(tooltip=offset)
+
+    def test_the_pointer_decides_where_the_stack_is(self):
+        # Pile dessinée un px GUI à droite du pointeur lu : toléré (écart de qualification) ; deux : refusé.
+        parked, hovered, rect, park, pointer = self.frames(offset=(1, 0))
+        shifted = (pointer[0] - 2, pointer[1])
+        self.assertTrue(hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(park, shifted)))
+        with self.assertRaises(Uncertain):
+            carried_slot_thumbnail(hovered.frame, parked.frame, rect, 2, park, shifted, tolerance=0)
+        far = (pointer[0] - 8, pointer[1])
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(park, far))
+
+    def test_the_pointer_far_from_the_slot_is_refused(self):
+        parked, hovered, rect, park, pointer = self.frames()
+        for away in ((pointer[0] + 120, pointer[1]), (pointer[0], pointer[1] + 200), (10, 10)):
+            with self.assertRaises(Uncertain):
+                hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(park, away))
+
+    def test_a_parked_stack_that_touches_the_slot_or_the_hovered_stack_is_refused(self):
+        parked, hovered, rect, _, pointer = self.frames()
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(pointer, pointer))
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2,
+                                   carried=((pointer[0] - 20, pointer[1]), pointer))
+
+    def test_invalid_positions_and_tolerance_are_refused(self):
+        parked, hovered, rect, park, pointer = self.frames()
+        for bad in (None, (1.5, 2), (1,), "xy", (park[0], True)):
+            with self.assertRaises(Uncertain):
+                hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(bad, pointer))
+            with self.assertRaises(Uncertain):
+                hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=(park, bad))
+        for tolerance in (-1, 3, 1.0, True):
+            with self.assertRaises(Uncertain):
+                carried_slot_thumbnail(hovered.frame, parked.frame, rect, 2, park, pointer, tolerance=tolerance)
+
+    def test_an_altered_pixel_of_the_slot_is_refused(self):
+        parked, hovered, rect, park, pointer = self.frames()
+        pixels = bytearray(hovered.frame.rgb)
+        start = ((rect.y + 3) * hovered.frame.width + rect.x + 3) * 3  # coin transparent : voile seul
+        pixels[start] ^= 1
+        altered = dataclasses.replace(hovered.frame, rgb=bytes(pixels))
+        with self.assertRaises(Uncertain):
+            hovered_slot_thumbnail(altered, parked.frame, rect, 2, carried=(park, pointer))
+
+    def test_a_carried_stack_changes_nothing_for_the_take_path(self):
+        parked = fx.menu_frame("chest27", slots=TestHoveredSlotStrictReading.FULL)
+        hovered = fx.menu_frame("chest27", slots=TestHoveredSlotStrictReading.FULL, hover_slot=1)
+        rect = parked.rects["slot_1"]
+        self.assertEqual(hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=None),
+                         slot_thumbnail(hovered.frame, rect, 2))
 
 
 class TestPerformance(unittest.TestCase):
