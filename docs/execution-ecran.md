@@ -338,3 +338,10 @@ Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualificat
 - **Stationnement** : coffre vide ouvert, pointeur sur une case : `not_needed` (aucune case dont la lecture dépend du curseur) ; à requalifier avec des piles dans le coffre.
 - **Constat** : la lecture échoue (`read_failed`) quand le jeu n’est pas au premier plan ; la décision de focus (N10) n’est donc jamais atteinte depuis l’arrière-plan. Le premier plan a été donné par l’opérateur avant chaque appel. Traité : `maintain_once(focus=True)` donne le premier plan avant la lecture (`focus_before_read`), sans entrée de jeu, sous les gardes d’arrêt, d’identité et de fenêtre réduite ; refus `focus_failed` sans tentative consommée ; aucun second focus avant l’appui (`focus_lost`). Désactivé par défaut, car le changement de fenêtre est visible du joueur ; option `--focus` du script local. Qualifié en simulation seulement.
 
+### 10.1 Premier plan et stationnement (2026-12-12, code `c32c449`)
+
+Même instance, même monde (non restauré entre les deux séries, modifié par l’essai précédent), accord du joueur pour la série.
+
+- **Premier plan avant lecture** : fenêtre de Claude au premier plan, jeu en pause ; `maintain_once(focus=True)` journalise dans l’ordre focus, décision `pause_exit`, une Échap, vérification « vue de jeu » : effet attendu. `Windows.focus` obtient le premier plan depuis un processus en arrière-plan.
+- **Stationnement** : 16 charbons et une torche donnés par `/give` (opérateur) ; coffre ouvert, pointeur sur la case du charbon ; décision `park` sur `cursor_over_cells`, un déplacement du pointeur, effet attendu en une relecture. Point atteint dans le bandeau du titre du coffre, à droite du titre, comme décidé par le joueur ; aucune touche ni clic.
+

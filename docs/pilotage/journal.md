@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-12 — Premier plan et stationnement qualifiés en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier en direct le premier plan avant lecture et le stationnement avec des piles.
+- **Réalisé** — `c32c449` poussé avec l’accord du joueur. Sortie de pause depuis l’arrière-plan avec premier plan donné par le moteur ; stationnement résolu dans le bandeau du titre avec charbon et torche en inventaire. Section 10.1 de `docs/execution-ecran.md`.
+- **Vérifications** — Journaux JSON locaux et captures opérateur ; aucun code modifié.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Monde modifié (charbon, torche), jeu ouvert : restaurer avant le prochain essai.
+- **Passation** — Lancer E6.3.
+
 ## 2026-12-12 — Premier plan avant la lecture d’entretien
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku et le pilote à la vérification.
