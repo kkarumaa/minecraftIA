@@ -283,6 +283,42 @@ Minecraft Java 1.20.6 vanilla, solo, instance FTB, zone cliente 2752×1104, éch
 - **Mains relues dans un coffre ouvert (simulation et rejeu) :** la case de la barre correspondant à la case choisie (index conservé en mémoire de session depuis la dernière vue de jeu) est relue dans le panneau. Mains vides reportées : maintenues seulement si cette case est relue vide ; occupée ⇒ `False` ; illisible ou index inconnu ⇒ non établi. Mains occupées reportées : jamais promues en vides, la main secondaire étant invisible dans un coffre. Au rejeu des trois sessions, verdicts inchangés et charbon en case choisie confirmé par la relecture.
 - **Preuves manquantes :** objet posé dans la case choisie pendant l’ouverture, en direct ; main secondaire en menu et échange par sa touche ; seuil de 12 cellules hors du cas de la torche ; transfert.
 
+### 1.21 Durée d'une lecture : profil hors jeu et réduction (2026-12-13)
+
+En jeu (1.20.6 vanilla, 2752×1104, échelle 4, F3 ouvert), une opération `state` de `json --screen` prenait environ 0,75 s en vue de jeu, ce qui laissait trop peu de marge au budget de 1,5 s du moteur dès que `propose` relit l'écran. Le profil a été fait **hors jeu** : le chemin complet de `ScreenObserver.observe_report` rejoué sur des captures réelles de `captures/` (PNG 2752×1104 lus à la place de la capture Windows), source de trames simulée, instance et monde ignorés, gabarits du client actifs (`client_jar`). Aucune mesure en direct n'a été prise.
+
+**Constats du profil.** Le temps d'une lecture n'était ni la résolution seule, ni des lectures répétées, ni une reconstruction à chaque `state` : le profil, la police, la politique des titres et les gabarits sont construits une fois (au branchement, puis à chaque changement de taille de fenêtre) ; une opération `state` de `serve_screen` ajoute à la lecture environ 10 ms (`Engine.state`, mémoire du monde, JSON). Le coût venait de balayages complets de la trame par numpy :
+
+- les masques de couleur écrits `(pixels == couleur).all(axis=2)` (réduction d'un axe de longueur 3, ~44 ms par masque de toute la trame, contre ~8 ms canal par canal), répétés par le balayage de toutes les lignes de F3, la recherche de boutons et la recherche de cadres de case ;
+- `slot_frames` : conversion de toute la trame en entiers 32 bits, deux sommes intégrales et cinq masques, y compris en vue de jeu où aucun menu n'existe ;
+- `find_buttons` : masque de toute la trame ;
+- `is_blank_frame` : maxima et minima sur deux axes de toute la trame ;
+- le balayage de F3 assombri derrière un coffre : écarts en 16 bits et réductions sur deux axes à chaque ligne.
+
+**Changements (lecture identique, vérifiée sur 89 captures réelles et des scènes aléatoires).**
+
+- `src/minecraftia/screen_pixels.py` (nouveau) : masque de couleur canal par canal (même résultat que l'ancien, tolérances bornées comprises) et test d'écart `spread_exceeds` avec sortie rapide sur un échantillon.
+- `screen_layout.slot_frames` : une grille d'échantillons `[::échelle, ::échelle]` écarte la trame quand aucun bord haut de case n'est possible (16 échantillons sombres consécutifs sur une ligne) et, sinon, borne la fenêtre où chercher ; le test complet des quatre bords reste celui d'avant, sur cette fenêtre.
+- `screen_menus.find_buttons` : seules les lignes dont une colonne de sonde (multiple de la largeur minimale d'un bouton) a la couleur du fond sont analysées ; les lignes d'interruption du texte sont relues à la demande. `chat_bar` n'élargit plus que les pixels des quatre bords.
+- `screen_reader.is_blank_frame`, `screen_text` (`_match`, `ink_columns`), `screen_f3.scan_dimmed_f3` : mêmes critères, formulations plus rapides.
+- Inchangés : champs lus, qualités, nombre d'images de la rafale (2), refus, formats de configuration, de calibration et de mémoire, protocole v1.
+
+**Mesures (médiane de 9 lectures, paire de trames réelles successives, machine de développement, hors capture Windows).** Les 30 ms de la rafale (`burst_gap`) sont comprises dans le total.
+
+| Étape | Vue de jeu + F3, avant | après | Coffre double ouvert, avant | après |
+|---|---|---|---|---|
+| Interface (2 lectures : cases, boutons, chat) | 317 ms | 5 ms | 219 ms | 60 ms |
+| F3 (2 balayages) | 341 ms | 69 ms | 260 ms | 52 ms |
+| Trame vide ? | 83 ms | 0,1 ms | 95 ms | 0,1 ms |
+| Phase jour/nuit | 13 ms | 12 ms | 9 ms | 9 ms |
+| `observe_report` entier | 783 ms | 112 ms | 624 ms | 146 ms |
+
+Le décodage d'un PNG de 2752×1104 (~26 ms) est fait une fois par trame de test et n'est pas compté. Sur les scènes synthétiques des tests : 1920×1080 coffre double 206 → ~50 ms ; 2752×1104 vue de jeu avec F3 (échelle 4) 499 → 20 ms ; 2752×1104 coffre double avec gabarits (échelle 3) 481 → 85 ms. La première lecture d'un processus n'est pas plus lente que les suivantes dans ces essais (imports ~0,3 s et branchement ~0,25 s, une fois, avant la première requête ; construction des gabarits sans cache 0,4 s de plus) : l'écart de la première lecture en jeu (1,6 à 1,9 s) n'est donc pas reproduit hors jeu.
+
+**Tests.** `tests/test_screen_pixels.py` compare chaque chemin rapide à la formulation d'origine (cadres de case avec coins d'un autre dessin, boutons interrompus par du texte, leurres) ; `TestPerformance` de `tests/test_screen_reader.py` garde un budget de 0,2 s (vue de jeu) et 0,25 s (coffre avec gabarits) à 2752×1104, en médiane de 5 lectures : les deux échouent sur l'ancien code (0,5 s) et passent avec une marge d'un facteur 3 à 10.
+
+**À mesurer en jeu.** La part de la capture Windows (GetDC, BitBlt, conversion BGRX → RVB, deux par lecture), non mesurable hors jeu ; la durée d'une lecture de bout en bout et de la première ; l'âge de la première trame (`captured_at` à l'envoi) dans `propose` ; les lectures avec une scène animée (moins de lignes de F3 identiques entre les deux trames, donc moins de réutilisation du cache de lignes : quelques dizaines de ms de plus attendues).
+
 ## 2. Découpage capture → lecture → état
 
 ```
@@ -334,7 +370,7 @@ runtime/ (Win32, rien de spécifique à Minecraft)         src/minecraftia/ (pur
 
 - **Arrêt** : `FrameSource.guard()` appelle `Windows.check_stop()` (F8, fichier d'arrêt) et `guard_window`. Il est invoqué avant chaque capture et entre chaque étape de lecture (borne ≤ 100 ms), donc un arrêt interrompt une lecture longue par `Stopped` (sous-classe d'`Uncertain`). Aucune entrée n'est jamais émise pendant une lecture.
 - **Observation distincte** (invariant 3) : `Engine.confirm` exige `after.tick > before.tick` et `captured_at` non antérieur. `ScreenControl.execute` fixe une **barrière** `not_before = fin de l'entrée + délai de stabilisation` sur le `FrameSource`, qui rejette toute trame plus ancienne. Le `seq` augmente à chaque observation terminée. L'image seule ne prouve pas l'effet : `verify_observed` le vérifie par l'état lu, comme pour tout backend.
-- **Budget d'âge** : `MAX_AGE` du moteur vaut 1,5 s et court depuis la capture. La lecture doit donc rester courte : traitement des seules régions d'intérêt, objectif ≤ 300 ms par observation, à mesurer à la qualification.
+- **Budget d'âge** : `MAX_AGE` du moteur vaut 1,5 s et court depuis la capture. La lecture doit donc rester courte : traitement des seules régions d'intérêt, objectif ≤ 300 ms par observation, à mesurer à la qualification (profil hors jeu et réduction : section 1.21).
 - **Limite connue** : fermeture puis réouverture du même menu entre deux observations indétectable à l'image ; seul le contrôle des quantités avant/après borne ce risque.
 
 ## 3. Ce qui est détecté ou configurable (rien de codé en dur)

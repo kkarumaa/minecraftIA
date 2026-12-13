@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lecture d’écran accélérée (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Réduire la durée d’une lecture (≈ 0,75 s en jeu, pour une limite de 1,5 s entre lecture et envoi).
+- **Réalisé** — Masques de couleur canal par canal (`screen_pixels.py`, nouveau), fenêtre candidate pour `slot_frames`, sondes de `find_buttons`, `is_blank_frame`, `scan_dimmed_f3`, `screen_text`. Deux tests de performance à 2752 × 1104, tests d’équivalence (`test_screen_pixels.py`). Section 1.21 d’`observation-ecran.md`. Un test du moteur devenu instable (5 échecs sur 15) : il dépendait de la durée de lecture (saut de position de 4 blocs jugé plausible seulement si la lecture dure plus de 32 ms) ; rendu déterministe par une vitesse maximale explicite, la détection de téléportation restant couverte par ses propres tests.
+- **Vérifications** — Simulation : 1 298 tests, dont deux sautés, sans échec ; test corrigé 20 et 15 fois sans échec ; ruff, `compileall`, `pip check`, `git diff --check`. Revue indépendante : 0 différence sur 4 788 résultats (266 captures réelles, échelles 2 à 4) entre l’ancien et le nouveau code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Mesure en jeu (capture Windows, première lecture de 1,6 à 1,9 s non reproduite hors jeu) ; accord du joueur requis pour relancer le jeu.
+- **Passation** — Mesurer en jeu `state` par `json --screen`, puis qualifier le retrait et `mcp --screen`.
+
 ## 2026-12-13 — Mission complète par `json --screen` qualifiée en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux opérations en jeu et au correctif.

@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import screen_fixtures as fx
 from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_f3 import DEFAULT_FORMAT, F3_STYLE, F3State
+from minecraftia.screen_icons import IconGeometry
+from minecraftia.screen_identity import CompositeIconReader
 from minecraftia.screen_menus import read_interface
 from minecraftia.screen_observation import Interface, Quality, ScreenUncertain, Source
 from minecraftia.screen_policy import (
@@ -35,6 +37,7 @@ from minecraftia.screen_reader import (
     read_screen,
 )
 from minecraftia.state import Uncertain
+from test_screen_templates import COAL, TORCH, build, catalog
 
 T = 100.0
 PROFILE = fx.fictive_profile()
@@ -1276,6 +1279,59 @@ class TestPerformance(unittest.TestCase):
         best = min(timings)
         print(f"\n[mesure] observation complète (rafale, F3 + coffre double) à 1920x1080 : {best * 1000:.0f} ms")
         self.assertLess(best, 0.300)
+
+    @staticmethod
+    def median_read(config, profile, first, last, memory=None, trials=5):
+        """Médiane de plusieurs lectures (la première, qui chauffe les caches de numpy, n'est pas comptée)."""
+        read_screen(config, profile, first, last, session_prefix="p", memory=memory)
+        timings = []
+        for _ in range(trials):
+            started = time.perf_counter()
+            result = read_screen(config, profile, first, last, session_prefix="p", memory=memory)
+            timings.append(time.perf_counter() - started)
+        return sorted(timings)[len(timings) // 2], result
+
+    def test_world_view_with_f3_budget_at_2752x1104(self):
+        """Vue de jeu de la qualification (échelle 4, F3 ouvert) : la lecture précédente prenait ~0,5 s sur cette
+        scène (~0,75 s sur la capture réelle) ; elle est ici bien en dessous du budget, qui garde de la marge pour
+        une machine chargée mais échoue si une lecture de toute la trame revient."""
+        width, height, scale = 2752, 1104, 4
+        profile = fx.fictive_profile(scale, (width, height))
+        config = fx.reader_config(profile)
+        spec = dataclasses.replace(SPEC, target_props=("facing: east", "type: left"))
+        first, last = burst(fx.world_scene(spec, scale, width, height))
+        median, result = self.median_read(config, profile, first, last)
+        self.assertEqual(result.observation.interface.value, Interface.WORLD)
+        self.assertEqual(result.f3.state, F3State.OPEN)
+        self.assertEqual(result.observation.problems, ())
+        print(f"\n[mesure] vue de jeu avec F3 à {width}x{height} (échelle {scale}) : {median * 1000:.0f} ms (médiane)")
+        self.assertLess(median, 0.200)
+
+    def test_open_chest_with_templates_budget_at_2752x1104(self):
+        """Coffre double ouvert, lecteur d'icônes composite (apprises puis gabarits), F3 assombri derrière le panneau.
+        Échelle 3 : à l'échelle 4 de cette fenêtre, le panneau de la fixture recouvre la ligne du type de bloc visé."""
+        width, height, scale = 2752, 1104, 3
+        profile = fx.fictive_profile(scale, (width, height))
+        learned = fx.fictive_icon_reader(profile)
+        icons = CompositeIconReader(IconGeometry(scale), learned=learned, templates=build(catalog(), [COAL, TORCH]))
+        config = fx.reader_config(profile, icons=icons)
+        spec = dataclasses.replace(SPEC, target_props=("facing: east", "type: left"))
+        before = read_screen(config, profile, *burst(fx.world_scene(spec, scale, width, height)), session_prefix="p")
+        stacks = [None] * 90
+        for index in range(0, 54, 3):
+            stacks[index] = (fx.FICTIVE_ITEMS[index % len(fx.FICTIVE_ITEMS)], 5 + index)
+        for index in range(54, 90, 2):
+            stacks[index] = (fx.FICTIVE_ITEMS[index % len(fx.FICTIVE_ITEMS)], 3)
+        scene = fx.menu_scene(fx.menu_frame("chest54", scale, width, height, slots=stacks), spec)
+        first, last = burst(scene, first_cursor=CursorState(True, scene.truth["park"]), seq=3, at=T + 1)
+        median, result = self.median_read(config, profile, first, last, memory=before.memory)
+        self.assertEqual(result.observation.interface.value, Interface.CHEST)
+        self.assertIsNotNone(result.observation.to_engine().chest_slots)
+        identified = [slot.item.value for slot in result.observation.menu.slots if slot.item.ok and slot.item.value]
+        self.assertEqual(len(identified), 18 + 18)  # chaque pile posée est identifiée, rien n'est inventé
+        print(f"\n[mesure] coffre ouvert avec gabarits à {width}x{height} (échelle {scale}) : {median * 1000:.0f} ms "
+              "(médiane)")
+        self.assertLess(median, 0.250)
 
 
 if __name__ == "__main__":

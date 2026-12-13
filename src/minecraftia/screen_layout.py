@@ -22,6 +22,7 @@ import numpy as np
 
 from .screen_contracts import Rect, frame_ok
 from .screen_observation import Interface
+from .screen_pixels import color_mask as _color_mask
 from .screen_policy import CONTAINER_GAP
 from .state import Uncertain
 
@@ -76,21 +77,7 @@ def pixels_of(frame):
 
 def color_mask(pixels, color, tolerance=0):
     """Masque booléen des pixels de couleur ``color`` (à ``tolerance`` près par canal)."""
-    if tolerance == 0:
-        return (pixels == np.array(color, dtype=np.uint8)).all(axis=2)
-    return (np.abs(pixels.astype(np.int16) - np.array(color, dtype=np.int16)) <= tolerance).all(axis=2)
-
-
-def _pack(pixels):
-    """Un entier par pixel (R, V, B) : une comparaison de couleur devient une comparaison de scalaires."""
-    wide = pixels.astype(np.uint32)
-    return (wide[:, :, 0] << 16) | (wide[:, :, 1] << 8) | wide[:, :, 2]
-
-
-def _packed_mask(packed, pixels, color, tolerance):
-    if tolerance:
-        return color_mask(pixels, color, tolerance)
-    return packed == ((color[0] << 16) | (color[1] << 8) | color[2])
+    return _color_mask(pixels, color, tolerance)
 
 
 def _prefix(mask):
@@ -114,6 +101,33 @@ def _box_all(prefix, rows, cols, y_off, x_off, box_h, box_w):
             - prefix[y1:y1 + rows, x_off:x_off + cols] + prefix[y_off:y_off + rows, x_off:x_off + cols])
 
 
+def _candidate_window(pixels, scale, style):
+    """Fenêtre ``(y0, x0, y1, x1)`` de la trame qui contient tous les cadres de case possibles, ou ``None`` si aucun
+    n'est possible : la plus grande part des trames (vue de jeu) est écartée sans parcourir tous les pixels.
+
+    Le bord haut d'un cadre est un bloc de ``scale`` lignes sur ``16 x scale`` colonnes de la couleur sombre ; il
+    contient une ligne multiple de ``scale`` et 16 colonnes multiples de ``scale`` consécutives. Un cadre impose donc
+    16 échantillons sombres consécutifs sur une ligne de la grille d'échantillonnage ``[::scale, ::scale]``, et les
+    rangées et colonnes de ces échantillons bornent la position de son coin. Condition nécessaire seulement : le
+    test complet reste celui de ``slot_frames``, sur la fenêtre."""
+    height, width = pixels.shape[:2]
+    need = (SLOT_SIZE - 2)  # colonnes d'échantillons (pas = scale) couvertes par le bord haut
+    sample = color_mask(pixels[::scale, ::scale], style.dark, style.tolerance)
+    if sample.shape[1] < need:
+        return None
+    counts = np.zeros((sample.shape[0], sample.shape[1] + 1), dtype=np.int16)
+    np.cumsum(sample, axis=1, dtype=np.int16, out=counts[:, 1:])
+    hits = (counts[:, need:] - counts[:, :-need]) == need  # hits[r, k] : échantillons k .. k + need - 1 sombres
+    rows, columns = np.nonzero(hits)
+    if rows.size == 0:
+        return None
+    y0 = max(0, int(rows.min()) * scale - scale + 1)
+    x0 = max(0, int(columns.min()) * scale - 2 * scale + 1)
+    y1 = min(height, int(rows.max()) * scale + SLOT_SIZE * scale)
+    x1 = min(width, int(columns.max()) * scale - scale + SLOT_SIZE * scale)
+    return y0, x0, y1, x1
+
+
 def slot_frames(frame, scale, style=DEFAULT_SLOT_STYLE):
     """Origines (x, y) des cadres de case détectés par leur biseau, triées par ligne puis colonne.
 
@@ -128,9 +142,15 @@ def slot_frames(frame, scale, style=DEFAULT_SLOT_STYLE):
     size, core = SLOT_SIZE * scale, (SLOT_SIZE - 2) * scale
     if width < size or height < size:
         return ()
-    rows, cols = height - size + 1, width - size + 1
-    packed = _pack(pixels)
-    dark = _prefix(_packed_mask(packed, pixels, style.dark, style.tolerance))
+    window = _candidate_window(pixels, scale, style)
+    if window is None:
+        return ()
+    top_y, top_x, bottom_y, right_x = window
+    pixels = pixels[top_y:bottom_y, top_x:right_x]
+    rows, cols = pixels.shape[0] - size + 1, pixels.shape[1] - size + 1
+    if rows < 1 or cols < 1:
+        return ()
+    dark = _prefix(color_mask(pixels, style.dark, style.tolerance))
     # Bord haut : filtre bon marché sur tous les coins possibles, les autres bords ne sont testés que sur les restes.
     top = _box_all(dark, rows, cols, 0, scale, scale, core) == scale * core
     ys, xs = np.nonzero(top)
@@ -140,13 +160,14 @@ def slot_frames(frame, scale, style=DEFAULT_SLOT_STYLE):
     ys, xs = ys[keep], xs[keep]
     if ys.size == 0:
         return ()
-    edge = _packed_mask(packed, pixels, style.light, style.tolerance)
+    edge = color_mask(pixels, style.light, style.tolerance)
     for color in style.overdraw:
-        edge |= _packed_mask(packed, pixels, color, style.tolerance)
+        edge |= color_mask(pixels, color, style.tolerance)
     light = _prefix(edge)
     keep = ((_box(light, ys, xs, (SLOT_SIZE - 1) * scale, scale, scale, core) == scale * core)
             & (_box(light, ys, xs, scale, (SLOT_SIZE - 1) * scale, core, scale) == core * scale))
-    found = sorted(zip(ys[keep].tolist(), xs[keep].tolist(), strict=True))
+    ys, xs = ys[keep] + top_y, xs[keep] + top_x
+    found = sorted(zip(ys.tolist(), xs.tolist(), strict=True))
     return tuple((x, y) for y, x in found)
 
 

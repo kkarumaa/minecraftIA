@@ -80,6 +80,7 @@ from .screen_observation import (
     WorldReading,
 )
 from .screen_phase import PhaseMemory, PhaseSample, read_phase
+from .screen_pixels import spread_exceeds
 from .screen_policy import ClickConfirmation, ClickTarget, ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile
 from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
@@ -594,8 +595,7 @@ def _plain_f3(config, profile, captured):
 
 def is_blank_frame(frame, spread=6):
     """Vrai si la trame est noire ou quasi uniforme (écart max par canal <= ``spread``) : aucun contenu à lire."""
-    pixels = pixels_of(frame)
-    return bool((pixels.max(axis=(0, 1)).astype(np.int16) - pixels.min(axis=(0, 1)).astype(np.int16) <= spread).all())
+    return not spread_exceeds(pixels_of(frame), spread)
 
 
 def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFrame, last: CapturedFrame, *,

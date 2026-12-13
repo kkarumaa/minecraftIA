@@ -209,6 +209,10 @@ class TestCatalogueAndPreconditions(EngineCase):
         bed_spec = dataclasses.replace(SPEC, position=(103.5, 65.0, 103.5), pitch=48.2,
                                        target=self.config.bed, target_type="minecraft:red_bed", target_props=())
         self.source.show(fx.with_sky(world(bed_spec), "nuit"))
+        # Le lit est à plus de 4 blocs de la position précédente : sans vitesse maximale généreuse, ce saut n'est
+        # plausible que si la lecture dure assez longtemps (le temps écoulé borne la vitesse), ce qui ouvrait une
+        # nouvelle époque de session selon la durée de la lecture. Le test porte sur la phase, pas sur le saut.
+        self.adapter.config = dataclasses.replace(self.adapter.config, max_speed=1e6)
         for day_tick, authorized in ((3000, False), (13500, True)):
             with self.subTest(day_tick=day_tick):
                 def nocturnal(first, last, tick=day_tick):

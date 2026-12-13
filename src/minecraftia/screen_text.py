@@ -24,6 +24,7 @@ import numpy as np
 
 from .screen_contracts import FrameLike, Rect, frame_ok
 from .screen_observation import Field, Quality, Source
+from .screen_pixels import color_mask
 from .state import Uncertain
 
 MAX_GLYPH_HEIGHT = 16  # une colonne de glyphe tient dans un entier de 16 bits
@@ -273,7 +274,7 @@ class TemplateGlyphReader:
         pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
         pixels = pixels.reshape(frame.height, frame.width, 3)
         sub = pixels[rect.y:rect.y + rect.height, rect.x:rect.x + cols * scale]
-        return self._text_mask(sub).reshape(rect.height, cols, scale).any(axis=(0, 2))
+        return self._text_mask(sub).any(axis=0).reshape(cols, scale).any(axis=1)
 
     def _text_mask(self, cells):
         mask = self._match(cells, self.style.color)
@@ -282,11 +283,7 @@ class TemplateGlyphReader:
         return mask
 
     def _match(self, cells, color):
-        target = np.array(color, dtype=np.int16)
-        tolerance = self.style.tolerance
-        if tolerance == 0:
-            return (cells == target.astype(np.uint8)).all(axis=2)
-        return (np.abs(cells.astype(np.int16) - target) <= tolerance).all(axis=2)
+        return color_mask(cells, color, self.style.tolerance)
 
     def _decode(self, codes, index, aligned):
         end = max(i for i, code in enumerate(codes) if code) + 1

@@ -307,17 +307,26 @@ def scan_dimmed_f3(frame, reader, geometry, captured_at, panel, fmt, profile):
     # Voile à gradient vertical mesuré en vanilla : gris neutre 67 en haut,
     # décroissance d'environ 14 niveaux sur la hauteur. ±1 couvre la quantification.
     shades = np.rint(67 - 14 * np.arange(frame.height) / frame.height).astype(np.int16)
+    darkest = np.clip(shades - 1, 0, 255).astype(np.uint8)
+    lightest = np.clip(shades + 1, 0, 255).astype(np.uint8)
     for slot in range(geometry.max_lines):
         top = (geometry.first_line_y + slot * geometry.pitch) * scale
         if top + height > frame.height:
             break
         row = pixels[top:top + height, :cols * scale]
         gray = row[:, :, 0]
-        ink = ((gray == row[:, :, 1]) & (gray == row[:, :, 2])
-               & (np.abs(gray - shades[top:top + height, None]) <= 1))
+        ink = gray == row[:, :, 1]
+        ink &= gray == row[:, :, 2]
+        ink &= gray >= darkest[top:top + height, None]
+        ink &= gray <= lightest[top:top + height, None]
         blocks = ink.reshape(reader.line_cells, scale, cols, scale)
-        full = blocks.all(axis=(1, 3))
-        partial = blocks.any(axis=(1, 3)) & ~full
+        full = any_ = None  # réduction sur les deux axes d'échelle par ET et OU de coupes (bien plus rapide)
+        for dy in range(scale):
+            for dx in range(scale):
+                cell = blocks[:, dy, :, dx]
+                full = cell.copy() if full is None else full & cell
+                any_ = cell.copy() if any_ is None else any_ | cell
+        partial = any_ & ~full
         mid = int(cols * geometry.split)
         left_end = right_start = mid
         if panel.y < top + height and top < panel.bottom:

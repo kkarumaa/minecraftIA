@@ -285,16 +285,28 @@ def find_buttons(pixels, scale, style=DEFAULT_STYLE.buttons):
     Un bouton est un bloc de lignes de couleur unie de même étendue, dont le texte n'interrompt pas les bandes
     latérales ; les boutons empilés (écart d'une ou deux lignes de fond) restent distincts."""
     height, width = pixels.shape[:2]
-    mask = color_mask(pixels, style.fill, style.tolerance)
-    padded = np.zeros((height, width + 2), dtype=np.int8)
+    reach = style.min_width * scale
+    # Un bouton porte, sur chacune de ses lignes de fond, une plage de ``reach`` colonnes au moins : elle contient une
+    # colonne multiple de ``reach``. Seules les lignes dont une de ces colonnes de sonde est de la couleur du fond
+    # (rares hors d'un menu) sont analysées ; les lignes de l'interruption d'un texte sont relues à la demande.
+    probed = np.flatnonzero(color_mask(pixels[:, ::reach], style.fill, style.tolerance).any(axis=1))
+    if probed.size == 0:
+        return ()
+    mask = color_mask(pixels[probed], style.fill, style.tolerance)
+    padded = np.zeros((probed.size, width + 2), dtype=np.int8)
     padded[:, 1:-1] = mask
     delta = np.diff(padded, axis=1)
     start_rows, start_cols = np.nonzero(delta == 1)
     _, end_cols = np.nonzero(delta == -1)
-    keep = (end_cols - start_cols) >= style.min_width * scale
+    keep = (end_cols - start_cols) >= reach
     groups = {}
-    for y, x0, x1 in zip(start_rows[keep].tolist(), start_cols[keep].tolist(), end_cols[keep].tolist(), strict=True):
+    for y, x0, x1 in zip(probed[start_rows[keep]].tolist(), start_cols[keep].tolist(), end_cols[keep].tolist(),
+                         strict=True):
         groups.setdefault((x0, x1), []).append(y)
+
+    def solid(gap, x_from, x_to):
+        return bool(color_mask(pixels[gap, x_from:x_to], style.fill, style.tolerance).all())
+
     margin, buttons = style.margin * scale, []
     for (x0, x1), rows in groups.items():
         blocks = []
@@ -307,8 +319,8 @@ def find_buttons(pixels, scale, style=DEFAULT_STYLE.buttons):
         for block in blocks[1:]:
             previous = merged[-1]
             gap = slice(previous[1] + 1, block[0])
-            if (block[0] - previous[1] - 1 <= style.max_gap * scale and mask[gap, x0:x0 + margin].all()
-                    and mask[gap, x1 - margin:x1].all()):
+            if (block[0] - previous[1] - 1 <= style.max_gap * scale and solid(gap, x0, x0 + margin)
+                    and solid(gap, x1 - margin, x1)):
                 previous[1] = block[1]
             else:
                 merged.append(block)
@@ -341,9 +353,13 @@ def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat):
     y0, y1 = height - style.top * scale, height - style.bottom * scale
     if x0 < 1 or y0 < 1 or x1 + 1 > width or y1 + 1 > height or x1 - x0 < 10 * scale:
         return None
-    wide = pixels.astype(np.int32)
-    pairs = ((wide[y0:y1, x0], wide[y0:y1, x0 - 1]), (wide[y0:y1, x1 - 1], wide[y0:y1, x1]),
-             (wide[y0, x0:x1], wide[y0 - 1, x0:x1]), (wide[y1 - 1, x0:x1], wide[y1, x0:x1]))
+    def wide(*index):  # seuls les pixels des quatre bords sont élargis, pas toute la trame
+        return pixels[index].astype(np.int32)
+
+    pairs = ((wide(slice(y0, y1), x0), wide(slice(y0, y1), x0 - 1)),
+             (wide(slice(y0, y1), x1 - 1), wide(slice(y0, y1), x1)),
+             (wide(y0, slice(x0, x1)), wide(y0 - 1, slice(x0, x1))),
+             (wide(y1 - 1, slice(x0, x1)), wide(y1, slice(x0, x1))))
     ratios = []
     for inside, outside in pairs:
         inside_sum, outside_sum = inside.sum(axis=1), outside.sum(axis=1)
