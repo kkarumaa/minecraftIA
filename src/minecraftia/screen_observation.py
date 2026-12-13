@@ -6,10 +6,10 @@ Chaque valeur porte sa source et sa qualité. Une valeur non validée devient in
 
 import math
 import re
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
 
-from .engine import ITEM, MAX_AGE, Observation
+from .engine import ITEM, MAX_AGE, Observation, Unidentified, UnidentifiedStack
 from .screen_contracts import WindowIdentity
 from .state import Reading, Uncertain, vector
 
@@ -88,8 +88,17 @@ class Field[T]:
     confidence: float  # 0..1 ; 1.0 réservé à une correspondance exacte validée par recoupement
     captured_at: float | None  # time.monotonic() de la trame d'origine (None pour CONFIG)
     evidence: str = ""  # règle et région utilisées, pour le journal (jamais de coordonnées réelles)
+    # Ajout additif (lot ID3, I6 option B) : objets dont le gabarit (S1) correspond à la case, **ensemble complet** ;
+    # ``None`` = S1 sans avis (illisible, non appliquée). ``()`` = S1 a lu la case et aucun gabarit ne correspond.
+    # Une pile inconnue peut toujours être un objet sans gabarit ; seul un objet dont le gabarit est confirmé par
+    # ailleurs et absent de l'ensemble est écarté (``engine.anonymous_blockers``). Hors comparaison et hors ``repr`` :
+    # ne change ni l'égalité ni l'affichage des champs existants.
+    candidates: tuple[str, ...] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
+        if self.candidates is not None and (not isinstance(self.candidates, tuple)
+                                            or not all(isinstance(c, str) for c in self.candidates)):
+            raise Uncertain("Champ : candidats invalides.")
         if not isinstance(self.quality, Quality) or not isinstance(self.source, Source):
             raise Uncertain("Champ : qualité ou source invalide.")
         if (type(self.confidence) not in (int, float) or not math.isfinite(self.confidence)
@@ -108,14 +117,15 @@ class Field[T]:
         return self.quality is Quality.OK
 
     @classmethod
-    def valid(cls, value, source, confidence, captured_at, evidence=""):
-        return cls(value, Quality.OK, source, confidence, captured_at, evidence)
+    def valid(cls, value, source, confidence, captured_at, evidence="", candidates=None):
+        return cls(value, Quality.OK, source, confidence, captured_at, evidence, candidates)
 
     @classmethod
-    def unknown(cls, quality=Quality.UNREADABLE, captured_at=None, evidence="", source=Source.SCREEN):
+    def unknown(cls, quality=Quality.UNREADABLE, captured_at=None, evidence="", source=Source.SCREEN,
+                candidates=None):
         if quality is Quality.OK:
             raise Uncertain("Un champ inconnu ne peut pas avoir la qualité OK.")
-        return cls(None, quality, source, 0.0, captured_at, evidence)
+        return cls(None, quality, source, 0.0, captured_at, evidence, candidates)
 
 
 NOT_READ = Field.unknown(Quality.MASKED, evidence="non lu", source=Source.UNKNOWN)
@@ -179,8 +189,15 @@ class ScreenObservation:
     def to_dict(self):
         return jsonable(self)
 
-    def to_engine(self, *, now=None, max_age=MAX_AGE):
-        """``Observation`` du moteur, ou ``ScreenUncertain`` ; ne devine aucune valeur."""
+    def to_engine(self, *, now=None, max_age=MAX_AGE, thumbnails=None):
+        """``Observation`` du moteur, ou ``ScreenUncertain`` ; ne devine aucune valeur.
+
+        ``thumbnails`` (facultatif, ``{indice de case: vignette}`` de la même lecture) : active la distinction du lot
+        ID3 (I6, option B) entre **pile non identifiée** (case occupée, quantité lue, vignette lue, objet inconnu) et
+        **case non lue**. Une case non lue rend toujours son groupe inconnu (``None``). Une pile non identifiée le
+        rend aussi dans ``chest_slots`` / ``player_slots`` (les champs publics ne changent pas de sens) ; le groupe
+        reste lisible pour le moteur par le marqueur interne ``Observation.unidentified``. Sans ``thumbnails``, aucune
+        pile n'est reconnue non identifiée : comportement antérieur."""
         if (not isinstance(self.session_id, str) or not self.session_id or type(self.seq) is not int
                 or self.seq < 0 or not isinstance(self.profile_fingerprint, str)
                 or type(self.captured_at) not in (int, float) or not math.isfinite(self.captured_at)):
@@ -253,7 +270,7 @@ class ScreenObservation:
         reading = Reading(position, yaw, pitch, dimension,
                           phase, SCREEN_NAME.get(interface, "autre"), stationary, hands, target, day_tick)
 
-        chest = player = centers = open_chest = open_partner = None
+        chest = player = centers = open_chest = open_partner = unidentified = None
         cursor_empty = False  # inconnu : le sens sûr
         menu_id = None
         used = dict(needed)
@@ -266,8 +283,8 @@ class ScreenObservation:
             if interface is Interface.CHEST:
                 if not menu_id:
                     raise ScreenUncertain("inconsistent", "Menu sans empreinte.", ["menu.fingerprint"])
-                chest, player, centers = _split_slots(menu.slots, width, height)
-                open_chest, open_partner = _open_chest(menu, chest)
+                chest, player, centers, unidentified = _split_slots(menu.slots, width, height, thumbnails)
+                open_chest, open_partner = _open_chest(menu, chest, unidentified)
                 used["menu.open_chest"] = menu.open_chest
 
         metadata = {
@@ -281,7 +298,7 @@ class ScreenObservation:
         return Observation(session_id=self.session_id, tick=self.seq, reading=reading,
                            captured_at=self.captured_at, size=(width, height), target_type=target_type,
                            open_chest=open_chest, chest_slots=chest, player_slots=player,
-                           cursor_empty=cursor_empty, metadata=metadata)
+                           cursor_empty=cursor_empty, metadata=metadata, unidentified=unidentified)
 
     def field_is_current(self, field):
         return field.ok and field.captured_at is not None and field.captured_at >= self.captured_at
@@ -359,7 +376,7 @@ def _stack(slot):
     return item, count
 
 
-def _split_slots(slots, width, height):
+def _split_slots(slots, width, height, thumbnails=None):
     total = len(slots)
     size = total - PLAYER_SLOTS
     if size not in CHEST_SIZES or [slot.index for slot in slots] != list(range(total)):
@@ -370,20 +387,105 @@ def _split_slots(slots, width, height):
                                           for c in centers)):
         raise ScreenUncertain("inconsistent", "Centres de cases dupliqués ou hors fenêtre.", ["menu.slots"])
     stacks = [_stack(slot) for slot in slots]
-    # Une case illisible rend tout le groupe inconnu : jamais None pour une case (ce serait « vide »).
-    chest = None if any(s is False for s in stacks[:size]) else tuple(stacks[:size])
-    player = None if any(s is False for s in stacks[size:]) else tuple(stacks[size:])
-    return chest, player, centers
+    # Une case non lue rend tout le groupe inconnu : jamais None pour une case (ce serait « vide »). Une pile non
+    # identifiée (lot ID3) rend aussi le champ public inconnu, mais sa vue complète passe par le marqueur interne.
+    chest, chest_view = _group(slots[:size], stacks[:size], thumbnails)
+    player, player_view = _group(slots[size:], stacks[size:], thumbnails)
+    marker = None
+    if chest_view is not None or player_view is not None:
+        marker = Unidentified(chest_view, player_view,
+                              _confirmed(slots[:size], chest if chest is not None else chest_view),
+                              _confirmed(slots[size:], player if player is not None else player_view))
+    return chest, player, centers, marker
 
 
-def _open_chest(menu, chest):
+def _group(slots, stacks, thumbnails):
+    """``(champ public, vue complète)`` d'un groupe de cases.
+
+    Champ public : le tuple des piles quand toutes les cases sont lues et identifiées, sinon ``None``. Vue complète :
+    ``None`` sauf si le groupe ne contient, hors cases vides et piles identifiées, que des piles non identifiées ; elle
+    a alors une entrée par case (``None``, ``(objet, quantité)`` ou ``UnidentifiedStack``)."""
+    if all(stack is not False for stack in stacks):
+        return tuple(stacks), None
+    if thumbnails is None:
+        return None, None
+    view = []
+    for slot, stack in zip(slots, stacks, strict=True):
+        if stack is False:
+            stack = unidentified_stack(slot, thumbnails.get(slot.index))
+            if stack is None:  # case non lue : le groupe reste inconnu
+                return None, None
+        view.append(stack)
+    return None, tuple(view)
+
+
+def _confirmed(slots, entries):
+    """Positions des piles identifiées dont un gabarit (S1) concorde : ``Field.candidates`` contient l'objet."""
+    if entries is None:
+        return frozenset()
+    return frozenset(i for i, (slot, entry) in enumerate(zip(slots, entries, strict=True))
+                     if isinstance(entry, tuple) and slot.item.candidates is not None
+                     and entry[0] in slot.item.candidates)
+
+
+# Motifs de non-identification (lot ID3) lus dans la preuve d'un champ inconnu du lecteur d'icônes ; les préfixes sont
+# ceux de ``screen_templates`` (``identity_ambiguous`` : plusieurs gabarits, ``identity_conflict`` : désaccord avec
+# l'empreinte apprise, ``identity_insufficient`` : trop peu de texels). Sans préfixe : ``unmatched`` si le lecteur par
+# gabarits a lu la case sans trouver de gabarit, sinon ``unknown`` (jamais apprise, aucun lecteur, illisible).
+IDENTITY_PREFIXES = ("identity_ambiguous", "identity_conflict", "identity_insufficient")
+UNIDENTIFIED_REASONS = ("ambiguous", "conflict", "insufficient", "unmatched", "unknown")
+
+
+def unidentified_reason(item):
+    """Motif (``UNIDENTIFIED_REASONS``) d'une pile inconnue d'après le champ de son objet."""
+    for prefix in IDENTITY_PREFIXES:
+        if item.evidence.startswith(prefix):
+            return prefix.removeprefix("identity_")
+    return "unmatched" if item.candidates == () else "unknown"
+
+
+def unidentified_stack(slot, thumbnail):
+    """``UnidentifiedStack`` d'une case **occupée** dont la quantité et la vignette sont lues et dont l'objet est
+    inconnu (``UNREADABLE``), sinon ``None`` (case non lue, vide ou identifiée). Même exigence qu'une pile anonyme de
+    ``screen_actions.slot_contents`` : la vignette prouve visuellement que la pile reste la même."""
+    item, count = slot.item, slot.count
+    if (item.ok or item.quality is not Quality.UNREADABLE or not count.ok or type(count.value) is not int
+            or count.value <= 0 or not thumbnail):
+        return None
+    return UnidentifiedStack(count.value, unidentified_reason(item), item.candidates)
+
+
+def slot_census(menu, thumbnails):
+    """Dénombrement des cases occupées d'un menu : ``{identified, unidentified, unread, by_reason}``. Les cases vides
+    ne comptent pas. Sans coordonnées ni objets : sert au contexte public (``context.observation.identity``)."""
+    census = {"identified": 0, "unidentified": 0, "unread": 0}
+    reasons = dict.fromkeys(UNIDENTIFIED_REASONS, 0)
+    for slot in menu.slots:
+        stack = _stack(slot)
+        if stack is None:
+            continue
+        if stack is not False:
+            census["identified"] += 1
+            continue
+        pile = unidentified_stack(slot, thumbnails.get(slot.index))
+        if pile is None:
+            census["unread"] += 1
+        else:
+            census["unidentified"] += 1
+            reasons[pile.reason] += 1
+    census["by_reason"] = {name: count for name, count in reasons.items() if count}
+    return census
+
+
+def _open_chest(menu, chest, unidentified=None):
     chest_field, partner_field = menu.open_chest, menu.open_chest_partner
     if not (chest_field.ok and chest_field.value is not None and partner_field.ok):
         return None, None  # identité inconnue : le moteur n'offre pas transfer_exact
     block, partner = chest_field.value, partner_field.value
     if not _block(block) or partner is not None and not _block(partner):
         raise ScreenUncertain("unreadable", "Identité du coffre ouvert hors format.", ["menu.open_chest"])
-    if chest is not None and len(chest) != (54 if partner is not None else 27):
+    view = chest if chest is not None else unidentified.chest if unidentified is not None else None
+    if view is not None and len(view) != (54 if partner is not None else 27):
         raise ScreenUncertain("inconsistent", "La taille du coffre ne correspond pas au menu.", ["menu.open_chest"])
     return tuple(block), None if partner is None else tuple(partner)
 
@@ -393,7 +495,9 @@ def jsonable(value):
     if isinstance(value, Enum):
         return value.value
     if is_dataclass(value) and not isinstance(value, type):
-        return {f.name: jsonable(getattr(value, f.name)) for f in fields(value)}
+        # ``Field.candidates`` (lot ID3) n'apparaît que renseigné : la forme des lectures existantes ne change pas.
+        return {f.name: jsonable(getattr(value, f.name)) for f in fields(value)
+                if not (f.name == "candidates" and isinstance(value, Field) and value.candidates is None)}
     if isinstance(value, dict):
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

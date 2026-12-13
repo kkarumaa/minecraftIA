@@ -23,7 +23,14 @@ from enum import StrEnum
 
 import numpy as np
 
-from .engine import MAX_AGE, RULES
+from .engine import (
+    MAX_AGE,
+    RULES,
+    UnidentifiedStack,
+    anonymous_blockers,
+    inventory_view,
+    unidentified_message,
+)
 from .screen_f3 import F3Expectation, F3State, F3Verdict, verify_f3_opened
 from .screen_f3 import decide_f3_open as f3_open_decision
 from .screen_input import (
@@ -596,17 +603,31 @@ def prepare_transfer(read, index):
 
 def resolve_transfer_source(observation, action):
     """Case source d'un ``transfer_exact`` du catalogue (``direction``, ``item``, ``quantity``) dans l'observation du
-    moteur : la première pile du conteneur source qui porte **exactement** cet objet et cette quantité (pile entière,
-    limite de la capacité écran). Refus sans entrée (``InputRefused``) sinon."""
-    chest, player = observation.chest_slots, observation.player_slots
-    if chest is None or player is None:
-        raise InputRefused("stack_precondition", "Les deux inventaires doivent être lus pour choisir la case source.")
+    moteur : la première pile identifiée du conteneur source qui porte **exactement** cet objet et cette quantité (pile
+    entière, limite de la capacité écran). Refus sans entrée (``InputRefused``) sinon.
+
+    Piles non identifiées (lot ID3) : elles ne sont jamais choisies comme source, et une pile non identifiée qui
+    pourrait être l'objet demandé, dans l'un ou l'autre inventaire, refuse l'action (``item_unidentified``) : le stock
+    et la fusion avec la pile déplacée ne sont alors pas établis (règle de ``engine.anonymous_blockers``, la pile source
+    devant être confirmée par un gabarit pour écarter une pile non identifiée)."""
+    try:
+        chest, player = inventory_view(observation, "chest"), inventory_view(observation, "player")
+    except Uncertain:
+        raise InputRefused("stack_precondition",
+                           "Les deux inventaires doivent être lus pour choisir la case source.") from None
     take = getattr(action, "direction", None) == "take"
     group, offset = (chest, 0) if take else (player, len(chest))
-    wanted = (getattr(action, "item", None), getattr(action, "quantity", None))
+    name = "chest" if take else "player"
+    item, quantity = getattr(action, "item", None), getattr(action, "quantity", None)
     for position, stack in enumerate(group):
-        if stack is not None and tuple(stack) == wanted:
+        if stack is not None and not isinstance(stack, UnidentifiedStack) and tuple(stack) == (item, quantity):
+            blockers = anonymous_blockers(observation, item, (name, position))
+            if blockers:
+                raise InputRefused("item_unidentified", unidentified_message(item, blockers))
             return offset + position
+    blockers = anonymous_blockers(observation, item)
+    if blockers:
+        raise InputRefused("item_unidentified", unidentified_message(item, blockers))
     raise InputRefused("transfer_not_whole_stack",
                        "Le transfert écran déplace une pile entière : aucune pile source de cette quantité exacte.")
 

@@ -141,7 +141,10 @@ EXECUTION_QUALIFICATION = {
                        "Maj + clic gardé d'une pile entière d'un objet identifié, par Engine.propose ; dépôt et "
                        "reprise qualifiés en direct par json et mcp (solo vanilla, monde de qualification isolé, "
                        "objet plat identifié par gabarit, échelle 4). Pile entière uniquement : une quantité "
-                       "différente de la pile est refusée avant toute entrée."),
+                       "différente de la pile est refusée avant toute entrée. Piles non identifiées "
+                       "voisines (lot ID3) : "
+                       "tolérées seulement si elles ne peuvent pas être l'objet demandé, sinon refus item_unidentified "
+                       "avant toute entrée ; simulation seulement, à qualifier en direct."),
 }
 NOT_EXECUTABLE = "Non exécutable par ce backend : aucune entrée qualifiée pour cette capacité du catalogue."
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »

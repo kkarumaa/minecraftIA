@@ -68,6 +68,10 @@ Avec `json --screen` ou `mcp --screen`, `observation` porte en plus la clé addi
 
 Ajout additif : aucune clé existante ne change de sens et un client v1 qui l’ignore continue de fonctionner. Les `limits` de chaque capacité (`executable`, `execution`) reflètent le backend branché.
 
+#### Clé `context.observation.identity` (avec `--screen` et l’identification configurée)
+
+Quand les ressources du client sont configurées (`screen.client_jar`, `resource_sources`) et qu’un lecteur d’icônes composite est actif, `observation` porte aussi la clé additive `identity`, absente sinon (avec la simulation et Forge comme avec un backend écran sans identification) : `{"sources": ["learned", "templates"], "menu": true, "identified": 12, "unidentified": 2, "unidentified_by_reason": {"unmatched": 2}, "unread": 0}`. Les nombres concernent les cases **occupées** du dernier menu lu (`menu` vaut `false` en vue de jeu, sans les quatre nombres) ; `unidentified` compte les piles dont la quantité est lue mais l’objet inconnu, avec leur motif (`ambiguous`, `conflict`, `insufficient`, `unmatched`, `unknown`), `unread` les cases non lues. Aucune coordonnée, aucun chemin, aucun nom d’objet. Une pile non identifiée ne bloque que les actions qu’elle met en cause : `transfer_exact` d’un objet identifié reste possible si aucune pile non identifiée ne peut être cet objet ; sinon la réponse de `execute` est `refused` (code `precondition`) avec une `reason` qui commence par `item_unidentified`, sans aucune entrée. Reformulez alors la mission avec des objets identifiables.
+
 ### Critères vérifiables
 
 | Type | Champs en plus de `id` et `kind` | Preuve |

@@ -456,28 +456,35 @@ class TemplateIconReader:
         return TemplateMatch(MatchStatus.IDENTIFIED, names[0], names, "gabarit unique")
 
     def identify(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
+        """Identifie une case. ``Field.candidates`` (lot ID3) porte l'ensemble complet des gabarits qui correspondent
+        (``()`` : la case a été lue et aucun ne correspond) ; ``None`` quand les gabarits n'ont pas d'avis (case
+        illisible, pile portée insuffisante). Une case inconnue reste donc distinguable d'une case non lue, et le
+        moteur peut écarter une pile dont les candidats excluent l'objet demandé."""
         match = self.explain(frame, rect)
         learned = self._learned(frame, rect, captured_at)
+        seen = (match.candidates if match.status in (MatchStatus.IDENTIFIED, MatchStatus.AMBIGUOUS)
+                else () if match.status is MatchStatus.UNKNOWN else None)
         if match.status is MatchStatus.EMPTY:
             return Field.valid(None, Source.SCREEN, EMPTY_CONFIDENCE, captured_at, match.detail)
         if learned is not None and learned.ok and learned.value is not None:
             item = learned.value
             if match.status is MatchStatus.IDENTIFIED and match.item != item:
                 return _unknown(Quality.UNREADABLE, captured_at, f"identity_conflict : gabarit {match.item}, "
-                                f"empreinte apprise {item}")
+                                f"empreinte apprise {item}", _union(match.candidates, item))
             if match.status is MatchStatus.AMBIGUOUS and item not in match.candidates:
                 return _unknown(Quality.UNREADABLE, captured_at, f"identity_conflict : gabarits "
-                                f"{_listing(match.candidates)}, empreinte apprise {item}")
+                                f"{_listing(match.candidates)}, empreinte apprise {item}",
+                                _union(match.candidates, item))
             if match.status is MatchStatus.IDENTIFIED:
                 return Field.valid(item, Source.SCREEN, CROSS_CHECKED_CONFIDENCE, captured_at,
-                                   "gabarit et empreinte apprise concordent")
-            return Field.valid(item, Source.SCREEN, learned.confidence, captured_at, learned.evidence)
+                                   "gabarit et empreinte apprise concordent", seen)
+            return Field.valid(item, Source.SCREEN, learned.confidence, captured_at, learned.evidence, seen)
         if match.status is MatchStatus.IDENTIFIED:
             return Field.valid(match.item, Source.SCREEN, TEMPLATE_CONFIDENCE, captured_at,
-                               f"gabarit unique ({'pile portée' if self.background is None else 'case'})")
+                               f"gabarit unique ({'pile portée' if self.background is None else 'case'})", seen)
         reason = {MatchStatus.AMBIGUOUS: "identity_ambiguous : ", MatchStatus.INSUFFICIENT: "identity_insufficient : "
                   }.get(match.status, "")
-        return _unknown(Quality.UNREADABLE, captured_at, reason + match.detail)
+        return _unknown(Quality.UNREADABLE, captured_at, reason + match.detail, seen)
 
     def _learned(self, frame, rect, captured_at):
         if self.learned is None:
@@ -517,6 +524,10 @@ def _listing(names):
     return shown + (f" (+{len(names) - MAX_CANDIDATES_LISTED})" if len(names) > MAX_CANDIDATES_LISTED else "")
 
 
-def _unknown(quality, captured_at, detail):
-    return Field.unknown(quality, captured_at, detail)
+def _unknown(quality, captured_at, detail, candidates=None):
+    return Field.unknown(quality, captured_at, detail, candidates=candidates)
+
+
+def _union(candidates, item):
+    return tuple(dict.fromkeys((*candidates, item)))
 

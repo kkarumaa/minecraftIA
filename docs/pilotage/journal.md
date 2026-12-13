@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lot ID3 : piles non identifiées dans le moteur (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Décision I6 (option B) : distinguer une pile non identifiée d’une case non lue, protocole inchangé.
+- **Réalisé** — Marqueur interne `Observation.unidentified` (jamais sérialisé), `Field.candidates` additif, motif de refus `item_unidentified`, `context.observation.identity` additif (`engine.py`, `screen_observation.py`, `screen_actions.py`, `screen_adapter.py`, `screen_templates.py`, `screen_policy.py`, texte de `screen_control.py`). Une pile non identifiée n’est jamais source ni stock ; elle n’est écartée que si ses candidats excluent l’objet et que le gabarit de l’objet est confirmé par une pile identifiée ; elle doit rester intacte après l’action. Sans gabarits actifs, comportement antérieur. 43 tests ajoutés ; docs (`identification-objets.md`, `manager.md`, README).
+- **Vérifications** — Simulation : 1 351 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant (mineurs : `candidates` émis aussi pour les champs identifiés dans la sortie de lecture, additif ; marqueur inclus dans l’égalité d’`Observation`).
+- **Décisions** — Chef de projet : masque corrigé dans `screen_policy` plutôt qu’un contournement dans l’adaptateur ; comportement antérieur conservé sans identification par gabarits.
+- **Non terminé / blocages** — Qualification en jeu (objet enchanté ou teinté voisin, pile non identifiée du même objet, reflet animé face à `verify_transfer`) ; ID4 ; échelles 2 et 3.
+- **Passation** — Proposer au joueur l’essai en jeu d’ID3, puis engager ID4.
+
 ## 2026-12-13 — Nouveau processus démarré coffre ouvert : qualification en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

@@ -20,6 +20,7 @@ from .screen_observation import (
     Problem,
     Quality,
     ScreenObservation,
+    unidentified_stack,
 )
 from .screen_profile import ClientProfile, ProfileReason
 from .state import Uncertain
@@ -198,12 +199,17 @@ class CapabilityRemoval:
 PHASE_GATED = frozenset({"walk", "open", "transfer_exact"})  # retirées faute de phase tant que le jour est exigé
 
 
-def capability_mask(observation, profile, names=None, require_day=True):
+def capability_mask(observation, profile, names=None, require_day=True, thumbnails=None):
     """Capacités retirées (``CapabilityRemoval``) pour une observation de rapport et un profil.
 
     ``require_day`` (clé de session du même nom, ``True`` par défaut) : avec ``False``, ``walk``, ``open`` et
     ``transfer_exact`` ne sont plus retirées faute de phase confirmée ; ``sleep`` garde ses exigences (phase et
     ``day_tick``).
+
+    ``thumbnails`` (lot ID3, ``{indice: vignette}`` de la même lecture ; ``None`` : identification par gabarits non
+    active) : une case occupée dont la quantité et la vignette sont lues et dont seul l'objet est inconnu (pile non
+    identifiée) ne retire plus ``menu.slots`` ; une case non lue le retire toujours. Sans ``thumbnails``, toute case
+    dont l'objet est inconnu retire la capacité (comportement antérieur).
 
     Ordre de priorité : profil bloquant (options.txt illisible ⇒ aucune action de jeu, Q5), reducedDebugInfo
     (observation seule, Q6), fenêtre réduite, interface, puis champs requis par capacité. Une capacité
@@ -216,7 +222,7 @@ def capability_mask(observation, profile, names=None, require_day=True):
         return tuple(CapabilityRemoval(name, missing, str(reason), RESTORES[reason]) for name in names)
     removals = []
     for name in names:
-        missing, reason = _missing(observation, name, require_day)
+        missing, reason = _missing(observation, name, require_day, thumbnails)
         if missing:
             restores = RESTORES[reason]
             if set(missing) <= {"phase", "day_tick"}:
@@ -264,7 +270,7 @@ def _global_cause(observation, profile):
     return None
 
 
-def _missing(observation, name, require_day=True):
+def _missing(observation, name, require_day=True, thumbnails=None):
     world, menu = observation.world, observation.menu
     codes = {p.code for p in observation.problems}
     missing, worst = [], None
@@ -272,7 +278,7 @@ def _missing(observation, name, require_day=True):
         if field_name == "phase" and not require_day and name in PHASE_GATED:
             continue
         quality = (_phase_quality(observation, name, field_name) if field_name in {"phase", "day_tick"}
-                   else _quality(world, menu, field_name))
+                   else _quality(world, menu, field_name, thumbnails))
         if quality is Quality.OK:
             continue
         missing.append(field_name)
@@ -295,12 +301,13 @@ def _phase_quality(observation, name, field_name):
     return Quality.OK
 
 
-def _quality(world, menu, field_name):
+def _quality(world, menu, field_name, thumbnails=None):
     if field_name.startswith("menu."):
         if menu is None:  # menu non ouvert : état passager, pas une limite du backend
             return Quality.OK
         if field_name == "menu.slots":
-            bad = [s for s in menu.slots if not (s.item.ok and s.count.ok)]
+            bad = [s for s in menu.slots if not (s.item.ok and s.count.ok)
+                   and (thumbnails is None or unidentified_stack(s, thumbnails.get(s.index)) is None)]
             return Quality.UNREADABLE if bad or not menu.slots else Quality.OK
         return getattr(menu, field_name.split(".", 1)[1]).quality
     return getattr(world, field_name).quality

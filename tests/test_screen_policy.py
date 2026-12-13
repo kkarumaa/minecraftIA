@@ -484,6 +484,23 @@ class TestCapabilityMask(unittest.TestCase):
         self.assertEqual(self.names(removals), {"sleep", "transfer_exact"})
         self.assertEqual(removals[-1].missing, ("menu.slots",))
 
+    def test_unidentified_pile_keeps_transfer_only_with_thumbnails_and_an_unread_slot_still_removes_it(self):
+        # Lot ID3 : case occupée, quantité lue, objet inconnu, vignette lue = pile non identifiée (case lue).
+        reading = menu()
+        slots = list(reading.slots)
+        slots[1] = dataclasses.replace(slots[1], item=bad(Quality.UNREADABLE), count=ok(5))
+        reading = dataclasses.replace(reading, slots=tuple(slots))
+        obs = observation(menu_reading=reading)
+        self.assertEqual(self.names(capability_mask(obs, profile())), {"sleep", "transfer_exact"})  # sans gabarits
+        self.assertEqual(self.names(capability_mask(obs, profile(), thumbnails={1: "abc"})), {"sleep"})
+        self.assertEqual(self.names(capability_mask(obs, profile(), thumbnails={})), {"sleep", "transfer_exact"})
+        unread = list(slots)
+        unread[2] = dataclasses.replace(unread[2], item=bad(Quality.UNREADABLE), count=bad(Quality.UNREADABLE))
+        both = observation(menu_reading=dataclasses.replace(reading, slots=tuple(unread)))
+        removals = capability_mask(both, profile(), thumbnails={1: "abc", 2: "def"})
+        self.assertEqual(self.names(removals), {"sleep", "transfer_exact"})
+        self.assertEqual(removals[-1].missing, ("menu.slots",))
+
     def test_unknown_chest_identity_removes_transfer_only(self):
         broken = dataclasses.replace(menu(), open_chest=bad(Quality.UNREADABLE, T))
         removals = capability_mask(observation(menu_reading=broken), profile())

@@ -506,6 +506,54 @@ class LearnedDisagreementTests(unittest.TestCase):
         self.assertIsNone(field.value)
 
 
+class CandidatesTests(unittest.TestCase):
+    """Lot ID3 : ``Field.candidates`` porte l'ensemble complet des gabarits qui correspondent, pour le moteur."""
+
+    def test_identified_unknown_ambiguous_and_unreadable_cases_report_their_candidates(self):
+        reader, _ = reader_for(catalog(), [COAL, TORCH])
+        identified = reader.identify(*slot_frame(coal_texels()), captured_at=T)
+        self.assertEqual((identified.value, identified.candidates), (COAL, (COAL,)))
+        unknown = reader.identify(*slot_frame(torch_texels(seed=40)), captured_at=T)
+        self.assertEqual((unknown.value, unknown.candidates), (None, ()))  # lue, aucun gabarit
+        frame, rect = slot_frame(coal_texels())
+        unreadable = reader.identify(frame, Rect(rect.x, rect.y, rect.width + 1, rect.height), captured_at=T)
+        self.assertIsNone(unreadable.candidates)  # S1 sans avis : jamais confondu avec « aucun gabarit »
+        twin = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(coal_texels())}
+        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+        both, _ = reader_for(catalog(models, twin), [TWIN_A, TWIN_B])
+        ambiguous = both.identify(*slot_frame(coal_texels()), captured_at=T)
+        self.assertEqual((ambiguous.value, ambiguous.candidates), (None, (TWIN_A, TWIN_B)))
+
+    def test_candidates_survive_the_learned_reader_and_name_both_sides_of_a_conflict(self):
+        helper = LearnedDisagreementTests()
+        _, templates = reader_for(catalog(), [COAL, TORCH])
+        agree = TemplateIconReader(templates, IconGeometry(2), learned=helper.learned_reader(COAL, coal_texels()))
+        self.assertEqual(agree.identify(*slot_frame(coal_texels()), captured_at=T).candidates, (COAL,))
+        conflict = TemplateIconReader(templates, IconGeometry(2), learned=helper.learned_reader(TORCH, coal_texels()))
+        field = conflict.identify(*slot_frame(coal_texels()), captured_at=T)
+        self.assertEqual((field.ok, field.candidates), (False, (COAL, TORCH)))
+        alone = TemplateIconReader(templates, IconGeometry(2),
+                                   learned=helper.learned_reader("minecraft:stone", torch_texels(seed=40)))
+        field = alone.identify(*slot_frame(torch_texels(seed=40)), captured_at=T)
+        self.assertEqual((field.value, field.candidates), ("minecraft:stone", ()))
+
+    def test_the_reasons_the_engine_reads_come_from_the_real_reader_output(self):
+        from minecraftia.screen_observation import unidentified_reason
+
+        reader, _ = reader_for(catalog(), [COAL, TORCH])
+        unknown = reader.identify(*slot_frame(torch_texels(seed=40)), captured_at=T)
+        self.assertEqual(unidentified_reason(unknown), "unmatched")
+        twin = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(coal_texels())}
+        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+        both, _ = reader_for(catalog(models, twin), [TWIN_A, TWIN_B])
+        self.assertEqual(unidentified_reason(both.identify(*slot_frame(coal_texels()), captured_at=T)), "ambiguous")
+        _, templates = reader_for(catalog(), [COAL, TORCH])
+        conflict = TemplateIconReader(templates, IconGeometry(2),
+                                      learned=LearnedDisagreementTests().learned_reader(TORCH, coal_texels()))
+        self.assertEqual(unidentified_reason(conflict.identify(*slot_frame(coal_texels()), captured_at=T)),
+                         "conflict")
+
+
 class ConstructionTests(unittest.TestCase):
     def test_invalid_arguments(self):
         templates = TemplateSet((), np.zeros((0, 16, 16, 4)), {})

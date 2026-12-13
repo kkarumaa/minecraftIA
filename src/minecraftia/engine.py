@@ -71,6 +71,41 @@ def refused_before_input(error):
 
 
 @dataclass(frozen=True)
+class UnidentifiedStack:
+    """Pile **non identifiée** (lot ID3, I6 option B) : case occupée dont la quantité et la vignette sont lues, mais
+    dont l'objet est inconnu. Jamais un objet : une entrée de vue d'inventaire interne, absente du protocole.
+
+    ``reason`` : ``ambiguous``, ``conflict``, ``insufficient``, ``unmatched`` ou ``unknown`` (voir
+    ``screen_observation.UNIDENTIFIED_REASONS``). ``candidates`` : objets dont le gabarit correspond à la case, ensemble
+    complet (``()`` : le lecteur par gabarits n'en a trouvé aucun), ou ``None`` : aucun avis des gabarits."""
+
+    count: int
+    reason: str
+    candidates: tuple | None = None
+
+
+@dataclass(frozen=True)
+class Unidentified:
+    """Marqueur interne additif d'``Observation`` (lot ID3) : vue complète des inventaires qui contiennent des piles non
+    identifiées. ``chest`` / ``player`` : une entrée par case (``None`` vide, ``(objet, quantité)`` ou
+    ``UnidentifiedStack``), renseignée seulement quand le champ public du groupe est ``None`` à cause de ces piles ;
+    sinon le moteur lit le champ public. ``chest_confirmed`` / ``player_confirmed`` : positions des piles identifiées
+    dont un gabarit concorde. Absent (``None``) quand aucune pile n'est non identifiée, et jamais sérialisé
+    (``Observation.public``)."""
+
+    chest: tuple | None = None
+    player: tuple | None = None
+    chest_confirmed: frozenset = frozenset()
+    player_confirmed: frozenset = frozenset()
+
+
+class ItemUnidentified(Uncertain):
+    """Refus avant toute entrée : une pile non identifiée pourrait être l'objet demandé (``item_unidentified``)."""
+
+    code = "item_unidentified"
+
+
+@dataclass(frozen=True)
 class Observation:
     session_id: str
     tick: int
@@ -84,10 +119,11 @@ class Observation:
     cursor_empty: bool = False
     known_stocks: dict | None = None
     metadata: dict | None = None
+    unidentified: Unidentified | None = None  # interne : jamais dans ``public()`` (protocole v1 inchangé)
 
     def public(self):
-        state = asdict(self)
-        del state["captured_at"]
+        state = asdict(replace(self, unidentified=None))
+        del state["captured_at"], state["unidentified"]
         if self.known_stocks is not None:
             state["known_stocks"] = [
                 {"chest": block, "items": items} for block, items in self.known_stocks.items()
@@ -107,6 +143,89 @@ def counts(slots):
             item, count = slot
             total[item] = total.get(item, 0) + count
     return total
+
+
+def inventory_view(state, group):
+    """Vue de l'inventaire ``group`` (``"chest"`` ou ``"player"``) : le champ public quand il est lu, sinon la vue du
+    marqueur interne (piles non identifiées comprises) ; ``Uncertain`` si le groupe est inconnu."""
+    public = state.chest_slots if group == "chest" else state.player_slots
+    if public is not None:
+        return public
+    marker = getattr(state, "unidentified", None)
+    view = None if marker is None else getattr(marker, group)
+    if view is None:
+        raise Uncertain("Les emplacements de l’inventaire sont inconnus.")
+    return view
+
+
+def known_counts(view):
+    """Comptes des seules piles identifiées d'une vue ; les piles non identifiées n'y figurent pas."""
+    return counts(tuple(None if isinstance(slot, UnidentifiedStack) else slot for slot in view))
+
+
+def anonymous_signature(view):
+    """Position et quantité de chaque pile non identifiée d'une vue : ce qui doit rester inchangé après un transfert."""
+    return tuple((position, slot.count) for position, slot in enumerate(view) if isinstance(slot, UnidentifiedStack))
+
+
+def comparable_slots(state):
+    """Contenu des deux inventaires comparable entre deux lectures : champ public, sinon vue du marqueur avec les piles
+    non identifiées réduites à leur quantité (motif, candidats et vignette d'une icône animée peuvent varier)."""
+    out = []
+    for group in ("chest", "player"):
+        try:
+            view = inventory_view(state, group)
+        except Uncertain:
+            out.append(None)
+        else:
+            out.append(tuple(("unidentified", slot.count) if isinstance(slot, UnidentifiedStack) else slot
+                             for slot in view))
+    return tuple(out)
+
+
+def anonymous_blockers(state, item, source=None):
+    """Piles non identifiées qui **pourraient être** ``item`` : ``((groupe, position, UnidentifiedStack), ...)``. Vide
+    sans pile non identifiée. ``source`` : ``(groupe, position)`` de la pile qu'on déplace.
+
+    Règle (docs/identification-objets.md, ID3). Une pile non identifiée peut être l'objet demandé (ambiguë entre des
+    candidats qui l'incluent, ou totalement inconnue) : le stock de cet objet, et la fusion de la pile déplacée avec
+    elle, ne sont alors pas établis. Elle n'est écartée que si l'on **prouve** qu'elle n'est pas cet objet :
+
+    1. le lecteur par gabarits a lu la case et l'ensemble complet de ses candidats exclut l'objet
+       (``candidates`` n'est pas ``None`` et ne le contient pas) ;
+    2. le gabarit de l'objet est **confirmé** par une pile identifiée du même objet dont un gabarit concorde (la pile
+       déplacée elle-même quand ``source`` est connue). Une pile qui rendrait comme cet objet serait donc elle aussi
+       reconnue ; ne pas l'être prouve un rendu différent (reflet d'enchantement, teinte), donc pas une pile
+       fusionnable avec la source.
+
+    Sans gabarit confirmé, l'absence de correspondance ne prouve rien (le gabarit peut ne pas valoir pour ce client)."""
+    marker = getattr(state, "unidentified", None)
+    if marker is None:
+        return ()
+    views = {"chest": inventory_view(state, "chest"), "player": inventory_view(state, "player")}
+    confirmed = {"chest": marker.chest_confirmed, "player": marker.player_confirmed}
+    if source is not None:
+        group, position = source
+        proven = position in confirmed[group] and views[group][position][0] == item
+    else:
+        proven = any(views[group][position][0] == item for group in views for position in confirmed[group])
+    blockers = []
+    for group, view in views.items():
+        for position, stack in enumerate(view):
+            if isinstance(stack, UnidentifiedStack) and not (
+                    proven and stack.candidates is not None and item not in stack.candidates):
+                blockers.append((group, position, stack))
+    return tuple(blockers)
+
+
+def unidentified_message(item, blockers):
+    """Message du refus ``item_unidentified`` : nombre et motifs, sans coordonnées ni case."""
+    reasons = {}
+    for _, _, stack in blockers:
+        reasons[stack.reason] = reasons.get(stack.reason, 0) + 1
+    detail = ", ".join(f"{reason} × {count}" for reason, count in sorted(reasons.items()))
+    return (f"item_unidentified : {len(blockers)} pile(s) non identifiée(s) ({detail}) ne peuvent pas être écartées "
+            f"comme {item} ; le stock et la destination de cet objet ne sont pas établis.")
 
 
 def parameters(name, args):
@@ -156,7 +275,11 @@ def plan_observed(config, state, name, args):
                 or state.open_chest not in config.chests or partner is not None and partner not in config.chests
                 or not any(near(reading, block) for block in (state.open_chest, partner) if block is not None)):
             raise Uncertain("Le transfert exige un coffre autorisé à portée, de jour, et un curseur vide.")
-        chest, player = counts(state.chest_slots), counts(state.player_slots)
+        chest_view, player_view = inventory_view(state, "chest"), inventory_view(state, "player")
+        blockers = anonymous_blockers(state, args["item"])
+        if blockers:
+            raise ItemUnidentified(unidentified_message(args["item"], blockers))
+        chest, player = known_counts(chest_view), known_counts(player_view)
         source = chest if args["direction"] == "take" else player
         if source.get(args["item"], 0) < args["quantity"]:
             raise Uncertain("Stock source insuffisant.")
@@ -206,15 +329,15 @@ def verify_observed(config, before, after, action):
             if server_tick is None or server_tick <= old_meta["server_inventory_tick"]:
                 raise Uncertain("Les deux inventaires attendent une nouvelle preuve du serveur intégré.")
         delta = action.quantity if action.direction == "deposit" else -action.quantity
-        for earlier, later, change in (
-            (before.chest_slots, after.chest_slots, delta),
-            (before.player_slots, after.player_slots, -delta),
-        ):
-            expected = counts(earlier)
+        for group, change in (("chest", delta), ("player", -delta)):
+            earlier, later = inventory_view(before, group), inventory_view(after, group)
+            if anonymous_signature(earlier) != anonymous_signature(later):
+                raise Uncertain("Une pile non identifiée a changé : le transfert exact n’est pas prouvé.")
+            expected = known_counts(earlier)
             expected[action.item] = expected.get(action.item, 0) + change
             if expected[action.item] == 0:
                 del expected[action.item]
-            if counts(later) != expected:
+            if known_counts(later) != expected:
                 raise Uncertain("Les deux inventaires ne confirment pas le transfert exact.")
     else:
         wake = "reveil" if new_meta.get("sleep_and_wake_confirmed") is True else ""
@@ -230,6 +353,8 @@ def same_evidence(first, second):
     fields = ("session_id", "size", "target_type", "open_chest",
               "chest_slots", "player_slots", "cursor_empty")
     old_meta, new_meta = first.metadata or {}, second.metadata or {}
+    if comparable_slots(first) != comparable_slots(second):  # piles non identifiées : champ public ``None``
+        return False
     # World time advances while the player stands still. A new tick is usable
     # only while the phase and every other action-relevant reading still agree.
     reading = first.reading if first.tick == second.tick else replace(first.reading, day_tick=second.reading.day_tick)

@@ -24,7 +24,7 @@ from dataclasses import replace
 
 from .engine import MAX_AGE, RULES
 from .screen_contracts import CapturedFrame, FrameSource
-from .screen_observation import Field, Problem, Quality, Source
+from .screen_observation import Field, Problem, Quality, Source, slot_census
 from .screen_phase import PhaseMemory
 from .screen_policy import capability_mask, observation_context
 from .screen_profile import ClientProfile
@@ -84,6 +84,10 @@ class ScreenAdapter:
                 limits["removed"] = removal.to_dict()
         if name == "transfer_exact":
             limits["stack"] = "Cases lues curseur garé ; clic de case précédé d'une relecture garée (section 5)."
+            limits["unidentified"] = (
+                "Une pile non identifiée (objet inconnu, quantité lue) n'est jamais une source ni une destination ; "
+                "elle est tolérée seulement si elle ne peut pas être l'objet demandé, sinon refus item_unidentified "
+                "avant toute entrée. Elle doit rester inchangée après l'action.")
         if name in {"navigate", "target"}:
             limits["phase"] = ("Un coffre exige le jour confirmé. Le lit reste accessible quelle que soit la phase."
                                if self.require_day else
@@ -102,12 +106,12 @@ class ScreenAdapter:
     def observe(self, *, not_before=0.0):
         """``Observation`` du moteur, ou ``Uncertain`` (``ScreenUncertain`` avec un code) : jamais de valeur devinée."""
         read = self.observe_report(not_before=not_before)
-        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE)
+        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE, thumbnails=self._thumbnails(read))
 
     def observe_parked(self):
         """Comme ``observe``, mais gare d'abord le curseur (via ``parker``) si des cases en dépendent."""
         read = self.observe_report(park=True)
-        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE)
+        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE, thumbnails=self._thumbnails(read))
 
     def execute(self, action, before):
         raise Uncertain("Le backend d'observation par écran n'exécute aucune entrée (lecture seule : "
@@ -163,7 +167,21 @@ class ScreenAdapter:
                                    for p in observation.problems]
             context["cursor_parking"] = (list(read.parking_point)
                                          if read.needs_parking and read.parking_point is not None else None)
+        icons = self.config.icons
+        if hasattr(icons, "sources"):  # lecteur composite : l'identification des objets est configurée (ID2)
+            context["identity"] = self._identity_context(read, tuple(icons.sources))
         return context
+
+    def _identity_context(self, read, sources):
+        """Valeur additive de ``context.observation.identity`` : sources actives et dénombrement des cases occupées du
+        menu lu (identifiées, non identifiées avec leur motif, non lues). Sans coordonnée, chemin ni objet."""
+        menu = read.observation.menu if read is not None else None
+        identity = {"sources": list(sources), "menu": menu is not None and bool(menu.slots)}
+        if identity["menu"]:
+            census = slot_census(menu, read.interface.thumbnails)
+            identity.update(identified=census["identified"], unidentified=census["unidentified"],
+                            unidentified_by_reason=census["by_reason"], unread=census["unread"])
+        return identity
 
     # -- interne ---------------------------------------------------------------------------------------
 
@@ -213,7 +231,17 @@ class ScreenAdapter:
 
     def _publish(self, read):
         self.last_read = read
-        self._removals = capability_mask(read.observation, self.profile, self.names, self.require_day)
+        self._removals = capability_mask(read.observation, self.profile, self.names, self.require_day,
+                                         self._thumbnails(read))
+
+    def identification_active(self):
+        """Vrai si l'identification par gabarits (S1) est active : seul cas où une pile non identifiée reste une case
+        lue (lot ID3). Sinon (lecteur nul, d'empreintes seul), comportement antérieur : tout objet inconnu retire
+        ``transfer_exact`` du masque et rend le groupe inconnu pour le moteur."""
+        return "templates" in getattr(self.config.icons, "sources", ())
+
+    def _thumbnails(self, read):
+        return read.interface.thumbnails if self.identification_active() else None
 
 
 __all__ = ["DEFAULT_BURST_GAP", "DEFAULT_PARK_SETTLE", "ScreenAdapter"]
