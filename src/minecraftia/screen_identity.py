@@ -20,12 +20,35 @@ import hashlib
 import json
 
 from .screen_contracts import FrameLike, Rect
-from .screen_icons import IconGeometry, fingerprint_icon
+from .screen_icons import ICON_CONFIDENCE, IconGeometry, fingerprint_icon
 from .screen_observation import Field, Quality
 from .screen_templates import DEFAULT_TOLERANCE, TemplateIconReader, TemplateSet
 from .state import Uncertain
 
 IDENTITY_KEY_VERSION = 1
+CONFIRM_MODES = ("never", "ambiguous", "mutating")
+
+
+def needs_tooltip_confirmation(item: Field, mode: str) -> bool:
+    """Vrai si l'identité ``item`` (champ de la case source d'une action qui déplace) doit être confirmée par
+    l'infobulle avant le clic (lot ID4, I4). Inconnu ou invalide : ``mode`` inconnu confirme (fermé).
+
+    - ``never`` : jamais ;
+    - ``mutating`` (défaut) : toute identité qui ne repose **pas** sur une empreinte apprise par survol ni sur un
+      recoupement, c'est-à-dire une identification par gabarits (S1) seule (confiance < ``ICON_CONFIDENCE``) ;
+    - ``ambiguous`` : seulement quand plusieurs gabarits correspondaient à la case (``Field.candidates``), que S1 ait
+      ensuite été départagé par l'empreinte apprise ou non.
+
+    Une pile anonyme (objet inconnu) n'a rien à confirmer : ``False``."""
+    if mode == "never":
+        return False
+    if not isinstance(item, Field) or not item.ok or item.value is None:
+        return False
+    if mode == "ambiguous":
+        return item.candidates is not None and len(item.candidates) > 1
+    if mode == "mutating":
+        return item.confidence < ICON_CONFIDENCE
+    return True
 
 
 def identity_key(profile) -> str:

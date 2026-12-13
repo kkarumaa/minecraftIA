@@ -22,12 +22,12 @@ from runtime.client_files import (
     read_png,
     resource_stack_signature,
 )
-from runtime.icon_store import calibration_path, load_calibration
+from runtime.icon_store import calibration_path, load_calibration, save_calibration
 from runtime.identity_store import cache_key, cache_path, is_inside, load_templates, save_templates
 from runtime.screen_source import DesktopApi, Win32FrameSource
 
 from minecraftia.screen_adapter import ScreenAdapter
-from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
+from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry, item_names_from_lang
 from minecraftia.screen_identity import CompositeIconReader, identity_key
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_policy import ScreenPolicy, policy_from_language
@@ -49,8 +49,11 @@ class ScreenObserver(ScreenAdapter):
     (langue illisible => titres de repli), publiés dans ``context["resources"]``."""
 
     def __init__(self, *args, calibration_dir=None, startup_problems=(), policy_factory=None, resource_problems=(),
-                 identity=None, identity_problems=(), **kwargs):
+                 identity=None, identity_problems=(), identity_config=None, names_loader=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.identity_config = identity_config if identity_config is not None else IdentityConfig()
+        self.names_loader = names_loader  # ``langue -> mapping`` du fichier de langue du client, en lecture seule
+        self._names = {}
         self.calibration_dir = calibration_dir
         self.startup_problems = tuple(startup_problems)
         self.policy_factory = policy_factory
@@ -72,6 +75,35 @@ class ScreenObserver(ScreenAdapter):
                 and self.profile.language != before.language):
             policy, self.resource_problems = self.policy_factory(self.profile)
             self.config = dataclasses.replace(self.config, policy=policy)
+
+    def item_names(self):
+        """``ItemNames`` (nom affiché -> identifiants) de la langue du profil courant, lus en lecture seule dans le
+        fichier de langue du client (lot ID4 : confirmation et apprentissage par l'infobulle). Mémorisés par langue.
+        ``Uncertain`` si aucune source de langue n'est configurée ou si elle est illisible."""
+        if self.names_loader is None:
+            raise Uncertain("aucun fichier de langue configuré : les noms d'infobulle ne peuvent pas être comparés")
+        language = self.profile.language.value if self.profile.language.ok else None
+        if language not in self._names:
+            mapping = self.names_loader(language)
+            if not mapping:
+                raise Uncertain("fichier de langue vide ou absent : les noms d'infobulle ne peuvent pas être comparés")
+            self._names[language] = item_names_from_lang(mapping)
+        return self._names[language]
+
+    def adopt_calibration(self, calibration):
+        """Persiste ``calibration`` (empreintes apprises par survol, lot ID4) dans le dossier de calibration hors Git
+        puis remplace le lecteur d'icônes courant par un lecteur de même composition qui la porte. Écriture atomique
+        (``icon_store``) ; si elle échoue, rien ne change (``Uncertain``). Sans dossier de calibration ou sans lecteur
+        d'empreintes, l'apprentissage est refusé : une empreinte non persistée serait perdue au prochain démarrage."""
+        icons = self.config.icons
+        if self.calibration_dir is None or icons is None or not hasattr(icons, "with_calibration"):
+            raise Uncertain("apprentissage impossible : aucun dossier de calibration ou lecteur d'empreintes")
+        adopted = icons.with_calibration(calibration)  # vérifie la compatibilité (profil, échelle, géométrie)
+        try:
+            save_calibration(calibration_path(self.calibration_dir, calibration), calibration)
+        except OSError as error:
+            raise Uncertain(f"calibration non écrite : {type(error).__name__}") from error
+        self.config = dataclasses.replace(self.config, icons=adopted)
 
     @property
     def titles_source(self):
@@ -295,10 +327,18 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         policy_factory = _policy_factory(lang, lang_loader, tuple(plugin_titles or ()))
         policy, resource_problems = policy_factory(profile)
     config = ReaderConfig(font=font, icons=icons, policy=policy, **(reader_options or {}))
+    names_loader = None
+    if lang is not None:
+        names_loader = lambda _language: lang  # noqa: E731 - mapping déjà lu, quelle que soit la langue
+    elif lang_loader is not None:
+        names_loader = lang_loader
+    if identity is not None:
+        identity_config = identity.config
     return ScreenObserver(source, profile, config, profile_factory=profile_factory, calibration_dir=calibration_dir,
                           startup_problems=problems, policy_factory=policy_factory,
                           resource_problems=resource_problems, identity=identity,
-                          identity_problems=identity_problems, **adapter_options)
+                          identity_problems=identity_problems, identity_config=identity_config,
+                          names_loader=names_loader, **adapter_options)
 
 
 def _configured_lang(screen, language):

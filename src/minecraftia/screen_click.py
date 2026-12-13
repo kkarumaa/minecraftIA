@@ -83,6 +83,16 @@ class ClickAttempt:
 
 
 @dataclass(frozen=True)
+class HoverFrame:
+    """Résultat d'un survol (lot ID4) : la trame **distincte** prise après le déplacement, curseur prouvé sur la case
+    (``frame.cursor``). Aucun bouton n'a été pressé."""
+
+    slot: int
+    point: tuple
+    frame: CapturedFrame
+
+
+@dataclass(frozen=True)
 class ClickOutcome:
     attempt: ClickAttempt
     report: object  # compte rendu de l'exécuteur (``InputReport``)
@@ -196,6 +206,37 @@ class ClickSequencer:
                 error.attempt = attempt(error=error)
             raise
         return ClickOutcome(attempt(report=report), report, permission)
+
+    def hover(self, read, index):
+        """Survole la case ``index`` de ``read`` (lecture complète curseur garé) : **un seul** déplacement du pointeur,
+        aucun bouton, puis une trame distincte où le curseur est prouvé sur la case (lot ID4, S3 : lecture de
+        l'infobulle). Mêmes préconditions que le clic (menu accepté, case vérifiée et lue, lecture récente, curseur
+        garé hors de la case, point de stationnement) plus un **curseur vide prouvé** : une pile portée suivrait le
+        pointeur et masquerait la case. Refus sans entrée (``InputRefused``) ; une entrée interrompue lève
+        ``InputAborted`` (le pointeur peut alors être resté sur la case : l'appelant le regare). Ne conclut rien :
+        l'appelant lit l'infobulle sur la trame rendue puis regare le pointeur."""
+        cell, center = self._precheck(read, index)
+        cursor_empty = read.observation.menu.cursor_empty
+        if not cursor_empty.ok or cursor_empty.value is not True:
+            raise InputRefused("cursor_not_empty", "Survol : curseur vide non prouvé (pile portée ou état inconnu).")
+        frame = self._look_at(center, cell, read.observation.window.size)
+        return HoverFrame(index, center, frame)
+
+    def leave(self, read, index):
+        """Regare le pointeur après un survol de la case ``index`` : **un seul** déplacement vers le point de
+        stationnement de ``read``, puis une trame distincte où le curseur est prouvé hors de la case (lot ID4). Ne
+        dépend d'aucune lecture de l'interface : l'infobulle d'un survol recouvre les cases voisines et parfois le
+        titre, donc l'interface survolée peut être illisible. Rend la trame."""
+        layout = getattr(getattr(read, "interface", None), "layout", None)
+        point = getattr(read, "parking_point", None)
+        if (layout is None or type(index) is not int or not 0 <= index < len(layout.slots) or point is None
+                or len(point) != 2):
+            raise InputRefused("invalid_click", "Regarage : lecture, case ou point de stationnement invalides.")
+        cell, size = layout.slots[index], read.observation.window.size
+        if cell.contains(tuple(point)) or not (0 <= point[0] < size[0] and 0 <= point[1] < size[1]):
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Point de stationnement absent ou sur la case.")
+        # Aucun contrôle d'âge de ``read`` ici : le pointeur doit quitter la case même si le survol a pris du temps.
+        return self._look_at(point, cell, size, parked=True)
 
     # -- étapes ------------------------------------------------------------------------------------------
 
@@ -311,4 +352,4 @@ def observation_fingerprint(read):
     return menu.fingerprint if menu is not None else ""
 
 
-__all__ = ["HOVER_SETTLE", "ClickAttempt", "ClickOutcome", "ClickSequencer", "proof_is_distinct"]
+__all__ = ["HOVER_SETTLE", "ClickAttempt", "ClickOutcome", "ClickSequencer", "HoverFrame", "proof_is_distinct"]

@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -86,6 +86,16 @@ from minecraftia.screen_aim import (
     wrap_yaw,
 )
 from minecraftia.screen_click import ClickSequencer
+from minecraftia.screen_contracts import Rect
+from minecraftia.screen_icons import (
+    TOOLTIP_STYLE,
+    ConfirmStatus,
+    confirm_item_name,
+    learn_from_hover,
+    read_hover_tooltip,
+    select_hovers,
+)
+from minecraftia.screen_identity import needs_tooltip_confirmation
 from minecraftia.screen_input import (
     DEFAULT_FIXED_KEYS,
     DEFAULT_LIMITS,
@@ -97,7 +107,8 @@ from minecraftia.screen_input import (
     validate_plan,
 )
 from minecraftia.screen_observation import Interface, jsonable
-from minecraftia.state import Uncertain
+from minecraftia.screen_text import TemplateGlyphReader
+from minecraftia.state import IdentityConfig, Uncertain
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -113,6 +124,11 @@ MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : 
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
 OPEN_SETTLE = 0.15  # s, estimation de trois ticks de 50 ms pour stabiliser le rendu, à mesurer en jeu
 MAX_OPEN_SETTLE = 0.50  # s, borne du délai explicite avant la rafale qui prouve une ouverture
+MISSION_HOVER_BUDGET = 12  # survols d'apprentissage au plus par mission (ID4, I5) ; réarmé par reset_hover_budget
+LEARNING_MODES = ("auto", "hover")  # ``screen.identity.mode`` qui autorisent l'apprentissage par survol
+CONFIRM_REASONS = {ConfirmStatus.MISMATCH: "tooltip_mismatch", ConfirmStatus.TOOLTIP_UNREADABLE: "tooltip_unreadable",
+                   ConfirmStatus.NAME_UNKNOWN: "tooltip_name_unknown",
+                   ConfirmStatus.NAME_AMBIGUOUS: "tooltip_name_ambiguous"}
 F8_VK = 0x77
 SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que la session exécute (essai opérateur)
 ARM_WORD = "ARMER"
@@ -125,6 +141,8 @@ SESSION_QUALIFICATION = {
     "close": "simulation seulement : à qualifier en direct",
     "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
                 "transfer_exact du catalogue de même)",
+    "hover": "simulation seulement (lot ID4) : à qualifier en direct (survol sans clic, lecture de l'infobulle)",
+    "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
 # Niveau de qualification de l'exécution par capacité du catalogue, exposé à la manageuse (``context.observation.
 # execution``) : « direct » = qualifié dans Minecraft par le chemin du catalogue (Engine.propose) ; « simulation » = en
@@ -271,6 +289,40 @@ class StackPending:
         self.before = before
         self.masked_parking_attempted = False
         self.parking_proof = None
+
+
+@dataclass(frozen=True)
+class HoverResult:
+    """Issue de ``hover_slot`` (lot ID4) : ``done`` (infobulle lue, pointeur regardé et relu) ou ``refused`` (motif
+    dans ``reason``). ``tooltip`` : champ du nom lu (illisible si le cadre n'est pas repéré) ; ``read`` : la lecture
+    complète curseur garé qui **suit** le survol. Aucun bouton n'est jamais pressé."""
+
+    status: str
+    reason: str
+    slot: int | None = None
+    tooltip: object = None
+    detail: str = ""
+    read: object = field(default=None, repr=False, compare=False)
+
+    def to_dict(self):
+        name = getattr(self.tooltip, "value", None) if getattr(self.tooltip, "ok", False) else None
+        return {"status": self.status, "reason": self.reason, "slot": self.slot, "name": name, "detail": self.detail}
+
+
+@dataclass(frozen=True)
+class LearnReport:
+    """Issue de ``learn_by_hover`` : ``attempts`` (case, statut) pour chaque survol tenté, ``learned`` (case,
+    identifiant) pour chaque empreinte persistée, ``budget_left`` : survols restants pour la mission."""
+
+    status: str  # "done" (au moins un survol tenté ou rien à apprendre) ou "refused"
+    reason: str
+    attempts: tuple = ()
+    learned: tuple = ()
+    budget_left: int = 0
+
+    def to_dict(self):
+        return {"status": self.status, "reason": self.reason, "attempts": [list(a) for a in self.attempts],
+                "learned": [list(item) for item in self.learned], "budget_left": self.budget_left}
 
 
 @dataclass(frozen=True)
@@ -670,8 +722,9 @@ class ScreenControl:
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
-                 open_settle=OPEN_SETTLE):
-        if (not isinstance(inputs, ScreenInputs) or not hasattr(observer, "observe") or settle < 0
+                 open_settle=OPEN_SETTLE, hover_budget=MISSION_HOVER_BUDGET):
+        if (not isinstance(inputs, ScreenInputs) or type(hover_budget) is not int or hover_budget < 0
+                or not hasattr(observer, "observe") or settle < 0
                 or type(open_settle) not in (int, float) or not 0 <= open_settle <= MAX_OPEN_SETTLE
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
@@ -699,6 +752,13 @@ class ScreenControl:
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
         self.auto_park = False  # stationnement d'entretien avant la lecture d'un coffre ouvert (observe_idle)
         self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
+        # Survol d'identification (ID4) : budget d'apprentissage par mission, empreintes déjà tentées, dernier survol,
+        # quantités pertinentes pour la sous-mission en cours (``None`` : aucun apprentissage automatique).
+        self.hover_budget = self.hover_left = hover_budget
+        self.hover_attempted = set()
+        self.last_hover = None
+        self.last_refusal_detail = ""
+        self.learn_quantities = None
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -779,6 +839,10 @@ class ScreenControl:
         except Uncertain as failure:
             state, error = None, failure
         if not self._parking_wanted(self.observer.last_read):
+            if error is None and self._learning_wanted(self.observer.last_read):
+                report = self.learn_by_hover(self.learn_quantities)
+                if report.attempts:  # la lecture d'avant les survols est périmée : lecture neuve pour le moteur
+                    return self.observe()
             if error is not None:
                 raise error
             return state
@@ -849,7 +913,8 @@ class ScreenControl:
             if result.status == "done":
                 return
             if result.status == "refused":
-                raise InputRefused(result.reason, f"Transfert refusé avant toute entrée : {result.reason}.")
+                detail = f" {self.last_refusal_detail}" if self.last_refusal_detail else ""
+                raise InputRefused(result.reason, f"Transfert refusé avant toute entrée : {result.reason}.{detail}")
             raise Uncertain(f"Transfert non prouvé ({result.status} : {result.reason}) : relire sans renvoyer.")
         plan = self._plan(action, before)
         try:
@@ -1181,6 +1246,7 @@ class ScreenControl:
         return self._prove_stack()
 
     def _stack(self, name, index, carried=None):
+        self.last_refusal_detail = ""
         if self.suspended is not None:
             return self._stacked(StackResult("suspended", self.suspended, name, index))
         if self.stack_pending is not None:
@@ -1196,6 +1262,12 @@ class ScreenControl:
         except InputRefused as error:
             self._journal("decision", name, error.code, str(error), act=False, read_seq=read.observation.seq)
             return self._stacked(StackResult("refused", error.code, name, index))
+        if name == "transfer_exact" and prepared.item is not None:
+            read, refusal = self._confirm_source(read, index, prepared)
+            if refusal is not None:
+                self.last_refusal_detail = refusal[1]
+                self._journal("decision", name, refusal[0], refusal[1], act=False)
+                return self._stacked(StackResult("refused", refusal[0], name, index))
         self._journal("decision", name, "slot_guarded", f"{prepared.item or 'vignette anonyme'} x{prepared.count}",
                       act=True,
                       read_seq=read.observation.seq)
@@ -1349,6 +1421,248 @@ class ScreenControl:
     def _stacked(self, result):
         self.last_stack = result
         return result
+
+    # -- survol d'identification : confirmation (I4) et apprentissage (I5), lot ID4 ----------------------------
+
+    @property
+    def identity_config(self):
+        """Réglages ``screen.identity`` de l'observateur (``confirm_by_tooltip``, ``max_hover_per_read``) ; les valeurs
+        par défaut sûres (``mutating``, 4) si l'observateur n'en porte pas."""
+        config = getattr(self.observer, "identity_config", None)
+        return config if isinstance(config, IdentityConfig) else IdentityConfig()
+
+    def reset_hover_budget(self):
+        """Réarme le budget de survols d'apprentissage et l'oubli des empreintes tentées : début d'une mission (le
+        moteur n'a pas de crochet de mission ; l'appelant le fait, voir docs/identification-objets.md ID4)."""
+        self.hover_left, self.hover_attempted = self.hover_budget, set()
+
+    def want_identification(self, quantities):
+        """Désigne les quantités de piles pertinentes pour la sous-mission en cours : seules les piles non identifiées
+        de ces quantités sont apprises, paresseusement, avant une lecture du moteur (``observe_idle``). ``None`` ou
+        vide : aucun apprentissage automatique (défaut)."""
+        values = None if quantities is None else frozenset(quantities)
+        if values is not None and (not values or any(type(q) is not int or q <= 0 for q in values)):
+            raise Uncertain("Quantités pertinentes : entiers strictement positifs attendus.")
+        self.learn_quantities = values
+
+    def hover_slot(self, index, *, read=None):
+        """Survole la case ``index`` pour **lire son infobulle** : ni clic ni touche. Circuit habituel : lecture récente
+        curseur garé (``read``, sinon une lecture garée neuve), curseur vide prouvé, menu et case vérifiés, **un seul**
+        déplacement du pointeur gardé par ``ScreenInputs.run`` (arrêt, focus, fenêtre, relâchement), trame distincte
+        où le curseur est prouvé sur la case, puis pointeur regardé et nouvelle lecture complète garée (observation
+        distincte, ``result.read``). Jamais pendant une lecture. Le déplacement n'ayant aucun effet sur le monde, un
+        refus rend ``refused`` (aucun effet à réconcilier) ; l'arrêt d'urgence lève ``Stopped``."""
+        def refused(reason, detail=""):
+            self.last_refusal_detail = detail
+            return self._hovered(HoverResult("refused", reason, index, detail=detail))
+        if self.suspended is not None or self.stack_pending is not None:
+            return refused("suspended" if self.suspended is not None else "pending")
+        try:
+            readers = self._tooltip_readers()
+        except Uncertain as error:
+            return refused("tooltip_reader_unavailable", str(error))
+        if read is None:
+            read, why = self._parked_read()
+            if read is None:
+                return refused(why)
+        menu = read.observation.menu
+        if menu is not None and type(index) is int and 0 <= index < len(menu.slots):
+            content = menu.slots[index].item
+            if content.ok and content.value is None:  # case vide : pas d'infobulle, rien à apprendre ni à confirmer
+                return refused("slot_empty", "la case est lue vide")
+        self._journal("decision", "hover", "slot_hover", f"case {index}", act=True, read_seq=read.observation.seq)
+        try:
+            hovered = self._sequencer().hover(read, index)
+        except Stopped:
+            raise
+        except InputRefused as error:
+            emitted = bool(getattr(error, "emitted", False))
+            self._journal("aborted", "hover", error.code, f"entrée émise : {emitted} ; {error}")
+            if emitted:  # le pointeur a pu rester sur la case : le regarer, sans lui faire confiance
+                self._repark_after_failed_hover(read, index)
+            return refused(error.code, str(error))
+        frame = hovered.frame
+        tooltip = read_hover_tooltip(frame.frame, frame.cursor.client_xy, readers, captured_at=frame.captured_at)
+        self._journal("verification", "hover", "tooltip_read" if tooltip.ok else "tooltip_unreadable",
+                      f"case {index} : " + ("nom lu" if tooltip.ok else tooltip.evidence), at=frame.captured_at)
+        try:  # le pointeur quitte la case : l'infobulle recouvre des cases voisines, donc aucune lecture ne le garerait
+            self._sequencer().leave(read, index)
+        except Stopped:
+            raise
+        except InputRefused as error:
+            self._journal("aborted", "hover", error.code, f"regarage : entrée émise : "
+                          f"{bool(getattr(error, 'emitted', False))} ; {error}")
+            self._repark_after_failed_hover(read, index)
+            return refused("hover_not_parked", str(error))
+        again = self._read_for_maintenance()
+        if again is None or again.needs_parking:
+            return refused("hover_not_parked", "lecture complète curseur garé impossible après le survol")
+        layout = again.interface.layout
+        xy = again.cursor.client_xy
+        if (layout is None or not 0 <= index < len(layout.slots) or xy is None or not again.cursor.showing
+                or layout.slots[index].contains(xy)):
+            return refused("hover_not_parked", "le pointeur est resté sur la case après le survol")
+        return self._hovered(HoverResult("done", "tooltip_read" if tooltip.ok else "tooltip_unreadable", index,
+                                         tooltip, tooltip.evidence, again))
+
+    def _hovered(self, result):
+        self.last_hover = result
+        return result
+
+    def _repark_after_failed_hover(self, read, index):
+        try:
+            self._sequencer().leave(read, index)
+        except Stopped:
+            raise
+        except InputRefused as error:  # l'état du pointeur reste inconnu : la lecture suivante le dira
+            self._journal("aborted", "hover", error.code, f"regarage après échec : {error}")
+
+    def _tooltip_readers(self):
+        config = self.observer.config
+        scale = self.observer.profile.gui_scale
+        if not scale.ok or not hasattr(config, "font"):
+            raise Uncertain("police ou échelle d'interface inconnue : infobulle illisible")
+        return [TemplateGlyphReader(config.font, scale.value, style=TOOLTIP_STYLE)]
+
+    def _item_names(self):
+        loader = getattr(self.observer, "item_names", None)
+        if loader is None:
+            raise Uncertain("aucune table de noms d'objets (fichier de langue) pour comparer l'infobulle")
+        return loader()
+
+    def _confirm_source(self, read, index, prepared):
+        """Confirmation par l'infobulle de la pile source d'une action qui déplace (I4), avant tout clic. Rend
+        ``(lecture, None)`` si l'action peut continuer (lecture garée **neuve** qui suit le survol, même case, même
+        objet, même quantité) ou ``(None, (motif, détail))`` : désaccord, illisible, ambigu, nom inconnu, curseur non
+        vide, lecture changée. Sans confirmation requise par ``confirm_by_tooltip`` (identité par empreinte apprise
+        ou recoupée, ``never``), rend la lecture inchangée."""
+        identity = read.observation.menu.slots[index].item
+        if not needs_tooltip_confirmation(identity, self.identity_config.confirm_by_tooltip):
+            return read, None
+        try:
+            names = self._item_names()
+        except Uncertain as error:
+            return None, ("confirmation_unavailable", str(error))
+        result = self.hover_slot(index, read=read)
+        if result.status != "done":
+            return None, (result.reason if result.reason.startswith(("tooltip", "hover", "cursor")) else
+                          f"hover_{result.reason}", result.detail)
+        verdict = confirm_item_name(prepared.item, result.tooltip, names)
+        reason = "tooltip_confirmed" if verdict.confirmed else CONFIRM_REASONS[verdict.status]
+        self._journal("verification", "hover", reason, f"{prepared.item} : {verdict.detail}",
+                      read_seq=result.read.observation.seq)
+        if not verdict.confirmed:
+            return None, (reason, verdict.detail)
+        try:
+            again = prepare_transfer(result.read, index)
+        except InputRefused as error:
+            return None, ("hover_slot_changed", f"après le survol : {error}")
+        if (again.item, again.count, again.slot) != (prepared.item, prepared.count, prepared.slot):
+            return None, ("hover_slot_changed", "la case n'est plus la pile confirmée après le survol")
+        return result.read, None
+
+    def _learning_wanted(self, read):
+        return (self.learn_quantities is not None and self.hover_left > 0 and read is not None
+                and self.suspended is None and self.stack_pending is None
+                and read.observation.interface.ok and read.observation.interface.value is Interface.CHEST
+                and bool(self._unidentified_slots(read, self.learn_quantities)))
+
+    @staticmethod
+    def _unidentified_slots(read, quantities):
+        """Cases occupées dont la quantité est lue, la vignette lue et l'objet inconnu, de l'une des ``quantités``."""
+        menu = read.observation.menu
+        if menu is None:
+            return ()
+        return tuple(slot.index for slot in menu.slots
+                     if not slot.item.ok and slot.count.ok and type(slot.count.value) is int and slot.count.value > 0
+                     and (quantities is None or slot.count.value in quantities)
+                     and read.interface.thumbnails.get(slot.index) is not None)
+
+    def learn_by_hover(self, quantities=None):
+        """Apprentissage paresseux par survol (I5, S3 -> S4) : pour les piles **non identifiées** pertinentes (de l'une
+        des ``quantités``, sinon toutes), au plus ``max_hover_per_read`` survols par appel et ``hover_left`` par
+        mission ; une seule case par empreinte inconnue et jamais une empreinte déjà tentée. Chaque survol passe par
+        ``hover_slot`` (même circuit de validation). L'empreinte avant et après (pointeur garé) doit être identique,
+        puis ``learn_from_hover`` associe le nom d'infobulle à un identifiant du fichier de langue : illisible, absent,
+        ambigu, instable ou en collision, rien n'est appris. Une empreinte apprise est écrite dans le dossier de
+        calibration hors Git avant d'être adoptée. Jamais pendant une lecture ; jamais de clic."""
+        def refused(reason, attempts=(), learned=()):
+            return LearnReport("refused", reason, tuple(attempts), tuple(learned), self.hover_left)
+        config = self.identity_config
+        if config.mode not in LEARNING_MODES or config.max_hover_per_read < 1:
+            return refused("learning_disabled")
+        if self.suspended is not None or self.stack_pending is not None:
+            return refused("suspended" if self.suspended is not None else "pending")
+        limit = min(config.max_hover_per_read, self.hover_left)
+        if limit < 1:
+            return refused("hover_budget_exhausted")
+        icons = self.observer.config.icons
+        if (icons is None or getattr(icons, "calibration", None) is None
+                or not all(hasattr(icons, name) for name in ("fingerprint", "with_calibration", "geometry"))
+                or not hasattr(self.observer, "adopt_calibration")):
+            return refused("no_calibration")
+        try:
+            names = self._item_names()
+        except Uncertain as error:
+            self.last_refusal_detail = str(error)
+            return refused("names_unavailable")
+        read, why = self._parked_read()
+        if read is None:
+            return refused(why)
+        slots = self._unidentified_slots(read, None if quantities is None else frozenset(quantities))
+        prints = self._slot_prints(read, slots, icons)
+        if prints is None:
+            return refused("frame_not_parked")
+        chosen = select_hovers(list(prints.items()), icons.calibration, attempted=frozenset(self.hover_attempted),
+                             limit=limit)
+        attempts, learned = [], []
+        for index in chosen:
+            before = prints[index]
+            self.hover_attempted.add(before.exact)
+            self.hover_left -= 1
+            result = self.hover_slot(index, read=read)
+            attempts.append((index, result.reason))
+            if result.status != "done":
+                return refused(result.reason, attempts, learned)
+            read = result.read
+            icons = self.observer.config.icons
+            after = self._slot_prints(read, (index,), icons)
+            if after is None:
+                return refused("frame_not_parked", attempts, learned)
+            calibration, outcome = learn_from_hover(icons.calibration, before, after[index], result.tooltip, names)
+            self._journal("verification", "hover", f"learn_{outcome.status.value}", f"case {index}"
+                          + (f" : {outcome.item}" if outcome.item else f" : {outcome.detail}"))
+            attempts[-1] = (index, outcome.status.value)
+            if calibration is not icons.calibration and outcome.item is not None:
+                try:
+                    self.observer.adopt_calibration(calibration)
+                except Uncertain as error:
+                    self.last_refusal_detail = str(error)
+                    return refused("calibration_not_persisted", attempts, learned)
+                learned.append((index, outcome.item))
+        return LearnReport("done", "learned" if learned else "nothing_learned", tuple(attempts), tuple(learned),
+                           self.hover_left)
+
+    def _slot_prints(self, read, slots, icons):
+        """Empreintes ``{case: IconPrint}`` des cases ``slots`` sur une trame **neuve** curseur garé (hors de toutes les
+        cases demandées) ; ``None`` si le curseur n'est pas garé ou si la trame est illisible."""
+        layout = read.interface.layout
+        frame = self.inputs.source.grab()
+        xy = frame.cursor.client_xy
+        if layout is None or not frame.cursor.showing or xy is None:
+            return None
+        scale = layout.scale
+        prints = {}
+        for index in slots:
+            cell = layout.slots[index]
+            if cell.contains(xy):
+                return None
+            try:
+                prints[index] = icons.fingerprint(frame.frame, Rect(cell.x + scale, cell.y + scale, 16 * scale,
+                                                                    16 * scale))
+            except Uncertain:
+                return None
+        return prints
 
     # -- regard par impulsions vérifiées (E6.3) ----------------------------------------------------------
 
@@ -1523,11 +1837,13 @@ SESSION_HELP = (
     "place <case> [<objet> <quantité>]    pose de la pile portée dans la case vide, preuve par relecture garée",
     "transfer <case>                      Maj + clic gardé : pile entière de la case vers l'autre inventaire, preuve "
     "par relecture garée",
+    "hover <case>                         survole la case (aucun clic), lit l'infobulle, regare le pointeur",
+    "learn [<quantité>…]                  apprend par survol les piles non identifiées (budget borné, ID4)",
     "reconcile                            relit sans entrée l'effet resté sans preuve",
     "resume                               lève la suspension (décision de l'opérateur)",
     "observe | status | help | quit       lecture seule, état, aide, fin",
 )
-_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer"}
+_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer", "hover", "learn"}
 
 
 def _plain(value):
@@ -1639,8 +1955,14 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 return _plain(control.look_by(_number(rest[0]), _number(rest[1])))
             if name in ("open", "close"):
                 return _plain(engine.propose(name, {}, engine.observe()))
+            if name == "learn":
+                if any(not item.isdigit() or int(item) < 1 for item in rest):
+                    return {"status": "refused", "reason": "learn [<quantité>…] : entiers positifs attendus."}
+                return control.learn_by_hover(frozenset(int(item) for item in rest) or None).to_dict()
             if not rest or not rest[0].isdigit():
                 return {"status": "refused", "reason": f"{name} <case> : indice entier attendu."}
+            if name == "hover":
+                return control.hover_slot(int(rest[0])).to_dict()
             if name == "pickup":
                 return _plain(control.pickup_slot(int(rest[0])))
             if name == "transfer":
@@ -1695,8 +2017,8 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
 
 
 __all__ = [
-    "ARM_WORD", "SESSION_QUALIFICATION", "SESSION_QUALIFIED", "ClickRecord", "Holds", "InputAborted", "InputReport",
-    "InputStopped", "LookResult", "MaintenanceCycle", "MaintenanceEntry", "MaintenanceResult", "ScreenControl",
-    "ScreenInputs", "SessionMonitor", "StackPending", "StackResult", "build_screen_control", "load_aim",
-    "monitor_loop", "release_codes", "run_monitor", "save_aim", "screen_session",
+    "ARM_WORD", "SESSION_QUALIFICATION", "SESSION_QUALIFIED", "ClickRecord", "Holds", "HoverResult", "InputAborted",
+    "InputReport", "InputStopped", "LearnReport", "LookResult", "MaintenanceCycle", "MaintenanceEntry",
+    "MaintenanceResult", "ScreenControl", "ScreenInputs", "SessionMonitor", "StackPending", "StackResult",
+    "build_screen_control", "load_aim", "monitor_loop", "release_codes", "run_monitor", "save_aim", "screen_session",
 ]

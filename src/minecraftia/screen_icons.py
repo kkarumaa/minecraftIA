@@ -412,6 +412,99 @@ def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
     return unreadable or Field.unknown(Quality.MASKED, captured_at, "nom d'infobulle illisible")
 
 
+TOOLTIP_TOP_BORDER = ((38, 3, 93), (44, 9, 100))  # liseré haut mesuré (voir ``_read_common_tooltip``)
+TOOLTIP_REACH = 40  # px GUI : fenêtre de recherche verticale autour du curseur
+TOOLTIP_DEFAULT_DX = 12  # px GUI : l'infobulle de vanilla naît à 12 px à droite du curseur (positionneur par défaut)
+
+
+def locate_tooltip(frame, cursor_xy, scale, line_height) -> tuple[Rect | None, str]:
+    """Repère la première ligne de l'infobulle d'un survol (lot ID4) : ``(rect, détail)``, ``rect`` valant ``None``
+    si aucun cadre unique n'est trouvé. Pure : elle cherche, près du curseur, une bande de liseré haut violet
+    (``_read_common_tooltip`` en vérifie ensuite les quatre côtés, les glyphes et leur avance : un repérage faux
+    ne produit jamais un nom).
+
+    Position de vanilla (positionneur par défaut, **à qualifier** hors échelle 4) : texte à 12 px GUI à droite du
+    curseur ; si le cadre déborde à droite il passe à gauche du curseur, et un cadre qui déborde en bas remonte. Le
+    repérage accepte donc un bord gauche près de ``curseur + 12`` ou un bord droit près de ``curseur - 12``
+    (à 2 px GUI près) à n'importe quelle hauteur de la fenêtre de recherche, et **exige un seul cadre** : deux
+    candidats distincts donnent ``None`` (ambigu)."""
+    if (not frame_ok(frame) or type(scale) is not int or scale < 1 or type(line_height) is not int
+            or not isinstance(cursor_xy, tuple) or len(cursor_xy) != 2):
+        return None, "trame, échelle ou curseur invalide"
+    cx, cy = cursor_xy
+    top, bottom = max(0, cy - TOOLTIP_REACH * scale), min(frame.height, cy + TOOLTIP_REACH * scale)
+    if bottom <= top:
+        return None, "curseur hors de la trame"
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    window = pixels.reshape(frame.height, frame.width, 3)[top:bottom]
+    mask = _rgb_band(window, *TOOLTIP_TOP_BORDER)
+    minimum, slack = 3 * scale, 2 * scale
+    found: dict[tuple[int, int], int] = {}
+    for row in np.flatnonzero(mask.sum(axis=1) >= minimum):
+        padded = np.concatenate(([0], mask[row].astype(np.int8), [0]))
+        edges = np.flatnonzero(np.diff(padded))
+        for start, end in zip(edges[::2], edges[1::2], strict=True):
+            start, end = int(start), int(end)
+            if end - start < minimum or (end - start) % scale:
+                continue
+            on_right = abs(start - (cx + TOOLTIP_DEFAULT_DX * scale)) <= slack
+            on_left = abs(end - (cx - TOOLTIP_DEFAULT_DX * scale)) <= slack + 3 * scale
+            if on_right or on_left:
+                found.setdefault((start, end), top + int(row))
+    if not found:
+        return None, "aucun cadre d'infobulle près du curseur"
+    if len(found) > 1:
+        return None, f"{len(found)} cadres d'infobulle candidats : ambigu"
+    (start, end), row = next(iter(found.items()))
+    return Rect(start, row + 3 * scale, end - start, line_height), "cadre d'infobulle repéré"
+
+
+def read_hover_tooltip(frame, cursor_xy, readers, *, captured_at) -> Field[str]:
+    """Nom lu dans l'infobulle d'une trame de survol : ``locate_tooltip`` puis ``read_tooltip_name``. Illisible
+    (``Quality.MASKED`` ou ``UNREADABLE``) si le cadre n'est pas repéré ou si le nom ne se lit pas."""
+    readers = [r for r in readers if isinstance(r, TemplateGlyphReader)]
+    if not readers or len({(r.scale, r.line_height) for r in readers}) != 1:
+        return Field.unknown(Quality.UNREADABLE, captured_at, "aucun lecteur de texte cohérent pour l'infobulle")
+    rect, detail = locate_tooltip(frame, cursor_xy, readers[0].scale, readers[0].line_height)
+    if rect is None:
+        return Field.unknown(Quality.MASKED, captured_at, detail)
+    return read_tooltip_name(frame, rect, readers, captured_at=captured_at)
+
+
+class ConfirmStatus(StrEnum):
+    CONFIRMED = "confirmed"
+    MISMATCH = "mismatch"  # l'infobulle nomme un autre objet
+    TOOLTIP_UNREADABLE = "tooltip_unreadable"
+    NAME_UNKNOWN = "name_unknown"  # nom absent du fichier de langue : renommé, enchanté, potion, mod sans langue
+    NAME_AMBIGUOUS = "name_ambiguous"  # le nom désigne plusieurs identifiants
+
+
+@dataclass(frozen=True)
+class ConfirmResult:
+    status: ConfirmStatus
+    detail: str = ""
+
+    @property
+    def confirmed(self):
+        return self.status is ConfirmStatus.CONFIRMED
+
+
+def confirm_item_name(item: str, tooltip: Field[str], names: ItemNames) -> ConfirmResult:
+    """Confirme l'identifiant ``item`` (lot ID4, I4) par le nom d'infobulle : accord seulement si le nom lu désigne
+    **exactement** cet identifiant dans le fichier de langue. Illisible, inconnu, ambigu ou différent : refus (jamais
+    de devinette, jamais un « presque »)."""
+    if not tooltip.ok or not tooltip.value:
+        return ConfirmResult(ConfirmStatus.TOOLTIP_UNREADABLE, tooltip.evidence or "nom d'infobulle illisible")
+    ids = names.ids(tooltip.value)
+    if not ids:
+        return ConfirmResult(ConfirmStatus.NAME_UNKNOWN, "nom d'infobulle absent du fichier de langue")
+    if len(ids) > 1:
+        return ConfirmResult(ConfirmStatus.NAME_AMBIGUOUS, f"le nom d'infobulle désigne {len(ids)} identifiants")
+    if ids[0] != item:
+        return ConfirmResult(ConfirmStatus.MISMATCH, f"l'infobulle nomme {ids[0]}, la lecture donnait {item}")
+    return ConfirmResult(ConfirmStatus.CONFIRMED, f"l'infobulle nomme {item}")
+
+
 def plan_hovers(slots: Sequence[tuple[int, IconPrint]], calibration: IconCalibration, *,
                 attempted: frozenset[str] = frozenset(), limit: int = 4) -> tuple[int, ...]:
     """Indices de cases à survoler : une seule case par empreinte inconnue (ni vide, ni apprise, ni en collision,
@@ -426,6 +519,11 @@ def plan_hovers(slots: Sequence[tuple[int, IconPrint]], calibration: IconCalibra
         if len(chosen) >= limit:
             break
     return tuple(chosen)
+
+
+def select_hovers(*args, **kwargs):
+    """Alias de ``plan_hovers`` pour ``runtime/`` (qui n'importe aucun ``plan_*`` : les décisions restent dans src)."""
+    return plan_hovers(*args, **kwargs)
 
 
 def learn_from_hover(calibration: IconCalibration, before: IconPrint, after: IconPrint, tooltip: Field[str],
