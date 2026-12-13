@@ -605,3 +605,19 @@ Nouvel essai autorisé le 2026-12-13 sur `0db9a3e` augmenté du correctif consig
 - Les cycles de survol, lecture et preuve de retour ont pris 0,804 s, 0,768 s et 0,802 s. La fermeture du coffre a été confirmée et Minecraft a été fermé après l’essai.
 
 La lecture est qualifiée pour cette infobulle et cette variante. La mission avec confirmation par infobulle (`mutating`), l’apprentissage `learn` avec rechargement et les autres objets ou échelles demandent leurs propres essais. Les preuves brutes restent dans les dossiers locaux ignorés.
+
+### 10.27 Mission `json --screen` avec confirmation par l’infobulle
+
+Essai autorisé le 2026-12-13 sur `61bd661`, Minecraft Java 1.20.6 vanilla en solo, instance FTB, `MinecraftIA-Qualification` restauré (22 fichiers comparés), échelle 4, langue `en_us`, `config-identification.json` avec `confirm_by_tooltip` au défaut `mutating`. Préparation par l’opérateur : entretien, regard vers le coffre, 16 charbons en barre d’action. Manageuse minimale `aller_retour.py json` depuis un processus neuf : `mission_create`, `mission_define` (quatre effets d’action et la vue de jeu), puis `mission_execute` pour chaque étape.
+
+| Étape | Durée de la requête | Résultat |
+| --- | --- | --- |
+| `open` | 0,72 s | confirmé ; première trame de preuve à 172 ms |
+| `transfer_exact` dépôt de 16 charbons | 2,20 s | survol de la case 54, `tooltip_confirmed` (« l’infobulle nomme minecraft:coal »), garde, clic, `transfer_done` |
+| `transfer_exact` reprise de 16 charbons | 2,13 s | survol de la case de coffre 0, `tooltip_confirmed`, garde, clic, `transfer_done` |
+| `close` | 0,51 s | confirmé |
+
+`mission_verify` : les cinq critères sont confirmés et `mission_status` vaut `confirmed`. Journal du backend (`reports/`, local) : pour chaque transfert, `slot_hover`, `tooltip_read`, `tooltip_confirmed`, puis `slot_guarded`, `slot_clicked` et `transfer_done` ; la confirmation précède le clic d’environ 0,65 s et le survol complet (déplacement, lecture du nom, retour) dure ≈ 0,48 s. Chaque effet est prouvé par une observation distincte après le clic.
+
+Conclusion : la confirmation I4 par l’infobulle est qualifiée dans le parcours public `json --screen` pour le charbon, à l’échelle 4, dans les deux sens. Restent `learn` et sa réutilisation après redémarrage, et le parcours `mcp --screen` avec `mutating`.
+

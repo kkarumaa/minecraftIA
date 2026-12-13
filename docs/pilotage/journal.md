@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Mission `json --screen` avec confirmation par l’infobulle
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Reprise de la passation, puis premier essai de mission ID4 avec `mutating`, autorisé par le joueur.
+- **Réalisé** — Reprise sans écart (`main` à `61bd661`, six commits d’avance sur `origin/main`, arbre propre). Monde restauré, instance FTB relancée, 16 charbons préparés, mission `aller_retour.py json` depuis un processus neuf. Section 10.27.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, échelle 4, `en_us` : `open`, dépôt, reprise et `close` confirmés ; chaque transfert précédé de `tooltip_confirmed` (« l’infobulle nomme minecraft:coal ») ; cinq critères confirmés, mission `confirmed`. Aucune modification du code, aucune suite relancée.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — `learn` et sa réutilisation après redémarrage ; parcours `mcp --screen` avec `mutating` ; ID3 cas restant ; échelles 2 et 3. Jeu laissé ouvert en vue de jeu, monde modifié.
+- **Passation** — Avec une autorisation distincte, qualifier `learn` puis `mcp --screen` ; restaurer le monde avant.
+
 ## 2026-12-13 — Correctif du cadre et lecture de Coal en jeu
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6.2-sol` au développement et `gpt-6-luna` à la revue indépendante.
