@@ -137,10 +137,11 @@ EXECUTION_QUALIFICATION = {
     "close": ("direct", "docs/execution-ecran.md 10.13, 10.14",
               "Fermeture du coffre, par Engine.propose ; qualifiée en direct (solo vanilla, monde de qualification "
               "isolé)."),
-    "transfer_exact": ("simulation", "docs/execution-ecran.md 10.15, 10.16",
-                       "Maj + clic gardé d'une pile entière : qualifié en direct par la session d'opérateur ; chemin "
-                       "du catalogue (Engine.propose, lecture des deux inventaires) : simulation seulement. Pile "
-                       "entière uniquement : une quantité différente de la pile est refusée avant toute entrée."),
+    "transfer_exact": ("direct", "docs/execution-ecran.md 10.16, 10.19, 10.20",
+                       "Maj + clic gardé d'une pile entière d'un objet identifié, par Engine.propose ; dépôt et "
+                       "reprise qualifiés en direct par json et mcp (solo vanilla, monde de qualification isolé, "
+                       "objet plat identifié par gabarit, échelle 4). Pile entière uniquement : une quantité "
+                       "différente de la pile est refusée avant toute entrée."),
 }
 NOT_EXECUTABLE = "Non exécutable par ce backend : aucune entrée qualifiée pour cette capacité du catalogue."
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »

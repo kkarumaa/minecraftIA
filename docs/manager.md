@@ -51,8 +51,8 @@ Avec `json --screen` ou `mcp --screen`, `observation` porte en plus la clé addi
   "capabilities": {
     "open": {"executable": true, "offered": true, "backend": "screen", "level": "direct",
              "reference": "docs/execution-ecran.md 10.13, 10.14", "detail": "Ouverture du coffre visé…"},
-    "transfer_exact": {"executable": true, "offered": true, "backend": "screen", "level": "simulation",
-                       "reference": "docs/execution-ecran.md 10.15, 10.16", "detail": "Maj + clic gardé… simulation seulement."},
+    "transfer_exact": {"executable": true, "offered": true, "backend": "screen", "level": "direct",
+                       "reference": "docs/execution-ecran.md 10.16, 10.19, 10.20", "detail": "Maj + clic gardé… échelle 4."},
     "look": {"executable": false, "offered": false, "backend": "screen", "level": "none",
              "detail": "Non exécutable par ce backend : aucune entrée qualifiée pour cette capacité du catalogue."}
   }

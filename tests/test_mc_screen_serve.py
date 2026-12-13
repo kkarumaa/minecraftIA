@@ -180,8 +180,8 @@ class TestJsonJourney(ServeCase):
             self.assertEqual((entries[name]["executable"], entries[name]["level"]), (True, "direct"))
             self.assertIn("10.13", entries[name]["reference"])
         self.assertEqual((entries["transfer_exact"]["executable"], entries["transfer_exact"]["level"]),
-                         (True, "simulation"))
-        self.assertIn("10.16", entries["transfer_exact"]["reference"])
+                         (True, "direct"))
+        self.assertIn("10.20", entries["transfer_exact"]["reference"])
         for name in ("walk", "look", "navigate", "target", "sleep"):
             self.assertEqual((entries[name]["executable"], entries[name]["level"]), (False, "none"))
             self.assertFalse(entries[name]["offered"])
@@ -209,7 +209,7 @@ class TestJsonJourney(ServeCase):
 
     def test_the_execution_table_is_the_one_of_the_documented_qualification(self):
         self.assertEqual({name: level for name, (level, _, _) in EXECUTION_QUALIFICATION.items()},
-                         {"open": "direct", "close": "direct", "transfer_exact": "simulation"})
+                         {"open": "direct", "close": "direct", "transfer_exact": "direct"})
 
     def test_actions_without_a_proper_observation_or_capability_are_refused_before_any_input(self):
         stale = {"session_id": "autre", "tick": 3}

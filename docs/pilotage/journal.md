@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — `transfer_exact` annoncé au niveau `direct`
+
+- **Agent / modèle** — Claude Code (Opus 5.5).
+- **Objectif de la session** — Aligner le contexte d’exécution sur la qualification en direct du chemin du catalogue (10.19, 10.20), à la demande du joueur.
+- **Réalisé** — `EXECUTION_QUALIFICATION["transfer_exact"]` passe à `direct` avec les références 10.16, 10.19 et 10.20 (`runtime/screen_control.py`) ; deux tests alignés (`test_mc_screen_serve.py`) ; README (commande `transfer`, « Ce qui est qualifié ») et exemple de `docs/manager.md` mis à jour.
+- **Vérifications** — Simulation : 1 298 tests, dont deux sautés, sans échec ; ruff, `compileall`, `git diff --check`.
+- **Décisions** — Joueur : annoncer `transfer_exact` au niveau `direct`.
+- **Non terminé / blocages** — Échelles 2 et 3, objets non plats, `request_reconcile` après un clic réel sans preuve ; dette `empty_hands` entre processus ; ID3, ID4.
+- **Passation** — Traiter la dette `empty_hands`, puis ID3 et ID4.
+
 ## 2026-12-13 — Dépôt puis reprise par `json --screen` et `mcp --screen`
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
