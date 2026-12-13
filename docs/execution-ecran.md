@@ -471,3 +471,15 @@ Sur `dbfbfcc`, sans entrée en jeu. `ScreenControl.transfer_slot` exécute un Ma
 
 À qualifier en jeu : Maj tenue pendant la garde, ordre réel de remplissage dans les deux sens, cases non lues après transfert, 16 charbons coffre → joueur puis retour.
 
+### 10.16 `transfer_exact` qualifié en direct
+
+Essai autorisé le 2026-12-13 sur `a026d35`, dans `MinecraftIA-Qualification` restauré (22 fichiers identiques), instance FTB relancée par l’opérateur. Minecraft Java 1.20.6 vanilla en solo, configuration dédiée avec `require_day: false`, réglages du client inchangés (AZERTY, entrée brute, pause à la perte de focus).
+
+Une seule `screen-session --focus --trace-dir` : `open`, `pickup 54`, `place 0` (les 16 charbons dans la case 0 du coffre), puis `transfer 0`, `transfer 62` et `close`, tous confirmés ; aucun effet en attente à la fin.
+
+- `transfer 0` (coffre → joueur) : Maj + clic gardé (vignette anonyme ×16), stationnement, puis preuve : source vidée, curseur vide, pile arrivée exactement dans une case vide, autres cases inchangées. La pile est arrivée dans la **dernière case de la barre d’objets** (indice 62), conformément au remplissage en ordre inversé vers le joueur.
+- `transfer 62` (joueur → coffre) : même preuve ; la pile est revenue dans une case vide du coffre.
+- Délais : de la fin du clic à la preuve, 2,7 s puis 3,0 s (stationnement et relecture garée compris). Aucune case non lue signalée à la preuve.
+
+Restent à qualifier : la fusion dans une pile identique, une destination sans case vide, les piles identifiées par objet et le chemin `Engine.propose` (lecture complète des deux inventaires).
+

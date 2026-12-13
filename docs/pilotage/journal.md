@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — `transfer_exact` qualifié en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier le transfert d’une pile entière dans les deux sens.
+- **Réalisé** — `a026d35` poussé avec l’accord du joueur. Monde restauré, instance relancée par l’opérateur. `open`, `pickup`, `place`, `transfer 0` (arrivée en case 62), `transfer 62` (retour au coffre) et `close` confirmés dans une seule `screen-session`. Section 10.16 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `a026d35`. Preuve de chaque transfert par relecture garée ; aucun effet en attente.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Fusion dans une pile identique, destination sans case vide, chemin `Engine.propose`. Jeu ouvert, monde modifié.
+- **Passation** — E6.6 (intégration `json`/`mcp --screen`) après accord du joueur, ou les cas restants de `transfer_exact`.
+
 ## 2026-12-13 — Lot E6.5 : `transfer_exact` en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
