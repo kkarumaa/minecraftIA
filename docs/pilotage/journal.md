@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — `learn`, réutilisation et mission `mcp --screen`
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Point b de la passation, autorisé par le joueur : qualifier `learn` et sa réutilisation, puis le parcours `mcp --screen` avec `mutating`.
+- **Réalisé** — Monde restauré, instance relancée ; 16 charbons et 5 pierres préparés. `screen-session` : `learn 5` a appris la pierre ; calibration créée au format 1 sous `reports/screen/`. Nouveau processus `json --screen` : 2 identifiées, 0 non identifiée. Nouveau processus `aller_retour.py mcp` : mission confirmée. Section 10.28, ligne `hover`/`learn` du README. Scripts locaux copiés sous `captures/qualification-e6/operateur/`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, échelle 4, `en_us` : `learned` en une tentative ; transferts précédés de `tooltip_confirmed` ; `open` 0,74 s, dépôt 2,26 s, reprise 2,33 s, `close` 0,68 s. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — ID3 cas restant ; échelles 2 et 3 et autres objets (I10) ; infobulles colorées ou à plusieurs lignes. Jeu laissé ouvert, monde modifié, calibration locale conservée sous `reports/screen/`.
+- **Passation** — Point c (ID3) ou d (échelles, à convenir avec le joueur).
+
 ## 2026-12-13 — Mission `json --screen` avec confirmation par l’infobulle
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

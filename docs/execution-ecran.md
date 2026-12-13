@@ -621,3 +621,13 @@ Essai autorisé le 2026-12-13 sur `61bd661`, Minecraft Java 1.20.6 vanilla en so
 
 Conclusion : la confirmation I4 par l’infobulle est qualifiée dans le parcours public `json --screen` pour le charbon, à l’échelle 4, dans les deux sens. Restent `learn` et sa réutilisation après redémarrage, et le parcours `mcp --screen` avec `mutating`.
 
+### 10.28 Apprentissage par `learn`, réutilisation et mission `mcp --screen`
+
+Essai autorisé le 2026-12-13 sur `94db983`, mêmes conditions que 10.27 (monde restauré, échelle 4, `en_us`, `config-identification.json`, `mutating`). Préparation par l’opérateur : 16 charbons en barre d’action et 5 pierres (`minecraft:stone`, bloc rendu en 3D, hors gabarits) dans l’inventaire principal ; aucun fichier `icons-*.json` n’existait.
+
+1. **Apprentissage.** `screen-session` (`open`, `learn 5`, `close`) : `open` et `close` confirmés ; `learn 5` rend `learned` après une tentative (case 27 → `minecraft:stone`, budget restant 11). Le fichier de calibration est créé dans le dossier local `reports/screen/` au **format 1** (`icon-exact-1`, profil, géométrie, échelle 4, une empreinte, aucune collision).
+2. **Réutilisation après redémarrage.** Nouveau processus `json --screen`, coffre ouvert : `context.observation.identity` vaut `sources` `learned` et `templates`, **2 identifiées, 0 non identifiée, 0 non lue** (au lieu d’une pile anonyme sans calibration).
+3. **Mission `mcp --screen`.** Nouveau processus, manageuse minimale `aller_retour.py mcp` : `open` 0,74 s, dépôt 2,26 s, reprise 2,33 s, `close` 0,68 s, tous confirmés ; mission `confirmed`. Chaque transfert est précédé de `slot_hover`, `tooltip_read`, `tooltip_confirmed` (« l’infobulle nomme minecraft:coal »), puis garde, clic et `transfer_done`. La pile de pierre, désormais identifiée par l’empreinte apprise, ne bloque pas le transfert.
+
+Conclusion : `learn`, l’écriture de la calibration au format 1 et sa réutilisation par un nouveau processus sont qualifiés en direct pour une pile de pierre à l’échelle 4 ; la confirmation par l’infobulle est qualifiée dans les deux parcours publics (`json --screen` en 10.27, `mcp --screen` ici), ce qui requalifie 10.19 et 10.20 avec `mutating`.
+
