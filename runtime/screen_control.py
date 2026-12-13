@@ -46,7 +46,7 @@ from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
-from minecraftia.engine import Engine, Stopped
+from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.navigation import angle_difference
 from minecraftia.screen_actions import (
     Decision,
@@ -96,7 +96,7 @@ from minecraftia.screen_input import (
     require_fresh,
     validate_plan,
 )
-from minecraftia.screen_observation import jsonable
+from minecraftia.screen_observation import Interface, jsonable
 from minecraftia.state import Uncertain
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
@@ -126,6 +126,23 @@ SESSION_QUALIFICATION = {
     "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
                 "transfer_exact du catalogue de même)",
 }
+# Niveau de qualification de l'exécution par capacité du catalogue, exposé à la manageuse (``context.observation.
+# execution``) : « direct » = qualifié dans Minecraft par le chemin du catalogue (Engine.propose) ; « simulation » = en
+# simulation seulement, ou un composant qualifié en direct mais pas le chemin complet ; « none » = non exécutable.
+# Aucune coordonnée ni aucun chemin : seulement des références de section de docs/execution-ecran.md.
+EXECUTION_QUALIFICATION = {
+    "open": ("direct", "docs/execution-ecran.md 10.13, 10.14",
+             "Ouverture du coffre visé, par Engine.propose ; qualifiée en direct (solo vanilla, monde de qualification "
+             "isolé)."),
+    "close": ("direct", "docs/execution-ecran.md 10.13, 10.14",
+              "Fermeture du coffre, par Engine.propose ; qualifiée en direct (solo vanilla, monde de qualification "
+              "isolé)."),
+    "transfer_exact": ("simulation", "docs/execution-ecran.md 10.15, 10.16",
+                       "Maj + clic gardé d'une pile entière : qualifié en direct par la session d'opérateur ; chemin "
+                       "du catalogue (Engine.propose, lecture des deux inventaires) : simulation seulement. Pile "
+                       "entière uniquement : une quantité différente de la pile est refusée avant toute entrée."),
+}
+NOT_EXECUTABLE = "Non exécutable par ce backend : aucune entrée qualifiée pour cette capacité du catalogue."
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
 
 _DOWNS = {StepKind.KEY_DOWN, StepKind.BUTTON_DOWN}
@@ -676,6 +693,7 @@ class ScreenControl:
         self.stack_pending = None  # ``StackPending`` : clic de case émis dont l'effet n'est pas encore prouvé
         self.carried = None  # ``(objet ou None, quantité)`` de la dernière pile prise et prouvée, jusqu'à sa pose
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
+        self.auto_park = False  # stationnement d'entretien avant la lecture d'un coffre ouvert (observe_idle)
         self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
 
     # -- cycle de vie ------------------------------------------------------------------------------------
@@ -721,7 +739,9 @@ class ScreenControl:
 
     def capability_limits(self, name):
         limits = dict(self.observer.capability_limits(name))
-        limits["execution"] = "ScreenControl : plans d'entrées du profil ; prise et pose par clic gardé (lot E6.4)"
+        limits["execution"] = ("ScreenControl : plans d'entrées du profil (ouverture et fermeture du coffre, regard) "
+                               "et clic gardé de case (prise, pose, Maj + clic) ; actions qualifiées de la session "
+                               "seulement")
         limits["executable"] = name in self.qualified
         limits.update(action_limits(name))
         return limits
@@ -744,6 +764,30 @@ class ScreenControl:
                               f"stabilisation demandée (à qualifier) : {self.open_settle:.3f} s.",
                               at=first, read_seq=read.observation.seq)
 
+    def observe_idle(self):
+        """Lecture de ``Engine.observe`` sans effet en attente. Avec ``auto_park`` (désactivé par défaut ; activé par
+        ``json``/``mcp --screen``, où aucun opérateur n'appelle l'entretien), un menu de coffre lu ouvert dont des cases
+        sont cachées sous le curseur déclenche **un** stationnement d'entretien gardé et prouvé (``maintain_once``),
+        puis une seconde lecture. Jamais en vue de jeu (un déplacement y tournerait la caméra), jamais suspendu ni
+        avec un clic de case sans preuve. Journalisé."""
+        try:
+            state, error = self.observe(), None
+        except Uncertain as failure:
+            state, error = None, failure
+        if not self._parking_wanted(self.observer.last_read):
+            if error is not None:
+                raise error
+            return state
+        self._journal("decision", "park", "auto_park_before_read",
+                      "Menu de coffre lu avec des cases sous le curseur : stationnement avant la lecture.")
+        self.maintain_once(only="park")
+        return self.observe()
+
+    def _parking_wanted(self, read):
+        return (self.auto_park and read is not None and read.needs_parking and read.parking_point is not None
+                and read.observation.interface.ok and read.observation.interface.value is Interface.CHEST
+                and self.suspended is None and self.stack_pending is None)
+
     def observe_parked(self):
         return self.observer.observe_parked()
 
@@ -754,7 +798,28 @@ class ScreenControl:
         return self.observer.context()
 
     def observation_context(self):
-        return self.observer.observation_context()
+        """``context.observation`` de l'observateur, plus la clé additive ``execution`` (protocole v1) : pour chaque
+        capacité du catalogue, si ce backend l'exécute, avec quel niveau de qualification, et l'état d'attente."""
+        context = dict(self.observer.observation_context())
+        offered = set(self.observer.capabilities) & self.qualified
+        capabilities = {}
+        for name in RULES:
+            executable = name in self.qualified
+            entry = {"executable": executable, "offered": name in offered, "backend": "screen"}
+            if executable:
+                level, reference, detail = EXECUTION_QUALIFICATION.get(
+                    name, ("simulation", None, "Qualification en direct non consignée."))
+                entry["level"] = level
+                if reference is not None:
+                    entry["reference"] = reference
+                entry["detail"] = detail
+            else:
+                entry.update(level="none", detail=NOT_EXECUTABLE)
+            capabilities[name] = entry
+        context["execution"] = {"backend": "screen", "qualification": self.qualification,
+                                "suspended": self.suspended, "stack_pending": self.stack_pending is not None,
+                                "capabilities": capabilities}
+        return context
 
     def guard(self):
         self.observer.guard()
@@ -762,6 +827,8 @@ class ScreenControl:
     def validate(self, action, before):
         """Refuse avant toute entrée une action sans plan qualifié ou dont le plan sort des bornes. Le
         ``transfer_exact`` du catalogue n'a pas de plan fixé d'avance : sa case source vient de l'observation."""
+        if self.stack_pending is not None:  # un clic de case reste sans preuve : aucune autre entrée (jamais de renvoi)
+            raise InputRefused("pending", "Un clic de case reste sans preuve : réconcilier d'abord, aucune entrée.")
         if getattr(action, "label", None) == "transfer_exact":
             self._transfer_source(action, before)
             return
@@ -790,6 +857,22 @@ class ScreenControl:
         if action.label == "open":
             self._track_open(self.last_input.ended_at)
         self._settle()
+
+    def before_reconcile(self):
+        """Crochet de ``Engine.reconcile`` : relit sans aucun bouton l'effet du dernier clic de case resté sans preuve
+        (pointeur garé d'abord), avant que le moteur relise les deux inventaires. Jamais de renvoi."""
+        if self.stack_pending is not None:
+            self.reconcile_stack()
+
+    def after_reconcile(self):
+        """Crochet de ``Engine.reconcile`` après une preuve **confirmée** par le moteur (variations exactes des deux
+        inventaires, observation distincte) : l'attente propre au backend n'a plus d'objet : libérée et journalisée."""
+        if self.stack_pending is not None:
+            self.stack_pending = None
+            self.suspended = None  # la suspension venait de ce clic sans preuve
+            self._checks.clear()
+            self._journal("resumed", "", "reconciled_by_engine",
+                          "Effet prouvé par le moteur (deux inventaires) : attente libérée, rien renvoyé.")
 
     def _track_open(self, ended_at):
         self._open_ended_at = ended_at

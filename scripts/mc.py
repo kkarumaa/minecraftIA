@@ -21,6 +21,8 @@ from minecraftia.window_selection import load_window_criteria
 
 
 def structured(args):
+    if getattr(args, "screen", False):  # backend écran (E6.6) : jamais sans --screen explicite
+        return serve_screen(args)
     config = Config.load(args.config)
     if getattr(args, "qualified_trial", None) is not None:
         from runtime.forge_control import bound_control
@@ -38,7 +40,7 @@ def structured(args):
         return serve_backend(args, config, backend)
 
 
-def serve_backend(args, config, backend):
+def serve_backend(args, config, backend, streams=None):
     from minecraftia.engine import VERSION, Engine
 
     engine = Engine(config, backend)
@@ -57,16 +59,17 @@ def serve_backend(args, config, backend):
         from minecraftia.inference import load_agent
 
         agent = load_agent(args.agent_config, args.profile)
+    inbound, outbound = streams if streams is not None else (sys.stdin, sys.stdout)
     if args.world is None:
-        return serve(engine, sys.stdin, sys.stdout, agent)
+        return serve(engine, inbound, outbound, agent)
 
     from minecraftia.manager import ManagedSession
     from minecraftia.memory import WorldMemory
 
-    source = "forge" if args.telemetry else "simulation"
+    source = "screen" if getattr(args, "screen", False) else "forge" if args.telemetry else "simulation"
     managed = ManagedSession(engine, WorldMemory(args.memory or ROOT / "reports" / "worlds.sqlite3"),
                              args.world, source, agent)
-    serve(engine, sys.stdin, sys.stdout, agent, managed)
+    serve(engine, inbound, outbound, agent, managed)
 
 
 def observe_screen_config(args):
@@ -127,30 +130,33 @@ def observe_screen(args, screen, desktop, target, *, build=None, make_api=None, 
     }
 
 
-def screen_session_command(args, *, desktop=None, build=None, session=None, make_layout=None, reports=None):
-    """Session interactive d'opérateur par écran (E6.4) : lecture et entrées Windows seulement, armée par saisie
-    explicite, hors des commandes ``json``/``mcp``. Les dépendances de plateforme se remplacent pour les tests."""
-    from runtime.screen_control import SESSION_QUALIFIED, build_screen_control, screen_session
+def default_keyboard_layout(hwnd):
+    from runtime.client_files import WindowsKeyboardLayout
+
+    try:
+        return WindowsKeyboardLayout(hwnd)
+    except OSError:
+        return None
+
+
+def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, reports=None, trace_dir=None):
+    """``ScreenControl`` **non démarré** (ni verrou d'entrées ni moniteur : ``with control`` les prend), partagé par
+    ``screen-session`` et par ``json``/``mcp --screen``. Tout est vérifié avant la moindre fenêtre ou entrée : clé
+    ``screen`` de la configuration, dossier de trace, fenêtre choisie sans ambiguïté (``--hwnd`` ou critères).
+    Rend ``(control, config, hwnd, reports)``. Les dépendances de plateforme se remplacent pour les tests."""
+    from runtime.screen_control import SESSION_QUALIFIED, build_screen_control
 
     from minecraftia.state import load_screen_config
 
     screen = load_screen_config(args.config)
     if screen is None or screen.instance_dir is None:
-        raise ValueError("La configuration doit porter la clé « screen » avec au moins instance_dir (voir le README).")
+        raise ValueError("La configuration (--config) doit porter la clé « screen » avec au moins instance_dir "
+                         "(voir le README).")
     config = Config.load(args.config)
     desktop = Windows() if desktop is None else desktop
     build = build_screen_control if build is None else build
-    session = screen_session if session is None else session
-    if make_layout is None:
-        def make_layout(hwnd):
-            from runtime.client_files import WindowsKeyboardLayout
-
-            try:
-                return WindowsKeyboardLayout(hwnd)
-            except OSError:
-                return None
+    make_layout = default_keyboard_layout if make_layout is None else make_layout
     reports = ROOT / "reports" if reports is None else Path(reports)
-    trace_dir = getattr(args, "trace_dir", None)
     if trace_dir is not None:  # validé avant toute construction ; liens et jonctions résolus
         trace_dir = Path(os.path.normpath(Path(trace_dir).absolute())).resolve()
         allowed = [Path(os.path.normpath(Path(folder).absolute())).resolve() for folder in (reports, ROOT / "captures")]
@@ -163,8 +169,97 @@ def screen_session_command(args, *, desktop=None, build=None, session=None, make
                     qualified=SESSION_QUALIFIED, start=False, require_day=config.require_day)
     if trace_dir is not None:
         control.trace_dir = trace_dir
+    return control, config, hwnd, reports
+
+
+def screen_session_command(args, *, desktop=None, build=None, session=None, make_layout=None, reports=None):
+    """Session interactive d'opérateur par écran (E6.4) : lecture et entrées Windows seulement, armée par saisie
+    explicite. Les dépendances de plateforme se remplacent pour les tests."""
+    from runtime.screen_control import screen_session
+
+    session = screen_session if session is None else session
+    control, config, hwnd, reports = prepare_screen_control(
+        args, desktop=desktop, build=build, make_layout=make_layout, reports=reports,
+        trace_dir=getattr(args, "trace_dir", None))
     with control:  # verrou d'entrées unique de la session et moniteur de relâchement
         return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus)
+
+
+class ServeJournal:
+    """Journal JSON Lines de ``json``/``mcp --screen`` dans ``reports/`` (dossier ignoré) et filtre du flux : écrit
+    chaque requête et chaque réponse ainsi que les entrées de journal de ``ScreenControl`` apparues entre-temps, et met
+    fin au service si l'arrêt d'urgence (F8 ou fichier d'arrêt) est levé avant une requête. ``destination`` reçoit les
+    réponses telles quelles (le flux de protocole reste seul sur la sortie standard)."""
+
+    def __init__(self, log, control, destination):
+        self.log, self.control, self.destination = log, control, destination
+        self.buffer, self.sent, self.status, self.reason = "", 0, "closed", "input_closed"
+
+    def event(self, **fields):
+        self.log.write(json.dumps({**fields, "at": time.time()}, ensure_ascii=True, allow_nan=False, default=str)
+                       + "\n")
+        self.log.flush()
+
+    def requests(self, source):
+        for line in source:
+            try:
+                self.control.inputs.desktop.check_stop()
+            except ControlError as error:  # rien n'est envoyé après l'arrêt d'urgence ; la requête n'est pas servie
+                self.status, self.reason = "stopped", str(error)
+                return
+            self.event(event="request", line=line.rstrip("\r\n"))
+            yield line
+
+    def write(self, text):
+        self.destination.write(text)
+        self.buffer += text
+        *lines, self.buffer = self.buffer.split("\n")
+        for line in lines:
+            self.event(event="response", line=line)
+            entries = [entry for entry in self.control.journal_dicts() if entry["index"] > self.sent]
+            self.sent = max([self.sent, *(entry["index"] for entry in entries)])
+            if entries:
+                self.event(event="control", entries=entries)
+
+    def flush(self):
+        self.destination.flush()
+
+    def close(self):
+        self.event(event="closed", status=self.status, reason=self.reason)
+
+
+def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=None, source=None, destination=None):
+    """``json``/``mcp --screen`` (E6.6) : le même ``Engine.propose`` que les autres origines, sur ``ScreenControl``.
+
+    Pas de saisie d'armement possible (l'entrée standard est le canal du protocole) : l'armement tient à ``--screen``
+    explicite, à la clé ``screen`` de la configuration et à une fenêtre choisie sans ambiguïté, avant toute lecture ou
+    entrée. F8 ou le fichier d'arrêt mettent fin au service avant la requête suivante, verrou d'entrées unique et
+    ``close()`` à la sortie (relâchement), journal dans ``reports/``. ``--world`` est obligatoire : la mémoire des
+    missions est celle des autres backends, avec le monde préfixé ``screen.`` (``ManagedSession``)."""
+    from runtime.screen_control import SESSION_QUALIFICATION
+
+    if args.world is None:
+        raise ValueError("--screen exige --world (mémoire des missions préfixée « screen. »).")
+    control, config, hwnd, reports = prepare_screen_control(
+        args, desktop=desktop, build=build, make_layout=make_layout, reports=reports)
+    control.auto_park = True  # aucun opérateur n'appelle l'entretien : le stationnement avant lecture est interne
+    reports.mkdir(parents=True, exist_ok=True)
+    path = reports / f"screen-{args.command}-{uuid4().hex}.jsonl"
+    source = sys.stdin if source is None else source
+    destination = sys.stdout if destination is None else destination
+    with control, path.open("x", encoding="utf-8") as log:
+        journal = ServeJournal(log, control, destination)
+        journal.event(event="start", version=1, command=args.command, hwnd=hwnd, qualified=sorted(control.qualified),
+                      qualification=SESSION_QUALIFICATION)
+        print(f"Backend écran : des entrées Windows réelles seront envoyées. Journal {path}. "
+              "Arrêt d'urgence : F8 ou fichier d'arrêt.", file=sys.stderr)
+        try:
+            serve_backend(args, config, control, streams=(journal.requests(source), journal))
+        except BaseException as error:
+            journal.status, journal.reason = "error", type(error).__name__
+            raise
+        finally:
+            journal.close()
 
 
 def memory_query(args):
@@ -275,6 +370,9 @@ def main():
                           default="normal")
         if name != "demo":
             mode.add_argument("--telemetry", type=Path)
+            mode.add_argument("--screen", action="store_true",
+                              help="Piloter le moteur par le backend écran (clé « screen » de --config, entrées "
+                                   "Windows réelles ; exige --world ; --hwnd facultatif).")
             structured_parser.add_argument("--session-id")
             structured_parser.add_argument("--qualified-trial", type=Path)
             structured_parser.add_argument("--hwnd", type=int)
@@ -315,8 +413,12 @@ def main():
                 parser.error("--memory exige --world")
             if args.qualified_trial and not (args.telemetry and args.session_id and args.hwnd and args.world):
                 parser.error("--qualified-trial exige --telemetry, --session-id, --hwnd et --world")
-            if args.hwnd and not args.qualified_trial:
-                parser.error("--hwnd exige --qualified-trial")
+            if args.screen and args.world is None:
+                parser.error("--screen exige --world (mémoire des missions préfixée « screen. »)")
+            if args.screen and args.qualified_trial:
+                parser.error("--screen est incompatible avec --qualified-trial")
+            if args.hwnd and not (args.qualified_trial or args.screen):
+                parser.error("--hwnd exige --qualified-trial ou --screen")
             sys.stdin.reconfigure(encoding="utf-8")
         return structured(args)
     if args.command == "stop":

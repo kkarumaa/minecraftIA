@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-13.
-Dernière vérification automatisée le 2026-12-13 sur `dbfbfcc` augmenté du lot E6.5 (commité avec cette mise à jour). `unittest` a exécuté 1 172 tests, dont un sauté, sans échec (vérification indépendante). Ruff, `compileall`, `pip check` et `git diff --check` ont réussi ; aucun import de `runtime` dans `src`. Derniers essais en jeu le 2026-12-13 : quatre séquences E6.4 consécutives sur `33fbb0a`, puis `transfer_exact` aller-retour confirmé sur `a026d35`. [Transfert](../execution-ecran.md#1016-transfer_exact-qualifié-en-direct)
+Dernière vérification automatisée le 2026-12-13 sur `8adfa94` augmenté du lot E6.6 (commité avec cette mise à jour). `unittest` a exécuté 1 199 tests, dont un sauté, sans échec (vérification indépendante). Ruff, `compileall`, `pip check` et `git diff --check` ont réussi ; aucun import de `runtime` dans `src`. Derniers essais en jeu le 2026-12-13 : quatre séquences E6.4 consécutives sur `33fbb0a`, puis `transfer_exact` aller-retour confirmé sur `a026d35`. [Transfert](../execution-ecran.md#1016-transfer_exact-qualifié-en-direct)
 
 ## Exigences et état de livraison
 
@@ -20,7 +20,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | E3 | Pilotage des missions par une manageuse externe (JSON/MCP v1), délégation, reprise sans duplication | livré en simulation | Tests `test_manager`, `test_protocol` ; parcours JSON documenté | Vérifier un parcours complet en jeu. |
 | E4 | Mémoire du monde persistante, interrogeable hors jeu | livré en simulation | SQLite `reports/worlds.sqlite3`, commande `memory` | Alimenter depuis des observations réelles sans mod ; écarts mémoire/observation en jeu. |
 | E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Lots 0 à L9 testés en simulation, dont `mc.py observe` en lecture seule et le recoupement de la phase. Première qualification sur Minecraft 1.20.6 vanilla en solo (FTB) : détection de fenêtre, profil client, pause, F3 et barre avec les mains vides (sections 1.13 et 1.14 d’[observation-ecran.md](../observation-ecran.md)). | **Chantier principal** : interfaces et inventaires, qualification du ciel et du réveil, `reducedDebugInfo` et qualification par variante. |
-| E6 | Exécution d’actions sans mod, même circuit de validation pour toutes les origines | partiel | E6.0 à E6.5 vérifiés en simulation. Entretien, regard, clic gardé, ouverture, prise, pose, fermeture et transfert d’une pile anonyme via `screen-session` prouvés sur Minecraft 1.20.6 vanilla en solo. Séquence `open → pickup → place → close` confirmée quatre fois de suite via `screen-session` ; un refus de stationnement antérieur, non reproduit, reste inexpliqué. | Qualifier la fusion et le chemin moteur de `transfer_exact` ; mesurer la stabilisation réelle après `open`. E6.6, marche et sommeil restent à faire. |
+| E6 | Exécution d’actions sans mod, même circuit de validation pour toutes les origines | partiel | E6.0 à E6.6 vérifiés en simulation ; `json`/`mcp --screen` exposés (section 10.17). Entretien, regard, clic gardé, ouverture, prise, pose, fermeture et transfert d’une pile anonyme via `screen-session` prouvés sur Minecraft 1.20.6 vanilla en solo. Séquence `open → pickup → place → close` confirmée quatre fois de suite via `screen-session` ; un refus de stationnement antérieur, non reproduit, reste inexpliqué. | Qualifier la fusion et le chemin moteur de `transfer_exact` ; mesurer la stabilisation réelle après `open`. E6.6, marche et sommeil restent à faire. |
 | E7 | Catalogue de capacités reflétant backend, qualification et autorisations | partiel | Catalogue simulation ; catalogue Forge vide | Catalogue du backend écran ; retrait motivé des capacités non observables sur serveur. |
 | E8 | Fabrication et cuisson (mission ferme à fer) | à faire | Spécifiées dans [control-windows.md](../control-windows.md#capacités-de-collecte) | Implémenter après l’observation des interfaces. |
 | E9 | Documentation d’installation, de connexion de la manageuse et d’exploitation | partiel | README, docs/ | À compléter au fil des chantiers E5–E8. |
@@ -28,7 +28,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 ## Prochaines étapes recommandées
 
 1. E6.4 (`ScreenControl`). La session a confirmé l’ouverture et la prise sans identifiant, puis émis le clic de pose sous la garde Q7. Séquence complète confirmée quatre fois de suite en direct, chacune sur un monde restauré (sections 10.13 et 10.14). Le refus de stationnement de la section 10.11 ne s’est pas reproduit ; `--trace-dir` reste à utiliser lors des essais suivants. [Dernier essai](../execution-ecran.md#1011-refus-du-stationnement-sur-la-dernière-trame-en-jeu)
-2. E6.5 (`transfer_exact`) qualifié en direct pour une pile anonyme dans les deux sens (section 10.16) ; restent la fusion, la destination sans case vide et le chemin `Engine.propose`. Puis E6.6 (`json`/`mcp --screen`, et `memory --backend screen` après le parcours manageuse et l’accord du joueur) selon N11.
+2. Qualifier E6.6 en direct après accord du joueur : mission par `json --screen --world` (ouvrir, transférer une pile identifiée par le catalogue, fermer, vérifier), stationnement automatique, réconciliation publique. Restent pour E6.5 la fusion et la destination sans case vide. `memory --backend screen` après un parcours de bout en bout par la manageuse et l’accord du joueur.
 3. Reprendre la dette, notamment le seuil de distance F3, l’abandon d’un `pending`, les cases non lues près du stationnement et la détection automatique des chemins de police et de langue.
 
 ## Décisions structurantes
@@ -46,6 +46,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | 2026-12-11 | Backend écran non exposé aux commandes `json`/`mcp`/`memory` avant E6 ; première qualification en lecture seule (`mc.py observe`) sur l’instance vanilla FTB autorisée. | Décisions du joueur après L8. |
 | 2026-12-11 | Règles des agents centralisées dans AGENTS.md, importées par CLAUDE.md. | Une seule source pour Codex, Claude Code et les autres agents. |
 | 2026-12-12 | Règle « un coffre exige le jour confirmé » propre à la mission : clé de session `require_day` (défaut vrai). | Joueur |
+| 2026-12-13 | Exposition du backend écran à `json`/`mcp` derrière `--screen`, `--world` obligatoire (mémoire `screen.<monde>`, section 5.1) ; la commande `memory` n’expose pas l’écran. | Joueur |
 
 ## Dette et anomalies connues
 

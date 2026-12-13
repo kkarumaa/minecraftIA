@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lot E6.6 : `json --screen` et `mcp --screen` en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement (deux passes), Haiku à la vérification indépendante.
+- **Objectif de la session** — Exposer le backend écran à la manageuse par `json` et `mcp`.
+- **Réalisé** — `--screen` dans `scripts/mc.py` (`serve_screen`, `prepare_screen_control`, `ServeJournal`), `context.observation.execution` et stationnement interne dans `runtime/screen_control.py`, crochets facultatifs dans `engine.py`, texte de `screen_adapter.capability_limits`, README, `control-windows.md`, `manager.md`, 27 tests (`tests/test_mc_screen_serve.py`). Deuxième passe : `--world` obligatoire (mémoire `screen.<monde>`) et stationnement avant lecture. Section 10.17 d’`execution-ecran.md`.
+- **Vérifications** — Simulation : 1 199 tests, dont un sauté, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant. Un test existant inversé volontairement (exposition derrière `--screen`).
+- **Décisions** — Joueur : suivre la section 5.1 (`--world` obligatoire avec `--screen`). Chef de projet : ma première consigne excluait à tort toute mémoire ; corrigée.
+- **Non terminé / blocages** — Qualification d’E6.6 en jeu (accord du joueur).
+- **Passation** — Après accord, mission `json --screen --world` dans le monde de qualification restauré.
+
 ## 2026-12-13 — `transfer_exact` qualifié en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

@@ -275,7 +275,10 @@ class Engine:
         ]
 
     def observe(self):
-        state = self.backend.observe()
+        # Sans effet en attente, un backend peut préparer sa lecture par une entrée d'entretien bornée (ScreenControl :
+        # stationnement du pointeur d'un coffre ouvert). Jamais pendant ou après une action non prouvée.
+        idle = getattr(self.backend, "observe_idle", None) if self.pending is None else None
+        state = (idle or self.backend.observe)()
         if (not isinstance(state, Observation) or not isinstance(state.session_id, str)
                 or not state.session_id or type(state.tick) is not int or state.tick < 0
                 or not 0 <= time.monotonic() - state.captured_at <= MAX_AGE):
@@ -369,8 +372,14 @@ class Engine:
         if self.pending is None:
             return {"status": "refused", "reason": "Aucun effet en attente."}
         try:
+            prepare = getattr(self.backend, "before_reconcile", None)
+            if prepare is not None:  # lecture et stationnement du pointeur seulement : jamais de renvoi
+                prepare()
             observation = self.confirm(*self.pending)
         except (ValueError, RuntimeError, OSError) as exc:
             return {"status": "uncertain", "reason": str(exc)}
         self.pending = None
+        released = getattr(self.backend, "after_reconcile", None)
+        if released is not None:  # la preuve des deux inventaires libère aussi l'attente propre au backend
+            released()
         return {"status": "confirmed", "observation": observation}

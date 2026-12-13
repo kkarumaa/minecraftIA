@@ -263,17 +263,17 @@ class TestCommandLine(unittest.TestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
-    def test_the_command_exists_with_its_options_and_is_not_a_json_or_mcp_option(self):
+    def test_the_command_exists_with_its_options_and_memory_never_takes_the_screen_option(self):
         seen = {}
         self.cli.screen_session_command = lambda args: seen.update(vars(args)) or {"ok": True}
         with mock.patch.object(sys, "argv", ["mc.py", "screen-session", "--config", "c.json", "--hwnd", "7",
                                              "--focus"]):
             self.assertEqual(self.cli.main(), {"ok": True})
         self.assertEqual((seen["command"], seen["hwnd"], seen["focus"]), ("screen-session", 7, True))
-        for command in ("json", "mcp", "memory"):
-            with self.subTest(command), mock.patch.object(sys, "argv", ["mc.py", command, "--screen"]):
-                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                    self.cli.main()
+        # E6.6 : ``json`` et ``mcp`` acceptent ``--screen`` (tests/test_mc_screen_serve.py) ; ``memory`` jamais.
+        with mock.patch.object(sys, "argv", ["mc.py", "memory", "--screen"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.cli.main()
 
     def test_the_session_is_built_from_the_screen_key_without_starting_inputs_before_arming(self):
         config = self.config(screen={"instance_dir": str(self.tmp)})

@@ -38,7 +38,35 @@ Quand la session s’appuie sur le backend d’observation par écran, la répon
 | `menu_titles` | Titres de coffre standard acceptés, liste blanche de menus de plugin et `source` (`language`, `fallback` ou `explicit`). |
 | `calibration`, `resources` | Problèmes de calibration d’icônes et de ressources du client (langue illisible : titres de repli). |
 
-Ajout additif, sans migration : un client v1 qui ignore la clé `observation` continue de fonctionner. Les observations stockées dans la mémoire portent aussi `metadata.provenance` (`{champ: [source, confiance]}`, confiance entre 0 et 1) ; les anciens instantanés, qui n’en ont pas, restent lisibles. `mode: actions` décrit les conditions d’observation ; le backend écran n’exécute encore aucune action.
+Ajout additif, sans migration : un client v1 qui ignore la clé `observation` continue de fonctionner. Les observations stockées dans la mémoire portent aussi `metadata.provenance` (`{champ: [source, confiance]}`, confiance entre 0 et 1) ; les anciens instantanés, qui n’en ont pas, restent lisibles. `mode: actions` décrit les conditions d’observation ; `available` ne dit pas que le backend exécute l’action : c’est le rôle de `execution` ci-dessous.
+
+#### Clé `context.observation.execution` (avec `--screen`)
+
+Avec `json --screen` ou `mcp --screen`, `observation` porte en plus la clé additive `execution` : pour chaque capacité du catalogue, si ce backend l’**exécute**, avec quel niveau de qualification, sans coordonnée ni chemin. Elle est absente quand le backend écran n’exécute rien (lecture seule : `observe`) et avec la simulation et Forge. Avec `--screen`, `--world` est obligatoire et le monde de la mémoire est préfixé `screen.` (`context.world` vaut `screen.<monde>`) ; `mission_advance` ne s’applique pas (ni `walk` ni `navigate`) : utilisez `mission_define`, `execute`/`mission_execute`/`delegate` et `mission_verify`.
+
+```json
+"execution": {
+  "backend": "screen", "qualification": "screen_operator_trial",
+  "suspended": null, "stack_pending": false,
+  "capabilities": {
+    "open": {"executable": true, "offered": true, "backend": "screen", "level": "direct",
+             "reference": "docs/execution-ecran.md 10.13, 10.14", "detail": "Ouverture du coffre visé…"},
+    "transfer_exact": {"executable": true, "offered": true, "backend": "screen", "level": "simulation",
+                       "reference": "docs/execution-ecran.md 10.15, 10.16", "detail": "Maj + clic gardé… simulation seulement."},
+    "look": {"executable": false, "offered": false, "backend": "screen", "level": "none",
+             "detail": "Non exécutable par ce backend : aucune entrée qualifiée pour cette capacité du catalogue."}
+  }
+}
+```
+
+| Champ | Contenu |
+| --- | --- |
+| `executable` | Vrai si ce backend a un plan d’entrées qualifié pour la capacité. Sinon `propose` la refuse avant toute entrée. |
+| `offered` | Vrai si la lecture courante la permet aussi (masque d’observation). Une action exige `executable` **et** `offered`. |
+| `level` | `direct` : qualifiée dans Minecraft par le chemin du catalogue ; `simulation` : simulation seulement, ou composant qualifié en direct sans le chemin complet ; `none` : non exécutable. `reference` renvoie à la section de qualification. |
+| `suspended`, `stack_pending` | Motif de suspension de l’entretien et clic de case sans preuve : tant que l’un est posé, aucune action n’est acceptée (`request_reconcile`). |
+
+Ajout additif : aucune clé existante ne change de sens et un client v1 qui l’ignore continue de fonctionner. Les `limits` de chaque capacité (`executable`, `execution`) reflètent le backend branché.
 
 ### Critères vérifiables
 

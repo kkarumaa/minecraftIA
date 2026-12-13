@@ -36,7 +36,8 @@ DEFAULT_PARK_SETTLE = 0.05  # s entre la fin du déplacement du curseur et la pr
 
 
 class ScreenAdapter:
-    """Backend d'observation par écran pour ``Engine`` (sans exécution : ``ScreenControl`` est le lot E6)."""
+    """Backend d'observation par écran pour ``Engine`` (lecture seule : seul ``ScreenControl``, qui l'enveloppe, exécute
+    des entrées)."""
 
     qualification = "screen_unqualified"
 
@@ -75,7 +76,8 @@ class ScreenAdapter:
         return tuple(name for name in self.names if name not in removed)
 
     def capability_limits(self, name):
-        limits = {"backend": "screen", "execution": "non branchée (ScreenControl, lot E6)",
+        limits = {"backend": "screen",
+                  "execution": "aucune : observation en lecture seule, ce backend n'envoie aucune entrée",
                   "parked_recheck": self.config.policy.require_parked_recheck}
         for removal in self._removals:
             if removal.name == name:
@@ -108,7 +110,8 @@ class ScreenAdapter:
         return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE)
 
     def execute(self, action, before):
-        raise Uncertain("Le backend d'observation par écran n'exécute aucune entrée (ScreenControl : lot E6).")
+        raise Uncertain("Le backend d'observation par écran n'exécute aucune entrée (lecture seule : "
+                        "seul ScreenControl exécute).")
 
     # -- diagnostic ------------------------------------------------------------------------------------
 

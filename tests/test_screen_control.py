@@ -1788,15 +1788,24 @@ class TestArchitecture(unittest.TestCase):
                     offenders.append(path.name)
         self.assertEqual(offenders, [])
 
-    def test_the_public_commands_do_not_expose_execution_yet(self):
-        """``json``, ``mcp`` et ``memory`` (N11) n'ouvrent pas ``ScreenControl`` : seul ``screen-session`` y accède."""
+    def test_the_public_commands_expose_execution_only_behind_screen_and_memory_never(self):
+        """E6.6 (décision du joueur du 2026-12-13) : ``json`` et ``mcp`` n'ouvrent ``ScreenControl`` que derrière
+        ``--screen`` ; ``memory`` (N11) n'y accède jamais. Le chemin sans ``--screen`` n'y touche pas."""
         text = (ROOT / "scripts" / "mc.py").read_text(encoding="utf-8")
         tree = ast.parse(text)
-        users = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-                 and any(word in ast.get_source_segment(text, node) for word in ("screen_control", "ScreenControl"))}
-        self.assertEqual(users, {"screen_session_command"})
-        for name in ("structured", "serve_backend", "memory_query"):
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        users = {name for name, node in functions.items()
+                 if any(word in ast.get_source_segment(text, node) for word in ("screen_control", "ScreenControl"))}
+        self.assertEqual(users, {"prepare_screen_control", "screen_session_command", "serve_screen"})
+        for name in ("serve_backend", "memory_query", "observe_screen", "benchmark"):
             self.assertNotIn(name, users)
+        # ``structured`` n'atteint le backend écran que par une condition sur ``screen`` ; ``memory`` n'a pas l'option.
+        guards = [node for node in ast.walk(functions["structured"]) if isinstance(node, ast.If)
+                  and "serve_screen" in ast.get_source_segment(text, node)]
+        self.assertEqual(len(guards), 1)
+        self.assertIn("screen", ast.get_source_segment(text, guards[0].test))
+        self.assertEqual(text.count('"--screen"'), 1)
+        self.assertNotIn("screen", ast.get_source_segment(text, functions["memory_query"]))
 
     def test_the_runtime_module_holds_no_decision_rule(self):
         tree = ast.parse((ROOT / "runtime" / "screen_control.py").read_text(encoding="utf-8"))

@@ -483,3 +483,16 @@ Une seule `screen-session --focus --trace-dir` : `open`, `pickup 54`, `place 0` 
 
 Restent à qualifier : la fusion dans une pile identique, une destination sans case vide, les piles identifiées par objet et le chemin `Engine.propose` (lecture complète des deux inventaires).
 
+### 10.17 Lot E6.6 : `json --screen` et `mcp --screen` (simulation)
+
+Décisions du joueur (2026-12-13) : exposer le backend écran à `json` et `mcp` derrière `--screen`, en suivant la ligne E2 de la section 5.1 ; la commande `memory` n’expose toujours pas l’écran.
+
+- `--screen --config <fichier>` (clé `screen`) et `--world` obligatoire ; mémoire des missions sous le monde `screen.<world>` (même mécanisme que `forge.` et `simulation.`, sans changement de schéma). Exclusif avec `--telemetry`, `--scenario` et `--qualified-trial`. Armement : l’entrée standard portant le protocole, il équivaut à `--screen` explicite, clé `screen` et fenêtre choisie sans ambiguïté, vérifiés avant toute lecture ou entrée.
+- Même circuit que les autres origines (`Engine.propose`). Opérations durables disponibles (`mission_*`, `delegate`, `execute`, `request_*`) ; `mission_advance` refusé (`missing_capabilities` : marche et navigation non exécutées par ce backend).
+- Ajout additif `context.observation.execution` (présent seulement avec un `ScreenControl`) : par capacité, `executable`, `offered`, `backend`, `level` (`direct`, `simulation`, `none`), `reference` de section et `detail`, sans coordonnées ni chemins. `transfer_exact` y figure en `simulation` : le clic gardé est qualifié en direct (10.16), pas le chemin du catalogue.
+- Garde-fous : F8 ou fichier d’arrêt avant chaque requête, verrou d’entrées unique et relâchement garanti à la sortie, journal `reports/screen-json-*.jsonl` ou `screen-mcp-*.jsonl`, refus avant entrée, effet non prouvé bloquant jusqu’à `request_reconcile`, aucun renvoi.
+- Stationnement interne avant lecture (`auto_park`, actif seulement sous `--screen`) : un `maintain_once(only="park")` quand le coffre est lu ouvert avec des cases cachées sous le curseur ; jamais en vue de jeu, ni avec un effet en attente ou une suspension.
+- `engine.py` reçoit trois crochets facultatifs (`observe_idle`, `before_reconcile`, `after_reconcile`) que seuls `ScreenControl` définit ; simulation et Forge inchangés. Le test qui figeait l’absence d’exposition est remplacé par `test_the_public_commands_expose_execution_only_behind_screen_and_memory_never`.
+
+À qualifier en jeu : parcours complet par un client JSON ou MCP, stationnement automatique avant lecture, `transfer_exact` par le catalogue (objets identifiés), `request_reconcile` après un clic réel sans preuve, délai de 1,5 s entre `state` et l’action, mémoire alimentée par des observations réelles.
+
