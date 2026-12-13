@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Identification par gabarits : premier essai en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Mesurer en jeu l’identification d’un charbon par les gabarits du jar.
+- **Réalisé** — `e17ceb7` et `1507396` poussés avec l’accord du joueur. Monde restauré, instance relancée par l’opérateur, `client_jar` ajouté à une copie locale de la configuration de qualification. Charbon lu `minecraft:coal` ×16 en case 54 (menu du coffre), puis en case 0 du coffre après `transfer 54`, par `mc.py observe` en lecture seule.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, échelle 4. Aucune mesure automatisée nouvelle (documentation seulement).
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Mission `json --screen` avec `transfer_exact` par le catalogue (accord du joueur) ; échelles 2 et 3 ; ID3 et ID4. Jeu laissé ouvert, coffre ouvert, monde modifié.
+- **Passation** — Proposer la mission `json --screen` (dépôt ou retrait de charbon identifié) avec la configuration `config-identification.json` locale.
+
 ## 2026-12-13 — Lot ID2 : sources, configuration, cache et lecteur composite (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
