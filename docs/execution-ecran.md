@@ -447,3 +447,16 @@ Une seule `screen-session --focus --trace-dir reports/…` :
 
 Le refus de la section 10.11 ne s’est pas reproduit : aucune trace écrite. Sa cause reste inconnue (intermittente) ; les motifs précis et `--trace-dir` la désigneront s’il réapparaît. Une seule exécution complète : la répétabilité reste à établir.
 
+### 10.14 Répétabilité de la séquence E6.4
+
+Série autorisée le 2026-12-13 sur `33fbb0a` : trois essais, chacun après fermeture propre du jeu (fermeture de la fenêtre, sauvegarde du monde), restauration de `MinecraftIA-Qualification` (22 fichiers identiques à la référence) et relance de l’instance FTB par l’opérateur. Même préparation et même `screen-session --focus --trace-dir` qu’en 10.13.
+
+| Essai | `open` (1re trame) | `pickup 54` | `place 0` (stationnement après le clic) | `close` |
+| --- | --- | --- | --- | --- |
+| 10.13 | confirmé, 172 ms | prouvé, 1 case non lue | prouvé, 640 ms, 1 case non lue | confirmé |
+| 1 | confirmé, 172 ms | prouvé, 1 case non lue | prouvé, 640 ms, 1 case non lue | confirmé |
+| 2 | confirmé, 172 ms | prouvé, 1 case non lue | prouvé, 688 ms, 1 case non lue | confirmé |
+| 3 | confirmé, 172 ms | prouvé, 1 case non lue | prouvé, 672 ms, 1 case non lue | confirmé |
+
+Quatre séquences complètes consécutives sans refus ni trace écrite ; aucun effet en attente en fin de session. Le refus de 10.11 (`b91540a`) ne s’est pas reproduit et reste inexpliqué ; les motifs précis et `--trace-dir` restent le moyen de le désigner s’il revient. Le délai de la première trame d’ouverture est constant (172 ms) : il reflète le délai demandé plus la marge et le pas d’horloge, pas une durée de stabilisation mesurée.
+

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Répétabilité de la séquence E6.4
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Établir la répétabilité de `open → pickup → place → close` en jeu.
+- **Réalisé** — Trois essais, chacun avec fermeture propre du jeu, restauration du monde et relance de l’instance FTB par l’opérateur (accord du joueur). Trois séquences sur trois confirmées, quatre avec l’essai précédent. Section 10.14 d’`execution-ecran.md`. Outils d’opérateur copiés dans `captures/qualification-e6/operateur/` (ignoré).
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `33fbb0a`. Ouverture 172 ms ; stationnement après pose entre 640 et 688 ms ; une case non lue à la prise et à la pose ; aucune trace de refus.
+- **Décisions** — Aucune correction de garde.
+- **Non terminé / blocages** — Cause du refus de la section 10.11 ; durée réelle de stabilisation après `open`. Monde modifié, jeu ouvert.
+- **Passation** — E6.5 (`transfer_exact`, pile entière).
+
 ## 2026-12-13 — Séquence E6.4 complète en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
