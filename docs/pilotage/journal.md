@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Stationnement refusé sur la dernière trame en direct
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier les quatre actions E6.4 après le correctif de stationnement sous titre masqué.
+- **Réalisé** — Sauvegarde de référence restaurée et vérifiée. Ouverture et prise des 16 charbons sans identifiant confirmées. Clic de pose émis une fois. L’exécuteur a refusé le stationnement sur sa trame finale. La réconciliation dans la même session est restée suspendue. Section 10.11 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `b91540a`. Première trame de preuve d’ouverture à 172 ms. Refus du stationnement à 703 ms après le clic. Six comparaisons passives ultérieures concordantes sur le panneau, le curseur et la fenêtre. `git diff --check` sur les documents modifiés.
+- **Décisions** — Arrêt après réconciliation sans preuve. Aucun renvoi de clic ou déplacement de récupération après le refus.
+- **Non terminé / blocages** — La preuve de pose et la fermeture restent à qualifier. Monde modifié, coffre ouvert. Le motif agrégé ne permet pas de retrouver la condition divergente sur la trame refusée.
+- **Passation** — Rendre le diagnostic de la confirmation discriminant. Obtenir l’autorisation d’essai, restaurer `MinecraftIA-Qualification` et rejouer la séquence.
+
 ## 2026-12-13 — Stationnement sous titre masqué vérifié en simulation
 
 - **Agent / modèle** — Codex à l’intégration, GPT-6.2 Sol au développement, GPT-6 Luna à la vérification indépendante.

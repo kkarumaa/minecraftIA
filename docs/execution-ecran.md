@@ -419,3 +419,12 @@ Une capture distincte de l’exécuteur vérifie que le panneau et le curseur so
 
 Le rejeu des captures du dernier essai permet de vérifier la continuité sur la bonne case avec une ancre de coffre reconstituée. La séquence complète avec infobulle après la pose a été vérifiée dans une seule `screen-session` simulée. La qualification en jeu reste à faire.
 
+### 10.11 Refus du stationnement sur la dernière trame en jeu
+
+Essai autorisé le 2026-12-13 sur `b91540a`, dans `MinecraftIA-Qualification` restauré avant l’entrée en jeu (22 fichiers comparés). Minecraft Java 1.20.6 vanilla en solo, instance FTB, configuration dédiée avec `require_day: false`.
+
+- Dans une seule `screen-session`, `open` a été confirmé par une rafale dont la première trame arrive **172 ms** après l’entrée. `pickup` a prouvé la prise des 16 charbons sans identifiant d’objet. Une autre case est restée illisible autour du stationnement.
+- Le clic de `place` a été émis une fois. La lecture de continuité a atteint le contrôle de l’exécuteur, qui a rendu `park_context_changed` avant tout déplacement. Le refus est journalisé 703 ms après la fin du clic. Le motif regroupe plusieurs vérifications et ne désigne pas le champ divergent.
+- Dans le même processus, `reconcile` est resté suspendu après deux lectures `interface_uncertain`. `close` n’a pas été envoyé. Une rafale passive ultérieure retrouve le titre masqué et la case source vide. Six comparaisons de trames au repos ont trouvé le panneau, l’identité de fenêtre et le curseur identiques. Elles ne couvrent pas la transition du clic ni la trame d’exécution refusée.
+- Avant un nouvel essai, distinguer les motifs de refus de la confirmation et enregistrer les preuves nécessaires au diagnostic dans les dossiers locaux ignorés. La garde de déplacement et les preuves Q7 et Q10 restent nécessaires. Rejouer la séquence après restauration du monde et nouvel accord du joueur.
+
