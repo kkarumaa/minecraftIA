@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Mission complète par `json --screen` qualifiée en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, aux opérations en jeu et au correctif.
+- **Objectif de la session** — Mission de dépôt de charbon identifié par `json --screen`, avec l’accord du joueur.
+- **Réalisé** — `6b089cd` poussé avec l’accord du joueur. Monde restauré, instance relancée. Deux refus avant entrée analysés (identifiants de requête déjà en mémoire ; âge de lecture borné sur une lecture antérieure à la relecture de contrôle). Correctif de `engine.py` et test associé. Troisième passage : mission confirmée (quatre critères). Section 10.19 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, échelle 4. Simulation : 1 288 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check`.
+- **Décisions** — Chef de projet : la relecture de même preuve après l’enregistrement de la proposition sert de référence d’âge (correctif courant, sans effet sur le protocole).
+- **Non terminé / blocages** — Retrait, `mcp --screen`, échelles 2 et 3, niveau `direct` de `transfer_exact`, ID3 et ID4. Une lecture d’écran dure ≈ 0,75 s à cette résolution : marge faible face aux 1,5 s.
+- **Passation** — Mesurer et réduire le temps de lecture en vue de jeu, puis qualifier le retrait et `mcp --screen`.
+
 ## 2026-12-13 — Identification par gabarits : premier essai en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

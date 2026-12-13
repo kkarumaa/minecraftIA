@@ -508,3 +508,13 @@ Essai autorisé le 2026-12-13 sur `b7209f8`, dans `MinecraftIA-Qualification` re
 
 Conclusion : le circuit public `json --screen` (armement, mission, exécution par le moteur, stationnement interne, refus avant entrée) fonctionne en jeu ; le transfert par le catalogue est bloqué par l’identification des objets à l’écran, à traiter avant de qualifier un parcours de mission complet.
 
+### 10.19 Mission complète par `json --screen` avec identification par gabarits
+
+Essai autorisé le 2026-12-13 sur `6b089cd` augmenté d’un correctif du moteur (commité avec ce bilan), Minecraft Java 1.20.6 vanilla en solo, instance FTB, `MinecraftIA-Qualification` restauré, échelle 4. Configuration de qualification augmentée de `client_jar` (copie locale ignorée). Préparation par l’opérateur : entretien, regard vers le coffre, 16 charbons par `/give`. Manageuse minimale locale par JSON Lines.
+
+- Premier passage : `mission_execute open` refusé avant toute entrée parce que les identifiants de requête `r-*` existaient déjà dans la mémoire du monde (mission de 10.18) — comportement attendu, l’identifiant d’une requête est durable.
+- Deuxième passage : `open` refusé avant toute entrée (« la lecture a expiré avant l’envoi »). Cause : avec `mission_execute`, le moteur relit l’écran après l’enregistrement de la proposition, puis bornait l’âge de la lecture **précédente** ; une lecture dure ≈ 0,75 s à 2752 × 1104 en vue de jeu (≈ 1,6 à 1,9 s pour la première), donc deux lectures dépassent 1,5 s. Correctif (`engine.py`) : la relecture de même preuve devient la lecture de référence, comme le fait déjà la branche de confirmation ; test qui échoue sans le correctif (`test_engine_forge`).
+- Troisième passage : `open`, `transfer_exact` (dépôt de `minecraft:coal` ×16, objet identifié par gabarit unique), `close` **confirmés** ; `mission_verify` rend les quatre critères confirmés et `mission_status` passe à `confirmed`. Journal du backend : `open_emitted`, `first_proof_burst`, puis `slot_guarded`, `slot_clicked`, `transfer_done`. Capture finale : barre rapide vide, vue de jeu.
+
+Conclusion : le parcours public de bout en bout (manageuse → `json --screen` → moteur → clic gardé → preuve → vérification de mission) est qualifié en direct pour un dépôt d’objet plat identifié, à l’échelle 4. Restent le retrait (`take`), les échelles 2 et 3, les autres objets de la série 1, `mcp --screen` et le niveau `transfer_exact` de `context.observation.execution`, encore `simulation`.
+

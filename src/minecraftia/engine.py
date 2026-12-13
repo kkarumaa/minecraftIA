@@ -336,8 +336,10 @@ class Engine:
             if before_execute is not None:
                 before_execute(before, action)
                 self.backend.guard()
-                if not same_evidence(before, self.observe()):
+                fresh = self.observe()
+                if not same_evidence(before, fresh):
                     raise Uncertain("L’état a changé pendant l’enregistrement de la proposition.")
+                before = fresh  # même preuve, lecture plus récente : c’est elle dont l’âge borne l’envoi
             if time.monotonic() - before.captured_at > MAX_AGE:
                 raise Uncertain("La lecture a expiré avant l’envoi.")
             return before, action

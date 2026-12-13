@@ -33,6 +33,19 @@ class ProofTests(unittest.TestCase):
                 execute.assert_not_called()
                 self.assertIsNone(self.engine.pending)
 
+    def test_the_send_age_is_measured_on_the_reading_taken_after_the_hook(self):
+        clock = [1000.0]
+
+        def slow_hook(*_):
+            clock[0] += 1.6  # enregistrement plus long que l’âge maximal d’une lecture
+
+        with patch("minecraftia.simulation.monotonic", lambda: clock[0]), \
+                patch("minecraftia.engine.time.monotonic", lambda: clock[0]), \
+                patch.object(self.backend, "execute") as execute:
+            before = self.engine.observe()
+            self.engine.propose("target", {"target": self.block}, before, before_execute=slow_hook)
+            execute.assert_called_once()
+
     def test_later_clock_tick_requires_same_phase_and_same_menu(self):
         later = replace(self.state, tick=self.state.tick + 1, reading=replace(self.state.reading, day_tick=6001))
         self.assertTrue(same_evidence(self.state, later))
