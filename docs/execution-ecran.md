@@ -434,3 +434,16 @@ Sur `8fa1cda`, sans entrée en jeu. Le code publié reste `park_context_changed`
 
 Rejeu des captures passives existantes : `CursorState` n’a que `showing` et `client_xy`, identiques sur les 10 trames ; le panneau est identique au pixel près au repos ; l’âge de la lecture (≤ 703 ms) reste sous `MAX_AGE` (1,5 s). Restent possibles un changement du panneau pendant la transition du clic ou une perte de premier plan à l’instant de la trame. Aucune correction de garde avant une trace en jeu.
 
+### 10.13 Séquence E6.4 complète en direct
+
+Essai autorisé le 2026-12-13 sur `4c90eb9`, dans `MinecraftIA-Qualification` restauré (22 fichiers identiques à la référence). Minecraft Java 1.20.6 vanilla en solo, instance FTB, configuration dédiée avec `require_day: false`. Préparation par l’opérateur : sortie de pause et F3 par une `screen-session`, puis regard vers le coffre simple, 16 charbons par `/give` et sélection d’une case vide de la barre par la molette.
+
+Une seule `screen-session --focus --trace-dir reports/…` :
+
+- `open` confirmé ; première trame de la rafale de preuve à **172 ms** après l’entrée (stabilisation demandée 150 ms).
+- `pickup 54` : stationnement, clic gardé (vignette anonyme ×16), puis preuve : case source vide, pile portée, autres cases inchangées (1 case non lue).
+- `place 0` : clic gardé, puis stationnement sous titre masqué accepté (`masked_title_after_place`) 640 ms après le clic, puis preuve : pile dans la destination, curseur vide, autres cases inchangées (1 case non lue).
+- `close` confirmé, mains vides en vue de jeu ; aucun effet en attente à la fin.
+
+Le refus de la section 10.11 ne s’est pas reproduit : aucune trace écrite. Sa cause reste inconnue (intermittente) ; les motifs précis et `--trace-dir` la désigneront s’il réapparaît. Une seule exécution complète : la répétabilité reste à établir.
+

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Séquence E6.4 complète en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Rejouer `open → pickup → place → close` avec les traces de stationnement.
+- **Réalisé** — Monde restauré (22 fichiers identiques). Préparation par l’opérateur (entretien, regard, `/give`, molette). Les quatre actions confirmées dans une seule `screen-session --trace-dir` ; stationnement sous titre masqué accepté. Section 10.13 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `4c90eb9`. Ouverture : première trame à 172 ms. Prise et pose prouvées par relecture (1 case non lue). Fermeture confirmée, aucun effet en attente.
+- **Décisions** — Aucune correction de garde : le refus antérieur ne s’est pas reproduit.
+- **Non terminé / blocages** — Répétabilité de la séquence ; cause du refus de la section 10.11. Monde modifié (16 charbons dans le coffre), jeu ouvert.
+- **Passation** — Après accord, répéter la séquence après restauration avec `--trace-dir`, puis E6.5.
+
 ## 2026-12-13 — Diagnostic discriminant du refus de stationnement
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à l’intégration, Sonnet au développement, Haiku à la vérification indépendante.
