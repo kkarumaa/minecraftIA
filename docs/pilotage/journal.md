@@ -24,9 +24,9 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Objectif de la session** — Décisions I4 et I5 : confirmation par l’infobulle de la pile source, apprentissage borné par survol.
 - **Réalisé** — `ScreenControl.hover_slot` (pointeur seul, curseur vide prouvé, relâchement, regarage, lecture distincte) ; confirmation dans `transfer_exact` avant tout clic selon `confirm_by_tooltip` (`mutating` par défaut, `ambiguous`, `never`) avec motifs `tooltip_*` ; repérage de l’infobulle (`locate_tooltip`) ; `learn_by_hover` borné (`max_hover_per_read`, 12 par mission) avec écriture atomique de la calibration (format 1) ; commandes `hover` et `learn` de `screen-session`. 47 tests (`tests/test_screen_hover.py`), README, section 10.24 d’`execution-ecran.md`, Avancement ID4.
 - **Vérifications** — Simulation : 1 398 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check`, lancés par le chef de projet.
-- **Décisions** — À prendre par le joueur : déclenchement de l’apprentissage en mission — (a) crochet facultatif du moteur `begin_mission`, (b) clé de budget dans `screen.identity`, (c) commande d’opérateur seule.
+- **Décisions** — Joueur : apprentissage par survol réservé à la commande d’opérateur `learn` (option c) ; pas de déclenchement automatique en mission pour l’instant.
 - **Non terminé / blocages** — Vérification indépendante (Haiku). Changement de comportement : avec le défaut `mutating`, `transfer_exact` exige désormais un fichier de langue et une infobulle lisibles (`never` rend l’ancien comportement) ; à requalifier en jeu (10.19, 10.20) avec la confirmation, puis apprentissage réel.
-- **Passation** — Lancer la vérification indépendante d’ID4 dès que la limite d’usage le permet, soumettre l’option de déclenchement au joueur, puis qualifier en jeu.
+- **Passation** — Lancer la vérification indépendante d’ID4 dès que la limite d’usage le permet, puis qualifier en jeu.
 
 ## 2026-12-13 — ID3 en jeu : refus sûr
 
