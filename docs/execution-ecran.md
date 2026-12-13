@@ -496,3 +496,15 @@ Décisions du joueur (2026-12-13) : exposer le backend écran à `json` et `mcp`
 
 À qualifier en jeu : parcours complet par un client JSON ou MCP, stationnement automatique avant lecture, `transfer_exact` par le catalogue (objets identifiés), `request_reconcile` après un clic réel sans preuve, délai de 1,5 s entre `state` et l’action, mémoire alimentée par des observations réelles.
 
+### 10.18 Premier essai d’E6.6 en direct
+
+Essai autorisé le 2026-12-13 sur `b7209f8`, dans `MinecraftIA-Qualification` restauré (22 fichiers identiques), instance FTB relancée par l’opérateur. Préparation par l’opérateur : entretien par `screen-session`, regard vers le coffre, 16 charbons par `/give`, case vide sélectionnée. Une manageuse minimale (script local) parle à `mc.py json --screen --world MinecraftIA-Qualification` par JSON Lines.
+
+- Armement et lecture : `state` lu en vue de jeu ; `mission_create` et `mission_define` (critères `open`, `transfer_exact` dépôt de 16 charbons, `close`, retour en vue de jeu) acceptés ; mémoire sous `screen.MinecraftIA-Qualification`.
+- `mission_execute open` : **confirmé** (ouverture prouvée par la rafale).
+- Stationnement interne : à la lecture suivante, coffre ouvert et cases sous le curseur, `auto_park_before_read` puis stationnement prouvé (`parked`, effet attendu), sans bouton.
+- `mission_execute transfer_exact` : **refusé avant toute entrée** (`precondition`, « capacité indisponible ») : les charbons sont lus comme pile anonyme (vignette et quantité), et le chemin du catalogue exige des objets identifiés. `request_reconcile` sans effet en attente ; `mission_verify` rend les critères non atteints.
+- La séquence s’est arrêtée là ; le coffre a été refermé par l’opérateur (Échap). Une `screen-session` lancée dans un nouveau processus a refusé `close` (mains non établies coffre ouvert, dette connue).
+
+Conclusion : le circuit public `json --screen` (armement, mission, exécution par le moteur, stationnement interne, refus avant entrée) fonctionne en jeu ; le transfert par le catalogue est bloqué par l’identification des objets à l’écran, à traiter avant de qualifier un parcours de mission complet.
+

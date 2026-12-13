@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Premier essai d’E6.6 en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Mener une mission par `json --screen --world` dans le monde de qualification.
+- **Réalisé** — `b7209f8` poussé avec l’accord du joueur. Monde restauré, instance relancée par l’opérateur. Mission créée et définie ; `open` confirmé ; stationnement interne prouvé ; `transfer_exact` refusé avant entrée (charbons non identifiés) ; coffre refermé par l’opérateur. Section 10.18 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, code `b7209f8`. Journal local `reports/screen-json-*.jsonl`.
+- **Décisions** — Aucune ; la suite dépend de l’identification des objets, à concevoir avec le joueur.
+- **Non terminé / blocages** — Parcours de mission complet par le catalogue. Jeu ouvert, monde modifié (16 charbons dans l’inventaire).
+- **Passation** — Proposer au joueur la conception de l’identification des objets à l’écran (gabarits d’icônes en lecture seule), puis requalifier la mission `json --screen`.
+
 ## 2026-12-13 — Lot E6.6 : `json --screen` et `mcp --screen` en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement (deux passes), Haiku à la vérification indépendante.
