@@ -11,19 +11,30 @@ est un rappel que l'appelant fournit, par le circuit de validation des entrées 
 """
 
 import dataclasses
+import os
 from functools import partial
 
-from runtime.client_files import load_client_profile, read_configured_lang, read_png
+from runtime.client_files import (
+    decode_png,
+    load_client_profile,
+    open_resource_stack,
+    read_configured_lang,
+    read_png,
+    resource_stack_signature,
+)
 from runtime.icon_store import calibration_path, load_calibration
+from runtime.identity_store import cache_key, cache_path, is_inside, load_templates, save_templates
 from runtime.screen_source import DesktopApi, Win32FrameSource
 
 from minecraftia.screen_adapter import ScreenAdapter
 from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
+from minecraftia.screen_identity import CompositeIconReader, identity_key
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_policy import ScreenPolicy, policy_from_language
 from minecraftia.screen_reader import ReaderConfig
+from minecraftia.screen_templates import build_templates, items_from_model_paths
 from minecraftia.screen_text import font_from_glyph_sheet
-from minecraftia.state import ScreenConfig, Uncertain
+from minecraftia.state import IdentityConfig, ScreenConfig, Uncertain
 
 
 class ScreenObserver(ScreenAdapter):
@@ -38,18 +49,23 @@ class ScreenObserver(ScreenAdapter):
     (langue illisible => titres de repli), publiés dans ``context["resources"]``."""
 
     def __init__(self, *args, calibration_dir=None, startup_problems=(), policy_factory=None, resource_problems=(),
-                 **kwargs):
+                 identity=None, identity_problems=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.calibration_dir = calibration_dir
         self.startup_problems = tuple(startup_problems)
         self.policy_factory = policy_factory
         self.resource_problems = tuple(resource_problems)
+        self.identity = identity
+        self.identity_problems = tuple(identity_problems)
 
     def _refresh_profile(self, frame):
         before = self.profile
         super()._refresh_profile(frame)
-        if self.profile is not before and self.calibration_dir is not None:
-            icons, problems = load_icon_reader(self.calibration_dir, self.profile)
+        if self.profile is not before and (self.calibration_dir is not None or self.identity is not None):
+            icons, problems = (load_icon_reader(self.calibration_dir, self.profile)
+                               if self.calibration_dir is not None else (None, ()))
+            if self.identity is not None:
+                icons, self.identity_problems = self.identity.compose(self.profile, icons)
             self.config = dataclasses.replace(self.config, icons=icons)
             self.startup_problems = problems
         if (self.profile is not before and self.policy_factory is not None
@@ -69,7 +85,9 @@ class ScreenObserver(ScreenAdapter):
         context["calibration"] = [{"code": p.code, "field": p.field, "detail": p.detail}
                                   for p in self.startup_problems]
         context["resources"] = [{"code": p.code, "field": p.field, "detail": p.detail}
-                                for p in self.resource_problems]
+                                for p in (*self.resource_problems, *self.identity_problems)]
+        if self.identity is not None:
+            context["identity_sources"] = dict(self.identity.status)
         context["menu_titles"]["source"] = self.titles_source
         return context
 
@@ -86,10 +104,115 @@ def load_icon_reader(calibration_dir, profile):
     return FingerprintIconReader(geometry, calibration, profile=profile), problems
 
 
+class IdentitySources:
+    """Gabarits d'identification (S1) construits depuis les ressources du client, en lecture seule (lot ID2).
+
+    ``compose(profil, appris)`` rend ``(lecteur d'icônes, problèmes)`` : un ``CompositeIconReader`` S4 -> S1 -> inconnu
+    quand les gabarits sont disponibles, sinon le lecteur ``appris`` inchangé (avec le motif en ``Problem``). Les
+    gabarits sont mémorisés pour la session et mis en cache sous ``cache_dir`` (``reports/screen``) ; la clé du cache
+    mêle l'empreinte des sources et l'identité du client (version, chargeur, packs, échelle). Rien n'est écrit dans
+    l'instance ni dans une source : un ``cache_dir`` situé dans l'un des ``protected_dirs`` ou dans un dossier de
+    pack est refusé (pas de cache sur disque, ``Problem``).
+
+    ``client_jar`` et ``resource_sources`` : voir ``state.ScreenConfig`` (priorité décroissante, jar en dernier).
+    """
+
+    def __init__(self, client_jar=None, resource_sources=(), *, config=None, cache_dir=None, protected_dirs=()):
+        self.client_jar = client_jar
+        self.resource_sources = tuple(resource_sources or ())
+        if client_jar is None and not self.resource_sources:
+            raise Uncertain("Identification : fournir client_jar ou resource_sources.")
+        self.config = config if config is not None else IdentityConfig()
+        if not isinstance(self.config, IdentityConfig):
+            raise Uncertain("Identification : configuration invalide.")
+        self.cache_dir, self._notes = cache_dir, ()
+        sources = [str(p) for p in (*self.resource_sources, *([client_jar] if client_jar is not None else []))]
+        forbidden = [*[p for p in protected_dirs if p is not None], *[p for p in sources if os.path.isdir(p)]]
+        if cache_dir is not None and any(is_inside(cache_dir, folder) for folder in forbidden):
+            self.cache_dir = None
+            self._notes = (Problem("inconsistent", "identity.cache", "dossier de cache dans l'instance ou une source "
+                                   "de ressources : aucun cache sur disque"),)
+        self._memo = {}
+        self.status = {"mode": self.config.mode, "active": False, "templates": 0, "skipped": 0, "cache": "none"}
+
+    def compose(self, profile, learned):
+        problems = list(self._notes)
+        self.status = {"mode": self.config.mode, "active": False, "templates": 0, "skipped": 0, "cache": "none"}
+        if not self.config.templates_enabled:
+            return learned, ()
+        try:
+            geometry = IconGeometry(scale=profile.gui_scale.value if profile.gui_scale.ok else 0)
+        except Uncertain:
+            problems.append(Problem("masked", "identity.templates",
+                                    "échelle d'interface inconnue : gabarits désactivés"))
+            return learned, tuple(problems)
+        templates, found = self._templates(profile)
+        problems.extend(found)
+        if templates is None:
+            return learned, tuple(problems)
+        self.status.update(templates=len(templates), skipped=len(templates.skipped))
+        if not len(templates):
+            problems.append(Problem("masked", "identity.templates", "aucun objet plat couvert par ces ressources"))
+            return learned, tuple(problems)
+        unlisted = [p for p in (profile.resource_packs.value if profile.resource_packs.ok else ())
+                    if isinstance(p, str) and p.startswith("file/")]
+        if unlisted and not self.resource_sources:
+            problems.append(Problem("inconsistent", "identity.packs", f"{len(unlisted)} pack(s) de ressources actif(s) "
+                                    "sans resource_sources : les objets qu'ils redessinent resteront inconnus"))
+        try:
+            reader = CompositeIconReader(geometry, learned=learned, templates=templates,
+                                         tolerance=self.config.tolerance)
+        except Uncertain as error:
+            problems.append(Problem("inconsistent", "identity.templates", str(error)))
+            return learned, tuple(problems)
+        self.status["active"] = True
+        return reader, tuple(problems)
+
+    def _templates(self, profile):
+        try:
+            signature = resource_stack_signature(self.client_jar, self.resource_sources)
+        except Uncertain as error:
+            return None, (Problem("unreadable", "identity.sources", str(error)),)
+        key = cache_key(signature, identity_key(profile))
+        if key in self._memo:
+            templates, problems = self._memo[key]
+            self.status["cache"] = "memory"
+            return templates, problems
+        problems, templates = [], None
+        if self.cache_dir is not None:
+            templates, found = load_templates(cache_path(self.cache_dir, key), key)
+            problems.extend(found)  # cache illisible ou périmé : signalé, puis reconstruit
+            if templates is not None:
+                self.status["cache"] = "hit"
+        if templates is None:
+            stack, found = open_resource_stack(self.client_jar, self.resource_sources)
+            if stack is None:
+                return None, (*problems, *found)
+            try:
+                with stack:
+                    templates = build_templates(stack.read, items_from_model_paths(stack.paths()), decode_png)
+                    faults = stack.errors + stack.refused
+            except Uncertain as error:
+                return None, (*problems, Problem("unreadable", "identity.sources", str(error)))
+            self.status["cache"] = "built"
+            if faults:
+                problems.append(Problem("unreadable", "identity.sources",
+                                        f"{faults} lecture(s) de ressource refusée(s) ou en erreur : les objets "
+                                        "concernés ne sont pas couverts (cache non écrit)"))
+            elif self.cache_dir is not None:
+                try:
+                    save_templates(cache_path(self.cache_dir, key), key, templates)
+                except (OSError, ValueError) as error:
+                    problems.append(Problem("unreadable", "identity.cache", type(error).__name__))
+        self._memo[key] = (templates, tuple(problems))
+        return templates, tuple(problems)
+
+
 def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, instance_dir=None, profile=None,
                           resolution=None, version=None, loader=None, layout=None, font=None, font_path=None,
                           font_member=None, icons=None, calibration_dir=None, policy=None, plugin_titles=None,
-                          lang=None, lang_loader=None, reader_options=None, **adapter_options):
+                          lang=None, lang_loader=None, reader_options=None, client_jar=None, resource_sources=None,
+                          identity=None, **adapter_options):
     """``ScreenObserver`` prêt pour ``Engine``. Chaque morceau se fournit déjà construit ou se construit :
 
     - ``source`` (``FrameSource``) ou ``api`` + ``hwnd`` (``Win32FrameSource``) ; sans eux, ``DesktopApi`` réel ;
@@ -100,6 +223,10 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
     - ``screen`` (``state.ScreenConfig``, clé ``screen`` de la configuration) : valeurs par défaut de ``instance_dir``,
       ``version``, ``loader``, ``font_path``, ``font_member``, ``plugin_titles`` et de la source de langue ; un
       argument explicite l'emporte ;
+    - ``client_jar``, ``resource_sources``, ``identity`` (``IdentitySources`` déjà construit) : identification des
+      objets par gabarits calculés depuis les ressources du client (lot ID2), lues en lecture seule. Sans
+      ``client_jar`` ni ``resource_sources`` (ni dans ``screen``), le lecteur d'icônes est celui de la calibration,
+      inchangé ; avec ``icons`` explicite, aucun gabarit n'est ajouté ;
     - ``policy`` : doit exiger la relecture curseur garé (``ScreenPolicy.strict()``, valeur par défaut). Fournie, elle
       est utilisée telle quelle ; sinon les titres standard de coffre viennent du fichier de langue du client
       (``lang`` : mapping déjà lu, ou ``lang_loader(langue)`` : lecteur ; sans eux, ``screen.lang_path`` ou
@@ -110,6 +237,7 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
     - ``adapter_options`` : ``parker``, ``auto_park``, ``burst_gap``, ``clock``, ``sleep``, ``session_prefix``,
       ``names``.
     """
+    identity_config = None
     if screen is not None:
         if not isinstance(screen, ScreenConfig):
             raise Uncertain("La configuration d'écran doit être un ScreenConfig.")
@@ -119,6 +247,9 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         font_path = screen.font_path if font_path is None else font_path
         font_member = screen.font_member if font_member is None else font_member
         plugin_titles = screen.plugin_titles if plugin_titles is None else plugin_titles
+        client_jar = screen.client_jar if client_jar is None else client_jar
+        resource_sources = screen.resource_sources if resource_sources is None else resource_sources
+        identity_config = screen.identity
         if lang is None and lang_loader is None and (screen.lang_path or screen.assets_dir):
             lang_loader = partial(_configured_lang, screen)
     if policy is not None and (not isinstance(policy, ScreenPolicy) or not policy.require_parked_recheck):
@@ -147,9 +278,18 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         size = resolution or _source_size(source)
         profile = profile_factory(size)
 
-    problems = ()
-    if icons is None and calibration_dir is not None:
-        icons, problems = load_icon_reader(calibration_dir, profile)
+    problems, identity_problems = (), ()
+    if icons is None:
+        if identity is None and (client_jar is not None or resource_sources) and (
+                identity_config is None or identity_config.templates_enabled):
+            identity = IdentitySources(client_jar, resource_sources or (), config=identity_config,
+                                       cache_dir=calibration_dir, protected_dirs=(instance_dir,))
+        if calibration_dir is not None:
+            icons, problems = load_icon_reader(calibration_dir, profile)
+        if identity is not None:
+            icons, identity_problems = identity.compose(profile, icons)
+    else:
+        identity = None  # un lecteur d'icônes explicite l'emporte : aucun gabarit n'y est ajouté
     policy_factory, resource_problems = None, ()
     if policy is None:
         policy_factory = _policy_factory(lang, lang_loader, tuple(plugin_titles or ()))
@@ -157,7 +297,8 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
     config = ReaderConfig(font=font, icons=icons, policy=policy, **(reader_options or {}))
     return ScreenObserver(source, profile, config, profile_factory=profile_factory, calibration_dir=calibration_dir,
                           startup_problems=problems, policy_factory=policy_factory,
-                          resource_problems=resource_problems, **adapter_options)
+                          resource_problems=resource_problems, identity=identity,
+                          identity_problems=identity_problems, **adapter_options)
 
 
 def _configured_lang(screen, language):

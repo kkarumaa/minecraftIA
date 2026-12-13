@@ -39,7 +39,31 @@ class Zone:
 
 
 SCREEN_KEYS = ("instance_dir", "plugin_titles", "version", "loader", "font_path", "font_member", "lang_path",
-               "lang_member", "assets_dir", "assets_index")
+               "lang_member", "assets_dir", "assets_index", "client_jar", "resource_sources", "identity")
+SCREEN_TEXT_KEYS = tuple(key for key in SCREEN_KEYS if key not in ("plugin_titles", "resource_sources", "identity"))
+IDENTITY_KEYS = ("mode", "tolerance", "confirm_by_tooltip", "max_hover_per_read")
+IDENTITY_MODES = ("auto", "templates", "hover", "off")
+CONFIRM_MODES = ("never", "ambiguous", "mutating")
+MAX_RESOURCE_SOURCES = 16
+
+
+@dataclass(frozen=True)
+class IdentityConfig:
+    """Sous-clé facultative ``screen.identity`` (identification des objets à l'écran, docs/identification-objets.md
+    6.2). ``mode`` : ``auto`` et ``templates`` activent les gabarits calculés depuis les ressources du client dès que
+    ``client_jar`` ou ``resource_sources`` est configuré ; ``hover`` et ``off`` les désactivent (le lecteur d'icônes
+    reste celui de la calibration locale). ``tolerance`` : écart maximal par canal et par pixel (3 par défaut, comme
+    ``screen_templates.DEFAULT_TOLERANCE``). ``confirm_by_tooltip`` et ``max_hover_per_read`` sont validés ici mais
+    n'ont d'effet qu'avec le survol (lot ID4)."""
+
+    mode: str = "auto"
+    tolerance: int = 3
+    confirm_by_tooltip: str = "mutating"
+    max_hover_per_read: int = 4
+
+    @property
+    def templates_enabled(self):
+        return self.mode in ("auto", "templates")
 
 
 @dataclass(frozen=True)
@@ -52,7 +76,12 @@ class ScreenConfig:
     plugin (Q10). ``version``, ``loader`` : déclarés, car ``options.txt`` ne les contient pas. ``font_path`` (+
     ``font_member`` si c'est une archive) : feuille de glyphes ``ascii.png``. ``lang_path`` (+ ``lang_member``) :
     fichier de langue, ou ``assets_dir`` (+ ``assets_index``) : dossier d'actifs du lanceur, d'où la langue de
-    ``options.txt`` est lue. Les chemins relatifs s'entendent depuis le dossier de lancement."""
+    ``options.txt`` est lue. Les chemins relatifs s'entendent depuis le dossier de lancement.
+
+    Identification des objets (lot ID2) : ``client_jar`` (jar du client, textures et modèles d'objets) et
+    ``resource_sources`` (jars, zips ou dossiers de packs ou de mods, par priorité décroissante : le premier qui
+    fournit un fichier l'emporte, le jar vient en dernier) sont lus en lecture seule ; ``identity`` règle le
+    mode et la tolérance. Sans ``client_jar`` ni ``resource_sources``, rien ne change."""
 
     instance_dir: str | None = None
     plugin_titles: tuple = ()
@@ -64,6 +93,9 @@ class ScreenConfig:
     lang_member: str | None = None
     assets_dir: str | None = None
     assets_index: str | None = None
+    client_jar: str | None = None
+    resource_sources: tuple = ()
+    identity: IdentityConfig = IdentityConfig()
 
 
 def _screen_text(data, key, limit):
@@ -87,14 +119,42 @@ def parse_screen_config(data):
     if (not isinstance(titles, list) or len(titles) > 64
             or any(not isinstance(title, str) or not title.strip() or len(title) > 256 for title in titles)):
         raise Uncertain("screen.plugin_titles doit être une liste d'au plus 64 titres (textes non vides).")
-    values = {key: _screen_text(data, key, 1024 if key.endswith(("_dir", "_path")) else 128)
-              for key in SCREEN_KEYS if key != "plugin_titles"}
+    values = {key: _screen_text(data, key, 1024 if key.endswith(("_dir", "_path", "_jar")) else 128)
+              for key in SCREEN_TEXT_KEYS}
     for member, path in (("font_member", "font_path"), ("lang_member", "lang_path"), ("assets_index", "assets_dir")):
         if values[member] is not None and values[path] is None:
             raise Uncertain(f"screen.{member} exige screen.{path}.")
     if values["lang_path"] is not None and values["assets_dir"] is not None:
         raise Uncertain("screen : indiquer lang_path ou assets_dir, pas les deux.")
-    return ScreenConfig(plugin_titles=tuple(dict.fromkeys(titles)), **values)
+    sources = data.get("resource_sources", [])
+    if (not isinstance(sources, list) or len(sources) > MAX_RESOURCE_SOURCES
+            or any(not isinstance(item, str) or not item.strip() or item != item.strip() or len(item) > 1024
+                   or any(ord(char) < 32 or ord(char) == 127 for char in item) for item in sources)):
+        raise Uncertain(f"screen.resource_sources doit être une liste d'au plus {MAX_RESOURCE_SOURCES} chemins "
+                        "(textes non vides, sans espace de bord ni caractère de contrôle).")
+    return ScreenConfig(plugin_titles=tuple(dict.fromkeys(titles)), resource_sources=tuple(dict.fromkeys(sources)),
+                        identity=parse_identity_config(data.get("identity")), **values)
+
+
+def parse_identity_config(data):
+    """Valide la sous-clé facultative ``screen.identity`` ; absente ou ``None`` : valeurs par défaut."""
+    if data is None:
+        return IdentityConfig()
+    if not isinstance(data, dict) or set(data) - set(IDENTITY_KEYS):
+        raise Uncertain("screen.identity : clés admises " + ", ".join(IDENTITY_KEYS) + ".")
+    defaults = IdentityConfig()
+    mode = data.get("mode", defaults.mode)
+    confirm = data.get("confirm_by_tooltip", defaults.confirm_by_tooltip)
+    if mode not in IDENTITY_MODES:
+        raise Uncertain("screen.identity.mode : " + ", ".join(IDENTITY_MODES) + ".")
+    if confirm not in CONFIRM_MODES:
+        raise Uncertain("screen.identity.confirm_by_tooltip : " + ", ".join(CONFIRM_MODES) + ".")
+    for key, low, high in (("tolerance", 0, 32), ("max_hover_per_read", 0, 16)):
+        value = data.get(key, getattr(defaults, key))
+        if type(value) is not int or not low <= value <= high:
+            raise Uncertain(f"screen.identity.{key} doit être un entier de {low} à {high}.")
+    return IdentityConfig(mode, data.get("tolerance", defaults.tolerance), confirm,
+                          data.get("max_hover_per_read", defaults.max_hover_per_read))
 
 
 def load_screen_config(path):

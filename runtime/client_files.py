@@ -353,3 +353,237 @@ def read_configured_lang(language, *, lang_path=None, lang_member=None, assets_d
     if assets_dir is not None:
         return read_lang_from_assets(assets_dir, language, assets_index)
     raise Uncertain("Aucune source de langue configurée (screen.lang_path ou screen.assets_dir).")
+
+
+# --------------------------------------------------------------------------------------------------
+# Sources de ressources du client (lot ID2) : jar, zip de pack ou dossier de pack, en lecture seule.
+# --------------------------------------------------------------------------------------------------
+
+MAX_RESOURCE_BYTES = 16 << 20  # un fichier de ressource d'objet fait quelques Ko ; au-delà, on ne le tient pas pour tel
+MAX_RESOURCE_ENTRIES = 200_000  # entrées d'une archive ou fichiers d'un dossier de pack
+MAX_RESOURCE_SOURCES = 17  # packs listés + le jar du client
+RESOURCE_SEGMENT = re.compile(r"[a-z0-9_.\-]+")  # emplacements de ressources : minuscules, chiffres, ``_.-``
+
+
+def safe_resource_path(path):
+    """``path`` s'il désigne une ressource relative sûre (segments ``[a-z0-9_.-]+`` séparés par ``/``), sinon
+    ``None`` : chemin absolu, lecteur (``C:``), séparateur ``\\``, segment vide, ``.`` ou ``..``, octet nul."""
+    if not isinstance(path, str) or not 0 < len(path) <= 512:
+        return None
+    if any(part in ("", ".", "..") or not RESOURCE_SEGMENT.fullmatch(part) for part in path.split("/")):
+        return None
+    return path
+
+
+class ResourceSource:
+    """Jar, zip de pack ou dossier de pack du client, ouvert **en lecture seule** (aucune écriture, aucune extraction).
+
+    ``read(chemin)`` rend les octets du fichier ``assets/...`` ou ``None`` s'il est absent, refusé (chemin hors de la
+    source) ou illisible ; les refus et les erreurs de lecture sont comptés (``refused``, ``errors``) pour que
+    l'appelant les signale. ``Uncertain`` à l'ouverture si la source est introuvable, tronquée ou illisible.
+    """
+
+    def __init__(self, path, *, max_bytes=MAX_RESOURCE_BYTES):
+        if type(max_bytes) is not int or max_bytes < 1:
+            raise Uncertain("Source de ressources : taille maximale invalide.")
+        self.max_bytes, self.errors, self.refused = max_bytes, 0, 0
+        self._archive, self._root = None, None
+        location = Path(path)
+        try:
+            if location.is_dir():
+                self.kind = "dir"
+                self._root = os.path.normcase(os.path.realpath(location))
+            elif location.is_file():
+                self.kind = "zip"
+                self._archive = zipfile.ZipFile(location, "r")
+                if len(self._archive.NameToInfo) > MAX_RESOURCE_ENTRIES:
+                    self.close()
+                    raise Uncertain("Source de ressources : archive anormalement volumineuse.")
+            else:
+                raise Uncertain("Source de ressources introuvable.")
+        except (OSError, zipfile.BadZipFile, ValueError, EOFError, zlib.error, NotImplementedError) as error:
+            if isinstance(error, Uncertain):
+                raise
+            self.close()
+            raise Uncertain(f"Source de ressources illisible ou tronquée : {type(error).__name__}.") from error
+
+    def close(self):
+        archive, self._archive = self._archive, None
+        if archive is not None:
+            archive.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def read(self, path):
+        member = safe_resource_path(path)
+        if member is None:
+            self.refused += 1
+            return None
+        try:
+            return self._read_archive(member) if self.kind == "zip" else self._read_dir(member)
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, ValueError):
+            self.errors += 1  # taille excessive, somme de contrôle, chiffrement, fichier tronqué
+            return None
+
+    def _read_archive(self, member):
+        if self._archive is None:
+            raise ValueError("source fermée")
+        info = self._archive.NameToInfo.get(member)
+        if info is None or info.is_dir():
+            return None
+        if info.file_size > self.max_bytes:
+            raise ValueError("ressource anormalement volumineuse")
+        with self._archive.open(info) as handle:
+            data = handle.read(self.max_bytes + 1)  # la taille annoncée peut mentir : on borne la lecture
+        if len(data) > self.max_bytes:
+            raise ValueError("ressource anormalement volumineuse")
+        return data
+
+    def _read_dir(self, member):
+        target = os.path.normcase(os.path.realpath(os.path.join(self._root, *member.split("/"))))
+        try:
+            inside = os.path.commonpath([self._root, target]) == self._root
+        except ValueError:  # autre lecteur
+            inside = False
+        if not inside:  # lien symbolique ou jonction qui sort du pack
+            self.refused += 1
+            return None
+        if not os.path.isfile(target):
+            return None
+        if os.path.getsize(target) > self.max_bytes:
+            raise ValueError("ressource anormalement volumineuse")
+        with open(target, "rb") as handle:
+            data = handle.read(self.max_bytes + 1)
+        if len(data) > self.max_bytes:
+            raise ValueError("ressource anormalement volumineuse")
+        return data
+
+    def paths(self):
+        """Chemins ``assets/...`` des fichiers de la source (tri stable), bornés par ``MAX_RESOURCE_ENTRIES``."""
+        if self.kind == "zip":
+            names = [name for name in self._archive.NameToInfo if name.startswith("assets/") and not name.endswith("/")]
+        else:
+            names = []
+            base = os.path.join(self._root, "assets")
+            for folder, _dirs, files in os.walk(base, followlinks=False):
+                relative = os.path.relpath(folder, self._root).replace(os.sep, "/")
+                names.extend(f"{relative}/{name}" for name in files)
+                if len(names) > MAX_RESOURCE_ENTRIES:
+                    raise Uncertain("Source de ressources : dossier anormalement volumineux.")
+        return tuple(sorted(names))
+
+
+def resource_signature(path):
+    """Empreinte d'une source **sans l'ouvrir** : taille et date d'une archive, ou (chemin relatif, taille, date) de
+    chaque fichier d'un dossier de pack (sous ``assets/`` et ``pack.mcmeta``). Sert à invalider le cache des gabarits
+    quand les fichiers changent. ``Uncertain`` si la source est introuvable."""
+    location = Path(path)
+    try:
+        if location.is_file():
+            stat = location.stat()
+            return f"file:{stat.st_size}:{stat.st_mtime_ns}"
+        if not location.is_dir():
+            raise Uncertain("Source de ressources introuvable.")
+        entries = []
+        candidates = [os.path.join(location, "pack.mcmeta")]
+        for folder, _dirs, files in os.walk(os.path.join(location, "assets"), followlinks=False):
+            candidates.extend(os.path.join(folder, name) for name in files)
+            if len(candidates) > MAX_RESOURCE_ENTRIES:
+                raise Uncertain("Source de ressources : dossier anormalement volumineux.")
+        for candidate in candidates:
+            try:
+                stat = os.stat(candidate)
+            except FileNotFoundError:
+                continue
+            entries.append((os.path.relpath(candidate, location).replace(os.sep, "/"), stat.st_size, stat.st_mtime_ns))
+    except OSError as error:
+        raise Uncertain(f"Source de ressources illisible : {type(error).__name__}.") from error
+    digest = hashlib.sha256(json.dumps(sorted(entries), separators=(",", ":")).encode("utf-8"))
+    return f"dir:{digest.hexdigest()}"
+
+
+def resource_paths(client_jar, resource_sources):
+    """Chemins des sources dans l'ordre de **priorité décroissante** : les packs ``resource_sources`` (le premier qui
+    fournit un chemin l'emporte), puis ``client_jar`` en dernier. ``Uncertain`` si une liste est incohérente."""
+    packs = tuple(resource_sources or ())
+    if (any(not isinstance(p, (str, os.PathLike)) or not str(p) for p in packs)
+            or (client_jar is not None and (not isinstance(client_jar, (str, os.PathLike)) or not str(client_jar)))):
+        raise Uncertain("Sources de ressources : chemins invalides.")
+    paths = [*packs, *([client_jar] if client_jar is not None else [])]
+    if not paths or len(paths) > MAX_RESOURCE_SOURCES:
+        raise Uncertain("Sources de ressources : entre 1 et 17 sources attendues.")
+    return tuple(paths)
+
+
+def resource_stack_signature(client_jar, resource_sources):
+    """Empreinte ordonnée de toutes les sources (voir ``resource_signature``) ; les chemins n'y entrent pas."""
+    parts = [resource_signature(path) for path in resource_paths(client_jar, resource_sources)]
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+class ResourceStack:
+    """Sources ordonnées par priorité décroissante : ``read`` rend le fichier de la première qui le fournit (le jar du
+    client est donc en dernier). Lecture seule ; ``close`` ferme les archives."""
+
+    def __init__(self, sources):
+        self.sources = tuple(sources)
+
+    def read(self, path):
+        for source in self.sources:
+            data = source.read(path)
+            if data is not None:
+                return data
+        return None
+
+    def paths(self):
+        found = set()
+        for source in self.sources:
+            found.update(source.paths())
+            if len(found) > MAX_RESOURCE_ENTRIES:
+                raise Uncertain("Sources de ressources : trop de fichiers.")
+        return tuple(sorted(found))
+
+    @property
+    def errors(self):
+        return sum(source.errors for source in self.sources)
+
+    @property
+    def refused(self):
+        return sum(source.refused for source in self.sources)
+
+    def close(self):
+        for source in self.sources:
+            source.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def open_resource_stack(client_jar, resource_sources, *, max_bytes=MAX_RESOURCE_BYTES):
+    """``(pile, problèmes)``. Si une source est introuvable, tronquée ou illisible, la pile **entière** est refusée
+    (``None``) avec un ``Problem`` explicite : une source manquante pourrait masquer ou remplacer des textures, donc
+    l'identification par gabarits reste désactivée plutôt que d'être tentée sur une pile incomplète. Aucun chemin
+    n'entre dans les ``Problem`` (seulement le rang de la source)."""
+    try:
+        paths = resource_paths(client_jar, resource_sources)
+    except Uncertain as error:
+        return None, (Problem("unreadable", "identity.sources", str(error)),)
+    opened, problems = [], []
+    for rank, path in enumerate(paths):
+        label = "client_jar" if client_jar is not None and rank == len(paths) - 1 else f"resource_sources[{rank}]"
+        try:
+            opened.append(ResourceSource(path, max_bytes=max_bytes))
+        except Uncertain as error:
+            problems.append(Problem("unreadable", "identity.sources", f"{label} : {error}"))
+    if problems:
+        for source in opened:
+            source.close()
+        return None, tuple(problems)
+    return ResourceStack(opened), ()

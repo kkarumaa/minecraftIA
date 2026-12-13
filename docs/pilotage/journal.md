@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lot ID2 : sources, configuration, cache et lecteur composite (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Rendre les gabarits d’ID1 utilisables par l’observateur d’écran.
+- **Réalisé** — `runtime/client_files.py`, `runtime/identity_store.py` (nouveau), `runtime/screen_observer.py`, `src/minecraftia/state.py`, `src/minecraftia/screen_identity.py` (nouveau), README, 49 tests (`test_client_resources.py`, `test_screen_identity.py`). Ordre de priorité des packs aligné dans `identification-objets.md` (décroissant). Avancement consigné.
+- **Vérifications** — Simulation : 1 287 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant (mineurs : clé additive `identity_sources` au contexte, constantes homonymes 16/17, protection du cache dépendante d’`instance_dir`). Hors jeu sur le jar réel : construction correcte, mais aucune identification réussie sur les captures existantes.
+- **Décisions** — Chef de projet : garder la clé additive `identity_sources` (informative, absente sans configuration).
+- **Non terminé / blocages** — Mesure en jeu d’un charbon dans une case de coffre (accord du joueur requis) ; barre rapide translucide et pile portée à traiter en ID3/ID4.
+- **Passation** — Proposer au joueur un essai hors entrée de jeu (capture d’un coffre ouvert contenant du charbon, avec `client_jar` configuré dans la configuration de qualification), puis ID3 et ID4.
+
 ## 2026-12-13 — Lot ID1 : gabarits d’objets plats (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
