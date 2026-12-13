@@ -552,3 +552,14 @@ Constat en direct (10.18, 10.20) : un processus lancé coffre ouvert refusait to
 **Règle de démarrage du moteur (décision du joueur, option B).** `Engine.observe` exigeait, pour la première lecture d’une session, la vue de jeu à l’origine. Désormais, tant que `started` est faux : une lecture en vue de jeu à l’origine démarre la session comme avant ; une lecture sur l’écran `coffre`, `check_state` conservé (zone, dimension, immobilité) et position à l’origine, est rendue **sans poser `started`** (seul `close` est offert, l’identité du coffre étant inconnue) ; tout autre écran (pause, autre menu) ou toute position hors zone ou hors origine reste refusé (« Le démarrage exige la vue de jeu à l’origine configurée »). Le démarrage complet attend donc une lecture en vue de jeu à l’origine, après la fermeture. `state.Reading.empty_hands` est annoté `bool | None`.
 
 À qualifier en jeu : lecture d’un coffre déjà ouvert par un nouveau processus (`reading.empty_hands` nul, `open_chest` nul), puis `close` confirmé par le retour en vue de jeu, mains relues, et démarrage complet.
+
+### 10.22 Nouveau processus démarré coffre ouvert, en direct
+
+Essai autorisé le 2026-12-13 sur `b3c0c33`, Minecraft Java 1.20.6 vanilla en solo, instance FTB relancée par l’opérateur, `MinecraftIA-Qualification` restauré, échelle 4, gabarits actifs. Préparation par l’opérateur (entretien, regard vers le coffre, 16 charbons), puis `open` par une `screen-session` (premier processus, confirmé). Un second processus `json --screen` démarre alors coffre ouvert :
+
+- `state` lisible dès la première requête : écran `coffre`, `empty_hands` `null`, `open_chest` `null` ;
+- `execute open`, `sleep` et `transfer_exact` (dépôt de 16 charbons) : **refusés avant toute entrée** (« capacité indisponible dans cette session ») ;
+- `execute close` : **confirmé** ; lectures suivantes en vue de jeu, `empty_hands` `true` (démarrage complet).
+
+Conclusion : la règle de la section 10.21 (mains inconnues publiées `null` sous un menu, option B du démarrage) est qualifiée en direct pour ce scénario.
+

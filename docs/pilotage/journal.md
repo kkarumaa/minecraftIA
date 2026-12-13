@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Nouveau processus démarré coffre ouvert : qualification en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier en direct la règle de la section 10.21, avec l’accord du joueur.
+- **Réalisé** — `b3c0c33` poussé avec l’accord du joueur. Monde restauré, instance relancée, coffre ouvert par une `screen-session`, puis second processus `json --screen` (`second.py`, copie locale sous `captures/qualification-e6/operateur/`). Section 10.22 d’`execution-ecran.md` ; dette retirée d’`etat.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, échelle 4 : `state` lisible (mains et coffre `null`), trois refus sans entrée, `close` confirmé, mains relues vides. Aucune mesure automatisée nouvelle.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Échelles 2 et 3 (réglage du client à convenir avec le joueur), objets non plats, ID3, ID4. Jeu laissé ouvert en vue de jeu, 16 charbons dans l’inventaire.
+- **Passation** — Contexte du chef de projet presque plein : prochain chef de projet à partir d’`etat.md` et de ce journal ; engager ID3 (piles non identifiées dans le moteur) et ID4 (survol).
+
 ## 2026-12-13 — Nouveau processus démarré coffre ouvert (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
