@@ -291,10 +291,11 @@ class Engine:
         self.latest = state
         if not self.started and self.capabilities():
             check_state(self.config, state.reading)
-            if (state.reading.screen != "jeu"
+            if (state.reading.screen not in ("jeu", "coffre")
                     or math.dist(state.reading.position, self.config.zone.origin) > ORIGIN_ERROR):
                 raise Uncertain("Le démarrage exige la vue de jeu à l’origine configurée.")
-            self.started = True
+            if state.reading.screen == "jeu":  # coffre déjà ouvert : lecture rendue, démarrage après le retour en jeu
+                self.started = True
         return state
 
     def state(self):

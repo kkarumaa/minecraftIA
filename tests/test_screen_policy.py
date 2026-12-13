@@ -474,6 +474,11 @@ class TestCapabilityMask(unittest.TestCase):
         self.assertEqual(removals[0].reason, CapabilityReason.UNREADABLE)  # le pire motif l'emporte
         self.assertEqual(observation_context(removals)["mode"], "actions")
 
+    def test_unknown_hands_under_a_menu_keep_close_and_transfer_but_remove_open_and_sleep(self):
+        for quality in (Quality.MASKED, Quality.UNREADABLE):
+            removals = capability_mask(observation(empty_hands=bad(quality)), profile())
+            self.assertEqual(self.names(removals), {"open", "sleep"})
+
     def test_unreadable_slot_removes_transfer_only(self):
         removals = capability_mask(observation(menu_reading=menu(unreadable=True)), profile())
         self.assertEqual(self.names(removals), {"sleep", "transfer_exact"})

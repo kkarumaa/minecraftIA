@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Nouveau processus démarré coffre ouvert (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Lever la dette « mains non établies coffre ouvert » entre processus.
+- **Réalisé** — Analyse : seuls `open` et `sleep` dépendent des mains ; `close` dépend du curseur vide ; `transfer_exact` de l’identité du coffre ouvert. `screen_observation.py` publie `empty_hands = null` sous un menu (qualités `masked`, `unreadable`) ; `interactions.py` exige `empty_hands is True` pour `open` et `sleep` ; `engine.py` (`Engine.observe`) accepte une lecture `coffre` à l’origine sans démarrer la session (option B) ; annotation `state.Reading.empty_hands` en `bool | None`. Tests (`TestNewProcessOnAnAlreadyOpenChest` et tests de lecture, contrats, politique). Section 10.21 d’`execution-ecran.md`, phrase d’`observation-ecran.md` mise à jour.
+- **Vérifications** — Simulation : 1 306 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart : aucun chemin ne traite des mains inconnues comme vides.
+- **Décisions** — Joueur : `null` sous un menu ; option B pour le démarrage.
+- **Non terminé / blocages** — Qualification en jeu (nouveau processus coffre ouvert : `state`, `close`, refus sans entrée) ; échelles 2 et 3 ; ID3, ID4.
+- **Passation** — Qualifier 10.21 en jeu avec l’accord du joueur.
+
 ## 2026-12-13 — `transfer_exact` annoncé au niveau `direct`
 
 - **Agent / modèle** — Claude Code (Opus 5.5).

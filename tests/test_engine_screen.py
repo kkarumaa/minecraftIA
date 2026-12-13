@@ -8,6 +8,7 @@ import json
 import sys
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -824,6 +825,84 @@ class TestExecutionEndToEnd(ExecutionCase):
         self.assertEqual((nothing.status, nothing.reason), ("refused", "stack_precondition"))
         self.assertEqual(self.presses(LEFT_BUTTON), [])
         self.assertEqual(self.game.effects, ["open"])
+
+
+class TestNewProcessOnAnAlreadyOpenChest(ExecutionCase):
+    """Un processus qui démarre coffre ouvert n'a ni vue de jeu antérieure (mains inconnues sous le menu) ni coffre
+    identifié : la lecture et la fermeture n'en dépendent pas, ``open``, ``sleep`` et ``transfer_exact`` si.
+    Résultats en simulation.
+
+    Règle de démarrage : un coffre ouvert à l'origine est lu sans démarrer la session ; le démarrage complet exige la
+    vue de jeu à l'origine."""
+
+    def setUp(self):
+        super().setUp()
+        self.source.world = False  # le coffre est déjà ouvert, curseur garé, avant le premier appel de ce processus
+
+    def inputs(self):
+        return [event for event in self.log if event[0] in ("key", "button", "move", "point")]
+
+    def test_state_is_readable_with_unknown_hands_and_only_close_is_offered(self):
+        state = self.control.observe_idle()
+        self.assertEqual(state.reading.screen, "coffre")
+        self.assertIsNone(state.reading.empty_hands)
+        self.assertIsNone(state.open_chest)
+        self.assertTrue(state.cursor_empty)
+        self.assertEqual(set(self.control.capabilities), {"close"})
+        json.dumps(state.public(), allow_nan=False)
+        self.assertIsNone(state.public()["reading"]["empty_hands"])
+        self.assertEqual(self.inputs(), [])
+
+    def test_a_chest_read_does_not_start_the_session_and_only_close_is_offered(self):
+        state = self.engine.observe()
+        self.assertEqual((state.reading.screen, state.reading.empty_hands, state.open_chest), ("coffre", None, None))
+        self.assertFalse(self.engine.started)
+        self.assertEqual({item["name"] for item in self.engine.capabilities()}, {"close"})
+        self.assertEqual(self.inputs(), [])
+
+    def test_close_then_full_start_in_the_game_view(self):
+        closed = self.propose("close")
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertEqual(self.game.effects, ["close"])
+        self.assertEqual(len(self.presses(ESCAPE)), 1)
+        self.assertEqual(self.desktop.down, set())
+        self.assertIsNone(self.engine.pending)
+        after = self.engine.observe()
+        self.assertEqual(after.reading.screen, "jeu")
+        self.assertIs(after.reading.empty_hands, True)  # relues à l'écran en vue de jeu
+        self.assertTrue(self.engine.started)
+        self.assertGreaterEqual({item["name"] for item in self.engine.capabilities()}, {"open", "close"})
+
+    def test_open_sleep_and_transfer_are_refused_before_any_input_and_before_the_start(self):
+        state = self.engine.observe()
+        for name, args in (("open", {}), ("sleep", {}),
+                           ("transfer_exact", {"direction": "take", "item": "minecraft:cobblestone", "quantity": 64})):
+            with self.subTest(action=name):
+                with self.assertRaises(Uncertain):
+                    plan_observed(self.config, state, name, args)
+                result = self.engine.propose(name, args, state)
+                self.assertNotEqual(result["status"], "confirmed", result)
+        self.assertEqual(self.inputs(), [])
+        self.assertEqual(self.game.effects, [])
+        self.assertIsNone(self.engine.pending)
+        self.assertFalse(self.engine.started)
+
+    def test_another_screen_or_a_position_off_the_origin_still_refuses_the_start(self):
+        self.source.spec = dataclasses.replace(SPEC, position=(100.5, 65.0, 104.5))  # coffre ouvert, hors de l'origine
+        with self.assertRaises(Uncertain):
+            self.engine.observe()
+        self.assertFalse(self.engine.started)
+        self.assertEqual(self.inputs(), [])
+
+    def test_a_pause_or_other_menu_still_refuses_the_start(self):
+        with unittest.mock.patch.object(self.engine.backend, "observe_idle", return_value=self._screen("autre")):
+            with self.assertRaises(Uncertain):
+                self.engine.observe()
+        self.assertFalse(self.engine.started)
+
+    def _screen(self, screen):
+        state = self.control.observe_idle()
+        return dataclasses.replace(state, reading=dataclasses.replace(state.reading, screen=screen))
 
 
 class TestRefusedBeforeInput(unittest.TestCase):

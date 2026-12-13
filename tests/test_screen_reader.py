@@ -688,7 +688,16 @@ class TestMenusAndMemory(unittest.TestCase):
         result = read(scene, cursor=parked(scene))
         menu = result.observation.menu
         self.assertEqual((menu.open_chest.quality, menu.open_chest_partner.quality), (Quality.MASKED,) * 2)
-        refusal(result, "masked")  # mains non connues : le moteur refuse plutôt que de les deviner
+        self.assertFalse(result.observation.world.empty_hands.ok)  # jamais devinées : le champ du monde reste masqué
+        # Nouveau processus sous un menu déjà ouvert : lecture publiée, mains inconnues (``None``), coffre non
+        # identifié (``transfer_exact`` n'est pas offert) ; la fermeture ne dépend que du curseur vide du menu.
+        engine = result.observation.to_engine()
+        self.assertEqual(engine.reading.screen, "coffre")
+        self.assertIsNone(engine.reading.empty_hands)
+        self.assertIsNone(engine.open_chest)
+        self.assertTrue(engine.cursor_empty)
+        self.assertNotIn("empty_hands", engine.metadata["provenance"])
+        json.dumps(engine.public(), allow_nan=False)
 
     def test_old_or_moving_looks_derive_nothing(self):
         scene = chest()
@@ -727,7 +736,8 @@ class TestMenusAndMemory(unittest.TestCase):
         menu = later.observation.menu
         self.assertEqual((menu.open_chest.quality, menu.open_chest_partner.quality), (Quality.MASKED,) * 2)
         self.assertFalse(later.observation.world.empty_hands.ok)
-        refusal(later, "masked")
+        self.assertIsNone(later.observation.to_engine().reading.empty_hands)  # inconnues sous le menu
+        self.assertIsNone(later.observation.to_engine().open_chest)
         self.assertIsNone(later.memory.menu.empty_hands)
 
     def test_menu_memory_within_the_gap_is_kept_and_renewed(self):
@@ -803,7 +813,7 @@ class TestMenusAndMemory(unittest.TestCase):
         self.assertFalse(hands.ok)
         self.assertIsNone(hands.value)
         self.assertEqual(hands.quality, Quality.UNREADABLE)
-        refusal(tooltip, "unreadable", field="empty_hands")
+        self.assertIsNone(tooltip.observation.to_engine().reading.empty_hands)  # inconnues, jamais vides
         probe = chest(slots=chest_slots())
         center = probe.truth["centers"][54]
         floating = self.hands_in_menu(cursor=center, held=("minecraft:coal", 16))
@@ -824,7 +834,7 @@ class TestMenusAndMemory(unittest.TestCase):
                 self.assertIsNone(hands.value)
                 self.assertEqual(hands.quality, Quality.MASKED)
                 self.assertIsNone(after.memory.menu.selected)
-                refusal(after, "masked", field="empty_hands")
+                self.assertIsNone(after.observation.to_engine().reading.empty_hands)  # inconnues, jamais vides
 
     def test_occupied_hands_carried_into_the_menu_are_never_promoted_to_empty(self):
         stack = [("minecraft:coal", 16)] + [None] * 8
@@ -852,7 +862,7 @@ class TestMenusAndMemory(unittest.TestCase):
         scene = chest()
         after = read(scene, cursor=parked(scene), memory=memory)
         self.assertFalse(after.observation.world.empty_hands.ok)
-        refusal(after, "masked", field="empty_hands")
+        self.assertIsNone(after.observation.to_engine().reading.empty_hands)  # inconnues, jamais vides
 
     def test_an_explicitly_occupied_offhand_stays_occupied_with_an_empty_selected_slot(self):
         before = read(world(offhand=("minecraft:torch", 1)))

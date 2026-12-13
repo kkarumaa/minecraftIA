@@ -247,7 +247,7 @@ class Reading:
     phase: str | None  # Une observation écran peut laisser la phase inconnue.
     screen: str
     stationary: bool
-    empty_hands: bool
+    empty_hands: bool | None  # inconnu (None) seulement sous un menu où les mains ne sont pas établies
     target: tuple | None
     day_tick: int | None = None
 

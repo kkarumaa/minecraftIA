@@ -323,6 +323,26 @@ class RefusalTests(unittest.TestCase):
                     exc = self.refused(observation(world=world(**{name: bad(quality)})), quality.value)
                     self.assertIn(name, exc.names)
 
+    def test_hands_are_required_in_the_world_view_but_unknown_hands_under_a_menu_are_published_unknown(self):
+        for quality in (Quality.UNREADABLE, Quality.MASKED):
+            with self.subTest(quality=quality):
+                self.refused(observation(world=world(empty_hands=bad(quality))), quality.value)
+                menu_obs = chest_observation()
+                menu_obs = dataclasses.replace(menu_obs, world=world(empty_hands=bad(quality)))
+                result = menu_obs.to_engine()
+                self.assertIsNone(result.reading.empty_hands)
+                self.assertEqual(result.reading.screen, "coffre")
+                self.assertNotIn("empty_hands", result.metadata["provenance"])
+                self.assertIn("empty_hands", json.dumps(result.public()))
+        # Une valeur établie reste validée ; une trame ancienne ou incohérente refuse toujours, même sous un menu.
+        kept = dataclasses.replace(chest_observation(), world=world(empty_hands=ok(False, source=Source.DERIVED)))
+        self.assertIs(kept.to_engine().reading.empty_hands, False)
+        for quality in (Quality.STALE, Quality.INCONSISTENT):
+            with self.subTest(quality=quality):
+                self.refused(dataclasses.replace(chest_observation(), world=world(empty_hands=bad(quality))),
+                             quality.value, )
+        self.refused(dataclasses.replace(chest_observation(), world=world(empty_hands=ok("oui"))), "unreadable")
+
     def test_unavailable_or_stale_phase_is_optional(self):
         for field in (bad(Quality.MASKED), bad(Quality.INCONSISTENT), ok("jour", at=T - 1)):
             self.assertIsNone(observation(world=world(phase=field)).to_engine().reading.phase)

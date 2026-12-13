@@ -531,3 +531,24 @@ Durées : appel complet `mission_execute`, preuve comprise. Capture finale : 16 
 
 Conclusion : `transfer_exact` est qualifié en direct par le catalogue dans les deux sens, par les deux transports publics, pour un objet plat identifié à l’échelle 4. Restent les échelles 2 et 3, d’autres objets, la fusion dans une pile identique, une destination sans case vide, et le passage de `transfer_exact` au niveau `direct` dans `context.observation.execution`.
 
+
+### 10.21 Nouveau processus sur un coffre déjà ouvert : règle des mains (simulation)
+
+Constat en direct (10.18, 10.20) : un processus lancé coffre ouvert refusait toute lecture (`Champs non validés (masked) : empty_hands`), car les mains vides ne sont établies qu’en vue de jeu puis reportées dans le menu.
+
+**Ce que chaque opération exige vraiment.**
+
+| Opération | Lit les mains ? | Exige |
+| --- | --- | --- |
+| `open`, `sleep` | oui, en vue de jeu (garde `reading.empty_hands is True`) | mains vides établies, inchangé |
+| `close` | non | menu de coffre, curseur vide lu dans le menu |
+| `transfer_exact` | non (Maj + clic sur une case lue) | identité du coffre ouvert, curseur vide, cases lues |
+| `state` | non | champs du monde ; mains seulement en vue de jeu |
+
+**Règle.** `ScreenObservation.to_engine` n’exige `empty_hands` qu’en vue de jeu. Sous un menu, un champ non établi (qualité `masked` ou `unreadable` : nouveau processus, case choisie illisible) est publié inconnu, `reading.empty_hands = null`, au lieu de refuser toute l’observation ; il n’entre alors ni dans les champs requis ni dans la provenance. Une valeur établie reste validée comme avant, et une qualité `stale` ou `inconsistent` refuse toujours. Le masque de capacités (`screen_policy.REQUIRED`) est inchangé : `open` et `sleep` restent retirés tant que les mains ne sont pas établies, et `close` n’a jamais dépendu d’elles.
+
+**Pourquoi c’est sûr.** Aucune entrée n’est ajoutée : les mains inconnues ne sont jamais prises pour vides (le champ du monde reste non établi, seul le moteur reçoit `null`) ; `open` et `sleep` exigent la vue de jeu et `is True`. Un nouveau processus ne connaît pas non plus le coffre ouvert (identité dérivée de la visée en vue de jeu) : `transfer_exact` reste retiré (`menu.open_chest` masqué) et refusé par le moteur (`open_chest` inconnu), donc le seul effet permis est `close`, sur curseur vide lu dans le menu. Le plan de `close` n’émet que Échap, vérifié ensuite par le retour en vue de jeu, où les mains sont relues à l’écran.
+
+**Règle de démarrage du moteur (décision du joueur, option B).** `Engine.observe` exigeait, pour la première lecture d’une session, la vue de jeu à l’origine. Désormais, tant que `started` est faux : une lecture en vue de jeu à l’origine démarre la session comme avant ; une lecture sur l’écran `coffre`, `check_state` conservé (zone, dimension, immobilité) et position à l’origine, est rendue **sans poser `started`** (seul `close` est offert, l’identité du coffre étant inconnue) ; tout autre écran (pause, autre menu) ou toute position hors zone ou hors origine reste refusé (« Le démarrage exige la vue de jeu à l’origine configurée »). Le démarrage complet attend donc une lecture en vue de jeu à l’origine, après la fermeture. `state.Reading.empty_hands` est annoté `bool | None`.
+
+À qualifier en jeu : lecture d’un coffre déjà ouvert par un nouveau processus (`reading.empty_hands` nul, `open_chest` nul), puis `close` confirmé par le retour en vue de jeu, mains relues, et démarrage complet.

@@ -17,7 +17,7 @@ def plan(config, reading, line, size):
         return plan_move(config, reading, command, args)
     if command == "close" and not args and reading.screen == "coffre":
         return Action(command, keys=("esc",))
-    if command in {"open", "sleep"} and not args and reading.screen == "jeu" and reading.empty_hands:
+    if command in {"open", "sleep"} and not args and reading.screen == "jeu" and reading.empty_hands is True:
         targets = config.chests if command == "open" else ((config.bed,) if config.bed is not None else ())
         phase = "jour" if command == "open" else "nuit"
         phase_ok = reading.phase == phase or command == "open" and not config.require_day

@@ -207,8 +207,16 @@ class ScreenObservation:
         world, menu = self.world, self.menu
         needed = {"interface": self.interface, "position": world.position, "yaw": world.yaw,
                   "pitch": world.pitch, "dimension": world.dimension, "target_block": world.target_block,
-                  "target_type": world.target_type, "stationary": world.stationary,
-                  "empty_hands": world.empty_hands}
+                  "target_type": world.target_type, "stationary": world.stationary}
+        # Mains vides : exigées en vue de jeu, où ``open`` et ``sleep`` en dépendent. Sous un menu, aucune action ne les
+        # lit (``close`` exige le curseur vide lu dans le menu, ``transfer_exact`` l'identité du coffre) : un champ
+        # non établi (nouveau processus sans vue de jeu précédente, case choisie illisible) est transmis inconnu
+        # (``None``) au lieu de refuser toute l'observation. Une valeur établie reste validée comme avant, et une
+        # qualité ``stale`` ou ``inconsistent`` refuse toujours.
+        hands_unknown = (menu is not None and not world.empty_hands.ok
+                         and world.empty_hands.quality in (Quality.MASKED, Quality.UNREADABLE))
+        if not hands_unknown:
+            needed["empty_hands"] = world.empty_hands
         if menu is not None:
             needed["menu.kind"] = menu.kind
         _require(needed)
@@ -230,7 +238,7 @@ class ScreenObservation:
         if self.field_is_current(world.phase):
             _valid(world.phase, "phase", lambda v: v in ("jour", "nuit"))
         stationary = _valid(world.stationary, "stationary", _boolean)
-        hands = _valid(world.empty_hands, "empty_hands", _boolean)
+        hands = None if hands_unknown else _valid(world.empty_hands, "empty_hands", _boolean)
         target = _valid(world.target_block, "target_block", _optional(_block))
         target = None if target is None else tuple(target)
         target_type = _valid(world.target_type, "target_type", _optional(lambda v: isinstance(v, str) and v != ""))
