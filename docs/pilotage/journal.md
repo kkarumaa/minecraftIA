@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Correctif du cadre et lecture de Coal en jeu
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu, `gpt-6.2-sol` au développement et `gpt-6-luna` à la revue indépendante.
+- **Objectif de la session** — Corriger le repérage et la vérification du cadre reproduits en 10.25, puis rejouer le même essai sur le monde restauré.
+- **Réalisé** — Le commit `d35e2e7` vérifie les quatre liserés pour chaque cadre candidat, reconnaît les deux géométries couvertes et exige un candidat unique. Quatre nouveaux tests couvrent notamment le liseré continu teinté, l’ambiguïté, les bords altérés et la preuve de lecture. Le bilan 10.26 et l’annonce de qualification de `screen-session` ont été mis à jour.
+- **Vérifications** — 1 414 tests en simulation, dont deux sautés, sans échec. Ruff, `compileall`, `pip check` et `git diff --check` réussis. Revue indépendante sur 105 tests ciblés et rejeu des trames locales (trois `Coal`, aucun nom sur trois retours). Intégration publique JSON, MCP et `screen-session` vérifiée en simulation. En Minecraft Java 1.20.6 vanilla en solo (FTB), échelle 4, la restauration a comparé 22 fichiers et les trois survols ont lu `Coal` avec retour prouvé en 0,768 à 0,804 s. Le coffre puis Minecraft ont été fermés.
+- **Décisions** — Qualification en direct du survol et de la lecture de cette infobulle de charbon. Les commits restent locaux.
+- **Non terminé / blocages** — Mission avec confirmation par infobulle, apprentissage et réutilisation après redémarrage, puis requalification des parcours publics 10.19 et 10.20. Les autres objets et échelles n’ont pas été essayés pendant cette session.
+- **Passation** — Après autorisation, restaurer le monde de qualification et vérifier une mission `json --screen` avec `mutating`. Relever la confirmation du nom avant le clic et vérifier l’effet depuis une nouvelle observation.
+
 ## 2026-12-13 — Premier essai de survol ID4 en jeu
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu.
