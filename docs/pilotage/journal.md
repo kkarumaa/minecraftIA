@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Abandon de l’attente orpheline et missions aux échelles 3 et 2
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Lever l’attente de 10.30 puis qualifier les échelles 3 et 2, autorisé par le joueur.
+- **Réalisé** — Sauvegarde locale de la mémoire, puis `mc.py abandon` de `id3-01ebc7-open` (effet inconnu, aucune entrée). Pour chaque échelle : monde restauré, instance relancée, zone cliente réduite (900 puis 700 pixels de haut), mission `aller_retour.py json`. Fenêtre remise à 2752 × 1104. Section 10.34.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, `en_us` : échelles lues 3 et 2 ; `open`, dépôt, reprise et `close` confirmés à chaque échelle, chaque transfert précédé de `tooltip_confirmed` ; missions `confirmed`. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Autres objets de la série 1, infobulles colorées ou à plusieurs lignes ; ID5, E6.5 ; `memory --backend screen`. Commits locaux non poussés.
+- **Passation** — Proposer au joueur la suite : objets de la série 1, puis ID5 ou E6.5.
+
 ## 2026-12-13 — Abandon explicite d’une attente (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.

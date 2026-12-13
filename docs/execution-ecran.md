@@ -694,3 +694,17 @@ Constat de 10.32 : une attente dont la fenêtre a disparu reste bloquée, `reque
 - **Mission.** Suspendue tant que la dernière requête de la mission est l'abandonnée (`suspension_reason`) ; l'action suivante repart d'une observation fraîche, sous un nouvel identifiant.
 - **Limite.** Un processus `json`/`mcp` resté ouvert garde son attente interne (`Engine.pending`) : il doit être relancé.
 - **À qualifier en jeu.** Abandon de `id3-01ebc7-open` sur la mémoire réelle puis action suivante acceptée depuis une observation fraîche.
+
+### 10.34 Missions aux échelles 3 et 2, en direct
+
+Essai autorisé le 2026-12-14 sur `7a34e44` (correctif d’ancrage F3 de 10.31 inclus), Minecraft Java 1.20.6 vanilla en solo, instance FTB, `en_us`, `config-identification.json`, `mutating`. Échelle automatique (`guiScale:0`) : l’opérateur réduit la zone cliente par `SetWindowPos` après le chargement du monde, sans modifier les options ; le monde est restauré avant chaque passage. Préalable : l’attente `id3-01ebc7-open` de 10.30 a été abandonnée par `mc.py abandon` (mémoire locale sauvegardée avant).
+
+| Zone cliente | Échelle lue | `open` | Dépôt | Reprise | `close` | Mission |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2752 × 900 | 3 | 0,73 s | 2,08 s | 1,91 s | 0,50 s | `confirmed` |
+| 2752 × 700 | 2 | 0,62 s | 1,93 s | 1,83 s | 0,44 s | `confirmed` |
+
+À chaque échelle : première trame de preuve d’ouverture à 172 ms, charbon identifié par gabarit dans la barre et dans le coffre, chaque transfert précédé de `tooltip_confirmed` (« l’infobulle nomme minecraft:coal »), puis garde, clic et `transfer_done` ; cinq critères confirmés. Le refus de 10.30 (lecture du coffre à 2752 × 900) ne se reproduit pas : la cause d’ancrage identifiée en 10.31 est confirmée en pratique. La fenêtre a été remise à 2752 × 1104 après l’essai.
+
+Conclusion : lecture, identification du charbon, survol, confirmation par l’infobulle et transfert sont qualifiés en direct aux échelles 2, 3 et 4 pour la mission de charbon.
+
