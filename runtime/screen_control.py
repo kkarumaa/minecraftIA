@@ -141,7 +141,7 @@ SESSION_QUALIFICATION = {
     "close": "simulation seulement : à qualifier en direct",
     "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
                 "transfer_exact du catalogue de même)",
-    "hover": "simulation seulement (lot ID4) : à qualifier en direct (survol sans clic, lecture de l'infobulle)",
+    "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
 # Niveau de qualification de l'exécution par capacité du catalogue, exposé à la manageuse (``context.observation.

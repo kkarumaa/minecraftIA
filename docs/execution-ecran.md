@@ -594,3 +594,14 @@ Essai autorisé le 2026-12-13 sur `a78df6b`, Minecraft Java 1.20.6 vanilla en so
 - **Diagnostic hors jeu sur la première trame.** Le liseré supérieur passe dans la plage de couleur attendue sur deux segments de 64 et 32 px natifs, séparés par un écart de 8 px. Le premier segment s’arrête au milieu du texte et sa fin devient à tort le bord droit proposé. La relecture des glyphes dans une région mesurée séparément lit `Coal`. Même avec cette région, les liserés gauche et haut sortent par endroits de la plage de couleur et font échouer le contrôle complet.
 
 Le déplacement et le retour sont établis pour cette pile et cette interface. La lecture automatique du nom ne passe pas. La confirmation ID4 avec `mutating` et l’apprentissage avec `learn` restent à qualifier. Les trames, mesures brutes et journaux restent dans les dossiers locaux ignorés.
+
+### 10.26 Lecture de l’infobulle après correction
+
+Le lecteur vérifie les quatre liserés avant de retenir un candidat. Il accepte la géométrie à liseré supérieur continu sur toute la largeur du cadre observé en 10.25, ainsi que celle dont le liseré supérieur s’arrête à la largeur du texte. Il exige un cadre unique et conserve les contrôles d’encre, d’ombre, de silhouette et d’avance des glyphes. En rejeu passif, les trois anciennes trames survolées rendent `Coal` et les trois trames garées ne donnent aucun nom dans la zone de recherche.
+
+Nouvel essai autorisé le 2026-12-13 sur `0db9a3e` augmenté du correctif consigné avec ce bilan. Même instance FTB Minecraft Java 1.20.6 vanilla en solo, monde `MinecraftIA-Qualification` restauré et égal à sa copie de référence (22 fichiers comparés), fenêtre cliente 2752 × 1104, échelle 4, langue `en_us`. La pile de 16 charbons a été préparée par `/give`. L’ouverture du coffre et une lecture distincte du menu ont précédé le stationnement.
+
+- Les trois `hover 54` ont rendu `tooltip_read`, nom `Coal`, et prouvé le retour du pointeur. La région du texte mesure 92 × 36 px natifs. Son origine est décalée de 12 px GUI vers la droite et de 12 px GUI vers le haut par rapport au curseur.
+- Les cycles de survol, lecture et preuve de retour ont pris 0,804 s, 0,768 s et 0,802 s. La fermeture du coffre a été confirmée et Minecraft a été fermé après l’essai.
+
+La lecture est qualifiée pour cette infobulle et cette variante. La mission avec confirmation par infobulle (`mutating`), l’apprentissage `learn` avec rechargement et les autres objets ou échelles demandent leurs propres essais. Les preuves brutes restent dans les dossiers locaux ignorés.

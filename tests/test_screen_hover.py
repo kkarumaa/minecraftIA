@@ -40,7 +40,7 @@ from minecraftia.screen_identity import needs_tooltip_confirmation
 from minecraftia.screen_input import LEFT_BUTTON, InputRefused
 from minecraftia.screen_menus import read_interface
 from minecraftia.screen_observation import Field, Quality, Source
-from minecraftia.screen_text import TemplateGlyphReader
+from minecraftia.screen_text import TemplateGlyphReader, TextStyle
 from minecraftia.state import Config, IdentityConfig, Uncertain
 
 SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(102, 65, 100),
@@ -53,7 +53,7 @@ NAME_OF = {COBBLE: "Cobblestone", IRON: "Iron Ingot", TORCH: "Torch"}
 TAKE = {"direction": "take", "item": COBBLE, "quantity": 64}
 
 
-def draw_tooltip(canvas, name, x, y, scale):
+def draw_tooltip(canvas, name, x, y, scale, *, full_width=False, ink=(252, 252, 252)):
     """Infobulle fictive à une ligne, au format mesuré (liserés, fond, encre et ombre) ; ``x, y`` : origine du texte."""
     width, height = (len(name) * fx.ADVANCE + 2) * scale, (fx.GLYPH_H + 1) * scale
     canvas.rect(x - 3 * scale, y - 3 * scale, width + 4 * scale, height + 5 * scale, (27, 12, 27))
@@ -61,10 +61,18 @@ def draw_tooltip(canvas, name, x, y, scale):
     canvas.rect(x - 3 * scale, y, scale, height, (39, 20, 92))
     canvas.rect(x + width, y, scale, height, (38, 6, 82))
     canvas.rect(x, y + height + scale, width, scale, (29, 6, 62))
+    if full_width:
+        # Le liseré rejoint les montants. Avec l'ancienne plage, une teinte sombre
+        # au milieu et les extrémités plus claires découpaient sa partie visible.
+        canvas.rect(x - 3 * scale, y - 3 * scale, width + 4 * scale, scale, (46, 10, 101))
+        canvas.rect(x - 2 * scale, y - 3 * scale, width // 2, scale, (44, 8, 99))
+        canvas.rect(x + width // 2, y - 3 * scale, width // 2, scale, (40, 4, 95))
+        canvas.rect(x - 3 * scale, y + height + scale, width + 4 * scale, scale, (29, 6, 62))
+        canvas.rect(x - 3 * scale, y, scale, height, (26, 2, 56))
     for advance, char in enumerate(name):
         canvas.glyph(x + (advance * fx.ADVANCE + 1) * scale, y + scale, char, scale, (62, 62, 62))
     for advance, char in enumerate(name):
-        canvas.glyph(x + advance * fx.ADVANCE * scale, y, char, scale, (252, 252, 252))
+        canvas.glyph(x + advance * fx.ADVANCE * scale, y, char, scale, ink)
     return Rect(x, y, width, height)
 
 
@@ -188,6 +196,20 @@ class TooltipPureTests(unittest.TestCase):
                 name = read_hover_tooltip(frame, cursor, [self.reader(scale)], captured_at=1.0)
                 self.assertEqual((name.ok, name.value), (True, "Iron Ingot"))
 
+    def test_a_continuous_tinted_border_can_extend_beyond_the_text_on_both_sides(self):
+        scale, name = 4, "Torch"
+        reader = self.reader(scale)
+        cursor = (636, 322)
+        width = (len(name) * fx.ADVANCE + 2) * scale
+        for x in (cursor[0] + 12 * scale, cursor[0] - 12 * scale - width):
+            with self.subTest(x=x):
+                canvas = fx.Canvas(1280, 720)
+                expected = draw_tooltip(canvas, name, x, cursor[1] - 12 * scale, scale, full_width=True)
+                frame = canvas.freeze()
+                self.assertEqual(locate_tooltip(frame, cursor, scale, reader.line_height)[0], expected)
+                result = read_hover_tooltip(frame, cursor, [reader], captured_at=1.0)
+                self.assertEqual((result.ok, result.value), (True, name))
+
     def test_a_tooltip_flipped_to_the_left_or_clamped_vertically_is_still_found(self):
         scale, name = 2, "Iron Ingot"
         width = (len(name) * fx.ADVANCE + 2) * scale
@@ -215,12 +237,75 @@ class TooltipPureTests(unittest.TestCase):
         far = self.frame("Torch", cursor, at=(cursor[0] + 400, cursor[1] - 24))
         self.assertIsNone(locate_tooltip(far, cursor, 2, self.reader().line_height)[0])
 
-    def test_a_tooltip_with_a_second_line_or_a_wrong_color_is_not_read(self):
-        cursor = (300, 200)
+    def test_two_frames_with_identical_horizontal_edges_are_ambiguous(self):
+        cursor, scale = (420, 300), 4
+        reader = self.reader(scale)
+        x = cursor[0] + 12 * scale
         canvas = fx.Canvas(1280, 720)
-        rect = draw_tooltip(canvas, "Iron Ingot", cursor[0] + 24, cursor[1] - 24, 2)
-        canvas.rect(rect.x, rect.bottom + 2, rect.width, 2, (27, 12, 27))  # le liseré bas disparaît : autre ligne
-        self.assertFalse(read_hover_tooltip(canvas.freeze(), cursor, [self.reader()], captured_at=1.0).ok)
+        for y in (cursor[1] - 17 * scale, cursor[1] + 10 * scale):
+            draw_tooltip(canvas, "Torch", x, y, scale, full_width=True)
+        frame = canvas.freeze()
+        rect, detail = locate_tooltip(frame, cursor, scale, reader.line_height)
+        self.assertIsNone(rect)
+        self.assertIn("ambigu", detail)
+        self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
+
+    def test_a_tooltip_with_a_second_line_or_a_wrong_color_is_not_read(self):
+        cursor, scale = (300, 200), 4
+        reader = self.reader(scale)
+        x, y = cursor[0] + 12 * scale, cursor[1] - 12 * scale
+        for second_line in (False, True):
+            with self.subTest(second_line=second_line):
+                canvas = fx.Canvas(1280, 720)
+                gold = (255, 255, 85)
+                ink = (252, 252, 252) if second_line else gold
+                rect = draw_tooltip(canvas, "Iron Ingot", x, y, scale, full_width=True, ink=ink)
+                if second_line:
+                    canvas.rect(x - 3 * scale, rect.bottom + scale, rect.width + 4 * scale, scale, (27, 12, 27))
+                    canvas.text(x, rect.bottom + scale, "Torch", scale)
+                    canvas.rect(x - 3 * scale, rect.bottom + rect.height + scale,
+                                rect.width + 4 * scale, scale, (29, 6, 62))
+                gold_reader = TemplateGlyphReader(fx.fictive_font(), scale, style=TextStyle(gold, (62, 62, 62)))
+                self.assertFalse(read_hover_tooltip(canvas.freeze(), cursor, [reader, gold_reader], captured_at=1.0).ok)
+
+    def test_a_missing_altered_or_clipped_border_cannot_locate_a_tooltip(self):
+        cursor, scale = (300, 200), 4
+        reader = self.reader(scale)
+        x, y = cursor[0] + 12 * scale, cursor[1] - 12 * scale
+        for defect in ("top", "bottom", "left", "right", "clipped"):
+            with self.subTest(defect=defect):
+                width = x + (len("Torch") * fx.ADVANCE + 2) * scale if defect == "clipped" else 1280
+                canvas = fx.Canvas(width, 720)
+                expected = draw_tooltip(canvas, "Torch", x, y, scale, full_width=True)
+                if defect != "clipped":
+                    missing = {
+                        "top": (x, y - 3 * scale, expected.width, scale),
+                        "bottom": (x - 3 * scale, expected.bottom + scale, 1, 1),
+                        "left": (x - 3 * scale, y + scale, 1, 1),
+                        "right": (expected.right, y + scale, 1, 1),
+                    }
+                    canvas.rect(*missing[defect], (27, 12, 27))
+                frame = canvas.freeze()
+                self.assertIsNone(locate_tooltip(frame, cursor, scale, reader.line_height)[0])
+                self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
+
+    def test_a_complete_frame_still_requires_exact_shadow_and_glyph_advance(self):
+        cursor, scale = (300, 200), 4
+        reader = self.reader(scale)
+        x, y = cursor[0] + 12 * scale, cursor[1] - 12 * scale
+        for defect in ("shadow", "advance"):
+            with self.subTest(defect=defect):
+                canvas = fx.Canvas(1280, 720)
+                # L'espace final n'a aucun pixel d'encre et élargit la région d'un glyphe.
+                name = "Torch " if defect == "advance" else "Torch"
+                expected = draw_tooltip(canvas, name, x, y, scale, full_width=True)
+                if defect == "shadow":
+                    at = canvas.pixels.find(bytes((62, 62, 62)))
+                    self.assertGreaterEqual(at, 0)
+                    canvas.pixels[at:at + 3] = bytes((27, 12, 27))
+                frame = canvas.freeze()
+                self.assertEqual(locate_tooltip(frame, cursor, scale, reader.line_height)[0], expected)
+                self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
 
     def test_confirmation_by_name_agrees_only_on_an_exact_single_identifier(self):
         names = item_names_from_lang(LANG)

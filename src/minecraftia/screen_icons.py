@@ -334,12 +334,38 @@ def item_names_from_lang(lang: Mapping[str, str], *, ignore: Callable[[str], boo
     return ItemNames({name: tuple(sorted(ids)) for name, ids in names.items()})
 
 
+TOOLTIP_TOP_BORDER = ((37, 2, 92), (46, 10, 101))
+TOOLTIP_REACH = 40  # px GUI : fenêtre de recherche verticale autour du curseur
+TOOLTIP_DEFAULT_DX = 12  # px GUI : décalage horizontal du positionneur vanilla par défaut
+
+
 def _rgb_band(rgb, low, high):
-    return ((rgb >= low) & (rgb <= high)).all(axis=-1)
+    red, green, blue = np.moveaxis(rgb, -1, 0)
+    return ((red >= low[0]) & (red <= high[0]) & (green >= low[1]) & (green <= high[1])
+            & (blue >= low[2]) & (blue <= high[2]))
+
+
+def _tooltip_borders_match(pixels, rect, scale, *, full_width=False):
+    x, y, right, bottom = rect.x, rect.y, rect.right, rect.bottom
+    if (x < 3 * scale or y < 3 * scale or right + scale > pixels.shape[1]
+            or bottom + 2 * scale > pixels.shape[0]):
+        return False
+    # Le liseré horizontal peut joindre les montants ou s'arrêter à la largeur du texte.
+    start, end = (x - 3 * scale, right + scale) if full_width else (x, right)
+    lower = pixels[bottom + scale:bottom + 2 * scale, start:end]
+    upper = pixels[y - 3 * scale:y - 2 * scale, start:end]
+    left = pixels[y:bottom, x - 3 * scale:x - 2 * scale]
+    right_edge = pixels[y:bottom, right:right + scale]
+    # Les deux plages du montant gauche couvrent les teintes mesurées sans étendre les autres liserés.
+    return (_rgb_band(lower, (25, 2, 52), (33, 23, 81)).all()
+            and _rgb_band(upper, *TOOLTIP_TOP_BORDER).all()
+            and (_rgb_band(left, (26, 2, 56), (41, 8, 91))
+                 | _rgb_band(left, (30, 7, 83), (41, 35, 98))).all()
+            and _rgb_band(right_edge, (28, 2, 59), (41, 8, 91)).all())
 
 
 def _read_common_tooltip(frame, rect, reader, captured_at):
-    """Infobulle à une ligne mesurée sur vanilla 1.20.6. Une autre présentation reste à qualifier."""
+    """Infobulle à une ligne mesurée sur le client vanilla de qualification."""
     scale = reader.scale
 
     def unreadable(detail):
@@ -356,15 +382,8 @@ def _read_common_tooltip(frame, rect, reader, captured_at):
 
     pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
     pixels = pixels.reshape(frame.height, frame.width, 3)
-    # Liserés violets à trois cellules du début du texte et deux après sa largeur.
     # Le liseré du bas confirme que d'autres lignes ne sont pas cachées par le recadrage.
-    borders = (
-        (pixels[y - 3 * scale:y - 2 * scale, x:right], (38, 3, 93), (44, 9, 100)),
-        (pixels[bottom + scale:bottom + 2 * scale, x:right], (25, 2, 52), (33, 23, 81)),
-        (pixels[y:bottom, x - 3 * scale:x - 2 * scale], (30, 7, 83), (41, 35, 98)),
-        (pixels[y:bottom, right:right + scale], (28, 2, 59), (41, 8, 91)),
-    )
-    if not all(_rgb_band(region, low, high).all() for region, low, high in borders):
+    if not _tooltip_borders_match(pixels, rect, scale):
         return unreadable("liserés de l'infobulle à une ligne non vérifiés")
 
     line = pixels[y:bottom, x:right].reshape(height, scale, width, scale, 3)
@@ -412,57 +431,52 @@ def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
     return unreadable or Field.unknown(Quality.MASKED, captured_at, "nom d'infobulle illisible")
 
 
-TOOLTIP_TOP_BORDER = ((38, 3, 93), (44, 9, 100))  # liseré haut mesuré (voir ``_read_common_tooltip``)
-TOOLTIP_REACH = 40  # px GUI : fenêtre de recherche verticale autour du curseur
-TOOLTIP_DEFAULT_DX = 12  # px GUI : l'infobulle de vanilla naît à 12 px à droite du curseur (positionneur par défaut)
-
-
 def locate_tooltip(frame, cursor_xy, scale, line_height) -> tuple[Rect | None, str]:
-    """Repère la première ligne de l'infobulle d'un survol (lot ID4) : ``(rect, détail)``, ``rect`` valant ``None``
-    si aucun cadre unique n'est trouvé. Pure : elle cherche, près du curseur, une bande de liseré haut violet
-    (``_read_common_tooltip`` en vérifie ensuite les quatre côtés, les glyphes et leur avance : un repérage faux
-    ne produit jamais un nom).
+    """Repère un cadre violet complet à une ligne dont l'un des bords est à la distance attendue du curseur.
 
-    Position de vanilla (positionneur par défaut, **à qualifier** hors échelle 4) : texte à 12 px GUI à droite du
-    curseur ; si le cadre déborde à droite il passe à gauche du curseur, et un cadre qui déborde en bas remonte. Le
-    repérage accepte donc un bord gauche près de ``curseur + 12`` ou un bord droit près de ``curseur - 12``
-    (à 2 px GUI près) à n'importe quelle hauteur de la fenêtre de recherche, et **exige un seul cadre** : deux
-    candidats distincts donnent ``None`` (ambigu)."""
+    Le texte débute normalement à 12 px GUI à droite du curseur. L'infobulle peut passer à gauche ou remonter
+    si elle déborde. Deux cadres à la distance attendue sont ambigus, même s'ils ont la même largeur.
+    """
     if (not frame_ok(frame) or type(scale) is not int or scale < 1 or type(line_height) is not int
-            or not isinstance(cursor_xy, tuple) or len(cursor_xy) != 2):
+            or line_height < scale or line_height % scale or not isinstance(cursor_xy, tuple)
+            or len(cursor_xy) != 2 or any(type(coord) is not int for coord in cursor_xy)):
         return None, "trame, échelle ou curseur invalide"
     cx, cy = cursor_xy
-    top, bottom = max(0, cy - TOOLTIP_REACH * scale), min(frame.height, cy + TOOLTIP_REACH * scale)
-    if bottom <= top:
+    if not (0 <= cx < frame.width and 0 <= cy < frame.height):
         return None, "curseur hors de la trame"
+    top, bottom = max(0, cy - TOOLTIP_REACH * scale), min(frame.height, cy + TOOLTIP_REACH * scale)
     pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
-    window = pixels.reshape(frame.height, frame.width, 3)[top:bottom]
-    mask = _rgb_band(window, *TOOLTIP_TOP_BORDER)
+    pixels = pixels.reshape(frame.height, frame.width, 3)
+    mask = _rgb_band(pixels[top:bottom], *TOOLTIP_TOP_BORDER)
     minimum, slack = 3 * scale, 2 * scale
-    found: dict[tuple[int, int], int] = {}
+    found = None
     for row in np.flatnonzero(mask.sum(axis=1) >= minimum):
-        padded = np.concatenate(([0], mask[row].astype(np.int8), [0]))
-        edges = np.flatnonzero(np.diff(padded))
+        y = top + int(row) + 3 * scale
+        edges = np.flatnonzero(np.diff(np.r_[False, mask[row], False]))
         for start, end in zip(edges[::2], edges[1::2], strict=True):
             start, end = int(start), int(end)
-            if end - start < minimum or (end - start) % scale:
+            if (end - start) % scale:
                 continue
-            on_right = abs(start - (cx + TOOLTIP_DEFAULT_DX * scale)) <= slack
-            on_left = abs(end - (cx - TOOLTIP_DEFAULT_DX * scale)) <= slack + 3 * scale
-            if on_right or on_left:
-                found.setdefault((start, end), top + int(row))
-    if not found:
-        return None, "aucun cadre d'infobulle près du curseur"
-    if len(found) > 1:
-        return None, f"{len(found)} cadres d'infobulle candidats : ambigu"
-    (start, end), row = next(iter(found.items()))
-    return Rect(start, row + 3 * scale, end - start, line_height), "cadre d'infobulle repéré"
+            for x, right in ((start + 3 * scale, end - scale), (start, end)):
+                if right - x < minimum:
+                    continue
+                on_right = abs(x - (cx + TOOLTIP_DEFAULT_DX * scale)) <= slack
+                on_left = abs(right - (cx - TOOLTIP_DEFAULT_DX * scale)) <= slack + 3 * scale
+                if not (on_right or on_left):
+                    continue
+                rect = Rect(x, y, right - x, line_height)
+                if _tooltip_borders_match(pixels, rect, scale, full_width=(x != start)):
+                    if found is not None:
+                        return None, "plusieurs cadres d'infobulle candidats : ambigu"
+                    found = rect
+    if found is None:
+        return None, "aucun cadre d'infobulle complet près du curseur"
+    return found, "cadre d'infobulle repéré"
 
 
 def read_hover_tooltip(frame, cursor_xy, readers, *, captured_at) -> Field[str]:
-    """Nom lu dans l'infobulle d'une trame de survol : ``locate_tooltip`` puis ``read_tooltip_name``. Illisible
-    (``Quality.MASKED`` ou ``UNREADABLE``) si le cadre n'est pas repéré ou si le nom ne se lit pas."""
-    readers = [r for r in readers if isinstance(r, TemplateGlyphReader)]
+    """Nom d'une infobulle ordinaire d'une trame de survol, avec vérification du cadre et de la ligne."""
+    readers = [r for r in readers if isinstance(r, TemplateGlyphReader) and r.style == TOOLTIP_STYLE]
     if not readers or len({(r.scale, r.line_height) for r in readers}) != 1:
         return Field.unknown(Quality.UNREADABLE, captured_at, "aucun lecteur de texte cohérent pour l'infobulle")
     rect, detail = locate_tooltip(frame, cursor_xy, readers[0].scale, readers[0].line_height)
