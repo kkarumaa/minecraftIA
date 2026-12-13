@@ -18,6 +18,26 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Stationnement sous titre masqué vérifié en simulation
+
+- **Agent / modèle** — Codex à l’intégration, GPT-6.2 Sol au développement, GPT-6 Luna à la vérification indépendante.
+- **Objectif de la session** — Rétablir la preuve de pose quand l’infobulle de la destination masque le titre du coffre.
+- **Réalisé** — Lecture interne de continuité pour la pose en attente, vérification du panneau sur une capture de l’exécuteur et un déplacement borné, suivi de la preuve normale du coffre et de la pose. Sept régressions et section 10.10 d’`execution-ecran.md`.
+- **Vérifications** — Sur `1342146` avec le correctif, 1 114 tests, dont un sauté, sans échec. Ruff, `compileall`, `pip check` et `git diff --check` réussis. Revue indépendante des chemins nominaux et des refus. Rejeu des trames client existantes avec ancre de coffre reconstituée et quatre commandes confirmées dans une seule `screen-session` simulée.
+- **Décisions** — Publication de l’interface inconnue jusqu’à la lecture d’un titre accepté. La voie de stationnement ne donne accès qu’à un déplacement dans le contexte du clic de pose déjà émis. Aucune répétition du mouvement à la réconciliation.
+- **Non terminé / blocages** — Preuve de pose et fermeture à qualifier en jeu. Le monde de qualification a été modifié lors du dernier essai et doit être restauré.
+- **Passation** — Après autorisation, restaurer `MinecraftIA-Qualification` et rejouer les quatre commandes dans un seul processus sur l’instance FTB vanilla 1.20.6.
+
+## 2026-12-12 — Rejeu du titre masqué et interruption
+
+- **Agent / modèle** — Codex au rejeu, GPT-6.2 Sol au diagnostic du correctif.
+- **Objectif de la session** — Reproduire hors jeu la suspension observée après la pose.
+- **Réalisé** — Le rejeu confirme le titre masqué, la géométrie brute du coffre et le curseur sur la destination. Le lecteur publie une interface inconnue et ne demande pas le stationnement.
+- **Vérifications** — Rejeu des trames client existantes et `git diff --check` sur `1342146`.
+- **Décisions** — Préserver la continuité d’un coffre déjà établi pour autoriser le seul déplacement du pointeur, puis exiger une relecture complète pour la preuve de pose.
+- **Non terminé / blocages** — L’agent a été rappelé à 98 % de la fenêtre d’usage de cinq heures. Le diagnostic était disponible et le correctif n’avait pas commencé.
+- **Passation** — Reprendre l’implémentation à la réinitialisation du compteur en conservant les gardes Q7 et Q10.
+
 ## 2026-12-12 — Clic de pose émis sous la garde Q7
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu.

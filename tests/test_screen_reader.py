@@ -647,6 +647,27 @@ class TestMenusAndMemory(unittest.TestCase):
         self.assertEqual(engine.metadata["menu_id"], first.observation.to_engine().metadata["menu_id"])
         self.assertTrue(engine.reading.empty_hands)
 
+    def test_title_obscured_by_a_post_place_tooltip_preserves_only_an_internal_recent_anchor(self):
+        _, opened = self.open_chest()
+        scene = chest(hover_slot=0, tooltip=True)
+        cursor = CursorState(True, scene.truth["centers"][0])
+        first, last = burst(scene, first_cursor=cursor, last_cursor=cursor, seq=10, at=T + 1)
+
+        for slot in (None, 0, 1):
+            with self.subTest(slot=slot):
+                result = read_screen(CONFIG, PROFILE, first, last, session_prefix="scr-test", memory=opened.memory,
+                                     post_place_slot=slot)
+                self.assertTrue(result.interface.title_obscured)
+                self.assertIs(result.observation.interface.value, Interface.UNKNOWN)
+                self.assertIsNone(result.observation.menu)
+                self.assertFalse(result.needs_parking)
+                self.assertEqual(result.memory.menu, opened.memory.menu if slot == 0 else None)
+
+        late = burst(scene, first_cursor=cursor, last_cursor=cursor, seq=10, at=T + CONFIG.max_open_gap + 1)
+        expired = read_screen(CONFIG, PROFILE, *late, session_prefix="scr-test", memory=opened.memory,
+                              post_place_slot=0)
+        self.assertIsNone(expired.memory.menu)
+
     def test_double_chest_identity_has_both_halves(self):
         spec = dataclasses.replace(SPEC, target_props=("facing: east", "type: left"))
         profile = fx.fictive_profile(2, (1280, 800))

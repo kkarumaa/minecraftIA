@@ -599,7 +599,7 @@ def is_blank_frame(frame, spread=6):
 
 
 def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFrame, last: CapturedFrame, *,
-                session_prefix: str, memory: Memory | None = None) -> ScreenRead:
+                session_prefix: str, memory: Memory | None = None, post_place_slot: int | None = None) -> ScreenRead:
     """Assemble une ``ScreenRead`` depuis une rafale de deux trames. Ne lève que pour des paramètres invalides ;
     toute lecture douteuse devient un champ inconnu et un ``Problem``."""
     if (not isinstance(config, ReaderConfig) or not isinstance(profile, ClientProfile)
@@ -685,9 +685,14 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
         problems.append(Problem("session_epoch", "session", reason))
 
     # -- état dérivé : mains vides et identité du coffre en menu ----------------------------------------
+    masked_chest = (post_place_slot is not None and kind is Interface.UNKNOWN and burst_ok and same_interface
+                    and not blank and reason is None and profile.resolution == last.window.size
+                    and _masked_chest_continues(config, memory.menu, post_place_slot, first, last, deep,
+                                                f3_first, f3_last, stationary, problems))
     if not burst_ok or not same_interface or profile.resolution != last.window.size or kind is Interface.UNKNOWN:
         hands = Field.unknown(Quality.MASKED, last.captured_at, "contexte de lecture non confirmé")
-        memory = dataclasses.replace(memory, world=None, menu=None, hands=None)
+        if not masked_chest:
+            memory = dataclasses.replace(memory, world=None, menu=None, hands=None)
     else:
         dim_chest = None
         if kind is Interface.CHEST and (first_dimmed or last_dimmed):
@@ -726,7 +731,25 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
             [*observation.problems, Problem("cursor_not_parked", "menu.slots",
                                             "cases inconnues sous le curseur : garer le curseur et relire")]))
     return ScreenRead(observation, deep, f3_last, hud, memory, last.cursor, want_parking, parking, reason,
-                      observation.problems, last.frame if kind is Interface.CHEST else None)
+                      observation.problems, last.frame if kind is Interface.CHEST or masked_chest else None)
+
+
+def _masked_chest_continues(config, known, slot, first, last, deep, f3_first, f3_last, stationary, problems):
+    """Conserve une ancre récente le temps de garer après une pose. Le coffre reste publié UNKNOWN."""
+    if (known is None or known.open_chest is None or known.confirmed_at is None
+            or not 0 <= first.captured_at - known.confirmed_at <= config.max_open_gap
+            or first.window.minimized or not first.window.foreground or not last.window.foreground
+            or first.window.dpi != last.window.dpi
+            or any(p.code in BLOCKING_PROBLEMS for p in problems)
+            or not stationary.ok or stationary.value is not True
+            or tuple(f3_last.position.value) != known.position
+            or not all(f3.dimension.ok and f3.dimension.value == known.dimension for f3 in (f3_first, f3_last))
+            or not deep.title_obscured or deep.layout is None or deep.menu is None
+            or deep.menu.fingerprint != known.fingerprint or not 0 <= slot < len(deep.layout.slots)):
+        return False
+    cursor = last.cursor
+    return (cursor == first.cursor and cursor.showing and cursor.client_xy is not None
+            and deep.layout.slots[slot].contains(cursor.client_xy) and _same_chest_title(config, first, last, deep))
 
 
 def _phase_sample(capture, kind, f3):
@@ -755,14 +778,16 @@ def _dim_chest_evidence(config, first, last, deep, f3_first, f3_last, first_text
         return False
     # La première trame est lue sans contenu. Les pixels de sa bande de titre
     # doivent donc être ceux du titre accepté sur la dernière trame.
-    region = deep.layout.region("title")
-    height = TemplateGlyphReader(config.font, deep.layout.scale, style=config.menu_style.title).line_height
-    if not np.array_equal(
-        pixels_of(first.frame)[region.y:region.y + height, region.x:region.right],
-        pixels_of(last.frame)[region.y:region.y + height, region.x:region.right],
-    ):
+    if not _same_chest_title(config, first, last, deep):
         return False
     return (f3_last.target_block.value, partner.value)
+
+
+def _same_chest_title(config, first, last, deep):
+    region = deep.layout.region("title")
+    height = TemplateGlyphReader(config.font, deep.layout.scale, style=config.menu_style.title).line_height
+    area = np.s_[region.y:region.y + height, region.x:region.right]
+    return np.array_equal(pixels_of(first.frame)[area], pixels_of(last.frame)[area])
 
 
 def _unique(problems):

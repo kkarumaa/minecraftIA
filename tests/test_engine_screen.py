@@ -518,6 +518,128 @@ class TestExecutionEndToEnd(ExecutionCase):
         self.assertEqual(len(self.presses(LEFT_BUTTON)), 2)
         self.assertIsNone(self.control.carried)
 
+    def open_chest_with_anonymous_carried_stack(self):
+        self.control.observer.config = dataclasses.replace(self.control.observer.config, icons=NullIconReader())
+        self.source.matching_stack_sprites = True
+        self.engine.observe()
+        self.assertEqual(self.propose("open")["status"], "confirmed")
+        self.source.carried = ("minecraft:coal", 16)
+        self.source.cursor = CursorState(True, self.source.park)
+
+    def post_click_moves(self):
+        clicks = self.presses(LEFT_BUTTON)
+        self.assertEqual(len(clicks), 1)
+        return [event for event in self.log[self.log.index(clicks[0]) + 1:] if event[0] == "point"]
+
+    def test_anonymous_placement_parks_when_the_destination_tooltip_masks_the_title(self):
+        self.open_chest_with_anonymous_carried_stack()
+
+        def display_tooltip(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.tooltip = True
+
+        self.desktop.on_input = display_tooltip
+        placed = self.control.place_slot(0)
+        self.assertEqual((placed.status, placed.reason), ("done", "place_done"), placed)
+        self.assertEqual(self.post_click_moves(), [("point", *self.source.park)])
+        self.assertEqual(self.propose("close")["status"], "confirmed")
+
+    def test_tooltip_reconciliation_parks_after_an_interrupted_placement_without_clicking_again(self):
+        self.open_chest_with_anonymous_carried_stack()
+
+        def drop_the_release(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.tooltip = True
+                self.desktop.fail_on = self.desktop.calls
+                self.desktop.failed = False
+
+        self.desktop.on_input = drop_the_release
+        with self.assertRaises(InputAborted) as caught:
+            self.control.place_slot(0)
+        self.assertTrue(caught.exception.emitted)
+        self.assertEqual(self.post_click_moves(), [])
+        result = self.control.reconcile_stack()
+        self.assertEqual((result.status, result.reason), ("done", "place_done"), result)
+        self.assertEqual(self.post_click_moves(), [("point", *self.source.park)])
+
+    def test_masked_title_parking_refuses_a_chest_closed_on_the_executor_frame(self):
+        self.open_chest_with_anonymous_carried_stack()
+
+        def close_after_the_burst(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.tooltip = True
+                close_on = self.source.grabs + 3  # rafale de continuité suivie de la trame d'exécution
+
+                def close(source, grab):
+                    if grab == close_on:
+                        source.world = True
+
+                self.source.on_grab = close
+
+        self.desktop.on_input = close_after_the_burst
+        result = self.control.place_slot(0)
+        self.assertEqual((result.status, result.reason), ("unresolved", "park_context_changed"), result)
+        self.assertIsNotNone(self.control.stack_pending)
+        self.assertEqual(self.post_click_moves(), [])
+        self.assertNotEqual(self.control.reconcile_stack().status, "done")
+        self.assertEqual(self.post_click_moves(), [])
+
+    def test_placement_never_parks_after_a_different_readable_menu_title(self):
+        self.open_chest_with_anonymous_carried_stack()
+
+        def replace_menu_title(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.title = "Store"
+
+        self.desktop.on_input = replace_menu_title
+        result = self.control.place_slot(0)
+        self.assertEqual((result.status, result.reason), ("suspended", "interface_uncertain"), result)
+        self.assertEqual(self.post_click_moves(), [])
+
+    def test_masked_title_with_changed_dpi_discards_the_old_chest_anchor(self):
+        self.open_chest_with_anonymous_carried_stack()
+        original_grab = self.source.grab
+
+        def capture(**options):
+            frame = original_grab(**options)
+            if self.presses(LEFT_BUTTON):
+                return dataclasses.replace(frame, window=dataclasses.replace(frame.window, dpi=120))
+            return frame
+
+        def display_tooltip(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.tooltip = True
+
+        self.source.grab, self.desktop.on_input = capture, display_tooltip
+        result = self.control.place_slot(0)
+        self.assertEqual((result.status, result.reason), ("unresolved", "park_context_changed"), result)
+        self.assertIsNone(self.control.observer.memory.menu)
+        self.assertEqual(self.post_click_moves(), [])
+
+    def test_an_unproven_masked_title_move_is_not_repeated_by_reconcile(self):
+        self.open_chest_with_anonymous_carried_stack()
+
+        def prevent_parking(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.tooltip = True
+            elif event == ("point", *self.source.park) and self.presses(LEFT_BUTTON):
+                self.source.cursor = CursorState(True, self.source.centers[0])
+
+        self.desktop.on_input = prevent_parking
+        result = self.control.place_slot(0)
+        self.assertNotEqual(result.status, "done")
+        self.assertEqual(self.post_click_moves(), [("point", *self.source.park)])
+        self.source.tooltip = False  # le stationnement ordinaire verrait maintenant un titre lisible
+        retry = self.control.reconcile_stack()
+        self.assertEqual((retry.status, retry.reason), ("unresolved", "park_already_attempted"), retry)
+        self.assertEqual(self.post_click_moves(), [("point", *self.source.park)])
+
     def test_anonymous_pickup_does_not_confirm_a_different_sprite_with_the_same_count(self):
         self.control.observer.config = dataclasses.replace(self.control.observer.config, icons=NullIconReader())
         self.source.matching_stack_sprites = True

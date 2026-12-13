@@ -49,6 +49,7 @@ from minecraftia.navigation import angle_difference
 from minecraftia.screen_actions import (
     Decision,
     Effect,
+    Expectation,
     MaintenanceState,
     Next,
     action_limits,
@@ -58,6 +59,7 @@ from minecraftia.screen_actions import (
     decide_park,
     decide_pause_exit,
     make_planner,
+    masked_place_parking,
     observe_state,
     prepare_stack,
     reconcile,
@@ -66,6 +68,7 @@ from minecraftia.screen_actions import (
     verify_pause_exit,
     verify_pickup,
     verify_place,
+    verify_place_parking,
 )
 from minecraftia.screen_aim import (
     DEFAULT_AIM_LIMITS,
@@ -231,8 +234,11 @@ class StackResult:
 class StackPending:
     """Dernier clic de case émis et sa preuve : tant qu'il n'est pas prouvé, aucun autre clic (jamais de renvoi)."""
 
-    def __init__(self, expectation):
+    def __init__(self, expectation, before=None):
         self.expectation, self.checks = expectation, []
+        self.before = before
+        self.masked_parking_attempted = False
+        self.parking_proof = None
 
 
 @dataclass(frozen=True)
@@ -977,10 +983,10 @@ class ScreenControl:
             self.suspended = f"{action}:{code}"
             self._journal("suspended", action, code, detail)
 
-    def _read_for_maintenance(self):
+    def _read_for_maintenance(self, **options):
         """Lecture sans stationnement automatique ; ``None`` si illisible (journalisé). L'arrêt d'urgence remonte."""
         try:
-            return self.observer.observe_report(park=False)
+            return self.observer.observe_report(park=False, **options)
         except Stopped:
             raise
         except Uncertain as error:
@@ -1073,12 +1079,14 @@ class ScreenControl:
         except InputRefused as error:
             attempt = getattr(error, "attempt", None)
             if getattr(error, "emitted", False) and attempt is not None:  # entrée émise : preuve en attente
-                self.stack_pending = StackPending(arm_stack(prepared, attempt.expectation(self.settle)))
+                self.stack_pending = StackPending(arm_stack(prepared, attempt.expectation(self.settle)),
+                                                  read.observation)
                 self._journal("aborted", name, error.code, f"entrée émise : True ; {error}")
                 raise
             self._journal("aborted", name, error.code, f"entrée émise : False ; {error}")
             return self._stacked(StackResult("refused", error.code, name, index))
-        self.stack_pending = StackPending(arm_stack(prepared, outcome.attempt.expectation(self.settle)))
+        self.stack_pending = StackPending(arm_stack(prepared, outcome.attempt.expectation(self.settle)),
+                                          read.observation)
         self._journal("input", name, "slot_clicked", f"case {index}", at=outcome.report.ended_at)
         why = self._ensure_parked()
         if why is not None:
@@ -1102,13 +1110,45 @@ class ScreenControl:
     def _ensure_parked(self):
         """Gare le pointeur resté sur la case cliquée (la case n'est pas lisible dessous) ; ``None`` si c'est fait,
         sinon le motif. Un seul déplacement, jamais de bouton : une pile portée reste attachée au pointeur."""
-        read = self._read_for_maintenance()
+        pending = self.stack_pending
+        attempt = pending.expectation
+        options = {}
+        if attempt.action == "place_stack" and pending.before is not None and not pending.masked_parking_attempted:
+            not_before = attempt.not_before + NOT_BEFORE_MARGIN
+            self._pause(not_before - self.inputs.clock())
+            options = {"post_place_slot": attempt.slot, "not_before": not_before}
+        read = self._read_for_maintenance(**options)
         if read is None:
             return "read_failed"
         if not read.needs_parking:
+            if options and read.interface.title_obscured and read.reference is not None:
+                return self._park_after_masked_place(read, pending)
             return None
+        if pending.masked_parking_attempted:
+            return "park_already_attempted"
         cycle = self.maintain_once(only="park")
         return None if cycle.status == "resolved" else f"park_{cycle.status}"
+
+    def _park_after_masked_place(self, read, pending):
+        """Une autorisation de déplacement liée au clic consommé. La preuve du dépôt reste séparée."""
+        attempt = pending.expectation
+        try:
+            plan, confirm = masked_place_parking(attempt, pending.before, read, clock=self.inputs.clock,
+                                                  limits=self.limits)
+            pending.masked_parking_attempted = True
+            result = self.inputs.run(plan, confirm=confirm)
+        except InputRefused as error:
+            self.observer.clear_menu_memory()
+            if isinstance(error, InputStopped):
+                raise
+            self._journal("aborted", "park", error.code, str(error))
+            return error.code
+        self.last_input = result
+        pending.parking_proof = Expectation("park", result.frame_seq, result.ended_at, fingerprint=attempt.fingerprint,
+                                            point=read.parking_point, before_xy=read.cursor.client_xy)
+        self._journal("input", "park", "masked_title_after_place", "Pointeur garé après la pose ; relire le coffre.",
+                      at=result.ended_at)
+        return None
 
     def _prove_stack(self):
         """Relectures distinctes, curseur garé, jusqu'à ``max_rereads`` : ``verify_*`` puis ``reconcile``. Aucune
@@ -1117,16 +1157,20 @@ class ScreenControl:
         expectation = pending.expectation
         verify = verify_pickup if expectation.action == "pickup_stack" else verify_place
         last = None
+        not_before = max(expectation.not_before, pending.parking_proof.not_before) if pending.parking_proof else (
+            expectation.not_before)
         for count in range(1, self.max_rereads + 1):
             delay = self.reread_delay if count > 1 else 0.0
             clock = getattr(self.observer, "clock", None)
             if clock is not None:  # attendre l'instant exigé par la preuve (fin de l'entrée + stabilisation)
-                delay = max(delay, expectation.not_before - clock() + NOT_BEFORE_MARGIN)
+                delay = max(delay, not_before - clock() + NOT_BEFORE_MARGIN)
             self._pause(delay)
             read = self._read_for_maintenance()
             if read is None:
                 continue
-            check = verify(expectation, read)
+            parked = (verify_place_parking(pending.parking_proof, pending.before, read)
+                      if pending.parking_proof is not None else None)
+            check = parked if parked is not None and parked.effect is not Effect.EXPECTED else verify(expectation, read)
             self._journal("verification", expectation.action, check.code, check.detail,
                           read_seq=read.observation.seq, effect=check.effect.value, next=check.next.value)
             if check.code != "not_distinct":

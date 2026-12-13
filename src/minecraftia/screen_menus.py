@@ -216,6 +216,7 @@ class InterfaceReading:
     thumbnails: Mapping[int, str] = field(default_factory=dict)
     parking_point: tuple[int, int] | None = None
     held: HeldReading | None = None
+    title_obscured: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "thumbnails", MappingProxyType(dict(self.thumbnails)))
@@ -464,7 +465,8 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
         return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
                                 layout, kind.value, tuple(problems), thumbs, parking)
 
-    title = _read_title(frame, pixels, layout, scale, style, font, captured_at, reach if cursor_ok else None)
+    title, title_obscured = _read_title(frame, pixels, layout, scale, style, font, captured_at,
+                                       reach if cursor_ok else None)
     if title_hints is not None and title.ok and kind in title_hints and title.value not in title_hints[kind]:
         problems.append(Problem("title_unexpected", "menu.title", f"titre inattendu pour {kind.value}"))
     reader = TemplateGlyphReader(font, scale, style=style.count, alphabet=DIGITS)
@@ -487,7 +489,8 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
     menu = MenuReading(kind=kind_field, title=title, slots=tuple(slots), cursor_empty=cursor_empty,
                        progress=progress, fingerprint=fingerprint)
     return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
-                            layout, kind.value, tuple(problems), _thumbnails(frame, layout, scale), parking, held)
+                            layout, kind.value, tuple(problems), _thumbnails(frame, layout, scale), parking, held,
+                            title_obscured)
 
 
 def _intersects(a, b):
@@ -516,10 +519,10 @@ def _read_title(frame, pixels, layout, scale, style, font, captured_at, stack_zo
     region = layout.region("title")
     rect = Rect(region.x, region.y, region.width, reader.line_height)
     if not rect.within(frame.width, frame.height):
-        return Field.unknown(Quality.UNREADABLE, captured_at, "titre hors de la trame")
+        return Field.unknown(Quality.UNREADABLE, captured_at, "titre hors de la trame"), False
     if layout.kind is Interface.CHEST and _title_obscured(pixels, rect, scale, style, stack_zone):
-        return Field.unknown(Quality.MASKED, captured_at, "bande sombre devant le titre (infobulle ?)")
-    return reader.read_aligned(frame, rect, captured_at=captured_at)
+        return Field.unknown(Quality.MASKED, captured_at, "bande sombre devant le titre (infobulle ?)"), True
+    return reader.read_aligned(frame, rect, captured_at=captured_at), False
 
 
 def _title_obscured(pixels, rect, scale, style, stack_zone=None):

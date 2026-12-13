@@ -411,3 +411,11 @@ Essai autorisé sur le code `0be41e0`, dans `MinecraftIA-Qualification` restaur�
 - Une capture passive ultérieure montre que la géométrie du coffre est reconnue et que la case source est vide. Une bande sombre recouvre le titre, vraisemblablement l’infobulle de la case de destination sous le curseur. Le lecteur publie une interface inconnue et ne demande pas le stationnement. La destination et le curseur restent non établis. Les captures et journaux sont conservés dans les dossiers locaux ignorés.
 - Il reste à résoudre le stationnement après pose lorsqu’une infobulle masque le titre. L’identification du menu et la preuve de l’effet devront être rétablies avant toute nouvelle action. La durée minimale de stabilisation après `open` reste à mesurer.
 
+### 10.10 Stationnement après une pose lorsque le titre est masqué
+
+Après un clic de pose déjà émis, deux trames cohérentes peuvent établir la continuité d’un coffre dont le titre vient d’être recouvert. Le coffre doit avoir été identifié auparavant et le curseur doit être resté sur la case cliquée. Le moteur recoupe la géométrie, la session, la fenêtre, la position et la dimension. L’interface reste publiée comme inconnue pendant cette lecture.
+
+Une capture distincte de l’exécuteur vérifie que le panneau et le curseur sont restés identiques avant d’autoriser un seul déplacement vers le point de stationnement. La preuve du stationnement et celle de la pose exigent ensuite une nouvelle lecture complète avec un titre de coffre accepté, la case de destination et le curseur. L’effet reste en attente si ces preuves manquent.
+
+Le rejeu des captures du dernier essai permet de vérifier la continuité sur la bonne case avec une ancre de coffre reconstituée. La séquence complète avec infobulle après la pose a été vérifiée dans une seule `screen-session` simulée. La qualification en jeu reste à faire.
+

@@ -539,6 +539,55 @@ def prepare_stack(name, read, index, *, carried=None, fallback=None):
                             before=before, visual_before=read if item is None else None)
 
 
+def _same_place_context(before, now):
+    return (before.window.same_window(now.window) and now.window.foreground and not now.window.minimized
+            and now.window.dpi == before.window.dpi and now.session_id == before.session_id
+            and now.profile_fingerprint == before.profile_fingerprint
+            and before.world.position.ok and now.field_is_current(now.world.position)
+            and now.world.position.value == before.world.position.value
+            and before.world.dimension.ok and now.field_is_current(now.world.dimension)
+            and now.world.dimension.value == before.world.dimension.value)
+
+
+def masked_place_parking(attempt, before, read, *, clock, limits=DEFAULT_LIMITS):
+    """Décision interne à une pose consommée. Rend le déplacement et sa confirmation d'exécution."""
+    now = read.observation
+    layout, cursor = read.interface.layout, read.cursor
+    if (not now.interface.ok or now.interface.value is not Interface.UNKNOWN or now.menu is not None
+            or not _same_place_context(before, now)
+            or now.seq <= attempt.after_seq or not 0 <= clock() - now.captured_at <= MAX_AGE
+            or any(p.code in BLOCKING_PROBLEMS for p in now.problems)
+            or read.interface.menu.fingerprint != attempt.fingerprint
+            or not before.menu.open_chest.ok or before.menu.open_chest.value != read.memory.menu.open_chest
+            or layout.slots[attempt.slot].center != attempt.point
+            or read.parking_point is None):
+        raise InputRefused("park_context_changed", "Le contexte de pose ne permet pas de garer le pointeur.")
+    panel = layout.region("gui")
+    thumbnail = region_thumbnail(read.reference, panel)
+
+    def confirm(frame):
+        if (not now.window.same_window(frame.window) or not frame.window.foreground or frame.window.minimized
+                or now.window.dpi != frame.window.dpi or frame.cursor != cursor
+                or frame.seq <= now.seq or frame.captured_at <= now.captured_at
+                or not 0 <= clock() - now.captured_at <= MAX_AGE
+                or region_thumbnail(frame.frame, panel) != thumbnail):
+            raise InputRefused("park_context_changed", "Le coffre ou le curseur a changé avant le stationnement.")
+
+    return plan_park(read.parking_point, now.window.size, limits=limits), confirm
+
+
+def verify_place_parking(expectation, before, report):
+    """Après déplacement exceptionnel, recoupe le stationnement et l'identité ordinaire du coffre."""
+    check = verify_parked(expectation, report)
+    if check.effect is Effect.EXPECTED:
+        now = report.observation
+        if (not _same_place_context(before, now) or not now.menu.open_chest.ok
+                or now.menu.open_chest.value != before.menu.open_chest.value):
+            return EffectCheck(Effect.AMBIGUOUS, "menu_changed",
+                               "L'identité du coffre n'est plus confirmée après stationnement.", Next.SUSPEND)
+    return check
+
+
 def _has_stack_picture(read):
     return (read.reference is not None and read.interface.layout is not None and not read.needs_parking
             and read.cursor.showing and read.cursor.client_xy is not None)

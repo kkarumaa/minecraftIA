@@ -112,7 +112,7 @@ class ScreenAdapter:
 
     # -- diagnostic ------------------------------------------------------------------------------------
 
-    def observe_report(self, park=None, *, not_before=0.0) -> ScreenRead:
+    def observe_report(self, park=None, *, not_before=0.0, post_place_slot=None) -> ScreenRead:
         """Lecture complète (``ScreenObservation`` avec ses ``problems``), sans décision d'action.
 
         ``park`` : ``True`` gare le curseur si des cases en dépendent et qu'un ``parker`` existe, puis relit une seule
@@ -120,7 +120,7 @@ class ScreenAdapter:
         ``to_engine`` refuse ensuite."""
         park = self.auto_park if park is None else park
         try:
-            read = self._read(not_before=not_before)
+            read = self._read(not_before=not_before, post_place_slot=post_place_slot)
             if park and read.needs_parking and read.parking_point is not None and self.parker is not None:
                 self.source.guard()
                 self.parker(tuple(read.parking_point))
@@ -173,11 +173,11 @@ class ScreenAdapter:
         last = self.source.grab(not_before=first.captured_at + self.burst_gap)
         return first, last
 
-    def _read(self, not_before=0.0) -> ScreenRead:
+    def _read(self, not_before=0.0, *, post_place_slot=None) -> ScreenRead:
         first, last = self._grab_burst(not_before)
         self._refresh_profile(last)
         read = read_screen(self.config, self.profile, first, last, session_prefix=self._prefix(last),
-                           memory=self.memory)
+                           memory=self.memory, post_place_slot=post_place_slot)
         if not 0 <= self.clock() - first.captured_at <= MAX_AGE:
             detail = "horodatage de capture hors de la fenêtre d'observation"
             unknown = Field.unknown(Quality.STALE, last.captured_at, detail, source=Source.DERIVED)
@@ -194,6 +194,10 @@ class ScreenAdapter:
         self.memory = replace(self.memory, phase=PhaseMemory())
         self.last_read = None
         self._removals = ()
+
+    def clear_menu_memory(self):
+        """Invalide l'ancre utilisée pour relier un menu à une vue de jeu antérieure."""
+        self.memory = replace(self.memory, menu=None, world=None, hands=None)
 
     def _prefix(self, frame: CapturedFrame):
         if self.session_prefix is not None:
