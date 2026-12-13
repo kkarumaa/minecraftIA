@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lecture d’écran : mesure en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Mesurer en jeu l’effet de l’optimisation de la lecture.
+- **Réalisé** — `8c103b9` poussé avec l’accord du joueur. Monde restauré, instance relancée, vue préparée. Requêtes `state` chronométrées par `json --screen` et profil d’une `observe` en lecture seule. Mesures consignées dans `observation-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, 2752 × 1104, échelle 4 : `state` 0,13 à 0,17 s (au lieu de ≈ 0,75 s), première 0,9 à 1,0 s (au lieu de 1,6 à 1,9 s), capture ≈ 34 ms par image.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Mesure coffre ouvert : un nouveau processus ne peut pas lire un coffre ouvert par un autre (`empty_hands` masqué) ; la mesure dans un seul processus qui ouvre et ferme le coffre demande l’accord du joueur. Jeu laissé ouvert, coffre ouvert, 16 charbons dans l’inventaire.
+- **Passation** — Mesure coffre ouvert après accord, puis retrait et `mcp --screen`.
+
 ## 2026-12-13 — Lecture d’écran accélérée (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.

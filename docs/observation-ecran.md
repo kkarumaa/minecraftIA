@@ -575,3 +575,15 @@ Hors périmètre de ce document : `ScreenControl` (E6) et les actions `fabricati
 - **Invariants d'une action** : observation récente liée à la fenêtre, une action bornée, arrêt à chaque étape, observation distincte après action, suspension si ambigu (sections 2.4 et 5).
 - **Nouvelle dépendance** : seule `numpy` est retenue (Q1), non installée, à épingler et qualifier dans son premier lot ; les autres options B sont écartées.
 - **Dépôt** : aucune capture réelle ni actif Minecraft ; fixtures générées avec une police fictive.
+
+#### Mesure en jeu après optimisation (2026-12-13, sur `8c103b9`)
+
+Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde de qualification restauré, fenêtre 2752 × 1104, F3 ouvert, échelle 4. Durée d’une requête `state` par `mc.py json --screen` (aller-retour complet, client local), six requêtes par processus :
+
+| Scène | Configuration | Première | Suivantes | Avant (10.19) |
+| --- | --- | --- | --- | --- |
+| Vue de jeu | qualification | 1,00 s | 0,13 à 0,17 s | 1,6 s puis ≈ 0,75 s |
+| Vue de jeu | + `client_jar` (gabarits) | 0,91 s | 0,13 à 0,15 s | 1,9 s puis ≈ 0,79 s |
+
+Profil d’une `observe` (lecture seule) : `observe_report` 176 ms, dont la capture Windows 67 ms pour deux images (≈ 34 ms chacune, `win_capture.grab`) et `read_screen` 105 ms ; construction de l’observateur 350 ms, une fois par processus. Coffre ouvert : mesures refusées dans un nouveau processus (`empty_hands` masqué : un processus qui n’a pas ouvert le coffre ne sait pas que les mains sont vides, dette connue) ; hors jeu, 146 ms (section ci-dessus). La marge face aux 1,5 s du moteur passe d’environ deux lectures à une dizaine.
+
