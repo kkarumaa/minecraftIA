@@ -21,7 +21,9 @@ Couche de plateforme du backend ``ScreenControl`` : elle rejoue sous garde les `
   F3, calibration ``AimCalibration`` enregistrable dans un profil local ignoré). E6.4 y ajoute ``open``, ``close`` et
   ``look`` par le planificateur du profil (``make_planner``, actions de ``qualified``), ainsi que ``pickup_slot`` et
   ``place_slot`` : clic gardé, stationnement du pointeur, puis preuve par lectures distinctes (``verify_pickup``,
-  ``verify_place``, ``reconcile``), sans jamais de renvoi. ``ScreenObserver.execute`` refuse toujours :
+  ``verify_place``, ``reconcile``), sans jamais de renvoi. E6.5 y ajoute ``transfer_slot`` (Maj + clic gardé d'une pile
+  entière, ``verify_transfer``) et l'exécution du ``transfer_exact`` du catalogue par ``Engine.propose``.
+  ``ScreenObserver.execute`` refuse toujours :
   ``mc.py observe`` est inchangé.
 
 Une entrée émise, même partiellement, appelle ``after_input(..., ended_at=fin réelle)`` (``maintain``) : la tentative
@@ -62,13 +64,16 @@ from minecraftia.screen_actions import (
     masked_place_parking,
     observe_state,
     prepare_stack,
+    prepare_transfer,
     reconcile,
+    resolve_transfer_source,
     verify_f3_open,
     verify_parked,
     verify_pause_exit,
     verify_pickup,
     verify_place,
     verify_place_parking,
+    verify_transfer,
 )
 from minecraftia.screen_aim import (
     DEFAULT_AIM_LIMITS,
@@ -109,7 +114,7 @@ LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qu
 OPEN_SETTLE = 0.15  # s, estimation de trois ticks de 50 ms pour stabiliser le rendu, à mesurer en jeu
 MAX_OPEN_SETTLE = 0.50  # s, borne du délai explicite avant la rafale qui prouve une ouverture
 F8_VK = 0x77
-SESSION_QUALIFIED = ("open", "close")  # actions du moteur que la session d'opérateur exécute (essai opérateur)
+SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que la session exécute (essai opérateur)
 ARM_WORD = "ARMER"
 SESSION_QUALIFICATION = {
     "maintain": "qualifiée en direct (pause, F3, stationnement : sections 10 et 10.1 de docs/execution-ecran.md)",
@@ -118,6 +123,8 @@ SESSION_QUALIFICATION = {
     "place": "clic gardé qualifié en direct (10.3) ; preuve d'effet par relecture : simulation seulement",
     "open": "simulation seulement : à qualifier en direct",
     "close": "simulation seulement : à qualifier en direct",
+    "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
+                "transfer_exact du catalogue de même)",
 }
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
 
@@ -753,11 +760,26 @@ class ScreenControl:
         self.observer.guard()
 
     def validate(self, action, before):
-        """Refuse avant toute entrée une action sans plan qualifié ou dont le plan sort des bornes."""
+        """Refuse avant toute entrée une action sans plan qualifié ou dont le plan sort des bornes. Le
+        ``transfer_exact`` du catalogue n'a pas de plan fixé d'avance : sa case source vient de l'observation."""
+        if getattr(action, "label", None) == "transfer_exact":
+            self._transfer_source(action, before)
+            return
         self._plan(action, before)
 
     def execute(self, action, before):
-        """Exécute le plan de ``action`` ; lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement."""
+        """Exécute le plan de ``action`` ; lève ``InputAborted`` (``InputStopped`` pour F8) après relâchement.
+
+        ``transfer_exact`` (E6.5) : Maj + clic gardé de la pile entière (``transfer_slot``), prouvé par relecture. Un
+        refus sans entrée lève ``InputRefused`` (le moteur rend ``refused``) ; une entrée émise dont l'effet n'est pas
+        prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
+        if getattr(action, "label", None) == "transfer_exact":
+            result = self.transfer_slot(self._transfer_source(action, before))
+            if result.status == "done":
+                return
+            if result.status == "refused":
+                raise InputRefused(result.reason, f"Transfert refusé avant toute entrée : {result.reason}.")
+            raise Uncertain(f"Transfert non prouvé ({result.status} : {result.reason}) : relire sans renvoyer.")
         plan = self._plan(action, before)
         try:
             self.last_input = self.inputs.run(plan)
@@ -1052,6 +1074,14 @@ class ScreenControl:
         prouvent la pose."""
         return self._stack("place_stack", index, carried)
 
+    def transfer_slot(self, index):
+        """Transfère la pile **entière** de la case ``index`` vers l'autre inventaire par Maj + clic gauche gardé, puis
+        la prouve (``verify_transfer``, ``reconcile``) : lecture garée distincte, case source vidée, quantité exacte
+        arrivée dans la destination, autres cases inchangées. Refus sans entrée si le curseur porte une pile ou si la
+        destination n'a aucune case vide lue (``destination_full``). Aucun renvoi : une entrée émise consomme la
+        tentative ; l'effet partiel ou autre suspend."""
+        return self._stack("transfer_exact", index)
+
     def reconcile_stack(self):
         """Relit sans rien cliquer l'effet du dernier clic de case resté sans preuve (après une interruption ou une
         preuve non concluante). Un pointeur resté sur une case est d'abord garé (un déplacement, aucun bouton)."""
@@ -1072,7 +1102,10 @@ class ScreenControl:
         if read is None:
             return self._stacked(StackResult("refused", why, name, index))
         try:
-            prepared = prepare_stack(name, read, index, carried=carried, fallback=self.carried)
+            if name == "transfer_exact":
+                prepared = prepare_transfer(read, index)
+            else:
+                prepared = prepare_stack(name, read, index, carried=carried, fallback=self.carried)
         except InputRefused as error:
             self._journal("decision", name, error.code, str(error), act=False, read_seq=read.observation.seq)
             return self._stacked(StackResult("refused", error.code, name, index))
@@ -1080,7 +1113,8 @@ class ScreenControl:
                       act=True,
                       read_seq=read.observation.seq)
         try:
-            outcome = self.click_slot(read, index, verify_carried=name == "place_stack" and prepared.item is None)
+            outcome = self.click_slot(read, index, shift=name == "transfer_exact",
+                                      verify_carried=name == "place_stack" and prepared.item is None)
         except InputRefused as error:
             attempt = getattr(error, "attempt", None)
             if getattr(error, "emitted", False) and attempt is not None:  # entrée émise : preuve en attente
@@ -1118,7 +1152,8 @@ class ScreenControl:
         pending = self.stack_pending
         attempt = pending.expectation
         options = {}
-        if attempt.action == "place_stack" and pending.before is not None and not pending.masked_parking_attempted:
+        if (attempt.action in ("place_stack", "transfer_exact") and pending.before is not None
+                and not pending.masked_parking_attempted):
             not_before = attempt.not_before + NOT_BEFORE_MARGIN
             self._pause(not_before - self.inputs.clock())
             options = {"post_place_slot": attempt.slot, "not_before": not_before}
@@ -1184,7 +1219,8 @@ class ScreenControl:
         entrée n'est émise ici. Un effet prouvé libère l'attente ; état autre, divergent ou absent deux fois suspend."""
         pending = self.stack_pending
         expectation = pending.expectation
-        verify = verify_pickup if expectation.action == "pickup_stack" else verify_place
+        verify = {"pickup_stack": verify_pickup, "place_stack": verify_place,
+                  "transfer_exact": verify_transfer}[expectation.action]
         last = None
         not_before = max(expectation.not_before, pending.parking_proof.not_before) if pending.parking_proof else (
             expectation.not_before)
@@ -1208,7 +1244,10 @@ class ScreenControl:
             last = verdict
             if verdict.effect is Effect.EXPECTED:
                 self.stack_pending = None
-                self.carried = (expectation.item, expectation.count) if expectation.action == "pickup_stack" else None
+                if expectation.action == "pickup_stack":
+                    self.carried = (expectation.item, expectation.count)
+                elif expectation.action == "place_stack":
+                    self.carried = None
                 return self._stacked(StackResult("done", verdict.code, expectation.action, expectation.slot,
                                                  verdict.effect.value, count))
             if verdict.next is Next.SUSPEND:
@@ -1332,6 +1371,13 @@ class ScreenControl:
             raise InputRefused("invalid_plan", "Le plan d'entrées de l'action est invalide.")
         return validate_plan(plan, self.limits)
 
+    def _transfer_source(self, action, before):
+        if "transfer_exact" not in self.qualified:
+            raise InputRefused("not_qualified", "Aucune exécution qualifiée pour transfer_exact (ScreenControl).")
+        if self.suspended is not None or self.stack_pending is not None:
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        return resolve_transfer_source(before, action)
+
     def _settle(self):
         if self.settle > 0:
             getattr(self.observer, "sleep", time.sleep)(self.settle)
@@ -1388,11 +1434,13 @@ SESSION_HELP = (
     "open | close                         coffre visé / fermeture, par Engine.propose (même circuit de validation)",
     "pickup <case>                        prise de la pile de la case (clic gardé), preuve par relecture garée",
     "place <case> [<objet> <quantité>]    pose de la pile portée dans la case vide, preuve par relecture garée",
+    "transfer <case>                      Maj + clic gardé : pile entière de la case vers l'autre inventaire, preuve "
+    "par relecture garée",
     "reconcile                            relit sans entrée l'effet resté sans preuve",
     "resume                               lève la suspension (décision de l'opérateur)",
     "observe | status | help | quit       lecture seule, état, aide, fin",
 )
-_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place"}
+_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer"}
 
 
 def _plain(value):
@@ -1508,6 +1556,10 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 return {"status": "refused", "reason": f"{name} <case> : indice entier attendu."}
             if name == "pickup":
                 return _plain(control.pickup_slot(int(rest[0])))
+            if name == "transfer":
+                if len(rest) != 1:
+                    return {"status": "refused", "reason": "transfer <case>"}
+                return _plain(control.transfer_slot(int(rest[0])))
             carried = None
             if len(rest) == 3 and rest[2].isdigit():
                 carried = (rest[1], int(rest[2]))

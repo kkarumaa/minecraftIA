@@ -460,3 +460,14 @@ Série autorisée le 2026-12-13 sur `33fbb0a` : trois essais, chacun après ferm
 
 Quatre séquences complètes consécutives sans refus ni trace écrite ; aucun effet en attente en fin de session. Le refus de 10.11 (`b91540a`) ne s’est pas reproduit et reste inexpliqué ; les motifs précis et `--trace-dir` restent le moyen de le désigner s’il revient. Le délai de la première trame d’ouverture est constant (172 ms) : il reflète le délai demandé plus la marge et le pas d’horloge, pas une durée de stabilisation mesurée.
 
+### 10.15 Lot E6.5 : `transfer_exact` par pile entière (simulation)
+
+Sur `dbfbfcc`, sans entrée en jeu. `ScreenControl.transfer_slot` exécute un Maj + clic gauche gardé (garde Q7, stationnement, preuve par relecture garée, chemin du titre masqué) ; le moteur l’atteint par `Engine.propose` (`resolve_transfer_source` : première pile source de quantité exacte, sinon refus avant entrée) et la session d’opérateur par `transfer <case>`, qui accepte aussi une pile anonyme (vignette et quantité).
+
+- Refus avant entrée : menu non lu ou case hors menu, source vide ou non lue, curseur non prouvé vide, aucune case **lue vide** dans l’inventaire de destination (`destination_full`), contexte anonyme non confirmé.
+- Règle de remplissage retenue : celle de Minecraft (fusion dans les piles identiques, puis première case vide, ordre inversé vers le joueur) n’est pas devinée ; l’outil exige une case vide lue et accepte à la preuve toute arrivée **exacte** (somme arrivée égale à la pile, au plus une case vide remplie, source vidée, autres cases inchangées dans la limite `MAX_UNREAD_SLOTS`). Une destination pleine de piles identiques partielles est refusée (prudence).
+- Partiel (`transfer_partial`, `transfer_mismatch`), pile portée après le clic (`cursor_not_empty`) ou fusion anonyme non prouvable (`merge_unproven`) : suspension ; rien de changé : `transfer_absent`. Aucun verdict n’autorise un renvoi.
+- `transfer_exact` rejoint les actions de la session d’opérateur, libellé « simulation seulement : à qualifier en direct ». Protocole v1 inchangé ; `json`, `mcp` et `memory` n’exposent toujours pas le backend écran.
+
+À qualifier en jeu : Maj tenue pendant la garde, ordre réel de remplissage dans les deux sens, cases non lues après transfert, 16 charbons coffre → joueur puis retour.
+

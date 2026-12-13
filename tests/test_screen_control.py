@@ -4,6 +4,7 @@ Aucun test n'envoie d'entrée au système : ``FakeDesktop`` remplace ``Windows``
 du test de démarrage, qui ne tient aucune entrée."""
 
 import ast
+import dataclasses
 import os
 import sys
 import tempfile
@@ -51,6 +52,7 @@ from minecraftia.screen_input import (
     plan_shift_click,
     wait,
 )
+from minecraftia.screen_menus import NullIconReader
 from minecraftia.screen_policy import ClickMotif
 from minecraftia.screen_profile import EXTENDED_FLAG, MOUSE_CODE_BASE
 from minecraftia.state import Uncertain
@@ -1339,6 +1341,213 @@ class TestStack(StackCase):
         self.assertEqual([e for e in self.log if e[0] in ("button", "key")], [])
         self.control.execute(escape, None)
         self.assertEqual([e for e in self.log if e[0] == "key"], [("key", ESCAPE, True), ("key", ESCAPE, False)])
+
+
+class TestTransfer(StackCase):
+    """Maj + clic gardé d'une pile entière (E6.5) avec ``ScreenControl.transfer_slot`` sur un coffre simulé
+    (``ChestGame`` : fusion dans les piles identiques puis première case vide, ordre inversé vers le joueur)."""
+
+    def inputs(self):
+        return [e for e in self.log if e[0] in ("button", "key")]
+
+    def anonymous(self):
+        self.control.observer.config = dataclasses.replace(self.control.observer.config, icons=NullIconReader())
+        self.source.matching_stack_sprites = True
+
+    def test_a_whole_stack_goes_to_the_other_inventory_and_is_proven_by_a_distinct_parked_reading(self):
+        self.build()
+        done = self.control.transfer_slot(1)
+        self.assertEqual((done.status, done.reason, done.effect, done.action), ("done", "transfer_done", "expected",
+                                                                                "transfer_exact"))
+        self.assertEqual(self.game.effects, [("shift", 1, ("minecraft:cobblestone", 64), 64)])
+        self.assertIsNone(self.source.slots[1])
+        self.assertEqual(self.source.slots[62], ("minecraft:cobblestone", 64))  # case de la barre, ordre inversé
+        self.assertEqual(self.inputs(), [("key", SHIFT, True), ("button", LEFT_BUTTON, True),
+                                         ("button", LEFT_BUTTON, False), ("key", SHIFT, False)])
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.inputs.holds.owned(), ())
+        self.assertIsNone(self.control.stack_pending)
+        self.assertIsNone(self.control.carried)
+        self.assertIs(self.control.last_stack, done)
+        proof = [e for e in self.control.journal if e.kind == "verification" and e.action == "transfer_exact"]
+        self.assertEqual([e.effect for e in proof], ["expected"])  # une lecture postérieure au clic, jamais le clic
+
+    def test_a_deposit_and_a_merge_into_identical_stacks_are_exact(self):
+        self.build()
+        done = self.control.transfer_slot(27)
+        self.assertEqual((done.status, done.reason), ("done", "transfer_done"))
+        self.assertEqual(self.source.slots[0], ("minecraft:iron_ingot", 12))
+        self.build()
+        self.source.slots[40], self.source.slots[41] = ("minecraft:cobblestone", 50), ("minecraft:cobblestone", 20)
+        done = self.control.transfer_slot(1)
+        self.assertEqual((done.status, done.reason), ("done", "transfer_done"), done)
+        self.assertEqual(sum(slot[1] for slot in self.source.slots[27:] if slot and slot[0].endswith("cobblestone")),
+                         134)
+        self.assertEqual(len(self.left_presses()), 1)
+
+    def test_an_anonymous_stack_is_proven_by_quantity_and_matching_picture(self):
+        self.build()
+        self.anonymous()
+        done = self.control.transfer_slot(1)
+        self.assertEqual((done.status, done.reason), ("done", "transfer_done"), done)
+        self.assertEqual(len(self.left_presses()), 1)
+
+    def test_a_carried_stack_or_a_full_destination_is_refused_without_any_input(self):
+        self.build()
+        self.source.carried = ("minecraft:coal", 3)
+        self.source.cursor = CursorState(True, self.source.park)
+        refused = self.control.transfer_slot(1)
+        self.assertEqual((refused.status, refused.reason), ("refused", "stack_precondition"))
+        self.assertEqual(self.inputs(), [])
+        self.build()
+        for index in range(27, 63):
+            self.source.slots[index] = ("minecraft:stick", 7)
+        full = self.control.transfer_slot(1)
+        self.assertEqual((full.status, full.reason), ("refused", "destination_full"))
+        self.assertEqual(self.inputs(), [])
+        self.assertIsNone(self.control.stack_pending)
+        self.assertIsNone(self.control.suspended)
+
+    def test_an_empty_source_sends_nothing(self):
+        self.build()
+        self.assertEqual(self.control.transfer_slot(2).reason, "stack_precondition")
+        self.assertEqual(self.inputs(), [])
+
+    def test_the_guard_refuses_without_input_when_the_menu_closes_between_the_reading_and_the_click(self):
+        self.build()
+        self.source.hide_in_world = False
+        self.source.on_grab = lambda source, n: setattr(
+            source, "world", len([e for e in self.log if e[0] == "point"]) >= 3)
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "interface_closed"))
+        self.assertEqual(self.inputs(), [])  # ni Maj ni bouton
+        self.assertIsNone(self.control.stack_pending)
+
+    def test_a_stale_capture_sends_neither_shift_nor_button(self):
+        self.build()
+        real = self.source.grab
+
+        def slow(*, not_before=0.0):
+            frame = real(not_before=not_before)
+            if len([e for e in self.log if e[0] == "point"]) >= 3:
+                self.clock.advance(0.3)
+            return frame
+        self.source.grab = slow
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "stale_capture"))
+        self.assertEqual(self.inputs(), [])
+
+    def test_a_partial_transfer_suspends_and_nothing_is_resent(self):
+        self.build(mode="partial")
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason), ("suspended", "transfer_partial"), result)
+        self.assertEqual(self.source.slots[1], ("minecraft:cobblestone", 32))
+        self.assertEqual(len(self.left_presses()), 1)
+        self.assertIsNotNone(self.control.suspended)
+        self.assertEqual(self.control.transfer_slot(1).status, "suspended")
+        self.assertEqual(len(self.left_presses()), 1)
+
+    def test_a_click_without_effect_is_absent_after_two_readings_and_never_repeated(self):
+        self.build(mode="ignore")
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason, result.effect), ("absent", "transfer_absent", "absent"))
+        self.assertEqual(len(self.left_presses()), 1)
+        self.assertEqual(self.control.transfer_slot(1).status, "suspended")
+        self.assertEqual(len(self.left_presses()), 1)
+
+    def test_a_failed_release_keeps_the_proof_pending_and_reconcile_only_reads(self):
+        self.build()
+
+        def drop_the_button_release(event):
+            self.game(event)
+            if event == ("key", SHIFT, True):
+                self.desktop.fail_on, self.desktop.failed = self.desktop.calls + 1, False
+
+        self.desktop.on_input = drop_the_button_release
+        with self.assertRaises(InputRefused) as caught:
+            self.control.transfer_slot(1)
+        self.assertTrue(caught.exception.emitted)
+        self.assertEqual(self.desktop.down, set())  # Maj et bouton relâchés malgré l'échec
+        self.assertEqual(self.inputs()[-1], ("key", SHIFT, False))
+        self.assertEqual(len(self.left_presses()), 1)
+        self.assertIsNotNone(self.control.stack_pending)
+        self.assertEqual(self.control.transfer_slot(1).reason, "pending")
+        done = self.control.reconcile_stack()
+        self.assertEqual((done.status, done.reason), ("done", "transfer_done"), done)
+        self.assertEqual(len(self.left_presses()), 1)  # relu seulement, jamais recliqué
+        self.assertEqual(self.control.reconcile_stack().status, "none")
+
+    def test_f8_during_the_click_releases_shift_and_the_button_and_leaves_the_proof_pending(self):
+        self.build()
+
+        def stop_on_press(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.desktop.stop_file = True
+        self.desktop.on_input = stop_on_press
+        with self.assertRaises(InputStopped) as caught:
+            self.control.transfer_slot(1)
+        self.assertTrue(caught.exception.emitted)
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.inputs.holds.owned(), ())
+        self.assertEqual(self.control.stack_pending.expectation.action, "transfer_exact")
+        self.assertEqual(len(self.left_presses()), 1)
+
+    def test_a_proof_that_never_settles_stays_pending_and_reconcile_reads_without_clicking(self):
+        self.build(max_rereads=1)
+        real = self.control._read_for_maintenance
+
+        def unreadable_after_the_click(**options):
+            return None if self.left_presses() else real(**options)
+        self.control._read_for_maintenance = unreadable_after_the_click
+        result = self.control.transfer_slot(1)
+        self.assertEqual(result.status, "unresolved")
+        self.assertIsNotNone(self.control.stack_pending)
+        self.control._read_for_maintenance = real
+        done = self.control.reconcile_stack()
+        self.assertEqual((done.status, done.reason), ("done", "transfer_done"))
+        self.assertEqual(len(self.left_presses()), 1)
+
+    def test_the_catalogue_action_is_executed_only_when_qualified_and_resolved_to_a_whole_stack(self):
+        from minecraftia.navigation import Action
+        self.build()
+        chest, player = tuple(self.source.slots[:27]), tuple(self.source.slots[27:])
+        state = SimpleNamespace(chest_slots=chest, player_slots=player)
+        take = Action("transfer_exact", direction="take", item="minecraft:cobblestone", quantity=64)
+        with self.assertRaises(InputRefused) as caught:  # non qualifiée
+            self.control.validate(take, state)
+        self.assertEqual(caught.exception.code, "not_qualified")
+        self.build(qualified={"transfer_exact"})
+        self.control.validate(take, state)
+        with self.assertRaises(InputRefused) as caught:  # pile partielle : refus avant toute entrée
+            self.control.validate(Action("transfer_exact", direction="take", item="minecraft:cobblestone",
+                                         quantity=10), state)
+        self.assertEqual(caught.exception.code, "transfer_not_whole_stack")
+        self.assertEqual(self.inputs(), [])
+        self.control.execute(take, state)
+        self.assertEqual(self.game.effects, [("shift", 1, ("minecraft:cobblestone", 64), 64)])
+        self.assertIsNone(self.control.stack_pending)
+
+    def test_an_unproven_catalogue_transfer_is_uncertain_and_a_refused_one_is_a_precondition(self):
+        from minecraftia.navigation import Action
+        self.build(qualified={"transfer_exact"}, mode="ignore")
+        state = SimpleNamespace(chest_slots=tuple(self.source.slots[:27]), player_slots=tuple(self.source.slots[27:]))
+        take = Action("transfer_exact", direction="take", item="minecraft:cobblestone", quantity=64)
+        with self.assertRaises(Uncertain) as caught:
+            self.control.execute(take, state)
+        self.assertNotIsInstance(caught.exception, InputRefused)
+        self.assertEqual(len(self.left_presses()), 1)
+        with self.assertRaises(InputRefused) as caught:  # suspendu : aucune nouvelle entrée
+            self.control.validate(take, state)
+        self.assertEqual(caught.exception.code, "pending")
+        self.build(qualified={"transfer_exact"})
+        for index in range(27, 63):
+            self.source.slots[index] = ("minecraft:stick", 7)
+        state = SimpleNamespace(chest_slots=tuple(self.source.slots[:27]), player_slots=tuple(self.source.slots[27:]))
+        with self.assertRaises(InputRefused) as caught:
+            self.control.execute(take, state)
+        self.assertEqual(caught.exception.code, "destination_full")
+        self.assertEqual(self.inputs(), [])
 
 
 class LookCase(unittest.TestCase):

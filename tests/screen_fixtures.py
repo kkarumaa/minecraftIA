@@ -1162,12 +1162,18 @@ class ChestGame:
     - clic droit en vue de jeu : ouvre le coffre, curseur au centre du coffre ;
     - Échap dans le menu : ferme (vue de jeu, curseur capturé) ;
     - clic gauche dans le menu, sur la case survolée : prend la pile (curseur vide) ou la pose (case vide) ;
-    ``mode`` : ``"normal"``, ``"ignore"`` (le clic n'a aucun effet) ou ``"swap"`` (le clic remplace la pile prise par
-    une autre). ``log`` note les effets réels sur le jeu."""
+    - Maj maintenue + clic gauche sur une case occupée : déplacement rapide de la pile vers l'autre inventaire
+      (fusion dans les piles identiques de capacité ``stack_limit`` puis première case vide ; ordre inversé du coffre
+      vers le joueur, comme ``ChestMenu.quickMoveStack``) ;
+    ``mode`` : ``"normal"``, ``"ignore"`` (le clic n'a aucun effet), ``"swap"`` (le clic remplace la pile prise par
+    une autre) ou ``"partial"`` (le déplacement rapide ne déplace que la moitié de la pile). ``log`` note les effets
+    réels sur le jeu."""
 
-    def __init__(self, source, *, mode="normal", use_button=None, escape=0x01, left=None, world=True):
+    def __init__(self, source, *, mode="normal", use_button=None, escape=0x01, left=None, world=True, shift=0x2A,
+                 stack_limit=64):
         from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
         self.source, self.mode, self.escape = source, mode, escape
+        self.shift_code, self.shift, self.stack_limit = shift, False, stack_limit
         self.use_button = RIGHT_BUTTON if use_button is None else use_button
         self.left = LEFT_BUTTON if left is None else left
         self.effects = []
@@ -1186,6 +1192,8 @@ class ChestGame:
             source.world = False
             source.cursor = CursorState(True, source.centers[13])
             self.effects.append("open")
+        elif kind == "key" and event[1] == self.shift_code:
+            self.shift = event[2] is True
         elif kind == "key" and event[2] is True and event[1] == self.escape and not source.world:
             source.world, source.carried = True, None
             self.effects.append("close")
@@ -1198,6 +1206,8 @@ class ChestGame:
         if index is None or self.mode == "ignore":
             return
         slot = source.slots[index]
+        if self.shift and source.carried is None and slot is not None:
+            return self.quick_move(index, slot)
         if source.carried is None and slot is not None:
             source.carried = slot
             source.slots[index] = ("minecraft:coal", 3) if self.mode == "swap" else None
@@ -1205,6 +1215,26 @@ class ChestGame:
         elif source.carried is not None and slot is None:
             source.slots[index], source.carried = source.carried, None
             self.effects.append(("place", index, source.slots[index]))
+
+    def quick_move(self, index, stack):
+        """Maj + clic : fusion dans les piles identiques, puis première case vide, de l'autre inventaire."""
+        slots, item, count = self.source.slots, *stack
+        size = len(menu_frame("chest27").truth["centers"]) - 36
+        order = list(range(size, len(slots)))[::-1] if index < size else list(range(size))
+        moving = count // 2 if self.mode == "partial" else count
+        left = moving
+        for target in order:
+            other = slots[target]
+            if left and other is not None and other[0] == item and other[1] < self.stack_limit:
+                added = min(self.stack_limit - other[1], left)
+                slots[target], left = (item, other[1] + added), left - added
+        for target in order:
+            if left and slots[target] is None:
+                added = min(self.stack_limit, left)
+                slots[target], left = (item, added), left - added
+        remaining = count - moving + left
+        slots[index] = (item, remaining) if remaining else None
+        self.effects.append(("shift", index, stack, count - remaining))
 
 
 class SimCamera:

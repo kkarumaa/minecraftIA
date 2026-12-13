@@ -42,7 +42,7 @@ from .screen_input import (
 )
 from .screen_layout import pixels_of
 from .screen_menus import carried_zone, region_thumbnail, same_stack_rendering
-from .screen_observation import BLOCKING_PROBLEMS, Interface
+from .screen_observation import BLOCKING_PROBLEMS, PLAYER_SLOTS, Interface
 from .screen_policy import ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile, ProfileReason
 from .screen_reader import ScreenRead
@@ -478,6 +478,14 @@ class StackExpectation(Expectation):
     visual_before: ScreenRead | None = field(default=None, repr=False, compare=False)
 
 
+@dataclass(frozen=True)
+class TransferExpectation(StackExpectation):
+    """Preuve attendue d'un transfert Maj + clic d'une pile entière (E6.5). ``slot`` : case source ; ``targets`` : cases
+    du conteneur de destination (l'autre inventaire), seules autorisées à changer avec la case source."""
+
+    targets: tuple = ()
+
+
 def _content(slot, thumbnail):
     if not slot.count.ok:
         return False
@@ -535,13 +543,72 @@ def prepare_stack(name, read, index, *, carried=None, fallback=None):
             item, count = carried
     if type(count) is not int or count <= 0:
         raise InputRefused("stack_precondition", "La quantité de la pile n'est pas connue.")
-    if item is None and (not _has_stack_picture(read)
-                         or not observation.field_is_current(observation.world.position)
-                         or not observation.field_is_current(observation.world.dimension)
-                         or any(problem.code in BLOCKING_PROBLEMS for problem in observation.problems)):
+    if item is None and not _anonymous_context(read):
         raise InputRefused("stack_precondition", "Pile anonyme : confirmer le contexte et lire la trame garée.")
     return StackExpectation(name, -1, 0.0, fingerprint=menu.fingerprint, slot=index, item=item, count=count,
                             before=before, visual_before=read if item is None else None)
+
+
+def _anonymous_context(read):
+    observation = read.observation
+    return (_has_stack_picture(read) and observation.field_is_current(observation.world.position)
+            and observation.field_is_current(observation.world.dimension)
+            and not any(problem.code in BLOCKING_PROBLEMS for problem in observation.problems))
+
+
+def prepare_transfer(read, index):
+    """Préconditions d'un transfert Maj + clic de la pile entière de la case ``index`` (lecture complète curseur
+    garé). Rend la ``TransferExpectation`` **non armée** (``arm_stack``). Refus sans entrée (``InputRefused``) :
+
+    - ``stack_precondition`` : menu de coffre non lu, case hors du menu, case source vide ou non lue, curseur non
+      prouvé vide (une pile portée, ou un état inconnu, interdit tout Maj + clic), quantités non lues au-delà de
+      ``MAX_UNREAD_SLOTS``, contexte d'une pile anonyme non confirmé ;
+    - ``destination_full`` : aucune case **lue vide** dans l'autre inventaire.
+
+    Règle de remplissage retenue (vanilla ``quickMoveStack`` : fusion dans les piles identiques de la destination,
+    puis première case vide dans l'ordre du conteneur cible, ordre inversé vers l'inventaire du joueur). L'outil n'en
+    déduit ni l'ordre ni la capacité des piles (inconnue sans table d'objets) : il exige une case vide lue, où la
+    pile entière tient dans tous les cas, et accepte à la preuve toute arrivée exacte dans une case vide ou une pile
+    identique de la destination (``verify_transfer``)."""
+    observation = read.observation
+    menu = observation.menu
+    if (_interface(observation) is not Interface.CHEST or menu is None or type(index) is not int
+            or not 0 <= index < len(menu.slots)):
+        raise InputRefused("stack_precondition", "Aucun menu de coffre lu, ou case hors du menu.")
+    before = slot_contents(menu, read.interface.thumbnails)
+    if before[index] is False or not menu.cursor_empty.ok or before.count(False) > MAX_UNREAD_SLOTS:
+        raise InputRefused("stack_precondition", "Case, quantités ou curseur non lus avec certitude : aucun clic.")
+    if before[index] is None or menu.cursor_empty.value is not True:
+        raise InputRefused("stack_precondition", "Transfert : case source occupée et curseur vide exigés.")
+    container = len(menu.slots) - PLAYER_SLOTS
+    targets = tuple(range(container, len(menu.slots))) if index < container else tuple(range(container))
+    if not any(before[target] is None for target in targets):
+        raise InputRefused("destination_full", "Aucune case vide lue dans l'inventaire de destination : aucun clic.")
+    item, count = before[index][:2]
+    if type(count) is not int or count <= 0:
+        raise InputRefused("stack_precondition", "La quantité de la pile n'est pas connue.")
+    if item is None and not _anonymous_context(read):
+        raise InputRefused("stack_precondition", "Pile anonyme : confirmer le contexte et lire la trame garée.")
+    return TransferExpectation("transfer_exact", -1, 0.0, fingerprint=menu.fingerprint, slot=index, item=item,
+                               count=count, before=before, visual_before=read if item is None else None,
+                               targets=targets)
+
+
+def resolve_transfer_source(observation, action):
+    """Case source d'un ``transfer_exact`` du catalogue (``direction``, ``item``, ``quantity``) dans l'observation du
+    moteur : la première pile du conteneur source qui porte **exactement** cet objet et cette quantité (pile entière,
+    limite de la capacité écran). Refus sans entrée (``InputRefused``) sinon."""
+    chest, player = observation.chest_slots, observation.player_slots
+    if chest is None or player is None:
+        raise InputRefused("stack_precondition", "Les deux inventaires doivent être lus pour choisir la case source.")
+    take = getattr(action, "direction", None) == "take"
+    group, offset = (chest, 0) if take else (player, len(chest))
+    wanted = (getattr(action, "item", None), getattr(action, "quantity", None))
+    for position, stack in enumerate(group):
+        if stack is not None and tuple(stack) == wanted:
+            return offset + position
+    raise InputRefused("transfer_not_whole_stack",
+                       "Le transfert écran déplace une pile entière : aucune pile source de cette quantité exacte.")
 
 
 def _place_context_failure(before, now):
@@ -715,7 +782,9 @@ def arm_stack(prepared, expectation):
                    point=expectation.point)
 
 
-def _verify_stack(expectation, report):
+def _stack_context(expectation, report):
+    """Contrôles communs à la preuve d'un clic de case : lecture distincte, lisible, même menu et même contexte, curseur
+    garé, case cliquée lue. Rend un ``EffectCheck`` (verdict non concluant) ou ``(menu, contenu après)``."""
     observation = report.observation
     distinct = _distinct(expectation, observation)
     if distinct is not None:
@@ -749,6 +818,14 @@ def _verify_stack(expectation, report):
     if (len(after) != len(expectation.before) or after[expectation.slot] is False or not menu.cursor_empty.ok):
         return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", "Case cliquée, quantités ou curseur non lus : relire.",
                            Next.REREAD)
+    return menu, after
+
+
+def _verify_stack(expectation, report):
+    context = _stack_context(expectation, report)
+    if isinstance(context, EffectCheck):
+        return context
+    menu, after = context
     # Les autres cases doivent être celles d'avant le clic ; une case non lue d'un côté ou de l'autre (cadre recouvert
     # par la pile portée stationnée) ne prouve rien et reste un résiduel borné.
     unread = [i for i, (old, new) in enumerate(zip(expectation.before, after, strict=True))
@@ -821,6 +898,100 @@ def verify_place(expectation, report):
     if not isinstance(expectation, StackExpectation) or expectation.action != "place_stack":
         return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de pose invalide.", Next.SUSPEND)
     return _verify_stack(expectation, report)
+
+
+def _arrival(expectation, after):
+    """Arrivée dans la destination : ``(verdict ou None, cases remplies, cases fusionnées, total arrivé)``."""
+    item, fills, merges, gained = expectation.item, [], [], 0
+    for target in expectation.targets:
+        old, new = expectation.before[target], after[target]
+        if old is False or new is False or old == new:
+            continue
+        if old is None and new is not None and new[0] == item:
+            fills.append(target)
+            gained += new[1]
+        elif (old is not None and new is not None and old[0] == item and new[0] == item
+              and type(old[1]) is int and type(new[1]) is int and new[1] > old[1]):
+            merges.append(target)
+            gained += new[1] - old[1]
+        else:
+            return (EffectCheck(Effect.AMBIGUOUS, "other_state",
+                                "Une case de destination a changé autrement que par l'arrivée de la pile : suspendre.",
+                                Next.SUSPEND), fills, merges, gained)
+    return None, fills, merges, gained
+
+
+def verify_transfer(expectation, report):
+    """Transfert Maj + clic d'une pile entière, sur une lecture distincte curseur garé.
+
+    Attendu : case source vidée, curseur vide, la quantité de la pile arrivée **exactement** dans la destination (une
+    case vide, ou les piles identiques de l'autre inventaire : l'ordre et la capacité ne sont pas devinés), toutes les
+    autres cases lues inchangées (au plus ``MAX_UNREAD_SLOTS`` non lues, résiduel borné). Sans identifiant d'objet, la
+    vignette et la quantité de la case remplie doivent égaler celles de la source avant le clic ; une fusion dans une
+    pile anonyme ne se prouve pas (suspendre). Absent : rien n'a changé (ne pas renvoyer, relire). Partiel ou autre
+    état : ambigu, suspension, jamais de renvoi."""
+    if not isinstance(expectation, TransferExpectation) or expectation.action != "transfer_exact":
+        return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de transfert invalide.", Next.SUSPEND)
+    context = _stack_context(expectation, report)
+    if isinstance(context, EffectCheck):
+        return context
+    menu, after = context
+    before, source, count, targets = expectation.before, expectation.slot, expectation.count, expectation.targets
+    unread = [i for i, (old, new) in enumerate(zip(before, after, strict=True))
+              if i != source and (old is False or new is False)]
+    if len(unread) > MAX_UNREAD_SLOTS:
+        return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", f"{len(unread)} cases non lues : relire.", Next.REREAD)
+    if menu.cursor_empty.value is not True:
+        return EffectCheck(Effect.AMBIGUOUS, "cursor_not_empty",
+                           "Une pile est portée après le Maj + clic : état autre, suspendre.", Next.SUSPEND)
+    inside = {source, *targets}
+    if any(i not in inside and old is not False and new is not False and old != new
+           for i, (old, new) in enumerate(zip(before, after, strict=True))):
+        return EffectCheck(Effect.AMBIGUOUS, "other_state",
+                           "Une case étrangère au transfert a changé : suspendre, aucun second clic.", Next.SUSPEND)
+    changed = [t for t in targets if before[t] is not False and after[t] is not False and before[t] != after[t]]
+    if after[source] == before[source]:
+        if not changed:
+            return EffectCheck(Effect.ABSENT, "transfer_absent",
+                               "L'état d'avant le clic est relu : ne pas recliquer, relire au-delà de la latence.",
+                               Next.REREAD)
+        return EffectCheck(Effect.AMBIGUOUS, "other_state",
+                           "La destination a changé sans que la source change : suspendre.", Next.SUSPEND)
+    if after[source] is not None:
+        return EffectCheck(Effect.AMBIGUOUS, "transfer_partial",
+                           "La source n'est que partiellement vidée : transfert partiel, suspendre, aucun renvoi.",
+                           Next.SUSPEND)
+    verdict, fills, merges, gained = _arrival(expectation, after)
+    if verdict is not None:
+        return verdict
+    if gained != count or len(fills) > 1:
+        if any(i in targets for i in unread):
+            return EffectCheck(Effect.AMBIGUOUS, "destination_unread",
+                               "La source est vidée mais l'arrivée n'est pas lue dans la destination : relire.",
+                               Next.REREAD)
+        return EffectCheck(Effect.AMBIGUOUS, "transfer_mismatch",
+                           f"Quantité arrivée {gained} pour une pile de {count} : suspendre, aucun renvoi.",
+                           Next.SUSPEND)
+    if expectation.item is None:
+        if merges:
+            return EffectCheck(Effect.AMBIGUOUS, "merge_unproven",
+                               "Fusion dans une pile sans identifiant : l'identité ne se prouve pas, suspendre.",
+                               Next.SUSPEND)
+        before_read = expectation.visual_before
+        if not _has_stack_picture(report) or before_read is None or not _has_stack_picture(before_read):
+            return EffectCheck(Effect.AMBIGUOUS, "unreadable_stack", "Vignette ou quantité non lue : relire.",
+                               Next.REREAD)
+        layout = report.interface.layout
+        if not same_stack_rendering(
+                (before_read.reference, report.reference, layout.slots[source]),
+                (report.reference, before_read.reference, layout.slots[fills[0]]), layout.scale):
+            return EffectCheck(Effect.AMBIGUOUS, "stack_visual_mismatch",
+                               "Vignette différente entre la source et la destination : suspendre.", Next.SUSPEND)
+    detail = ("Source vidée, curseur vide, pile arrivée exactement dans la destination ("
+              + ("case vide" if fills else "pile identique") + "), autres cases inchangées.")
+    if unread:
+        detail += f" {len(unread)} case(s) non lue(s) avant ou après (résiduel)."
+    return EffectCheck(Effect.EXPECTED, "transfer_done", detail, Next.CONTINUE)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -919,16 +1090,22 @@ SHEETS = {sheet.name: sheet for sheet in (
            "État inconnu : incertain, aucun second clic ; une pile portée est laissée au joueur.",
            scope=PlanScope.MENU),
     _sheet("transfer_exact", "catalogue", 8,
-           ("Jour, coffre autorisé identifié, curseur vide, quantités lisibles, pile source présente.",
+           ("Jour (sauf `require_day: false`), coffre autorisé identifié, curseur vide prouvé, quantités lisibles.",
+            "Pile source entière présente dans la case choisie ; au moins une case vide lue dans l'autre inventaire.",
             "Garde du clic favorable."),
            "Maj (touche fixe) tenue, clic gauche de menu, relâchement du clic puis de Maj ; aucune touche numérique.",
-           ("clic ≤ 80 ms", "Maj ≤ 300 ms, entourant le clic"),
+           ("clic ≤ 80 ms", "Maj ≤ 300 ms, entourant le clic", "capture → appui ≤ 250 ms", "2 trames"),
            "La pile source entière passe dans l'autre inventaire.",
-           "Variations exactes et opposées des deux inventaires, même menu, curseur vide.",
-           "Variation partielle : incertain et blocage ; aucune relance.",
+           "Lecture garée distincte : source vidée, curseur vide, quantité exacte de la pile arrivée dans la "
+           "destination (case vide ou pile identique), autres cases inchangées ; sans identifiant, vignette et "
+           "quantité recoupées.",
+           "Variation partielle ou autre état : suspension ; rien de changé : absent, relire ; aucun renvoi.",
            scope=PlanScope.MENU,
            limits={"stack": "pile source entière (quantité = taille de la pile)",
-                   "destination": "au moins une case vide",
+                   "destination": "au moins une case vide lue dans l'autre inventaire",
+                   "fill_rule": ("fusion dans les piles identiques puis première case vide du conteneur cible "
+                                 "(ordre inversé vers l'inventaire du joueur) : ni l'ordre ni la capacité ne sont "
+                                 "devinés, l'arrivée exacte est vérifiée"),
                    "container": "coffre standard accepté (titre et géométrie)",
                    "numeric_keys": "refusées (Q8)"}),
 )}
@@ -942,10 +1119,11 @@ def action_limits(name):
 
 __all__ = [
     "PARK_TOLERANCE", "SHEETS", "ActionSheet", "Decision", "Effect", "EffectCheck", "Expectation", "FixedKeys",
-    "MAX_UNREAD_SLOTS", "MaintenanceState", "Next", "ParkRefused", "StackExpectation", "action_limits",
+    "MAX_UNREAD_SLOTS", "MaintenanceState", "Next", "ParkRefused", "StackExpectation", "TransferExpectation",
+    "action_limits",
     "after_input", "arm_stack",
     "decide_f3_open", "decide_park", "decide_pause_exit", "make_planner", "observe_state", "plan_close",
     "plan_f3_open", "plan_for", "plan_open", "plan_park", "plan_pause_exit", "plan_pickup_stack", "plan_place_stack",
-    "plan_transfer", "prepare_stack", "reconcile", "slot_contents", "verify_f3_open", "verify_parked",
-    "verify_pause_exit", "verify_pickup", "verify_place",
+    "plan_transfer", "prepare_stack", "prepare_transfer", "reconcile", "resolve_transfer_source", "slot_contents",
+    "verify_f3_open", "verify_parked", "verify_pause_exit", "verify_pickup", "verify_place", "verify_transfer",
 ]

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lot E6.5 : `transfer_exact` en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Rendre `transfer_exact` exécutable par le backend écran, pile entière, Maj + clic gardé.
+- **Réalisé** — `prepare_transfer`, `verify_transfer`, `resolve_transfer_source`, `TransferExpectation`, `_stack_context` dans `screen_actions.py` ; `transfer_slot`, chemin moteur et commande `transfer <case>` dans `runtime/screen_control.py` ; README ; 42 tests. Section 10.15 d’`execution-ecran.md`.
+- **Vérifications** — Simulation : 1 172 tests, dont un sauté, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant (trois remarques mineures portées en dette).
+- **Décisions** — Ordre de remplissage du jeu non deviné : case vide lue exigée, arrivée exacte prouvée. Aucun renvoi automatique.
+- **Non terminé / blocages** — Qualification en direct de `transfer_exact` (accord du joueur).
+- **Passation** — Après accord, restaurer le monde et transférer 16 charbons coffre → joueur puis retour dans une seule `screen-session`.
+
 ## 2026-12-13 — Répétabilité de la séquence E6.4
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

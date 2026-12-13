@@ -445,7 +445,8 @@ class ExecutionCase(unittest.TestCase):
         adapter = ScreenAdapter(self.source, self.profile, fx.reader_config(self.profile), burst_gap=0.002,
                                 session_prefix="scr-exec")
         inputs = ScreenInputs(self.desktop, TARGET, self.source, trip_stop=lambda: self.tripped.append(True))
-        self.control = ScreenControl(adapter, inputs, qualified={"open", "close"}, reread_delay=0.01)
+        self.control = ScreenControl(adapter, inputs, qualified={"open", "close", "transfer_exact"},
+                                     reread_delay=0.01)
         self.engine = Engine(self.config, self.control)
 
     def presses(self, code):
@@ -681,7 +682,7 @@ class TestExecutionEndToEnd(ExecutionCase):
         offered = {item["name"] for item in self.engine.capabilities()}
         self.assertEqual(offered, set())  # rien n'est offert avant la première lecture
         self.engine.observe()
-        self.assertEqual({item["name"] for item in self.engine.capabilities()}, {"open", "close"})
+        self.assertEqual({item["name"] for item in self.engine.capabilities()}, {"open", "close", "transfer_exact"})
         opened = self.propose("open")
         self.assertEqual(opened["status"], "confirmed", opened)
         self.assertEqual(tuple(opened["observation"]["open_chest"]), (102, 65, 100))
@@ -830,6 +831,90 @@ class TestRefusedBeforeInput(unittest.TestCase):
                                                            ended_at=1.0)))
         self.assertFalse(refused_before_input(Uncertain("effet incertain")))
         self.assertFalse(refused_before_input(RuntimeError("autre")))
+
+
+class TestTransferThroughTheEngine(ExecutionCase):
+    """``transfer_exact`` du catalogue par ``Engine.propose`` (E6.5) : mêmes paramètres et même vérification que la
+    simulation ; résultats en simulation, objets identifiés (le moteur exige les deux inventaires lus)."""
+
+    TAKE = {"direction": "take", "item": "minecraft:cobblestone", "quantity": 64}
+
+    def open_parked(self):
+        self.engine.observe()
+        self.assertEqual(self.propose("open")["status"], "confirmed")
+        self.control.maintain_once(only="park")  # sans effet ici : le curseur de l'ouverture est sur une case vide
+        return self.engine.observe()
+
+    def test_the_catalogue_offers_it_once_qualified_and_the_session_limits_are_declared(self):
+        self.open_parked()
+        entry = {item["name"]: item for item in self.engine.capabilities()}["transfer_exact"]
+        self.assertEqual(entry["parameters"]["required"], ["direction", "item", "quantity"])
+        self.assertIn("fill_rule", entry["limits"])
+        self.assertTrue(entry["limits"]["executable"])
+        self.assertEqual(entry["qualification"], "screen_operator_trial")
+
+    def test_a_whole_stack_is_transferred_and_confirmed_by_the_engine_on_both_inventories(self):
+        state = self.open_parked()
+        outcome = self.engine.propose("transfer_exact", self.TAKE, state)
+        self.assertEqual(outcome["status"], "confirmed", outcome)
+        self.assertEqual(self.game.effects[-1], ("shift", 1, ("minecraft:cobblestone", 64), 64))
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+        self.assertEqual(self.presses(0x2A) and len(self.presses(0x2A)), 1)  # une seule Maj
+        self.assertIsNone(self.engine.pending)
+        self.assertIsNone(self.control.stack_pending)
+        self.assertEqual(self.desktop.down, set())
+        after = self.engine.observe()
+        self.assertEqual(sum(s[1] for s in after.player_slots if s and s[0] == "minecraft:cobblestone"), 64)
+        self.assertEqual(self.propose("close")["status"], "confirmed")
+
+    def test_a_partial_quantity_is_refused_before_any_input(self):
+        state = self.open_parked()
+        clicks = len(self.presses(LEFT_BUTTON))
+        outcome = self.engine.propose("transfer_exact", {**self.TAKE, "quantity": 10}, state)
+        self.assertEqual((outcome["status"], outcome["code"]), ("refused", "precondition"), outcome)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), clicks)
+        self.assertIsNone(self.engine.pending)
+
+    def test_a_full_destination_is_a_refusal_without_input_or_pending_effect(self):
+        for index in range(27, 63):
+            self.source.slots[index] = ("minecraft:stick", 7)
+        state = self.open_parked()
+        outcome = self.engine.propose("transfer_exact", self.TAKE, state)
+        self.assertEqual((outcome["status"], outcome["code"]), ("refused", "precondition"), outcome)
+        self.assertEqual(self.presses(LEFT_BUTTON), [])
+        self.assertIsNone(self.engine.pending)
+
+    def test_a_click_without_effect_leaves_an_uncertain_effect_that_reconcile_does_not_resend(self):
+        self.game.mode = "ignore"
+        state = self.open_parked()
+        outcome = self.engine.propose("transfer_exact", self.TAKE, state)
+        self.assertEqual((outcome["status"], outcome["code"]), ("uncertain", "effect_unverified"), outcome)
+        self.assertIsNotNone(self.engine.pending)
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+        self.assertEqual(self.engine.reconcile()["status"], "uncertain")
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)  # jamais de renvoi
+        again = self.engine.propose("transfer_exact", self.TAKE, state)
+        self.assertNotEqual(again["status"], "confirmed")
+        self.assertIn("Réconcilier", again["reason"])
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+
+    def test_a_tooltip_over_the_source_masks_the_title_and_the_masked_path_parks_once(self):
+        self.game.mode = "ignore"
+        self.open_parked()
+
+        def display_tooltip(event):
+            self.game(event)
+            if event == ("button", LEFT_BUTTON, True):
+                self.source.tooltip = True
+
+        self.desktop.on_input = display_tooltip
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason), ("absent", "transfer_absent"), result)
+        clicks = self.presses(LEFT_BUTTON)
+        self.assertEqual(len(clicks), 1)
+        moves = [event for event in self.log[self.log.index(clicks[0]) + 1:] if event[0] == "point"]
+        self.assertEqual(moves, [("point", *self.source.park)])
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
 
 
 if __name__ == "__main__":

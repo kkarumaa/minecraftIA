@@ -25,6 +25,8 @@ from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
 from minecraftia.state import Uncertain
 from test_engine_screen import ESCAPE, ExecutionCase
 
+SHIFT = 0x2A
+
 
 def load_cli():
     spec = importlib.util.spec_from_file_location("mc_cli", ROOT / "scripts" / "mc.py")
@@ -81,6 +83,7 @@ class TestArming(SessionCase):
         self.assertEqual([event["event"] for event in events], ["start", "closed"])
         self.assertEqual(events[0]["qualified"], sorted(SESSION_QUALIFIED))
         self.assertIn("à qualifier en direct", events[0]["qualification"]["open"])
+        self.assertIn("à qualifier en direct", events[0]["qualification"]["transfer"])
         self.assertTrue(any("à qualifier en direct" in line for line in self.out))
         self.assertEqual(self.inputs(), [])  # armée, mais aucune commande : aucune entrée
 
@@ -106,6 +109,47 @@ class TestCommands(SessionCase):
                                                                                       "place_done"})
         self.assertEqual(self.desktop.down, set())
         self.assertEqual(len(self.presses(ESCAPE)), 1)
+
+    def test_open_transfer_close_is_proven_and_journaled_without_any_second_click(self):
+        result = self.run_session("open", "transfer 1", "close")
+        self.assertEqual(result["status"], "closed")
+        self.assertEqual(self.game.effects, ["open", ("shift", 1, ("minecraft:cobblestone", 64), 64), "close"])
+        commands = [event for event in self.journal() if event["event"] == "command"]
+        self.assertEqual([c["line"] for c in commands], ["open", "transfer 1", "close"])
+        self.assertEqual([c["result"]["status"] for c in commands], ["confirmed", "done", "confirmed"])
+        self.assertEqual(commands[1]["result"]["reason"], "transfer_done")
+        proofs = [e for e in commands[1]["journal"] if e["kind"] == "verification"]
+        self.assertEqual([e["reason"] for e in proofs if e["effect"] == "expected"], ["transfer_done"])
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
+        self.assertEqual(len(self.presses(SHIFT)), 1)
+        self.assertEqual(self.desktop.down, set())
+
+    def test_transfer_with_bad_arguments_or_a_refusing_state_sends_nothing(self):
+        self.run_session("transfer", "transfer x", "transfer 1 2", "open", "transfer 2")
+        results = [e["result"] for e in self.journal() if e["event"] == "command"]
+        self.assertEqual([r["status"] for r in results], ["refused", "refused", "refused", "confirmed", "refused"])
+        self.assertEqual(results[4]["reason"], "stack_precondition")
+        self.assertEqual(self.presses(LEFT_BUTTON), [])
+
+    def test_an_unproven_transfer_blocks_the_session_until_reconcile_reads_it(self):
+        real = self.control._read_for_maintenance
+        self.control.max_rereads = 1
+        lines = iter([ARM_WORD, "open", "transfer 1", "transfer 1", "reconcile", "quit"])
+
+        def read_line(prompt):
+            line = next(lines)
+            if line == "transfer 1":  # après le clic, plus aucune lecture n'aboutit
+                self.control._read_for_maintenance = lambda **options: (
+                    None if self.presses(LEFT_BUTTON) else real(**options))
+            if line == "reconcile":
+                self.control._read_for_maintenance = real
+            return line
+        screen_session(self.control, self.config, reports=self.reports, hwnd=1001, read_line=read_line,
+                       write=self.out.append)
+        results = [e["result"] for e in self.journal() if e["event"] == "command"]
+        self.assertEqual([r["status"] for r in results], ["confirmed", "unresolved", "refused", "done"])
+        self.assertEqual(results[3]["reason"], "transfer_done")
+        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)  # relu seulement, jamais recliqué
 
     def test_a_command_is_one_bounded_action_and_help_and_bad_arguments_send_nothing(self):
         self.run_session("help", "bogus", "pickup", "pickup x", "look 1", "look a b", "place 1 minecraft:coal",
@@ -262,7 +306,8 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual(result, {"status": "closed"})
         hwnd, options = calls["build"]
         self.assertEqual(hwnd, 1001)
-        self.assertEqual((options["start"], set(options["qualified"])), (False, {"open", "close"}))
+        self.assertEqual((options["start"], set(options["qualified"])),
+                         (False, {"open", "close", "transfer_exact"}))
         self.assertEqual(options["screen"].instance_dir, str(self.tmp))
         self.assertEqual(Path(options["aim_path"]).parent, self.tmp / "reports" / "screen")  # emplacement ignoré
         self.assertEqual((calls["session"]["focus"], calls["session"]["hwnd"]), (True, 1001))
