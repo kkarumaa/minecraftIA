@@ -25,8 +25,9 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Réalisé** — `31e32c1` poussé avec l’accord du joueur. Monde restauré, instance relancée ; épée enchantée et charbon à reflet placés par `/item replace` ; mission `json --screen` (`id3.py`, `prep2.py`, copies locales sous `captures/qualification-e6/operateur/`). Section 10.23.
 - **Vérifications** — Minecraft Java 1.20.6 vanilla, solo, échelle 4 : `open` et `close` confirmés, `transfer_exact` refusé sans entrée (`item_unidentified`, deux piles `unknown`).
 - **Décisions** — Aucune.
-- **Non terminé / blocages** — Cas d’une pile anonyme écartée (candidats lus excluant l’objet) non produit en jeu ; `context.observation.identity` non relevé par le script ; ID4 ; échelles 2 et 3. Jeu laissé ouvert, monde modifié.
-- **Passation** — Contexte du chef de projet plein : le suivant reprend à partir d’`etat.md` et de ce journal.
+- **Non terminé / blocages** — Cas d’une pile anonyme écartée (candidats lus excluant l’objet) non produit en jeu ; ID4 ; échelles 2 et 3. Jeu laissé ouvert, monde modifié.
+- **Complément** — `context.observation.identity` relevé par l’opération `context` dans un second essai (monde restauré) : 1 identifiée, 2 non identifiées (`unknown`), 0 non lue.
+- **Passation** — Engager ID4 (survol) ; produire en jeu le cas d’une pile anonyme écartée.
 
 ## 2026-12-13 — Lot ID3 : piles non identifiées dans le moteur (simulation)
 
