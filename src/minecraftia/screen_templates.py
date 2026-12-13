@@ -1,0 +1,522 @@
+"""Gabarits d'objets plats calculés depuis les ressources du client (lot ID1, sections 4.1 et 5.1 à 5.5 de
+docs/identification-objets.md).
+
+Module pur (numpy seulement, aucun import de ``runtime/``) : l'accès aux fichiers du client et le décodeur PNG
+sont **injectés** par l'appelant.
+
+- ``read(chemin) -> bytes | None`` (ou un mapping chemin -> octets) : lecture seule de ``assets/<espace>/...``
+  (jar du client, pack, mod, dossier). ``None`` = fichier absent.
+- ``decode(octets) -> PixelSheet`` : tout objet ayant ``width``, ``height``, ``channels`` (1, 3 ou 4) et ``data``
+  (``runtime.client_files.decode_png`` convient).
+
+Étapes :
+
+1. ``resolve_item_model`` suit la chaîne ``parent`` d'un modèle ``models/item/<objet>.json`` jusqu'à
+   ``builtin/generated`` et en tire l'unique couche de texture. Tout ce qui n'est pas un objet plat à une couche est
+   **non couvert**, avec un motif (``ModelStatus``) : bloc 3D (éléments), rendu spécial (``builtin/entity``),
+   multicouche, objet dynamique (``overrides``), texture animée ou non 16 x 16, teinte fixée dans le code.
+2. ``build_templates`` décode les textures et construit un ``TemplateSet`` : un gabarit 16 x 16 RVBA par objet.
+3. ``TemplateIconReader`` (``IconReader``) compare une case capturée aux gabarits : chaque texel est un bloc
+   ``s x s`` **uniforme** (``s`` entier), écart par canal <= ``tolerance`` sur les texels opaques, silhouette
+   **exacte** (un texel transparent montre exactement le fond), zones de quantité et de durabilité de
+   ``IconGeometry`` neutralisées. Un objet n'est rendu que s'il est le **seul** candidat ; plusieurs candidats =
+   ambiguïté, aucun = inconnu. Jamais de score global ni de « plus proche ».
+
+Pile portée par le curseur (fond inconnu) : ``TemplateIconReader.held()`` ne compare que les texels
+**entièrement opaques** ; les texels semi-transparents sont ignorés et comptés, et un candidat unique qui s'appuie sur
+trop peu de texels opaques ou en ignore trop reste inconnu.
+
+Désaccord avec une empreinte apprise (S4, ``learned``) : inconnu, jamais l'un des deux. Accord : confiance 1,0
+(recoupement). Empreinte apprise seule (S1 sans avis) : sa propre lecture.
+
+Hypothèses à qualifier en jeu : fond de case ``(139, 139, 139)``, rendu des texels semi-transparents par mélange
+alpha à ± 3 près, aucun fond au survol ou à la sélection (leurs cases restent inconnues, jamais fausses).
+"""
+
+import json
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+
+import numpy as np
+
+from .screen_contracts import FrameLike, Rect, frame_ok
+from .screen_icons import EMPTY_CONFIDENCE, IconGeometry
+from .screen_observation import Field, Quality, Source
+from .state import Uncertain
+
+TEXELS = 16
+TEMPLATE_CONFIDENCE = 0.9  # correspondance unique non recoupée ; 1.0 est réservé au recoupement
+CROSS_CHECKED_CONFIDENCE = 1.0
+DEFAULT_TOLERANCE = 3
+MAX_MODEL_DEPTH = 32
+MAX_JSON_BYTES = 1 << 20
+MAX_TEXTURE_BYTES = 1 << 20
+MAX_CANDIDATES_LISTED = 6
+# Teinte fixée dans le code du client, pas dans les fichiers : jamais prédite par les gabarits.
+CODE_TINTED_ITEMS = frozenset({"minecraft:leather_horse_armor"})
+LOCATION = re.compile(r"(?:([a-z0-9_.-]+):)?([a-z0-9_./-]+)")
+ITEM_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
+LAYER_KEY = re.compile(r"layer(\d+)")
+GENERATED = "builtin/generated"
+_UNSET = object()
+
+ResourceReader = Callable[[str], bytes | None]
+
+
+# ---------------------------------------------------------------------------------------------------
+# Accès aux ressources et résolution des modèles
+# ---------------------------------------------------------------------------------------------------
+
+def _accessor(source):
+    if isinstance(source, Mapping):
+        return source.get
+    if callable(source):
+        return source
+    raise Uncertain("Accès aux ressources : une fonction ou un mapping chemin -> octets est exigé.")
+
+
+def _split_location(text, default="minecraft"):
+    """``(espace, chemin)`` d'un emplacement ``espace:chemin`` ou ``chemin``, ``None`` s'il est invalide
+    (caractères hors liste, segment ``.`` ou ``..``, chemin vide)."""
+    match = LOCATION.fullmatch(text) if isinstance(text, str) else None
+    if not match:
+        return None
+    namespace, path = match.group(1) or default, match.group(2)
+    if any(part in ("", ".", "..") for part in path.split("/")) or namespace in (".", ".."):
+        return None
+    return namespace, path
+
+
+def items_from_model_paths(paths: Iterable[str]) -> tuple[str, ...]:
+    """Identifiants d'objets (``espace:nom``) pour les chemins ``assets/<espace>/models/item/<nom>.json`` ; les
+    autres chemins sont ignorés. Sert à énumérer les objets d'un jar listé par l'appelant."""
+    found = set()
+    for path in paths:
+        match = re.fullmatch(r"assets/([a-z0-9_.-]+)/models/item/([a-z0-9_./-]+)\.json", path)
+        if match and _split_location(f"{match.group(1)}:{match.group(2)}"):
+            found.add(f"{match.group(1)}:{match.group(2)}")
+    return tuple(sorted(found))
+
+
+class ModelStatus(StrEnum):
+    FLAT = "flat"  # objet plat à une couche : couvert
+    MODEL_MISSING = "model_missing"
+    PARENT_MISSING = "parent_missing"
+    PARENT_LOOP = "parent_loop"
+    TOO_DEEP = "too_deep"
+    INVALID = "invalid"  # JSON ou emplacement invalide
+    THREE_D = "three_d"  # le modèle porte des éléments (bloc 3D)
+    SPECIAL = "special"  # builtin/entity ou racine sans rendu plat
+    DYNAMIC = "dynamic"  # ``overrides`` : le rendu dépend de l'état
+    MULTILAYER = "multilayer"
+    NO_TEXTURE = "no_texture"
+    CODE_TINTED = "code_tinted"
+    TEXTURE_MISSING = "texture_missing"
+    TEXTURE_INVALID = "texture_invalid"
+    TEXTURE_SIZE = "texture_size"  # pas 16 x 16 (pack haute résolution, texture animée en bande)
+    ANIMATED = "animated"
+    BLANK = "blank"  # texture entièrement transparente
+
+
+@dataclass(frozen=True)
+class ItemModel:
+    item: str
+    status: ModelStatus
+    texture: str | None = None  # chemin ``assets/<espace>/textures/<chemin>.png`` si FLAT
+    detail: str = ""
+
+    @property
+    def covered(self):
+        return self.status is ModelStatus.FLAT
+
+
+def resolve_item_model(read, item, *, excluded=CODE_TINTED_ITEMS) -> ItemModel:
+    """Résout le modèle de ``item`` (``espace:nom``) par la chaîne ``parent`` ; jamais d'exception pour un fichier
+    absent ou illisible (motif dans ``status``). ``Uncertain`` seulement si ``item`` ou ``read`` est invalide."""
+    read = _accessor(read)
+    if not isinstance(item, str) or not ITEM_ID.fullmatch(item) or _split_location(item) is None:
+        raise Uncertain("Identifiant d'objet invalide.")
+
+    def result(status, texture=None, detail=""):
+        return ItemModel(item, status, texture, detail)
+
+    if item in excluded:
+        return result(ModelStatus.CODE_TINTED, detail="teinte appliquée par le code du client")
+    namespace, name = _split_location(item)
+    location = (namespace, f"item/{name}")
+    chain, seen = [], set()
+    while True:
+        if location in seen:
+            return result(ModelStatus.PARENT_LOOP, detail="boucle de parents")
+        if len(chain) >= MAX_MODEL_DEPTH:
+            return result(ModelStatus.TOO_DEEP, detail="chaîne de parents trop longue")
+        seen.add(location)
+        raw = read(f"assets/{location[0]}/models/{location[1]}.json")
+        if raw is None:
+            return result(ModelStatus.MODEL_MISSING if not chain else ModelStatus.PARENT_MISSING,
+                          detail=f"{location[0]}:{location[1]}")
+        try:
+            if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_JSON_BYTES:
+                raise ValueError("taille")
+            model = json.loads(bytes(raw))
+        except (ValueError, RecursionError):  # JSON hostile très imbriqué : refusé, jamais propagé
+            return result(ModelStatus.INVALID, detail="modèle illisible")
+        if not isinstance(model, dict):
+            return result(ModelStatus.INVALID, detail="modèle illisible")
+        chain.append(model)
+        parent = model.get("parent")
+        if parent is None:
+            if any("elements" in m for m in chain):
+                return result(ModelStatus.THREE_D, detail="modèle à éléments")
+            return result(ModelStatus.SPECIAL, detail="racine sans parent ni rendu plat")
+        parts = _split_location(parent) if isinstance(parent, str) else None
+        if parts is None:
+            return result(ModelStatus.INVALID, detail="emplacement de parent invalide")
+        if parts[0] == "minecraft" and parts[1] == GENERATED:
+            break
+        if parts[0] == "minecraft" and parts[1].startswith("builtin/"):
+            return result(ModelStatus.SPECIAL, detail=parts[1])
+        location = parts
+    if any("elements" in model for model in chain):
+        return result(ModelStatus.THREE_D, detail="modèle à éléments")
+    if any(model.get("overrides") for model in chain):
+        return result(ModelStatus.DYNAMIC, detail="modèle à surcharges")
+    textures = {}
+    for model in reversed(chain):  # de la racine à l'objet : l'enfant l'emporte
+        declared = model.get("textures", {})
+        if not isinstance(declared, dict) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in declared.items()):
+            return result(ModelStatus.INVALID, detail="textures invalides")
+        textures.update(declared)
+    layers = sorted(key for key in textures if LAYER_KEY.fullmatch(key))
+    if layers != ["layer0"] and "layer0" in layers:
+        return result(ModelStatus.MULTILAYER, detail=f"{len(layers)} couches")
+    if layers != ["layer0"]:
+        return result(ModelStatus.NO_TEXTURE, detail="aucune couche layer0")
+    value, hops = textures["layer0"], 0
+    while value.startswith("#"):
+        hops += 1
+        value = textures.get(value[1:])
+        if value is None or hops > MAX_MODEL_DEPTH:
+            return result(ModelStatus.NO_TEXTURE, detail="variable de texture non résolue")
+    parts = _split_location(value)
+    if parts is None:
+        return result(ModelStatus.INVALID, detail="emplacement de texture invalide")
+    return result(ModelStatus.FLAT, f"assets/{parts[0]}/textures/{parts[1]}.png")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Gabarits
+# ---------------------------------------------------------------------------------------------------
+
+def _texels_from_sheet(sheet):
+    """Gabarit (16, 16, 4) uint8 RVBA d'une feuille de pixels, ``Uncertain`` si elle n'est pas 16 x 16."""
+    if (getattr(sheet, "width", None) != TEXELS or getattr(sheet, "height", None) != TEXELS
+            or getattr(sheet, "channels", None) not in (1, 3, 4)):
+        raise Uncertain("texture non 16 x 16")
+    channels = sheet.channels
+    raw = np.frombuffer(sheet.data, dtype=np.uint8)
+    if raw.size != TEXELS * TEXELS * channels:
+        raise Uncertain("texture incohérente")
+    raw = raw.reshape(TEXELS, TEXELS, channels)
+    out = np.empty((TEXELS, TEXELS, 4), dtype=np.uint8)
+    out[:, :, :3] = raw[:, :, :3] if channels >= 3 else raw[:, :, :1]
+    out[:, :, 3] = raw[:, :, 3] if channels == 4 else 255
+    return out
+
+
+class TemplateSet:
+    """Gabarits 16 x 16 RVBA d'objets plats (ordre = ``items``) et motif de non-couverture des autres objets."""
+
+    def __init__(self, items, texels, skipped):
+        items = tuple(items)
+        texels = np.array(texels, dtype=np.uint8).reshape(len(items), TEXELS, TEXELS, 4)
+        if len(set(items)) != len(items):
+            raise Uncertain("Gabarits : identifiants en double.")
+        texels.setflags(write=False)
+        self.items, self.texels = items, texels
+        self.skipped: Mapping[str, ItemModel] = MappingProxyType(dict(skipped))
+
+    def __len__(self):
+        return len(self.items)
+
+    def template(self, item):
+        """Gabarit (16, 16, 4) de ``item`` ou ``None`` s'il n'est pas couvert."""
+        try:
+            return self.texels[self.items.index(item)]
+        except ValueError:
+            return None
+
+
+def build_templates(read, items: Iterable[str], decode, *, excluded=CODE_TINTED_ITEMS) -> TemplateSet:
+    """Construit les gabarits des ``items`` plats d'après les ressources. Un objet non couvert est consigné dans
+    ``skipped`` avec son motif ; aucune exception pour un fichier manquant ou invalide."""
+    read = _accessor(read)
+    kept, arrays, skipped, cache = [], [], {}, {}
+
+    def load(path):
+        if path in cache:
+            return cache[path]
+        raw = read(path)
+        if raw is None:
+            outcome = (ModelStatus.TEXTURE_MISSING, "texture absente")
+        elif not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_TEXTURE_BYTES:
+            outcome = (ModelStatus.TEXTURE_INVALID, "texture volumineuse ou illisible")
+        else:
+            try:
+                sheet = decode(bytes(raw))
+            except (Uncertain, ValueError):
+                outcome = (ModelStatus.TEXTURE_INVALID, "texture illisible")
+            else:
+                try:
+                    texels = _texels_from_sheet(sheet)
+                except Uncertain as error:
+                    size = f"{getattr(sheet, 'width', '?')}x{getattr(sheet, 'height', '?')}"
+                    outcome = (ModelStatus.TEXTURE_SIZE, f"{error} ({size})")
+                else:
+                    outcome = (None, texels)
+                    meta = read(path + ".mcmeta")
+                    if meta is not None:
+                        try:
+                            animated = "animation" in json.loads(bytes(meta))
+                        except (ValueError, TypeError, RecursionError):
+                            animated = True  # métadonnées illisibles : prudence
+                        if animated:
+                            outcome = (ModelStatus.ANIMATED, "texture animée")
+                    if outcome[0] is None and not (texels[:, :, 3] > 0).any():
+                        outcome = (ModelStatus.BLANK, "texture entièrement transparente")
+        cache[path] = outcome
+        return outcome
+
+    for item in sorted(set(items)):
+        model = resolve_item_model(read, item, excluded=excluded)
+        if not model.covered:
+            skipped[item] = model
+            continue
+        status, payload = load(model.texture)
+        if status is not None:
+            skipped[item] = ItemModel(item, status, model.texture, payload)
+            continue
+        kept.append(item)
+        arrays.append(payload)
+    texels = np.stack(arrays) if arrays else np.zeros((0, TEXELS, TEXELS, 4), dtype=np.uint8)
+    return TemplateSet(kept, texels, skipped)
+
+
+def render_template(texels, scale, background):
+    """Rendu RVB (16 s, 16 s, 3) uint8 d'un gabarit à l'échelle entière ``scale`` sur ``background`` (RVB) : plus
+    proche voisin, mélange alpha arrondi. Sert aux tests et aux contrôles ; la comparaison travaille par texel."""
+    if type(scale) is not int or not 1 <= scale <= 16:
+        raise Uncertain("Rendu de gabarit : l'échelle doit être un entier de 1 à 16.")
+    blended = _blend(np.asarray(texels, dtype=np.uint8)[None], _background(background))[0]
+    return np.repeat(np.repeat(blended, scale, axis=0), scale, axis=1).astype(np.uint8)
+
+
+def _background(color):
+    if (not isinstance(color, tuple) or len(color) != 3
+            or any(type(v) is not int or not 0 <= v <= 255 for v in color)):
+        raise Uncertain("Fond de case invalide.")
+    return np.array(color, dtype=np.int16)
+
+
+def _blend(texels, background):
+    """Couleur attendue sur le fond, (n, 16, 16, 3) int16."""
+    alpha = texels[..., 3:4].astype(np.int32)
+    return ((alpha * texels[..., :3].astype(np.int32) + (255 - alpha) * background.astype(np.int32) + 127)
+            // 255).astype(np.int16)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lecteur
+# ---------------------------------------------------------------------------------------------------
+
+class MatchStatus(StrEnum):
+    IDENTIFIED = "identified"
+    EMPTY = "empty"
+    AMBIGUOUS = "ambiguous"  # plusieurs identifiants candidats
+    UNKNOWN = "unknown"  # aucun gabarit ne correspond
+    UNREADABLE = "unreadable"  # région invalide, texel non uniforme
+    INSUFFICIENT = "insufficient"  # pile portée : trop peu de texels opaques ou trop de texels ignorés
+    CONFLICT = "conflict"  # désaccord avec l'empreinte apprise
+
+
+@dataclass(frozen=True)
+class TemplateMatch:
+    status: MatchStatus
+    item: str | None = None
+    candidates: tuple[str, ...] = ()
+    detail: str = ""
+
+
+def _neutral_texels(geometry):
+    mask = np.zeros((TEXELS, TEXELS), dtype=bool)
+    for x0, y0, x1, y1 in (geometry.count_zone, geometry.durability_zone):
+        mask[y0:y1, x0:x1] = True
+    return mask
+
+
+class TemplateIconReader:
+    """``IconReader`` par gabarits. ``rect`` : l'icône (``geometry.icon_px`` de côté), comme ``FingerprintIconReader``.
+
+    ``background`` : couleur de fond de case (défaut : ``geometry.empty_colors[0]``) ; ``None`` = pile portée sans
+    fond connu (voir ``held``). ``learned`` : ``IconReader`` d'empreintes apprises (S4) facultatif.
+    """
+
+    def __init__(self, templates, geometry, *, background=_UNSET, tolerance=DEFAULT_TOLERANCE, learned=None,
+                 min_opaque=16, max_semi=8):
+        if not isinstance(templates, TemplateSet) or not isinstance(geometry, IconGeometry):
+            raise Uncertain("Lecteur de gabarits : gabarits ou géométrie invalide.")
+        if geometry.icon_cells != TEXELS:
+            raise Uncertain("Lecteur de gabarits : seules les icônes de 16 texels sont prises en charge.")
+        if background is _UNSET:
+            background = geometry.empty_colors[0] if geometry.empty_colors else None
+        if background is not None:
+            _background(background)
+        if type(tolerance) is not int or not 0 <= tolerance <= 32:
+            raise Uncertain("Lecteur de gabarits : tolérance invalide.")
+        if type(min_opaque) is not int or min_opaque < 1 or type(max_semi) is not int or max_semi < 0:
+            raise Uncertain("Lecteur de gabarits : seuils invalides.")
+        if learned is not None and not hasattr(learned, "identify"):
+            raise Uncertain("Lecteur de gabarits : lecteur d'empreintes invalide.")
+        self.templates, self.geometry, self.background = templates, geometry, background
+        self.tolerance, self.learned = tolerance, learned
+        self.min_opaque, self.max_semi = min_opaque, max_semi
+        self._neutral = _neutral_texels(geometry)
+        texels = templates.texels
+        alpha = texels[..., 3]
+        self._opaque = alpha == 255
+        self._transparent = alpha == 0
+        self._semi = ~(self._opaque | self._transparent)
+        self._expected = _blend(texels, _background(background)) if background is not None else None
+        self._indistinguishable = None
+
+    def held(self):
+        """Lecteur de la pile portée par le curseur : fond inconnu, seuls les texels opaques comptent."""
+        return TemplateIconReader(self.templates, self.geometry, background=None, tolerance=self.tolerance,
+                                  learned=self.learned, min_opaque=self.min_opaque, max_semi=self.max_semi)
+
+    # -- appariement --------------------------------------------------------------------------------
+
+    def _candidates(self, observed, uniform):
+        """Indices des gabarits compatibles avec ``observed`` (16, 16, 3) et ``uniform`` (16, 16)."""
+        keep = ~self._neutral
+        if self._expected is not None:
+            diff = np.abs(self._expected - observed.astype(np.int16)[None]).max(axis=3)
+            limit = np.where(self._transparent, 0, self.tolerance)
+            bad = (diff > limit) & keep
+            bad |= ~uniform & keep  # tous les texels hors zones neutralisées doivent être uniformes
+        else:
+            compared = self._opaque & keep
+            diff = np.abs(self.templates.texels[..., :3].astype(np.int16) - observed.astype(np.int16)[None]).max(axis=3)
+            bad = compared & ((diff > self.tolerance) | ~uniform)
+        return np.flatnonzero(~bad.any(axis=(1, 2)))
+
+    def _observe(self, frame, rect):
+        if not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height):
+            return None, "trame ou région invalide"
+        size = self.geometry.icon_px
+        if rect.width != size or rect.height != size:
+            return None, "la région n'a pas la taille de l'icône à une échelle entière"
+        scale = self.geometry.scale
+        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+        region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right]
+        return region.reshape(TEXELS, scale, TEXELS, scale, 3), ""
+
+    def explain(self, frame: FrameLike, rect: Rect) -> TemplateMatch:
+        """Résultat détaillé de S1 seule (sans l'empreinte apprise)."""
+        blocks, problem = self._observe(frame, rect)
+        if blocks is None:
+            return TemplateMatch(MatchStatus.UNREADABLE, detail=problem)
+        first = blocks[:, :1, :, :1, :]
+        if self.background is not None:
+            whole = blocks.reshape(-1, 3)
+            if (whole == whole[0]).all() and tuple(int(v) for v in whole[0]) in self.geometry.empty_colors:
+                return TemplateMatch(MatchStatus.EMPTY, detail="case vide : fond uni")
+        uniform = (blocks == first).all(axis=(1, 3, 4))
+        observed = blocks[:, 0, :, 0, :]
+        if self.background is not None and not uniform[~self._neutral].all():
+            return TemplateMatch(MatchStatus.UNREADABLE, detail="texel non uniforme hors zones neutralisées")
+        found = self._candidates(observed, uniform)
+        if found.size == 0:
+            return TemplateMatch(MatchStatus.UNKNOWN, detail="aucun gabarit ne correspond")
+        names = tuple(self.templates.items[i] for i in found)
+        if len(names) > 1:
+            return TemplateMatch(MatchStatus.AMBIGUOUS, candidates=names, detail=_listing(names))
+        if self.background is None:
+            index = int(found[0])
+            keep = ~self._neutral
+            opaque = int((self._opaque[index] & keep).sum())
+            semi = int((self._semi[index] & keep).sum())
+            if opaque < self.min_opaque or semi > self.max_semi:
+                return TemplateMatch(MatchStatus.INSUFFICIENT, candidates=names,
+                                     detail=f"pile portée : {opaque} texels opaques, {semi} semi-transparents ignorés")
+        return TemplateMatch(MatchStatus.IDENTIFIED, names[0], names, "gabarit unique")
+
+    def identify(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
+        match = self.explain(frame, rect)
+        learned = self._learned(frame, rect, captured_at)
+        if match.status is MatchStatus.EMPTY:
+            return Field.valid(None, Source.SCREEN, EMPTY_CONFIDENCE, captured_at, match.detail)
+        if learned is not None and learned.ok and learned.value is not None:
+            item = learned.value
+            if match.status is MatchStatus.IDENTIFIED and match.item != item:
+                return _unknown(Quality.UNREADABLE, captured_at, f"identity_conflict : gabarit {match.item}, "
+                                f"empreinte apprise {item}")
+            if match.status is MatchStatus.AMBIGUOUS and item not in match.candidates:
+                return _unknown(Quality.UNREADABLE, captured_at, f"identity_conflict : gabarits "
+                                f"{_listing(match.candidates)}, empreinte apprise {item}")
+            if match.status is MatchStatus.IDENTIFIED:
+                return Field.valid(item, Source.SCREEN, CROSS_CHECKED_CONFIDENCE, captured_at,
+                                   "gabarit et empreinte apprise concordent")
+            return Field.valid(item, Source.SCREEN, learned.confidence, captured_at, learned.evidence)
+        if match.status is MatchStatus.IDENTIFIED:
+            return Field.valid(match.item, Source.SCREEN, TEMPLATE_CONFIDENCE, captured_at,
+                               f"gabarit unique ({'pile portée' if self.background is None else 'case'})")
+        reason = {MatchStatus.AMBIGUOUS: "identity_ambiguous : ", MatchStatus.INSUFFICIENT: "identity_insufficient : "
+                  }.get(match.status, "")
+        return _unknown(Quality.UNREADABLE, captured_at, reason + match.detail)
+
+    def _learned(self, frame, rect, captured_at):
+        if self.learned is None:
+            return None
+        try:
+            return self.learned.identify(frame, rect, captured_at=captured_at)
+        except Uncertain:
+            return None
+
+    # -- objets indiscernables ----------------------------------------------------------------------
+
+    def indistinguishable(self) -> Mapping[str, tuple[str, ...]]:
+        """Pour chaque objet dont le rendu (sur le fond de case, zones neutralisées, tolérance courante) est
+        compatible avec le gabarit d'au moins un autre : les autres objets. Calculée, jamais devinée ; vide
+        pour la pile portée sans fond (``background=None`` : table de la case, utiliser le lecteur de case)."""
+        if self.background is None:
+            raise Uncertain("Table des objets indiscernables : un fond de case connu est exigé.")
+        if self._indistinguishable is None:
+            table = {}
+            uniform = np.ones((TEXELS, TEXELS), dtype=bool)
+            for i, item in enumerate(self.templates.items):
+                others = tuple(self.templates.items[j] for j in self._candidates(self._expected[i], uniform)
+                               if j != i)
+                if others:
+                    table[item] = others
+            self._indistinguishable = MappingProxyType(table)
+        return self._indistinguishable
+
+    def identifiable_items(self):
+        """Objets couverts par S1 et distinguables : gabarits moins la table des indiscernables."""
+        table = self.indistinguishable()
+        return tuple(item for item in self.templates.items if item not in table)
+
+
+def _listing(names):
+    shown = ", ".join(names[:MAX_CANDIDATES_LISTED])
+    return shown + (f" (+{len(names) - MAX_CANDIDATES_LISTED})" if len(names) > MAX_CANDIDATES_LISTED else "")
+
+
+def _unknown(quality, captured_at, detail):
+    return Field.unknown(quality, captured_at, detail)
+

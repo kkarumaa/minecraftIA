@@ -1,0 +1,537 @@
+"""Lot ID1 : gabarits d'objets plats. Données synthétiques seulement, aucun asset Mojang."""
+
+import json
+import struct
+import sys
+import unittest
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np
+from runtime.client_files import decode_png
+
+import icon_fixtures as ic
+from minecraftia.screen_contracts import Rect
+from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
+from minecraftia.screen_observation import Quality
+from minecraftia.screen_templates import (
+    MatchStatus,
+    ModelStatus,
+    TemplateIconReader,
+    TemplateSet,
+    build_templates,
+    items_from_model_paths,
+    render_template,
+    resolve_item_model,
+)
+from minecraftia.state import Uncertain
+
+T = 50.0
+BG = (139, 139, 139)
+COAL, TORCH, TWIN_A, TWIN_B = "minecraft:coal", "minecraft:torch", "minecraft:twin_a", "minecraft:twin_b"
+
+
+# ---------------------------------------------------------------------------------------------------
+# Fabrication de PNG et de ressources
+# ---------------------------------------------------------------------------------------------------
+
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def png(width, height, color, depth, rows, plte=None, trns=None):
+    """PNG non entrelacé ; ``rows`` : octets déjà empaquetés d'une ligne, sans l'octet de filtre."""
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0))
+    if plte is not None:
+        out += chunk(b"PLTE", bytes(v for rgb in plte for v in rgb))
+    if trns is not None:
+        out += chunk(b"tRNS", bytes(trns))
+    return out + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def rgba_png(texels):
+    height, width = texels.shape[:2]
+    return png(width, height, 6, 8, [texels[y].astype(np.uint8).tobytes() for y in range(height)])
+
+
+def palette4_png(indices, plte, trns):
+    """PNG palette 4 bits (deux pixels par octet)."""
+    rows = []
+    for line in indices:
+        padded = list(line) + [0] * (len(line) % 2)
+        rows.append(bytes((padded[i] << 4) | padded[i + 1] for i in range(0, len(padded), 2)))
+    return png(len(indices[0]), len(indices), 3, 4, rows, plte, trns)
+
+
+def blank():
+    return np.zeros((16, 16, 4), dtype=np.uint8)
+
+
+def coal_indices():
+    """Motif 16 x 16 d'indices : 0 transparent, 1-3 gris. Forme de losange, déterministe."""
+    return [[0 if abs(x - 7.5) + abs(y - 7.5) > 7 else 1 + (x * 3 + y) % 3 for x in range(16)] for y in range(16)]
+
+
+COAL_PLTE = [(0, 0, 0), (30, 30, 30), (60, 62, 61), (90, 88, 92)]
+COAL_TRNS = [0]
+
+
+def coal_texels():
+    out = blank()
+    for y, line in enumerate(coal_indices()):
+        for x, index in enumerate(line):
+            if index:
+                out[y, x] = (*COAL_PLTE[index], 255)
+    return out
+
+
+def torch_texels(seed=1):
+    """RVBA : bâton opaque, flamme avec un texel semi-transparent."""
+    out = blank()
+    out[6:15, 7:9] = (120 + seed, 80, 40, 255)
+    out[3:6, 7:9] = (250, 200 - seed, 40, 255)
+    out[2, 7] = (250, 220, 90, 255)
+    out[2, 8] = (250, 220, 90, 128)
+    out[10:12, 5:7] = (200, 40 + seed, 40, 255)
+    return out
+
+
+def resources(models, textures):
+    """Mapping chemin -> octets pour ``models`` (nom -> dict JSON) et ``textures`` (chemin -> octets)."""
+    files = {}
+    for name, model in models.items():
+        namespace, _, path = name.rpartition(":")
+        files[f"assets/{namespace or 'minecraft'}/models/{path}.json"] = json.dumps(model).encode()
+    for name, data in textures.items():
+        namespace, _, path = name.rpartition(":")
+        files[f"assets/{namespace or 'minecraft'}/textures/{path}.png"] = data
+    return files
+
+
+def generated(texture, **extra):
+    return {"parent": "minecraft:item/generated", "textures": {"layer0": texture}, **extra}
+
+
+BASE_MODELS = {"item/generated": {"parent": "builtin/generated", "display": {}}}
+
+
+def catalog(extra_models=None, extra_textures=None):
+    models = {**BASE_MODELS, "item/coal": generated("minecraft:item/coal"),
+              "item/torch": generated("minecraft:block/torch"), **(extra_models or {})}
+    textures = {"item/coal": palette4_png(coal_indices(), COAL_PLTE, COAL_TRNS),
+                "block/torch": rgba_png(torch_texels()), **(extra_textures or {})}
+    return resources(models, textures)
+
+
+def build(files, items):
+    return build_templates(files, items, decode_png)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Trames
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass
+class Frame:
+    width: int
+    height: int
+    rgb: bytes
+
+
+def slot_frame(texels, scale=2, background=BG, origin=(8, 6), count=None, tweak=None, canvas_bg=None):
+    """Trame avec une icône rendue à l'échelle ``scale`` ; ``tweak(array)`` modifie les pixels ensuite."""
+    width, height = origin[0] * 2 + 16 * scale, origin[1] * 2 + 16 * scale
+    pixels = np.empty((height, width, 3), dtype=np.uint8)
+    pixels[:] = canvas_bg if canvas_bg is not None else background
+    rect = Rect(origin[0], origin[1], 16 * scale, 16 * scale)
+    if texels is not None:
+        pixels[rect.y:rect.bottom, rect.x:rect.right] = render_template(texels, scale, background)
+    if count:  # remplissage grossier de la zone de quantité (4..16, 8..16)
+        pixels[rect.y + 9 * scale:rect.bottom, rect.x + 5 * scale:rect.right] = (255, 255, 255)
+    if tweak:
+        tweak(pixels, rect)
+    return Frame(width, height, pixels.tobytes()), rect
+
+
+def reader_for(files, items, scale=2, **kwargs):
+    templates = build(files, items)
+    return TemplateIconReader(templates, IconGeometry(scale), **kwargs), templates
+
+
+def explain(reader, texels, scale=2, **frame_kwargs):
+    frame, rect = slot_frame(texels, scale, **frame_kwargs)
+    return reader.explain(frame, rect)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Résolution de modèles
+# ---------------------------------------------------------------------------------------------------
+
+class ModelResolutionTests(unittest.TestCase):
+    def test_flat_item_resolves_texture_through_parent_and_namespace(self):
+        files = catalog()
+        self.assertEqual(resolve_item_model(files, COAL).texture, "assets/minecraft/textures/item/coal.png")
+        self.assertEqual(resolve_item_model(files, TORCH).texture, "assets/minecraft/textures/block/torch.png")
+
+    def test_texture_variable_and_child_override(self):
+        files = catalog({
+            "item/base": {"parent": "builtin/generated", "textures": {"layer0": "item/old", "p": "#layer0"}},
+            "item/child": {"parent": "minecraft:item/base", "textures": {"layer0": "#p2", "p2": "mod:item/new"}}})
+        model = resolve_item_model(files, "minecraft:child")
+        self.assertEqual((model.status, model.texture), (ModelStatus.FLAT, "assets/mod/textures/item/new.png"))
+
+    def test_mod_namespace_item(self):
+        files = resources({"mod:item/gem": {"parent": "minecraft:item/generated",
+                                            "textures": {"layer0": "mod:item/gem"}}, **BASE_MODELS}, {})
+        self.assertEqual(resolve_item_model(files, "mod:gem").texture, "assets/mod/textures/item/gem.png")
+
+    def test_unknown_model_missing_parent_loop_and_depth(self):
+        files = catalog({"item/orphan": {"parent": "minecraft:item/nowhere"},
+                         "item/a": {"parent": "item/b"}, "item/b": {"parent": "item/a"}})
+        self.assertEqual(resolve_item_model(files, "minecraft:ghost").status, ModelStatus.MODEL_MISSING)
+        self.assertEqual(resolve_item_model(files, "minecraft:orphan").status, ModelStatus.PARENT_MISSING)
+        self.assertEqual(resolve_item_model(files, "minecraft:a").status, ModelStatus.PARENT_LOOP)
+        chain = {f"item/c{i}": {"parent": f"item/c{i + 1}"} for i in range(60)}
+        self.assertEqual(resolve_item_model(catalog(chain), "minecraft:c0").status, ModelStatus.TOO_DEEP)
+
+    def test_uncovered_kinds_are_reported_with_a_reason(self):
+        files = catalog({
+            "block/cube": {"elements": [{"from": [0, 0, 0], "to": [16, 16, 16]}]},
+            "item/stone": {"parent": "minecraft:block/cube"},
+            "item/chest": {"parent": "builtin/entity"},
+            "item/bow": generated("minecraft:item/bow", overrides=[{"predicate": {"pulling": 1}, "model": "x"}]),
+            "item/potion": {"parent": "item/generated", "textures": {"layer0": "a", "layer1": "b"}},
+            "item/empty": {"parent": "item/generated", "textures": {"particle": "a"}},
+            "item/dangling": {"parent": "item/generated", "textures": {"layer0": "#nothing"}},
+            "item/broken": {"parent": "item/generated", "textures": ["x"]},
+            "item/traversal": generated("../../etc/passwd"),
+            "item/leather_horse_armor": generated("item/lha")})
+        expected = {"stone": ModelStatus.THREE_D, "chest": ModelStatus.SPECIAL, "bow": ModelStatus.DYNAMIC,
+                    "potion": ModelStatus.MULTILAYER, "empty": ModelStatus.NO_TEXTURE,
+                    "dangling": ModelStatus.NO_TEXTURE, "broken": ModelStatus.INVALID,
+                    "traversal": ModelStatus.INVALID, "leather_horse_armor": ModelStatus.CODE_TINTED}
+        for name, status in expected.items():
+            self.assertEqual(resolve_item_model(files, f"minecraft:{name}").status, status, name)
+
+    def test_invalid_json_and_inputs(self):
+        files = catalog()
+        files["assets/minecraft/models/item/bad.json"] = b"{not json"
+        files["assets/minecraft/models/item/list.json"] = b"[]"
+        self.assertEqual(resolve_item_model(files, "minecraft:bad").status, ModelStatus.INVALID)
+        self.assertEqual(resolve_item_model(files, "minecraft:list").status, ModelStatus.INVALID)
+        for bad in ("coal", "Minecraft:coal", "minecraft:../x", 3):
+            with self.assertRaises(Uncertain):
+                resolve_item_model(files, bad)
+        with self.assertRaises(Uncertain):
+            resolve_item_model(42, COAL)
+
+    def test_items_from_model_paths(self):
+        paths = ["assets/minecraft/models/item/coal.json", "assets/mod/models/item/a/b.json",
+                 "assets/minecraft/models/block/stone.json", "assets/minecraft/textures/item/coal.png"]
+        self.assertEqual(items_from_model_paths(paths), ("minecraft:coal", "mod:a/b"))
+
+
+class BuildTemplateTests(unittest.TestCase):
+    def test_palette_4bit_and_rgba_png_become_templates(self):
+        templates = build(catalog(), [COAL, TORCH])
+        self.assertEqual(templates.items, (COAL, TORCH))
+        np.testing.assert_array_equal(templates.template(COAL), coal_texels())
+        np.testing.assert_array_equal(templates.template(TORCH), torch_texels())
+        self.assertIsNone(templates.template("minecraft:nothing"))
+
+    def test_32x32_texture_missing_invalid_animated_blank_are_skipped(self):
+        big = np.zeros((32, 32, 4), dtype=np.uint8)
+        big[:, :, 3] = 255
+        files = catalog({"item/big": generated("item/big"), "item/lost": generated("item/lost"),
+                         "item/junk": generated("item/junk"), "item/anim": generated("item/anim"),
+                         "item/clear": generated("item/clear"), "item/strip": generated("item/strip")},
+                        {"item/big": rgba_png(big), "item/junk": b"not a png", "item/anim": rgba_png(torch_texels()),
+                         "item/clear": rgba_png(blank()), "item/strip": rgba_png(big[:, :16])})
+        files["assets/minecraft/textures/item/anim.png.mcmeta"] = json.dumps({"animation": {}}).encode()
+        templates = build(files, [COAL, "minecraft:big", "minecraft:lost", "minecraft:junk", "minecraft:anim",
+                                  "minecraft:clear", "minecraft:strip"])
+        self.assertEqual(templates.items, (COAL,))
+        self.assertEqual({k: v.status for k, v in templates.skipped.items()}, {
+            "minecraft:big": ModelStatus.TEXTURE_SIZE, "minecraft:lost": ModelStatus.TEXTURE_MISSING,
+            "minecraft:junk": ModelStatus.TEXTURE_INVALID, "minecraft:anim": ModelStatus.ANIMATED,
+            "minecraft:clear": ModelStatus.BLANK, "minecraft:strip": ModelStatus.TEXTURE_SIZE})
+
+    def test_mcmeta_without_animation_is_not_animated(self):
+        files = catalog()
+        files["assets/minecraft/textures/item/coal.png.mcmeta"] = json.dumps({"texture": {"blur": True}}).encode()
+        self.assertEqual(build(files, [COAL]).items, (COAL,))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Identification
+# ---------------------------------------------------------------------------------------------------
+
+class IdentificationTests(unittest.TestCase):
+    def setUp(self):
+        self.files = catalog()
+        self.reader, self.templates = reader_for(self.files, [COAL, TORCH])
+
+    def test_identifies_at_integer_scales_two_three_and_four(self):
+        for scale in (2, 3, 4):
+            reader = TemplateIconReader(self.templates, IconGeometry(scale))
+            for item, texels in ((COAL, coal_texels()), (TORCH, torch_texels())):
+                frame, rect = slot_frame(texels, scale)
+                field = reader.identify(frame, rect, captured_at=T)
+                self.assertTrue(field.ok, (scale, item, field.evidence))
+                self.assertEqual((field.value, field.confidence), (item, 0.9))
+
+    def test_empty_slot_is_valid_none(self):
+        frame, rect = slot_frame(None)
+        field = self.reader.identify(frame, rect, captured_at=T)
+        self.assertTrue(field.ok)
+        self.assertIsNone(field.value)
+
+    def test_quantity_zone_is_neutralised(self):
+        frame, rect = slot_frame(coal_texels(), count=16)
+        self.assertEqual(self.reader.identify(frame, rect, captured_at=T).value, COAL)
+
+    def test_difference_outside_neutral_zone_is_not_hidden(self):
+        def stain(pixels, rect):
+            pixels[rect.y + 2:rect.y + 4, rect.x + 2:rect.x + 4] = (255, 0, 0)  # texel (1, 1), fond, hors zone
+        match = explain(self.reader, coal_texels(), tweak=stain)
+        self.assertNotEqual(match.status, MatchStatus.IDENTIFIED)
+
+    def test_tolerance_three_accepted_and_four_refused(self):
+        def shift(delta):
+            def tweak(pixels, rect):
+                x, y = rect.x + 7 * 2, rect.y + 7 * 2  # texel (7, 7), opaque
+                pixels[y:y + 2, x:x + 2] = np.clip(pixels[y, x].astype(int) + delta, 0, 255).astype(np.uint8)
+            return tweak
+        self.assertEqual(explain(self.reader, coal_texels(), tweak=shift(3)).status, MatchStatus.IDENTIFIED)
+        self.assertEqual(explain(self.reader, coal_texels(), tweak=shift(-3)).status, MatchStatus.IDENTIFIED)
+        self.assertEqual(explain(self.reader, coal_texels(), tweak=shift(4)).status, MatchStatus.UNKNOWN)
+        strict = TemplateIconReader(self.templates, IconGeometry(2), tolerance=4)
+        self.assertEqual(explain(strict, coal_texels(), tweak=shift(4)).status, MatchStatus.IDENTIFIED)
+
+    def test_silhouette_must_be_exact(self):
+        def off_by_one(pixels, rect):  # texel transparent (0, 0) à un niveau du fond
+            pixels[rect.y:rect.y + 2, rect.x:rect.x + 2] = (138, 139, 139)
+        self.assertNotEqual(explain(self.reader, coal_texels(), tweak=off_by_one).status, MatchStatus.IDENTIFIED)
+
+    def test_non_uniform_texel_is_refused(self):
+        def split(pixels, rect):
+            pixels[rect.y + 14, rect.x + 14] = (200, 10, 10)  # un seul pixel d'un texel (7, 7)
+        match = explain(self.reader, coal_texels(), tweak=split)
+        self.assertEqual(match.status, MatchStatus.UNREADABLE)
+        self.assertIn("uniforme", match.detail)
+
+    def test_non_integer_or_wrong_size_is_refused(self):
+        with self.assertRaises(Uncertain):
+            IconGeometry(2.5)
+        with self.assertRaises(Uncertain):
+            render_template(coal_texels(), 2.5, BG)
+        frame, rect = slot_frame(coal_texels(), 2)
+        for wrong in (Rect(rect.x, rect.y, 33, 32), Rect(rect.x, rect.y, 48, 48), Rect(0, 0, 4000, 4000)):
+            self.assertEqual(self.reader.explain(frame, wrong).status, MatchStatus.UNREADABLE)
+            self.assertFalse(self.reader.identify(frame, wrong, captured_at=T).ok)
+        self.assertFalse(self.reader.identify(object(), rect, captured_at=T).ok)
+
+    def test_unknown_icon_stays_unknown_with_reason(self):
+        other = torch_texels(seed=40)
+        match = explain(self.reader, other)
+        self.assertEqual(match.status, MatchStatus.UNKNOWN)
+        field = self.reader.identify(*slot_frame(other), captured_at=T)
+        self.assertFalse(field.ok)
+        self.assertEqual(field.quality, Quality.UNREADABLE)
+        self.assertTrue(field.evidence)
+
+    def test_hover_background_is_unknown_not_wrong(self):
+        match = explain(self.reader, coal_texels(), background=(200, 200, 220))
+        self.assertNotEqual(match.status, MatchStatus.IDENTIFIED)
+
+    def test_semi_transparent_texel_compared_on_known_background(self):
+        frame, rect = slot_frame(torch_texels())
+        self.assertEqual(self.reader.explain(frame, rect).item, TORCH)
+        wrong = torch_texels()
+        wrong[2, 8] = (250, 220, 90, 40)  # autre alpha : mélange différent
+        self.assertNotEqual(explain(self.reader, wrong).status, MatchStatus.IDENTIFIED)
+
+
+class AmbiguityTests(unittest.TestCase):
+    def pair(self, delta_pixels):
+        twin = coal_texels()
+        for i in range(delta_pixels):
+            twin[4 + i // 2, 6 + i % 2, :3] = (200, 30, 30)
+        textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
+        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+        return reader_for(catalog(models, textures), [TWIN_A, TWIN_B]), twin
+
+    def test_identical_templates_are_ambiguous_and_listed(self):
+        (reader, _), _ = self.pair(0)
+        match = explain(reader, coal_texels())
+        self.assertEqual((match.status, match.candidates), (MatchStatus.AMBIGUOUS, (TWIN_A, TWIN_B)))
+        field = reader.identify(*slot_frame(coal_texels()), captured_at=T)
+        self.assertFalse(field.ok)
+        self.assertIn("identity_ambiguous", field.evidence)
+        self.assertEqual(dict(reader.indistinguishable()), {TWIN_A: (TWIN_B,), TWIN_B: (TWIN_A,)})
+        self.assertEqual(reader.identifiable_items(), ())
+
+    def test_pair_differing_by_three_pixels_is_distinguished(self):
+        (reader, _), twin = self.pair(3)
+        self.assertEqual(explain(reader, coal_texels()).item, TWIN_A)
+        self.assertEqual(explain(reader, twin).item, TWIN_B)
+        self.assertEqual(dict(reader.indistinguishable()), {})
+        self.assertEqual(reader.identifiable_items(), (TWIN_A, TWIN_B))
+
+    def test_pair_differing_only_by_tolerance_sized_amount_is_ambiguous(self):
+        twin = coal_texels()
+        twin[7, 7, :3] = twin[7, 7, :3] + 3
+        textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
+        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+        reader, _ = reader_for(catalog(models, textures), [TWIN_A, TWIN_B])
+        self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.AMBIGUOUS)
+
+    def test_difference_hidden_in_quantity_zone_is_ambiguous(self):
+        twin = coal_texels()
+        twin[12, 8, :3] = (10, 200, 10)  # dans la zone de quantité (4..16, 8..16)
+        textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
+        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+        reader, _ = reader_for(catalog(models, textures), [TWIN_A, TWIN_B])
+        self.assertEqual(set(reader.indistinguishable()), {TWIN_A, TWIN_B})
+        self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.AMBIGUOUS)
+
+    def test_distinct_items_have_empty_table(self):
+        reader, _ = reader_for(catalog(), [COAL, TORCH])
+        self.assertEqual(dict(reader.indistinguishable()), {})
+        with self.assertRaises(Uncertain):
+            reader.held().indistinguishable()
+
+
+class HeldStackTests(unittest.TestCase):
+    def setUp(self):
+        self.reader, self.templates = reader_for(catalog(), [COAL, TORCH], min_opaque=8)
+
+    def test_held_stack_on_unknown_background(self):
+        rng = np.random.default_rng(7)
+        held = self.reader.held()
+        for item, texels in ((COAL, coal_texels()), (TORCH, torch_texels())):
+            def paint(pixels, rect, texels=texels):
+                opaque = np.repeat(np.repeat(texels[:, :, 3] > 0, 2, axis=0), 2, axis=1)
+                noise = rng.integers(0, 256, size=pixels[rect.y:rect.bottom, rect.x:rect.right].shape, dtype=np.uint8)
+                region = pixels[rect.y:rect.bottom, rect.x:rect.right]
+                region[~opaque] = noise[~opaque]  # le monde derrière : bruit
+                semi = np.repeat(np.repeat((texels[:, :, 3] > 0) & (texels[:, :, 3] < 255), 2, axis=0), 2, axis=1)
+                region[semi] = noise[semi]
+            match = explain(held, texels, background=(0, 0, 0), tweak=paint)
+            self.assertEqual((match.status, match.item), (MatchStatus.IDENTIFIED, item), match.detail)
+
+    def test_held_reader_does_not_report_empty(self):
+        match = explain(self.reader.held(), None)
+        self.assertNotEqual(match.status, MatchStatus.EMPTY)
+
+    def test_held_stack_with_too_few_opaque_texels_is_insufficient(self):
+        sparse = blank()
+        sparse[4, 4] = (9, 9, 9, 255)
+        sparse[5, 4] = (9, 9, 9, 255)
+        textures = {"item/dot": rgba_png(sparse)}
+        reader, _ = reader_for(catalog({"item/dot": generated("item/dot")}, textures), ["minecraft:dot"])
+        match = explain(reader.held(), sparse, background=(0, 0, 0))
+        self.assertEqual(match.status, MatchStatus.INSUFFICIENT)  # un seul gabarit : jamais ambigu
+        self.assertFalse(reader.held().identify(*slot_frame(sparse, background=(0, 0, 0)), captured_at=T).ok)
+
+    def test_held_stack_with_too_many_semi_texels_is_insufficient(self):
+        veil = torch_texels()
+        veil[0:10, 0:2] = (80, 80, 255, 100)  # 20 texels semi-transparents
+        textures = {"item/veil": rgba_png(veil)}
+        reader, _ = reader_for(catalog({"item/veil": generated("item/veil")}, textures), ["minecraft:veil"])
+        match = explain(reader.held(), veil, background=(0, 0, 0))
+        self.assertEqual(match.status, MatchStatus.INSUFFICIENT)
+
+    def test_held_corrupt_opaque_texel_is_refused(self):
+        def bad(pixels, rect):
+            pixels[rect.y + 14:rect.y + 16, rect.x + 14:rect.x + 16] = (250, 0, 250)
+        match = explain(self.reader.held(), coal_texels(), tweak=bad)
+        self.assertNotEqual(match.status, MatchStatus.IDENTIFIED)
+
+
+class LearnedDisagreementTests(unittest.TestCase):
+    """Désaccord avec une empreinte apprise (S4) : inconnu, jamais l'un des deux."""
+
+    def learned_reader(self, item, texels, scale=2):
+        profile = ic.client_profile(scale)
+        geometry = IconGeometry(scale)
+        calibration = IconCalibration.empty(profile, geometry)
+        frame, rect = slot_frame(texels, scale)
+        probe = FingerprintIconReader(geometry, calibration)
+        calibration = calibration.with_item(probe.fingerprint(frame, rect).exact, item)
+        return FingerprintIconReader(geometry, calibration, profile=profile)
+
+    def test_agreement_is_cross_checked(self):
+        reader, templates = reader_for(catalog(), [COAL, TORCH])
+        both = TemplateIconReader(templates, IconGeometry(2), learned=self.learned_reader(COAL, coal_texels()))
+        field = both.identify(*slot_frame(coal_texels()), captured_at=T)
+        self.assertEqual((field.value, field.confidence), (COAL, 1.0))
+
+    def test_disagreement_is_unknown_with_reason(self):
+        _, templates = reader_for(catalog(), [COAL, TORCH])
+        both = TemplateIconReader(templates, IconGeometry(2), learned=self.learned_reader(TORCH, coal_texels()))
+        field = both.identify(*slot_frame(coal_texels()), captured_at=T)
+        self.assertFalse(field.ok)
+        self.assertIn("identity_conflict", field.evidence)
+        self.assertIsNone(field.value)
+
+    def test_learned_resolves_ambiguity_only_when_consistent(self):
+        twin = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(coal_texels())}
+        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+        _, templates = reader_for(catalog(models, twin), [TWIN_A, TWIN_B])
+        frame, rect = slot_frame(coal_texels())
+        consistent = TemplateIconReader(templates, IconGeometry(2), learned=self.learned_reader(TWIN_B, coal_texels()))
+        field = consistent.identify(frame, rect, captured_at=T)
+        self.assertEqual((field.value, field.confidence), (TWIN_B, 0.95))
+        foreign = TemplateIconReader(templates, IconGeometry(2), learned=self.learned_reader(COAL, coal_texels()))
+        self.assertIn("identity_conflict", foreign.identify(frame, rect, captured_at=T).evidence)
+
+    def test_learned_alone_covers_what_templates_do_not(self):
+        _, templates = reader_for(catalog(), [COAL, TORCH])
+        unknown = torch_texels(seed=40)
+        both = TemplateIconReader(templates, IconGeometry(2), learned=self.learned_reader("minecraft:stone", unknown))
+        field = both.identify(*slot_frame(unknown), captured_at=T)
+        self.assertEqual((field.value, field.confidence), ("minecraft:stone", 0.95))
+
+    def test_empty_slot_ignores_learned_reader(self):
+        _, templates = reader_for(catalog(), [COAL])
+        both = TemplateIconReader(templates, IconGeometry(2), learned=self.learned_reader(COAL, coal_texels()))
+        field = both.identify(*slot_frame(None), captured_at=T)
+        self.assertTrue(field.ok)
+        self.assertIsNone(field.value)
+
+
+class ConstructionTests(unittest.TestCase):
+    def test_invalid_arguments(self):
+        templates = TemplateSet((), np.zeros((0, 16, 16, 4)), {})
+        with self.assertRaises(Uncertain):
+            TemplateIconReader(object(), IconGeometry(2))
+        with self.assertRaises(Uncertain):
+            TemplateIconReader(templates, IconGeometry(2, icon_cells=8))
+        with self.assertRaises(Uncertain):
+            TemplateIconReader(templates, IconGeometry(2), tolerance=-1)
+        with self.assertRaises(Uncertain):
+            TemplateIconReader(templates, IconGeometry(2), background=(1, 2))
+        with self.assertRaises(Uncertain):
+            TemplateSet((COAL, COAL), np.zeros((2, 16, 16, 4)), {})
+
+    def test_empty_template_set_identifies_nothing(self):
+        reader = TemplateIconReader(build({}, []), IconGeometry(2))
+        self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.UNKNOWN)
+        self.assertEqual(dict(reader.indistinguishable()), {})
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestHostileModels(unittest.TestCase):
+    def test_a_deeply_nested_model_is_invalid_not_a_crash(self):
+        deep = b"[" * 200_000 + b"]" * 200_000
+        model = resolve_item_model({"assets/minecraft/models/item/deep.json": deep}.get, "minecraft:deep")
+        self.assertEqual(model.status, ModelStatus.INVALID)

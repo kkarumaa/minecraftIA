@@ -262,3 +262,8 @@ Résultats à consigner par version, chargeur et mode (solo ou serveur), en dist
 ## Décision du joueur (2026-12-13)
 
 Les dix recommandations I1 à I10 sont validées telles quelles, dont I6 (option B : marqueur interne additif des piles non identifiées dans le moteur, protocole inchangé). Point à régler avant la série 1 de I10 : qualifier les échelles GUI 2 et 3 suppose un réglage du client différent de celui de l’instance ; l’outil ne modifie pas les réglages du client, il faut donc convenir avec le joueur de la manière de les obtenir.
+
+## Avancement
+
+- **ID1 (2026-12-13, simulation)** — `src/minecraftia/screen_templates.py` et `tests/test_screen_templates.py` (39 tests, données synthétiques). Mesuré sur le jar 1.20.6 en lecture seule : 477 objets plats nommés couverts, 22 ambigus (les 14 prévus plus les 8 portes en cuivre, de même texture), 455 identifiables ; construction 0,28 s, table des indiscernables ≈ 3 s à froid, appariement ≈ 5 ms par case (au lieu de 1 ms estimé), à surveiller face au délai de 1,5 s. Limites connues : seule la zone de quantité d’`IconGeometry` est neutralisée (une quantité à trois chiffres, possible sur un client moddé, déborde de cette zone : la case reste alors non appariée, jamais mal identifiée) ; textures non 16 × 16 et format `items/` de 1.21.4+ non couverts (`TEXTURE_SIZE`, `MODEL_MISSING`). Le conflit S1/S4 rend la case illisible avec `identity_conflict` ; le `Problem` explicite relève d’ID3. Aucun câblage : rien ne change en jeu avant ID2.
+

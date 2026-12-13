@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lot ID1 : gabarits d’objets plats (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Premier lot de l’identification des objets : module pur de gabarits.
+- **Réalisé** — `src/minecraftia/screen_templates.py` (résolution des modèles, gabarits, appariement anti-devinette, `TemplateIconReader`, pile portée, table des indiscernables) et 39 tests synthétiques. Corrections du chef de projet après vérification : assertion trop large resserrée, JSON très imbriqué refusé au lieu de lever `RecursionError`. Avancement consigné dans `identification-objets.md`.
+- **Vérifications** — Simulation : 1 237 tests, dont un sauté, sans échec ; ruff, `compileall`, `pip check`, `git diff --check`. Mesures en lecture seule sur le jar 1.20.6 : 477 plats couverts, 22 ambigus, 455 identifiables, ≈ 5 ms par case.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — ID2 à ID4 ; quantité à trois chiffres non neutralisée (limite notée).
+- **Passation** — Engager ID2 : lecture des sources (jar, packs), clés `screen.client_jar`, `resource_sources`, `identity`, cache sous `reports/`, lecteur composite.
+
 ## 2026-12-13 — Proposition d’identification des objets à l’écran
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet à la conception.
