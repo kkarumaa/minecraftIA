@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — ID3 : pile ambiguë écartée en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Point c de la passation, autorisé par le joueur : produire en jeu une pile non identifiée écartée à bon droit.
+- **Réalisé** — Push de `917bfb1` avec l’accord du joueur. Premier passage avec une porte en cuivre : objet absent en 1.20.6 (fonctionnalité expérimentale 1.21), aucune preuve. Second passage, monde restauré, 3 champignons bruns : pile lue `ambiguous`, mission de charbon confirmée. Section 10.29.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, échelle 4, `en_us` : contexte d’identité 1 identifiée, 1 ambiguë, 0 non lue ; `open`, dépôt, reprise, `close` confirmés. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Échelles 2 et 3 et autres objets de la série 1 (à convenir avec le joueur) ; ID5, E6.5, `request_reconcile`. Jeu laissé ouvert, monde modifié.
+- **Passation** — Convenir avec le joueur de la manière d’obtenir les échelles 2 et 3.
+
 ## 2026-12-13 — `learn`, réutilisation et mission `mcp --screen`
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

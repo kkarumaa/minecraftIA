@@ -631,3 +631,12 @@ Essai autorisé le 2026-12-13 sur `94db983`, mêmes conditions que 10.27 (monde 
 
 Conclusion : `learn`, l’écriture de la calibration au format 1 et sa réutilisation par un nouveau processus sont qualifiés en direct pour une pile de pierre à l’échelle 4 ; la confirmation par l’infobulle est qualifiée dans les deux parcours publics (`json --screen` en 10.27, `mcp --screen` ici), ce qui requalifie 10.19 et 10.20 avec `mutating`.
 
+### 10.29 Pile ambiguë écartée à bon droit (ID3), en direct
+
+Essai autorisé le 2026-12-13 sur `917bfb1`, mêmes conditions que 10.27 (monde restauré avant chaque passage, échelle 4, `en_us`, `config-identification.json`, `mutating`).
+
+- **Premier passage, sans objet :** une porte en cuivre devait fournir une pile ambiguë (même texture que les autres portes en cuivre, d’après la mesure d’ID1). En 1.20.6, les portes en cuivre relèvent de la fonctionnalité expérimentale 1.21 : la commande `/item replace` n’a rien placé (`context.observation.identity` : 1 identifiée, 0 non identifiée). La mission de charbon a été confirmée sans apporter la preuve recherchée.
+- **Second passage :** 16 charbons en barre d’action et 3 champignons bruns dans l’inventaire principal. Coffre ouvert, `context.observation.identity` : **1 identifiée, 1 non identifiée (`ambiguous`), 0 non lue** — le champignon brun n’est distinguable du rouge que dans une zone neutralisée, ses candidats (champignons) excluent le charbon, et le gabarit du charbon est confirmé par la pile identifiée. Mission `aller_retour.py json` : `open` 0,81 s, dépôt 2,96 s, reprise 2,61 s, `close` 0,55 s, **tous confirmés**, mission `confirmed`. La preuve de chaque transfert exige la pile anonyme inchangée (position et quantité).
+
+Conclusion : la règle d’ID3 qui écarte une pile non identifiée à bon droit est qualifiée en direct (pile ambiguë dont les candidats excluent l’objet demandé) ; le refus quand les candidats ne sont pas établis l’était déjà (10.23).
+
