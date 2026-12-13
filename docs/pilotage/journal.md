@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Revue indépendante et corrections d’ID4
+
+- **Agent / modèle** — Codex au pilotage, `gpt-6.2-sol` au développement et `gpt-6-luna` à la revue indépendante et à sa clôture.
+- **Objectif de la session** — Vérifier ID4 en simulation et corriger les écarts avant la qualification en jeu.
+- **Réalisé** — Le commit `2c6f78d` revalide l’objet, la quantité et le contexte demandés par le catalogue, puis lie l’infobulle à la vignette survolée. Après un échec postérieur au déplacement, le retour au point de stationnement est tenté sous les gardes d’arrêt, de focus et de menu. La lecture après le retour confirme le stationnement. L’apprentissage utilise la trame garée de référence. Douze cas de régression couvrent ces changements. Le README et la section 10.24 ont été alignés sur le comportement vérifié.
+- **Vérifications** — Revue de référence sur `c55f4e4`, 1 398 tests avec deux sauts. Sur `2c6f78d`, 1 410 tests avec deux sauts et aucun échec. Ruff, `compileall`, `pip check` et `git diff --check` réussis. Relecture indépendante après correction et 59 tests ID4 réussis. Intégration en simulation de `json --screen` et `mcp --screen` avec `mutating`, de `screen-session` avec `learn` et du rechargement de la calibration. Un échec simulé du remplacement de la calibration a conservé le fichier précédent au format 1.
+- **Décisions** — Apprentissage par survol déclenché par la commande d’opérateur `learn`, conformément à la décision consignée dans `c55f4e4`. La modification locale annoncée lors de la reprise était absente. La version commitée de cette décision a servi de référence avec l’accord du joueur.
+- **Non terminé / blocages** — La qualification ID4 en jeu attend l’autorisation du joueur. Rien n’a été lancé dans Minecraft pendant cette session. Les commits restent locaux.
+- **Passation** — Après autorisation, restaurer `MinecraftIA-Qualification` dans l’instance FTB vanilla Minecraft Java 1.20.6. À l’échelle 4, mesurer la lecture, le délai et le retour du pointeur, puis vérifier l’apprentissage et son rechargement et requalifier 10.19 et 10.20 avec `mutating`.
+
 ## 2026-12-13 — Lot ID4 : câblage du survol (simulation, non vérifié indépendamment)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement ; vérification indépendante non lancée (limite de 5 heures à 94 %).
