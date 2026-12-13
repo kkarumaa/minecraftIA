@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Proposition d’identification des objets à l’écran
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet à la conception.
+- **Objectif de la session** — Concevoir l’identification des objets, bloquante pour une mission complète par `json --screen`.
+- **Réalisé** — `docs/identification-objets.md` : état actuel, sources d’identité, recommandation (gabarits depuis le jar client pour 474 objets plats, infobulle et apprentissage pour les autres, refus en cas de doute), impacts, questions I1–I10, lots ID1–ID6. Ressources de l’instance lues en lecture seule ; aucune copie dans le dépôt.
+- **Vérifications** — Mesures hors jeu : gabarit du charbon concordant sur une capture existante ; coûts estimés (0,5 s de construction, 1 ms par case). Aucun code.
+- **Décisions** — Aucune ; questions I1–I10 au joueur.
+- **Non terminé / blocages** — Réponses du joueur avant tout lot ID.
+- **Passation** — Présenter I1–I10, puis engager ID1 et ID2 après accord.
+
 ## 2026-12-13 — Premier essai d’E6.6 en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
