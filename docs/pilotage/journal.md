@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Premier essai de survol ID4 en jeu
+
+- **Agent / modèle** — Codex au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Mesurer le survol d’une pile de charbon, la localisation et la lecture de l’infobulle et le retour du pointeur à l’échelle 4.
+- **Réalisé** — Le script de restauration a comparé 22 fichiers. L’instance FTB autorisée a été relancée et seul `MinecraftIA-Qualification` a été ouvert. L’opérateur a préparé 16 charbons, ajusté la visée après un refus F3 puis ouvert le coffre par `screen-session`. Une lecture a établi que le coffre était ouvert avant le stationnement. La section 10.25 consigne le résultat. Minecraft a été fermé après l’essai.
+- **Vérifications** — Sur `a78df6b`, Minecraft Java 1.20.6 vanilla en solo, échelle 4 et interface `en_us`. Les trois survols ont rendu le pointeur à son point de stationnement et ont duré de 0,650 à 0,664 s. Les trois lectures du nom ont échoué sur les liserés. En rejeu passif de la première trame, le liseré supérieur produit un candidat tronqué et les glyphes donnent `Coal` si la zone du texte est définie séparément.
+- **Décisions** — Bilan de qualification partiel. Le lecteur d’infobulles présente un écart mesuré à corriger. Les missions et `learn` restent à qualifier.
+- **Non terminé / blocages** — Correction du repérage et de la vérification du cadre, puis nouvel essai après autorisation. La copie de qualification a été modifiée par la préparation de l’essai et doit être restaurée avant la reprise.
+- **Passation** — Rejouer les captures locales de 10.25 avec la police de l’instance, puis prévoir un essai du lecteur corrigé sur le monde restauré.
+
 ## 2026-12-13 — Revue indépendante et corrections d’ID4
 
 - **Agent / modèle** — Codex au pilotage, `gpt-6.2-sol` au développement et `gpt-6-luna` à la revue indépendante et à sa clôture.

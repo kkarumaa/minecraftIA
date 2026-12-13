@@ -9,7 +9,9 @@ Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`,
 Dernière mise à jour : 2026-12-13.
 Dernière vérification automatisée le 2026-12-13 sur `2c6f78d`. La suite en simulation compte 1 410 tests, dont deux sautés, sans échec. Ruff, `compileall`, `pip check` et `git diff --check` ont réussi. La revue indépendante d’ID4 a confirmé les deux correctifs et les 59 tests ciblés. Les parcours publics JSON et MCP avec `mutating` et la commande d’opérateur `learn` ont été vérifiés en simulation.
 
-Derniers essais en jeu le 2026-12-13 sur `31e32c1`. Le dépôt de charbon est refusé avec `item_unidentified`, sans entrée de transfert, en présence d’une épée enchantée et de charbon à reflet voisins. L’ouverture et la fermeture sont confirmées. Un nouveau processus démarré coffre ouvert avait été qualifié sur `b3c0c33`. [Bilan 10.23](../execution-ecran.md#1023-piles-non-identifiées-voisines-id3-en-direct)
+Dernier essai en jeu le 2026-12-13 sur `a78df6b`, Minecraft Java 1.20.6 vanilla en solo (FTB), échelle 4. Trois survols de la même pile de charbon avec retour prouvé en 0,650 à 0,664 s. La lecture automatique du nom est refusée lors du contrôle des liserés. [Bilan 10.25](../execution-ecran.md#1025-premier-survol-id4-en-jeu-à-léchelle-4)
+
+Essai ID3 précédent sur `31e32c1`. Le dépôt de charbon est refusé avec `item_unidentified`, sans entrée de transfert, en présence d’une épée enchantée et de charbon à reflet voisins. L’ouverture et la fermeture sont confirmées. Un nouveau processus démarré coffre ouvert avait été qualifié sur `b3c0c33`. [Bilan 10.23](../execution-ecran.md#1023-piles-non-identifiées-voisines-id3-en-direct)
 
 ## Exigences et état de livraison
 
@@ -29,7 +31,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. **ID4 en jeu, après accord du joueur.** Qualifier le repérage, la lecture et la durée du survol à l’échelle 4, puis `learn` et la réutilisation de la calibration après redémarrage. Vérifier la confirmation de la pile source, puis rejouer les parcours 10.19 et 10.20 par `json --screen` et `mcp --screen` avec `confirm_by_tooltip: "mutating"`. Ce défaut exige une langue et une infobulle lisibles pour une pile identifiée par gabarits seuls. [Bilan 10.24](../execution-ecran.md#1024-survol-didentification-id4-en-simulation)
+1. **Lecture ID4.** Rejouer les trames locales de 10.25 pour corriger le repérage et la vérification du cadre de l’infobulle. Après accord du joueur, requalifier la lecture du nom à l’échelle 4, puis `learn` et la réutilisation de la calibration après redémarrage. Vérifier la confirmation de la pile source, puis rejouer les parcours 10.19 et 10.20 par `json --screen` et `mcp --screen` avec `confirm_by_tooltip: "mutating"`. Ce défaut exige une langue et une infobulle lisibles pour une pile identifiée par gabarits seuls. [Bilan 10.24](../execution-ecran.md#1024-survol-didentification-id4-en-simulation)
 2. **ID3 et série 1 (I10).** Le refus `item_unidentified` a été qualifié en jeu. Produire le cas d’une pile non identifiée que les candidats lus permettent d’écarter avec un gabarit confirmé. Qualifier les autres objets de la série 1 et convenir avec le joueur de la manière d’obtenir les échelles 2 et 3. [Identification des objets](../identification-objets.md)
 3. **Suite.** ID5 pour la détection des chemins de ressources, E6.5 pour la fusion et la destination sans case vide, `request_reconcile` après un clic réel sans preuve, puis la dette ci-dessous. `memory --backend screen` attend un parcours de bout en bout par la manageuse et l’accord du joueur.
 
