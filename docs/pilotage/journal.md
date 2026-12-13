@@ -25,8 +25,8 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Réalisé** — `8c103b9` poussé avec l’accord du joueur. Monde restauré, instance relancée, vue préparée. Requêtes `state` chronométrées par `json --screen` et profil d’une `observe` en lecture seule. Mesures consignées dans `observation-ecran.md`.
 - **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, 2752 × 1104, échelle 4 : `state` 0,13 à 0,17 s (au lieu de ≈ 0,75 s), première 0,9 à 1,0 s (au lieu de 1,6 à 1,9 s), capture ≈ 34 ms par image.
 - **Décisions** — Aucune.
-- **Non terminé / blocages** — Mesure coffre ouvert : un nouveau processus ne peut pas lire un coffre ouvert par un autre (`empty_hands` masqué) ; la mesure dans un seul processus qui ouvre et ferme le coffre demande l’accord du joueur. Jeu laissé ouvert, coffre ouvert, 16 charbons dans l’inventaire.
-- **Passation** — Mesure coffre ouvert après accord, puis retrait et `mcp --screen`.
+- **Non terminé / blocages** — Après accord du joueur, monde restauré et jeu relancé (il avait été fermé) : coffre ouvert 0,16 à 0,18 s par `state`, `open` 0,75 s, `close` 0,56 s, dans un même processus `json --screen`. Un nouveau processus ne lit toujours pas un coffre ouvert par un autre (`empty_hands`, dette). Jeu laissé ouvert en vue de jeu, 16 charbons dans l’inventaire.
+- **Passation** — Qualifier le retrait et `mcp --screen` ; traiter la dette `empty_hands` entre processus.
 
 ## 2026-12-13 — Lecture d’écran accélérée (simulation)
 
