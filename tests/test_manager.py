@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from minecraftia.engine import Engine
 from minecraftia.manager import ManagedSession
 from minecraftia.memory import WorldMemory
-from minecraftia.simulation import make_simulation
+from minecraftia.simulation import ITEM, make_simulation
 from minecraftia.state import Config, Uncertain
 
 
@@ -195,3 +196,192 @@ class ManagedSessionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WINDOW = {"window": "Minecraft", "pid": 4242, "hwnd": 1717, "focused": True, "integrated": False}
+
+
+class CrossProcessReconcileTests(unittest.TestCase):
+    """Réconciliation d'une attente laissée par un processus terminé (nouvelle session, même fenêtre de jeu)."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.database = Path(folder.name) / "worlds.sqlite3"
+        self.config = Config.load(ROOT / "config.example.json")
+        self.backend = make_simulation(self.config)
+        self.attach_window(self.backend, WINDOW)
+        self.chest = tuple(self.config.chests[0])
+
+    @staticmethod
+    def attach_window(backend, metadata):
+        original = type(backend).observe
+
+        def observe():
+            state = original(backend)
+            return replace(state, metadata=dict(metadata)) if metadata is not None else state
+
+        backend.observe = observe
+
+    def session(self, backend=None, world="test", config=None):
+        config = config or self.config
+        engine = Engine(config, backend or self.backend)
+        self.engine = engine
+        return ManagedSession(engine, WorldMemory(self.database), world, "simulation")
+
+    @staticmethod
+    def ref(session):
+        observation = session.state()["observation"]
+        return {key: observation[key] for key in ("session_id", "tick")}
+
+    def leave_pending(self, session, request_id, action, *, apply=True):
+        """Émet ``action`` (appliquée ou non par le simulateur) puis perd la preuve : requête incertaine."""
+        sender = self.backend.execute if apply else (lambda *_: None)
+        with patch.object(self.backend, "execute", side_effect=sender), \
+                patch.object(self.engine, "confirm", side_effect=Uncertain("Observation indisponible")):
+            result = session.execute(request_id, action, self.ref(session))
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(session.request_status(request_id)["status"], "uncertain")
+
+    def prepare_open(self, session):
+        target = {"name": "target", "args": {"target": list(self.chest)}}
+        self.assertEqual(session.execute("aim", target, self.ref(session))["result"]["status"], "confirmed")
+        return {"name": "open", "args": {}}
+
+    def new_process(self, **kwargs):
+        """Même jeu et même fenêtre, nouvelle session d'observation : tout l'état du processus précédent est perdu."""
+        self.backend.session_id = "new-process-session"
+        return self.session(**kwargs)
+
+    def test_effect_present_in_a_new_process_is_confirmed_without_input(self):
+        first = self.session()
+        action = self.prepare_open(first)
+        self.leave_pending(first, "open", action)
+        reopened = self.new_process()
+        self.assertTrue(reopened.state()["suspended"])
+        with patch.object(self.backend, "execute") as sender:
+            result = reopened.request_reconcile("open")
+            sender.assert_not_called()
+        self.assertEqual(result["status"], "finished")
+        self.assertEqual(result["result"]["status"], "confirmed")
+        self.assertEqual(result["result"]["observation"]["open_chest"], list(self.chest))
+        self.assertFalse(reopened.state()["suspended"])
+        self.assertEqual(reopened.request_reconcile("open"), result)
+        close = {"name": "close", "args": {}}  # le monde de mémoire est libéré : l'action suivante est acceptée
+        self.assertEqual(reopened.execute("after", close, self.ref(reopened))["result"]["status"], "confirmed")
+
+    def test_state_without_the_effect_keeps_the_block(self):
+        first = self.session()
+        action = self.prepare_open(first)
+        self.leave_pending(first, "open", action, apply=False)  # l'entrée n'a rien produit : vue de jeu inchangée
+        reopened = self.new_process()
+        with patch.object(self.backend, "execute") as sender:
+            with self.assertRaisesRegex(Uncertain, "absence d’effet"):
+                reopened.request_reconcile("open")
+            sender.assert_not_called()
+        self.assertTrue(reopened.state()["suspended"])
+        self.assertEqual(reopened.state()["pending_request_id"], "open")
+        with self.assertRaises(Uncertain):  # toute autre action reste refusée
+            reopened.execute("retry", action, self.ref(reopened))
+
+    def test_inconsistent_state_keeps_the_block(self):
+        first = self.session()
+        action = self.prepare_open(first)
+        self.leave_pending(first, "open", action)
+        self.backend.reading = replace(self.backend.reading, position=(103.5, 65.0, 100.5))  # joueur déplacé
+        reopened = self.new_process()
+        with self.assertRaises(Uncertain):
+            reopened.request_reconcile("open")
+        self.assertEqual(reopened.memory.pending(*reopened.scope)["request_id"], "open")
+
+    def test_other_world_or_dimension_cannot_lift_the_wait(self):
+        first = self.session()
+        action = self.prepare_open(first)
+        self.leave_pending(first, "open", action)
+        other_world = self.new_process(world="autre")
+        with self.assertRaisesRegex(Uncertain, "inconnue"):
+            other_world.request_reconcile("open")
+        nether = replace(self.config, dimension="minecraft:the_nether")
+        with self.assertRaisesRegex(Uncertain, "inconnue"):
+            self.session(config=nether).request_reconcile("open")
+        self.backend.reading = replace(self.backend.reading, dimension="minecraft:the_nether")
+        reopened = self.new_process()  # même portée, mais la lecture fraîche vient d'une autre dimension
+        with self.assertRaises(Uncertain):
+            reopened.request_reconcile("open")
+        self.assertEqual(self.session().memory.pending(reopened.world, self.config.dimension)["request_id"], "open")
+
+    def test_connection_context_must_be_established_and_identical(self):
+        first = self.session()
+        action = self.prepare_open(first)
+        self.leave_pending(first, "open", action)
+        for window in ({**WINDOW, "pid": 1}, {**WINDOW, "hwnd": 2}, {**WINDOW, "window": "Autre"},
+                       {**WINDOW, "integrated": True}):
+            with self.subTest(window=window):
+                backend = make_simulation(self.config)
+                backend.open_chest, backend.reading = self.backend.open_chest, self.backend.reading
+                backend.chests, backend.player = self.backend.chests, self.backend.player
+                self.attach_window(backend, window)
+                with self.assertRaises(Uncertain):
+                    self.session(backend).request_reconcile("open")
+        bare = make_simulation(self.config)  # sans métadonnées de fenêtre : rien ne rattache la session à l'ancienne
+        bare.open_chest, bare.reading = self.backend.open_chest, self.backend.reading
+        bare.chests, bare.player = self.backend.chests, self.backend.player
+        with self.assertRaisesRegex(Uncertain, "connexion"):
+            self.session(bare).request_reconcile("open")
+        self.assertTrue(self.session().state()["suspended"])
+
+    def test_same_session_still_requires_a_later_tick(self):
+        session = self.session()
+        action = self.prepare_open(session)
+        self.leave_pending(session, "open", action)
+        recovered = self.session()  # même backend, même session d'observation
+        with patch.object(self.backend, "observe", side_effect=lambda: replace(
+                type(self.backend).observe(self.backend), tick=0, metadata=dict(WINDOW))):
+            with self.assertRaisesRegex(Uncertain, "même session"):
+                recovered.request_reconcile("open")
+        self.assertEqual(recovered.request_reconcile("open")["result"]["status"], "confirmed")
+
+    def deposit_pending(self, session, *, apply=True):
+        action = self.prepare_open(session)
+        self.assertEqual(session.execute("open", action, self.ref(session))["result"]["status"], "confirmed")
+        transfer = {"name": "transfer_exact",
+                    "args": {"direction": "take", "item": ITEM, "quantity": 5}}
+        self.leave_pending(session, "take", transfer, apply=apply)
+
+    def test_exact_transfer_in_a_new_process_is_confirmed_by_the_persisted_reference(self):
+        first = self.session()
+        self.deposit_pending(first)
+        reopened = self.new_process()
+        with patch.object(self.backend, "execute") as sender:
+            result = reopened.request_reconcile("take")
+            sender.assert_not_called()
+        self.assertEqual(result["result"]["status"], "confirmed")
+        self.assertFalse(reopened.state()["suspended"])
+
+    def test_uncertain_transfer_in_a_new_process_keeps_the_block(self):
+        for label, tweak in (
+            ("non appliqué", None),
+            ("partiel", lambda: self.backend.player.__setitem__(0, (ITEM, 4))),  # 2 + 2 au lieu de 2 + 5
+            ("surplus", lambda: self.backend.player.__setitem__(1, (ITEM, 1))),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                first = self.session()
+                self.deposit_pending(first, apply=tweak is not None)
+                if tweak is not None:
+                    tweak()
+                reopened = self.new_process()
+                with patch.object(self.backend, "execute") as sender:
+                    with self.assertRaises(Uncertain):
+                        reopened.request_reconcile("take")
+                    sender.assert_not_called()
+                self.assertTrue(reopened.state()["suspended"])
+
+    def test_double_chest_partner_survives_the_json_round_trip(self):
+        partner = tuple(self.config.chests[1])
+        self.attach_window(self.backend, {**WINDOW, "target_chest_partner": partner, "open_chest_partner": partner})
+        first = self.session()
+        action = self.prepare_open(first)
+        self.leave_pending(first, "open", action)
+        result = self.new_process().request_reconcile("open")
+        self.assertEqual(result["result"]["status"], "confirmed")

@@ -223,9 +223,15 @@ class _Scan:
     toasts: tuple = ()  # rectangles des bulles (toasts) reconnues sur la trame
     layout: tuple | None = None  # (largeur, hauteur, échelle, première ligne, pas) : où une ligne absente serait
     dimmed: bool = False  # derrière un coffre : les lignes manquantes ne prouvent jamais une absence
+    # (côté, ligne) coupées par le panneau du menu : texte collé au bord du panneau, qui peut se poursuivre dessous ;
+    # seule cette cause explique l'échec (ni bulle, ni pixel partiel, ni ancrage au bord de l'écran).
+    clipped: set = field(default_factory=set)
 
     def unreadable_on(self, side):
         return sum(self.unreadable.values()) if side == "any" else self.unreadable[side]
+
+    def clipped_on(self, side):
+        return any(column == side or side == "any" for column, _ in self.clipped)
 
     def absence_zone(self, side):
         """Rectangle (px) de la colonne ``side`` où une bulle pourrait cacher la ligne absente : depuis le haut de
@@ -301,6 +307,7 @@ def scan_dimmed_f3(frame, reader, geometry, captured_at, panel, fmt, profile):
     """
     scale, height = reader.scale, reader.line_height
     cols = frame.width // scale
+    gui_cols = -(-frame.width // scale)
     gap = reader.word_gap
     scan = _Scan(dimmed=True, toasts=find_toasts(frame, scale))
     pixels = np.frombuffer(frame.rgb, dtype=np.uint8).reshape(frame.height, frame.width, 3)
@@ -332,20 +339,29 @@ def scan_dimmed_f3(frame, reader, geometry, captured_at, panel, fmt, profile):
         if panel.y < top + height and top < panel.bottom:
             left_end = min(left_end, panel.x // scale)
             right_start = max(right_start, (panel.right + scale - 1) // scale)
+        cut = {"left": left_end < mid, "right": right_start > mid}  # bord de lecture imposé par le panneau
         for side, start, end in (("left", 0, left_end), ("right", right_start, cols)):
             found = np.flatnonzero(full[:, start:end].any(axis=0))
             if not found.size:
                 continue
             x0, x1 = start + int(found[0]), start + int(found[-1]) + 1
-            # La marge et l'avance finale varient d'un pixel suivant le glyphe.
+            # La marge et l'avance finale varient d'un pixel suivant le glyphe. Le texte de droite est aligné sur la
+            # largeur d'interface du jeu, arrondie au-dessus (``ceil(largeur / échelle)``), qui dépasse ``cols`` d'une
+            # colonne quand l'échelle ne divise pas la largeur de la fenêtre.
             if side == "left":
-                anchored = x0 == 2 and end - x1 >= gap
+                edge = x0 == 2
+                free = end - x1 >= gap
             else:
-                anchored = cols - x1 in (3, 4) and x0 - start >= gap
+                edge = gui_cols - x1 in (3, 4)
+                free = x0 - start >= gap
             scan.lines += 1
             covered = any(bx0 < x1 * scale and x0 * scale < bx1 and by0 < top + height and top < by1
                           for bx0, by0, bx1, by1 in scan.toasts)
-            if not anchored or covered or partial[:, max(start, x0 - 1):min(end, x1 + 1)].any():
+            if edge and not free and cut[side] and not covered \
+                    and not partial[:, max(start, x0 - 1):min(end, x1 + 1)].any():
+                scan.clipped.add((side, slot))  # le texte se poursuit peut-être sous le panneau du menu
+                continue
+            if not (edge and free) or covered or partial[:, max(start, x0 - 1):min(end, x1 + 1)].any():
                 scan.unreadable[side] += 1
                 continue
             result = reader.read_mask(full[:, x0:x1], captured_at=captured_at)
@@ -589,6 +605,11 @@ def _absence_hidden(scan, fmt):
     return None
 
 
+def _covered(captured_at):
+    """Ligne dont la lecture est coupée par le panneau d'un menu : inconnue (masquée), jamais « rien n'est visé »."""
+    return Field.unknown(Quality.MASKED, captured_at, "ligne de F3 coupée par le panneau du menu")
+
+
 def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks):
     status, entry = one("target")
     if status == "dup":
@@ -601,6 +622,8 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
         if scan.unreadable_on(fmt.target_side):
             bad = fail("target_block", Quality.UNREADABLE, "ligne absente, une ligne illisible pourrait être celle-ci")
             return bad, bad
+        if scan.clipped_on(fmt.target_side):
+            return _covered(captured_at), _covered(captured_at)
         if scan.dimmed:
             bad = fail("target_block", Quality.UNREADABLE, "cible absente ou masquée par l'interface")
             return bad, bad
@@ -628,6 +651,8 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
     following = scan.texts.get((side, slot + 1))
     id_match = fmt.target_id.fullmatch(following) if following else None
     if not id_match:
+        if (side, slot + 1) in scan.clipped:  # la ligne du type est coupée par le panneau, pas illisible
+            return _covered(captured_at), _covered(captured_at)
         reason = "ligne du type de bloc visé absente ou illisible"
         target_type = fail("target_type", Quality.UNREADABLE, reason)
         if scan.dimmed:

@@ -234,6 +234,16 @@ class ScreenObservation:
                          and world.empty_hands.quality in (Quality.MASKED, Quality.UNREADABLE))
         if not hands_unknown:
             needed["empty_hands"] = world.empty_hands
+        # Bloc visé et son type : sous un menu, aucune action ne les lit (``open``, ``sleep``, ``navigate`` et
+        # ``target`` exigent la vue de jeu ; l'identité du coffre ouvert vient de la visée d'avant l'ouverture,
+        # recoupée par le lecteur). Une ligne de F3 coupée par le panneau du menu (qualité ``masked``) est transmise
+        # inconnue (``None``) ; une ligne illisible (hors du panneau), ``stale`` ou ``inconsistent`` refuse toujours.
+        # En vue de jeu : inchangé.
+        pair = (world.target_block, world.target_type)
+        target_unknown = (menu is not None and any(not item.ok and item.quality is Quality.MASKED for item in pair)
+                          and all(item.ok or item.quality is Quality.MASKED for item in pair))
+        if target_unknown:  # l'un ou l'autre coupé : le couple est inconnu, jamais un bloc sans type
+            del needed["target_block"], needed["target_type"]
         if menu is not None:
             needed["menu.kind"] = menu.kind
         _require(needed)
@@ -256,9 +266,10 @@ class ScreenObservation:
             _valid(world.phase, "phase", lambda v: v in ("jour", "nuit"))
         stationary = _valid(world.stationary, "stationary", _boolean)
         hands = None if hands_unknown else _valid(world.empty_hands, "empty_hands", _boolean)
-        target = _valid(world.target_block, "target_block", _optional(_block))
+        target = None if target_unknown else _valid(world.target_block, "target_block", _optional(_block))
         target = None if target is None else tuple(target)
-        target_type = _valid(world.target_type, "target_type", _optional(lambda v: isinstance(v, str) and v != ""))
+        target_type = None if target_unknown else _valid(
+            world.target_type, "target_type", _optional(lambda v: isinstance(v, str) and v != ""))
         target_partner = None
         if target_type == "chest":
             _require({"target_chest_partner": world.target_chest_partner})

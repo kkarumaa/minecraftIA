@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Lecture F3 sous un menu et réconciliation entre processus (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, deux agents Sonnet au développement (fichiers disjoints), Haiku à la vérification indépendante.
+- **Objectif de la session** — Corriger les deux écarts de 10.30, selon les décisions du joueur (correction de la ligne F3 ; réconciliation entre processus).
+- **Réalisé** — `screen_f3.py`, `screen_observation.py` : ancrage de la colonne droite de F3 sur `ceil(largeur / échelle)` (cause probable du refus à 2752 × 900, reproduite en simulation, pas sur la trame réelle qui n’a pas été conservée) ; ligne coupée par le panneau d’un menu publiée masquée puis `reading.target = None` sous un menu seulement (10.31). `manager.py` : `request_reconcile` depuis une autre session lève l’attente seulement si l’effet est prouvé présent (même monde, dimension, configuration, fenêtre pid/hwnd, lecture fraîche, `verify_observed` contre la référence persistée), jamais l’absence ; correctif des tuples de la référence persistée (double coffre) (10.32). Tests, `manager.md`, `observation-ecran.md`.
+- **Vérifications** — Simulation : 1 429 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant.
+- **Décisions** — Joueur : correction de la ligne F3 ; réconciliation entre processus.
+- **Écarts** — L’agent de lecture a utilisé `git stash`/`git stash pop` pour mesurer un échec de référence, contrairement à la règle ; état restauré sans perte, vérifié. Revue : avec le backend écran, la réconciliation entre processus ne peut pas prouver `open` ni `transfer_exact` (identité du coffre ouvert en mémoire de processus) ; seul `close` en bénéficie. Libellé `f3_closed` imprécis pour une visée masquée sous un menu.
+- **Non terminé / blocages** — L’attente `id3-01ebc7-open` reste bloquante (fenêtre disparue) : décision du joueur attendue. Qualification en jeu à l’échelle 3, puis 2.
+- **Passation** — Soumettre au joueur le traitement de l’attente orpheline, puis rejouer l’échelle 3.
+
 ## 2026-12-13 — Échelle 3 par redimensionnement : deux écarts
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

@@ -270,31 +270,74 @@ class ManagedSession:
                                reconcile=True)
 
     def verify_persisted_effect(self, proof):
+        """Relit l'effet d'une requête dont la session d'émission n'est plus là, sans aucune entrée.
+
+        Même session : un tick ultérieur est exigé. **Autre session** (processus terminé, session redémarrée) : les
+        ticks ne sont plus comparables ; l'effet n'est reconnu que si la fenêtre de jeu est la même (titre, pid,
+        hwnd), si le monde et la dimension de la session sont les mêmes (portée de la requête, configuration
+        enregistrée et dimension lue) et si la lecture fraîche **montre l'effet attendu** par la même vérification que
+        dans la session d'origine (``verify_observed``) contre l'observation de référence persistée. Toute autre issue
+        maintient l'attente : l'**absence** d'effet n'est jamais conclue depuis une autre session (un coffre a pu être
+        ouvert puis refermé, une entrée a pu être émise sans trace), seul un effet prouvé présent libère l'attente."""
         stored = proof["before"]
         live = self.engine.backend.observe()
-        if (not isinstance(live, Observation) or live.session_id != stored["session_id"]
-                or type(live.tick) is not int or live.tick <= stored["tick"]
-                or not 0 <= monotonic() - live.captured_at <= MAX_AGE):
+        if (not isinstance(live, Observation) or not isinstance(live.session_id, str) or not live.session_id
+                or type(live.tick) is not int or not 0 <= monotonic() - live.captured_at <= MAX_AGE):
             raise Uncertain("Une lecture fraîche d’un tick ultérieur de la même session est requise.")
+        foreign = live.session_id != stored["session_id"]
+        if not foreign and live.tick <= stored["tick"]:
+            raise Uncertain("Une lecture fraîche d’un tick ultérieur de la même session est requise.")
+        if live.reading.dimension != self.dimension or stored["reading"]["dimension"] != self.dimension:
+            raise Uncertain("L’observation concerne une autre dimension que celle de la requête en attente.")
+        if foreign:
+            self.require_same_connection(stored["metadata"], live.metadata)
         reading = dict(stored["reading"])
         for field in ("position", "target"):
             if reading[field] is not None:
                 reading[field] = tuple(reading[field])
+        metadata = stored["metadata"]
+        if metadata is not None:  # le JSON a remplacé les tuples par des listes
+            metadata = dict(metadata)
+            for field in ("target_chest_partner", "open_chest_partner"):
+                if metadata.get(field) is not None:
+                    metadata[field] = tuple(metadata[field])
+            if metadata.get("menu_slot_centers") is not None:
+                metadata["menu_slot_centers"] = tuple(tuple(point) for point in metadata["menu_slot_centers"])
         before = Observation(
             stored["session_id"], stored["tick"], Reading(**reading), 0,
             size=tuple(stored["size"]), target_type=stored["target_type"],
             open_chest=tuple(stored["open_chest"]) if stored["open_chest"] is not None else None,
             chest_slots=stored["chest_slots"], player_slots=stored["player_slots"],
-            cursor_empty=stored["cursor_empty"], metadata=stored["metadata"],
+            cursor_empty=stored["cursor_empty"], metadata=metadata,
         )
         action = dict(proof["planned"])
         for field in ("keys", "buttons", "delta", "point", "target"):
             if action[field] is not None:
                 action[field] = tuple(action[field])
-        verify_observed(self.engine.config, before, live, Action(**action))
+        try:
+            verify_observed(self.engine.config, before, live, Action(**action))
+        except Uncertain as error:
+            if not foreign:
+                raise
+            raise Uncertain(
+                f"Réconciliation depuis une autre session : effet attendu non prouvé ({error}) ; l’absence d’effet "
+                "ne peut pas être conclue depuis une autre session, l’attente est maintenue."
+            ) from error
         self.memory.remember(self.world, live, self.source)
         self.engine.latest = live
         return {"status": "confirmed", "observation": live.public()}
+
+    @staticmethod
+    def require_same_connection(stored, live):
+        """Contexte de connexion identique pour une réconciliation entre sessions : même fenêtre de jeu (titre, pid et
+        hwnd présents et égaux) et même mode (``integrated`` quand il est publié). Sans ces métadonnées (simulation),
+        rien ne rattache la nouvelle session à l'ancienne : l'attente est maintenue."""
+        keys = ("window", "pid", "hwnd")
+        stored, live = stored or {}, live or {}
+        if (any(stored.get(key) in (None, "") or live.get(key) != stored.get(key) for key in keys)
+                or stored.get("integrated") != live.get("integrated")):
+            raise Uncertain("La fenêtre ou la connexion de jeu n’est pas établie comme identique à celle de la "
+                            "requête en attente : l’attente est maintenue.")
 
     def mission_advance(self, mission_id, request_id):
         request = {"op": "mission_advance", "mission_id": mission_id}

@@ -343,6 +343,32 @@ class RefusalTests(unittest.TestCase):
                              quality.value, )
         self.refused(dataclasses.replace(chest_observation(), world=world(empty_hands=ok("oui"))), "unreadable")
 
+    def test_target_cut_by_the_menu_panel_is_published_unknown_under_a_menu_only(self):
+        cut = {"target_block": bad(Quality.MASKED), "target_type": bad(Quality.MASKED)}
+        # vue de jeu : un bloc visé masqué refuse toujours
+        self.refused(observation(world=world(**cut)), "masked")
+        for name in cut:
+            self.refused(observation(world=world(**{name: bad(Quality.MASKED)})), "masked")
+        # sous un menu : le couple est inconnu, hors des champs requis et de la provenance
+        for changes in (cut, {"target_block": bad(Quality.MASKED)}, {"target_type": bad(Quality.MASKED)}):
+            with self.subTest(changes=sorted(changes)):
+                result = dataclasses.replace(chest_observation(), world=world(**changes)).to_engine()
+                self.assertIsNone(result.reading.target)
+                self.assertIsNone(result.target_type)
+                self.assertEqual(result.reading.screen, "coffre")
+                self.assertTrue({"target_block", "target_type"}.isdisjoint(result.metadata["provenance"]))
+                self.assertEqual(result.open_chest, (3, 64, -5))  # l'identité vient d'ailleurs
+        # une ligne illisible (hors du panneau), périmée ou incohérente refuse, même avec l'autre champ masqué
+        for quality in (Quality.UNREADABLE, Quality.STALE, Quality.INCONSISTENT):
+            for changes in ({"target_block": bad(quality)}, {"target_block": bad(quality), **{
+                    "target_type": bad(Quality.MASKED)}}, {"target_type": bad(quality)}):
+                with self.subTest(quality=quality, changes=sorted(changes)):
+                    self.refused(dataclasses.replace(chest_observation(), world=world(**changes)), quality.value)
+        # une valeur établie reste validée et publiée
+        kept = dataclasses.replace(chest_observation(), world=world()).to_engine()
+        self.assertEqual((kept.reading.target, kept.target_type), ((3, 64, -5), "chest"))
+        self.refused(dataclasses.replace(chest_observation(), world=world(target_block=ok("ici"))), "unreadable")
+
     def test_unavailable_or_stale_phase_is_optional(self):
         for field in (bad(Quality.MASKED), bad(Quality.INCONSISTENT), ok("jour", at=T - 1)):
             self.assertIsNone(observation(world=world(phase=field)).to_engine().reading.phase)

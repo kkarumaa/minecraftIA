@@ -665,6 +665,39 @@ class AbsentTargetTests(unittest.TestCase):
         blind = dataclasses.replace(scan, layout=None)
         self.assertFalse(assemble_f3(blind, None, prof, T, 1, F3Format(), F3Checks()).target_block.ok)
 
+    def test_lines_cut_by_a_menu_panel_are_masked_unless_something_else_is_unreadable(self):
+        """Derrière un panneau de menu, une ligne coupée par son bord rend le bloc visé inconnu (masqué), jamais « rien
+        n'est visé » ; une ligne illisible pour une autre cause, ou de l'autre colonne, garde le refus."""
+        plain = vanilla_frame(VANILLA_LEFT, VANILLA_RIGHT)
+        scan = scan_f3(plain.frame, TemplateGlyphReader(FONT, 4, style=F3_STYLE), DEFAULT_GEOMETRY, T)
+        prof = profile(4, (1888, 1104), version="1.20.6")
+        self.assertEqual(scan.texts[("right", 11)], "Targeted Block: -5, -61, 11")
+
+        def read_scan(scan_, **changes):
+            return assemble_f3(dataclasses.replace(scan_, dimmed=True, **changes), None, prof, T, 1, F3Format(),
+                               F3Checks())
+
+        no_type = {key: text for key, text in scan.texts.items() if key != ("right", 12)}
+        no_target = {key: text for key, text in no_type.items() if key != ("right", 11)}
+        for name, texts, clipped in (("ligne du type coupée", no_type, {("right", 12)}),
+                                     ("ligne du bloc visé coupée", no_target, {("right", 11)})):
+            with self.subTest(name):
+                reading = read_scan(scan, texts=texts, clipped=clipped)
+                for field in (reading.target_block, reading.target_type):
+                    self.assertIs(field.quality, Quality.MASKED)
+                self.assertTrue(reading.position.ok)
+                self.assertNotIn("target_block", {p.field for p in reading.problems})
+                # autre ligne illisible dans la colonne d'une ligne absente, ou ligne coupée de l'autre colonne : refus
+                other = read_scan(scan, texts=texts, clipped=clipped, unreadable={"left": 0, "right": 1})
+                # (ligne du bloc trouvée : l'illisible ne peut pas être elle ; absente : elle pourrait l'être)
+                self.assertIs(other.target_block.quality,
+                              Quality.UNREADABLE if texts is no_target else Quality.MASKED)
+                left = read_scan(scan, texts=texts, clipped={("left", slot) for _, slot in clipped})
+                self.assertIs(left.target_block.quality, Quality.UNREADABLE)
+        # sans ligne coupée, derrière un panneau : l'absence reste illisible
+        self.assertIs(read_scan(scan, texts=no_target).target_block.quality, Quality.UNREADABLE)
+        self.assertIs(read_scan(scan, texts=no_type).target_type.quality, Quality.UNREADABLE)
+
     def test_toast_detector_on_measured_and_degraded_renders(self):
         plain = vanilla_frame(VANILLA_LEFT, SKY_RIGHT)
         self.assertEqual(find_toasts(plain.frame, 4), ())

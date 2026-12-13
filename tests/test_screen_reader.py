@@ -16,7 +16,7 @@ from minecraftia.screen_f3 import DEFAULT_FORMAT, F3_STYLE, F3State
 from minecraftia.screen_icons import IconGeometry
 from minecraftia.screen_identity import CompositeIconReader
 from minecraftia.screen_menus import read_interface
-from minecraftia.screen_observation import Interface, Quality, ScreenUncertain, Source
+from minecraftia.screen_observation import Field, Interface, Quality, ScreenUncertain, Source
 from minecraftia.screen_policy import (
     CapabilityReason,
     ClickMotif,
@@ -959,9 +959,12 @@ class TestDimmedChestF3(unittest.TestCase):
             "Block: 100 65 100", "Facing: east (-90.0 / 30.0)")
     right = (None, None, "Targeted Block: 102, 65, 100", "minecraft:chest", "facing: east", "type: single")
 
-    def scene(self, *, left=None, right=None, title="Chest", dimmed=True, in_world=False):
-        blank = world(dataclasses.replace(SPEC, closed=True)) if in_world else fx.menu_frame("chest27", title=title)
-        scale = blank.scale
+    def scene(self, *, left=None, right=None, title="Chest", dimmed=True, in_world=False, scale=2, size=(1280, 720),
+              inset=None):
+        """``inset`` : ``{ligne: colonnes}`` de décalage vers la gauche de lignes de droite (hors de leur ancrage)."""
+        width, height = size
+        blank = (world(dataclasses.replace(SPEC, closed=True), scale=scale, width=width, height=height) if in_world
+                 else fx.menu_frame("chest27", scale=scale, width=width, height=height, title=title))
         canvas = fx.Canvas(blank.frame.width, blank.frame.height)
         canvas.pixels = bytearray(blank.frame.rgb)
         columns = (self.left if left is None else left, self.right if right is None else right)
@@ -969,7 +972,9 @@ class TestDimmedChestF3(unittest.TestCase):
             for slot, line in enumerate(lines):
                 if line is None:
                     continue
-                x = (canvas.width - 2 * scale - len(line) * fx.ADVANCE * scale) if side else 2 * scale
+                # Le texte de droite suit la largeur d'interface du jeu, arrondie au-dessus.
+                x = ((-(-canvas.width // scale) - 2 - len(line) * fx.ADVANCE - (inset or {}).get(slot, 0)) * scale
+                     if side else 2 * scale)
                 y = (2 + 9 * slot) * scale
                 canvas.text(x, y, line, scale, color=F3_STYLE.color, shadow=False)
         if dimmed:
@@ -1036,6 +1041,70 @@ class TestDimmedChestF3(unittest.TestCase):
         self.assertTrue(result.f3.position.ok)
         self.assertFalse(result.f3.target_block.ok)
         self.assertFalse(result.observation.menu.open_chest.ok)
+
+    def at_geometry(self, scale, size):
+        profile = fx.fictive_profile(scale=scale, size=size)
+        return profile, dataclasses.replace(fx.reader_config(profile), f3_style=F3_STYLE)
+
+    def test_right_aligned_text_is_anchored_on_the_rounded_up_interface_width(self):
+        # La largeur d'interface est ``ceil(largeur / échelle)`` : 2752 / 3 et 2750 / 3 ne tombent pas juste.
+        for size, scale in (((1280, 720), 2), ((2752, 900), 3), ((2750, 900), 3), ((2752, 1104), 4)):
+            with self.subTest(size=size, scale=scale):
+                profile, config = self.at_geometry(scale, size)
+                before = read(self.scene(dimmed=False, in_world=True, scale=scale, size=size), config=config,
+                              profile=profile)
+                scene = self.scene(scale=scale, size=size)
+                opened = read(scene, config=config, profile=profile, cursor=parked(scene), memory=before.memory,
+                              seq=3)
+                self.assertEqual(opened.observation.world.target_block.value, (102, 65, 100))
+                self.assertEqual(opened.observation.problems, ())
+                self.assertEqual(opened.observation.menu.open_chest.value, (102, 65, 100))
+
+    LONG = "Display: 1280x720 (Fictive Graphics Vendor Corporation)"  # plus large que le bord du panneau
+
+    def covered(self, **options):
+        """Cible absente de la colonne de droite dont une longue ligne passe sous le panneau (rangée 12)."""
+        scene = self.scene(right=(*(None,) * 12, self.LONG), **options)
+        return self.check_chest(scene, memory=self.look().memory)
+
+    def test_a_right_line_cut_by_the_panel_masks_the_target_and_the_observation_is_still_read(self):
+        result = self.covered()
+        self.assertTrue(result.f3.position.ok)
+        for field in (result.f3.target_block, result.f3.target_type):
+            self.assertIs(field.quality, Quality.MASKED)
+            self.assertIn("panneau", field.evidence)
+        self.assertNotIn("target_block", {p.field for p in result.observation.problems})
+        engine = result.observation.to_engine()
+        self.assertEqual(engine.reading.screen, "coffre")
+        self.assertIsNone(engine.reading.target)
+        self.assertIsNone(engine.target_type)
+        self.assertNotIn("target_block", engine.metadata["provenance"])
+        self.assertNotIn("target_type", engine.metadata["provenance"])
+        # sans visée recoupée derrière le panneau, l'identité du coffre reste inconnue : ni ``open`` ni
+        # ``transfer_exact`` ne peuvent s'appuyer sur cette lecture
+        self.assertFalse(result.observation.menu.open_chest.ok)
+        self.assertIsNone(engine.open_chest)
+        self.assertIsNone(result.memory.menu.open_chest)
+
+    def test_a_line_unreadable_outside_the_panel_still_refuses_the_observation(self):
+        # rangée 1 : hors des rangées du panneau, texte décalé hors de l'ancrage de droite ⇒ illisible
+        for right in ((None, "Mem: 40 400/1000MB"), (None, "Mem: 40 400/1000MB", None, None, None, None, None, None,
+                                                       None, None, None, None, self.LONG)):
+            with self.subTest(rows=len(right)):
+                scene = self.scene(right=right, inset={1: 20})
+                result = self.check_chest(scene, memory=self.look().memory)
+                self.assertIs(result.f3.target_block.quality, Quality.UNREADABLE)
+                caught = refusal(result, "unreadable")
+                self.assertEqual(tuple(caught.names), ("target_block", "target_type"))
+
+    def test_the_game_view_never_publishes_a_masked_target(self):
+        for quality in (Quality.MASKED, Quality.UNREADABLE):
+            with self.subTest(quality=quality):
+                result = self.look()
+                world_ = dataclasses.replace(result.observation.world, target_block=Field.unknown(quality, T),
+                                             target_type=Field.unknown(quality, T))
+                refusal(dataclasses.replace(result, observation=dataclasses.replace(result.observation, world=world_)),
+                        quality.value, field="target_block")
 
     def test_wrong_title_or_target_attributes_break_the_chest_identity(self):
         before = self.look()
