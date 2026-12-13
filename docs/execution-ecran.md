@@ -518,3 +518,16 @@ Essai autorisé le 2026-12-13 sur `6b089cd` augmenté d’un correctif du moteur
 
 Conclusion : le parcours public de bout en bout (manageuse → `json --screen` → moteur → clic gardé → preuve → vérification de mission) est qualifié en direct pour un dépôt d’objet plat identifié, à l’échelle 4. Restent le retrait (`take`), les échelles 2 et 3, les autres objets de la série 1, `mcp --screen` et le niveau `transfer_exact` de `context.observation.execution`, encore `simulation`.
 
+### 10.20 Dépôt puis reprise par `json --screen` et `mcp --screen`
+
+Essai autorisé le 2026-12-13 sur `e8e12e0`, Minecraft Java 1.20.6 vanilla en solo, instance FTB relancée par l’opérateur, `MinecraftIA-Qualification` restauré, 2752 × 1104, échelle 4, gabarits actifs (`client_jar`, copie locale de la configuration). Préparation par l’opérateur : entretien, regard vers le coffre, 16 charbons par `/give`. Une manageuse minimale locale enchaîne, dans un seul processus, `mission_create`, `mission_define` (quatre effets et le retour en vue de jeu), puis `state` et `mission_execute` pour `open`, `transfer_exact` dépôt de `minecraft:coal` ×16, `transfer_exact` reprise du même objet, `close`, et enfin `mission_verify` et `mission_status`. Le même script passe ensuite par `mcp --screen` (`initialize`, `tools/call` sur les outils `minecraftia_*`), dans l’état laissé par le premier passage.
+
+| Transport | `open` | dépôt | reprise | `close` | Vérification |
+| --- | --- | --- | --- | --- | --- |
+| `json --screen` | 0,75 s | 1,68 s | 1,83 s | 0,66 s | cinq critères confirmés, mission `confirmed` |
+| `mcp --screen` | 0,79 s | 1,70 s | 1,67 s | 0,58 s | cinq critères confirmés, mission `confirmed` |
+
+Durées : appel complet `mission_execute`, preuve comprise. Capture finale : 16 charbons revenus dans la dernière case de la barre (remplissage inverse vers le joueur, comme en 10.16), vue de jeu.
+
+Conclusion : `transfer_exact` est qualifié en direct par le catalogue dans les deux sens, par les deux transports publics, pour un objet plat identifié à l’échelle 4. Restent les échelles 2 et 3, d’autres objets, la fusion dans une pile identique, une destination sans case vide, et le passage de `transfer_exact` au niveau `direct` dans `context.observation.execution`.
+

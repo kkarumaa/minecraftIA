@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Dépôt puis reprise par `json --screen` et `mcp --screen`
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier la reprise par le catalogue et le transport MCP, à la demande du joueur.
+- **Réalisé** — `aeab7fc` et `e8e12e0` poussés avec l’accord du joueur. Jeu de nouveau trouvé fermé : monde restauré et instance relancée. Manageuse minimale (`aller_retour.py`, copie locale sous `captures/qualification-e6/operateur/`) : mission ouverture, dépôt, reprise, fermeture, par `json` puis par `mcp`. Section 10.20 d’`execution-ecran.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, instance FTB, échelle 4 : deux missions `confirmed`, cinq critères chacune ; transferts en 1,7 à 1,8 s, preuve comprise. Aucune mesure automatisée nouvelle (documentation seulement).
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Niveau `direct` de `transfer_exact` dans le contexte d’exécution (le chemin du catalogue est désormais qualifié en direct) ; échelles 2 et 3 ; dette `empty_hands` entre processus ; ID3, ID4. Jeu laissé ouvert en vue de jeu, 16 charbons dans l’inventaire.
+- **Passation** — Faire passer `EXECUTION_QUALIFICATION["transfer_exact"]` au niveau `direct` avec une référence à 10.20, puis traiter la dette `empty_hands`.
+
 ## 2026-12-13 — Lecture d’écran : mesure en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
