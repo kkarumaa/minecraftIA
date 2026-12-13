@@ -28,7 +28,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 ## Prochaines étapes recommandées
 
 1. E6.4 (`ScreenControl`). La session a confirmé l’ouverture et la prise sans identifiant, puis émis le clic de pose sous la garde Q7. Séquence complète confirmée quatre fois de suite en direct, chacune sur un monde restauré (sections 10.13 et 10.14). Le refus de stationnement de la section 10.11 ne s’est pas reproduit ; `--trace-dir` reste à utiliser lors des essais suivants. [Dernier essai](../execution-ecran.md#1011-refus-du-stationnement-sur-la-dernière-trame-en-jeu)
-2. E6.6 : circuit `json --screen` vérifié en jeu jusqu’à l’ouverture et au stationnement interne (section 10.18). **Bloquant pour une mission complète** : identification des objets à l’écran (le catalogue refuse les piles anonymes). Proposition rédigée : [identification-objets.md](../identification-objets.md) (gabarits depuis le jar client pour les objets plats, infobulle et apprentissage pour les autres ; questions I1–I10 en attente du joueur). Restent pour E6.5 la fusion et la destination sans case vide. `memory --backend screen` après un parcours de bout en bout et l’accord du joueur.
+2. E6.6 : circuit `json --screen` vérifié en jeu jusqu’à l’ouverture et au stationnement interne (section 10.18). **Bloquant pour une mission complète** : identification des objets à l’écran (le catalogue refuse les piles anonymes). Proposition rédigée : [identification-objets.md](../identification-objets.md) (gabarits depuis le jar client pour les objets plats, infobulle et apprentissage pour les autres) ; I1–I10 validées par le joueur ; suite : lots ID1 et ID2, puis ID3 et ID4. Restent pour E6.5 la fusion et la destination sans case vide. `memory --backend screen` après un parcours de bout en bout et l’accord du joueur.
 3. Reprendre la dette, notamment le seuil de distance F3, l’abandon d’un `pending`, les cases non lues près du stationnement et la détection automatique des chemins de police et de langue.
 
 ## Décisions structurantes
@@ -47,6 +47,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | 2026-12-11 | Règles des agents centralisées dans AGENTS.md, importées par CLAUDE.md. | Une seule source pour Codex, Claude Code et les autres agents. |
 | 2026-12-12 | Règle « un coffre exige le jour confirmé » propre à la mission : clé de session `require_day` (défaut vrai). | Joueur |
 | 2026-12-13 | Exposition du backend écran à `json`/`mcp` derrière `--screen`, `--world` obligatoire (mémoire `screen.<monde>`, section 5.1) ; la commande `memory` n’expose pas l’écran. | Joueur |
+| 2026-12-13 | Identification des objets à l’écran : recommandations I1–I10 de [identification-objets.md](../identification-objets.md) validées (gabarits du jar client, infobulle et apprentissage, refus en cas de doute, marqueur interne des piles non identifiées). | Joueur |
 
 ## Dette et anomalies connues
 
@@ -79,5 +80,5 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Blocages et décisions en attente du joueur
 
-- Questions I1–I10 de la proposition d’identification des objets ([identification-objets.md](../identification-objets.md)), dont I6 (changement d’interface du moteur pour les piles non identifiées).
+- Série 1 de qualification de l’identification (I10) : convenir avec le joueur de la manière d’obtenir les échelles GUI 2 et 3, l’outil ne modifiant pas les réglages du client.
 - Chaque série d’entrées en jeu reste soumise à l’accord du joueur (N12).

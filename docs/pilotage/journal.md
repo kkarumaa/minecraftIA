@@ -24,9 +24,9 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Objectif de la session** — Concevoir l’identification des objets, bloquante pour une mission complète par `json --screen`.
 - **Réalisé** — `docs/identification-objets.md` : état actuel, sources d’identité, recommandation (gabarits depuis le jar client pour 474 objets plats, infobulle et apprentissage pour les autres, refus en cas de doute), impacts, questions I1–I10, lots ID1–ID6. Ressources de l’instance lues en lecture seule ; aucune copie dans le dépôt.
 - **Vérifications** — Mesures hors jeu : gabarit du charbon concordant sur une capture existante ; coûts estimés (0,5 s de construction, 1 ms par case). Aucun code.
-- **Décisions** — Aucune ; questions I1–I10 au joueur.
-- **Non terminé / blocages** — Réponses du joueur avant tout lot ID.
-- **Passation** — Présenter I1–I10, puis engager ID1 et ID2 après accord.
+- **Décisions** — Joueur : I1–I10 validées telles quelles.
+- **Non terminé / blocages** — Lots ID1 à ID4 ; échelles GUI 2 et 3 de la série 1 à convenir (réglages du client non modifiés par l’outil).
+- **Passation** — Engager ID1 (gabarits purs) et ID2 (sources, configuration, cache), puis ID3 et ID4.
 
 ## 2026-12-13 — Premier essai d’E6.6 en direct
 

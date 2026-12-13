@@ -258,3 +258,7 @@ Résultats à consigner par version, chargeur et mode (solo ou serveur), en dist
 - **Dépendances** : aucune nouvelle (numpy déjà retenu, Q1) ; aucune installation requise.
 - **Données de travail** : gabarits et caches sous `reports/` (ignoré) ; aucun asset ni chemin réel dans les fichiers partagés.
 - **Niveau de preuve** : les chiffres de la section 3 et du 5.2 sont des mesures hors jeu sur les fichiers de l'instance et sur une capture existante ; **aucune identification n'est qualifiée en direct** à ce stade.
+
+## Décision du joueur (2026-12-13)
+
+Les dix recommandations I1 à I10 sont validées telles quelles, dont I6 (option B : marqueur interne additif des piles non identifiées dans le moteur, protocole inchangé). Point à régler avant la série 1 de I10 : qualifier les échelles GUI 2 et 3 suppose un réglage du client différent de celui de l’instance ; l’outil ne modifie pas les réglages du client, il faut donc convenir avec le joueur de la manière de les obtenir.
