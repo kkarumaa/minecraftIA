@@ -11,8 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from minecraftia.engine import Engine
-from minecraftia.manager import ManagedSession
+from minecraftia.manager import MANAGED_OPERATIONS, ManagedSession, abandon_request
+from minecraftia.mcp import tools_for
 from minecraftia.memory import WorldMemory
+from minecraftia.protocol import dispatch
 from minecraftia.simulation import ITEM, make_simulation
 from minecraftia.state import Config, Uncertain
 
@@ -385,3 +387,144 @@ class CrossProcessReconcileTests(unittest.TestCase):
         self.leave_pending(first, "open", action)
         result = self.new_process().request_reconcile("open")
         self.assertEqual(result["result"]["status"], "confirmed")
+
+
+class AbandonTests(unittest.TestCase):
+    """Abandon explicite d'une attente (opération d'opérateur) : effet inconnu, aucune entrée, mission suspendue."""
+
+    setUp = CrossProcessReconcileTests.setUp
+    attach_window = vars(CrossProcessReconcileTests)["attach_window"]
+    session = CrossProcessReconcileTests.session
+    ref = vars(CrossProcessReconcileTests)["ref"]
+    leave_pending = CrossProcessReconcileTests.leave_pending
+    prepare_open = CrossProcessReconcileTests.prepare_open
+    new_process = CrossProcessReconcileTests.new_process
+
+    def abandoned_open(self, mission=None, *, apply=False):
+        """Un ``open`` incertain laissé par un processus terminé ; ``apply`` : l'entrée a (ou non) produit son effet."""
+        first = self.session()
+        action = self.prepare_open(first)
+        self.first_ref = self.ref(first)
+        if mission is None:
+            self.leave_pending(first, "open", action, apply=apply)
+        else:
+            first.mission_create(mission, "Ouvrir le coffre", None)
+            sender = self.backend.execute if apply else (lambda *_: None)
+            with patch.object(self.backend, "execute", side_effect=sender), \
+                    patch.object(self.engine, "confirm", side_effect=Uncertain("Observation indisponible")):
+                self.assertEqual(first.mission_execute(mission, "open", action, self.first_ref)["status"],
+                                 "uncertain")
+        return action
+
+    def abandon(self, session, request_id="open", **kwargs):
+        with patch.object(self.backend, "execute") as sender:
+            result = abandon_request(session.memory, session.world, session.dimension, request_id, **kwargs)
+            sender.assert_not_called()
+        return result
+
+    def test_abandon_frees_the_world_without_input_and_records_unknown_effect(self):
+        action = self.abandoned_open()
+        reopened = self.new_process()
+        with self.assertRaisesRegex(Uncertain, "Réconcilier la requête open"):
+            reopened.execute("blocked", action, self.ref(reopened))
+        record = self.abandon(reopened)
+        self.assertEqual(record["status"], "abandoned")
+        self.assertEqual(record["result"]["status"], "unknown")
+        self.assertEqual(record["result"]["action"], action)
+        self.assertEqual(record["result"]["abandoned"]["previous_status"], "uncertain")
+        self.assertIn("inconnu", record["result"]["reason"])
+        self.assertEqual(reopened.request_status("open"), record)
+        self.assertFalse(reopened.state()["suspended"])
+        self.assertIsNone(reopened.memory.pending(*reopened.scope))
+        self.assertIsNone(reopened.context()["pending"])
+        # même action : nouvelle requête, nouvel identifiant, observation fraîche ; l'ancienne n'est jamais renvoyée
+        with patch.object(self.backend, "execute", wraps=self.backend.execute) as sender:
+            result = reopened.execute("reopen", action, self.ref(reopened))
+            self.assertEqual(sender.call_count, 1)
+        self.assertEqual(result["result"]["status"], "confirmed")
+        self.assertEqual(reopened.request_status("open"), record)
+
+    def test_abandoned_request_is_never_replayed_or_reconciled(self):
+        action = self.abandoned_open()
+        reopened = self.new_process()
+        record = self.abandon(reopened)
+        with patch.object(self.backend, "execute") as sender:
+            self.assertEqual(reopened.execute("open", action, record["request"]["observation"]), record)
+            self.assertEqual(reopened.request_reconcile("open"), record)
+            sender.assert_not_called()
+        with self.assertRaises(Uncertain):  # le résultat ne peut plus être réécrit
+            reopened.memory.finish(*reopened.scope, "open", {"status": "confirmed"}, status="finished",
+                                   reconcile=True)
+        self.assertEqual(reopened.request_status("open"), record)
+
+    def test_abandon_is_idempotent(self):
+        self.abandoned_open()
+        reopened = self.new_process()
+        first = self.abandon(reopened, reason="Premier motif")
+        again = self.abandon(reopened, reason="Autre motif")
+        self.assertEqual(again, first)
+        self.assertEqual(again["result"]["reason"], "Premier motif")
+
+    def test_mission_is_suspended_with_the_reason_until_a_new_request(self):
+        action = self.abandoned_open("ouvrir")
+        reopened = self.new_process()
+        self.assertEqual(reopened.mission_status("ouvrir")["status"], "suspended")
+        self.abandon(reopened, reason="Fenêtre disparue, effet inconnu.")
+        status = reopened.mission_status("ouvrir")
+        self.assertEqual(status["status"], "suspended")
+        self.assertEqual(status["abandoned_request_id"], "open")
+        self.assertEqual(status["suspension_reason"], "Fenêtre disparue, effet inconnu.")
+        self.assertIsNone(status["pending_request_id"])
+        self.assertEqual(status["requests"][0]["status"], "abandoned")
+        result = reopened.mission_execute("ouvrir", "reopen", action, self.ref(reopened))
+        self.assertEqual(result["result"]["status"], "confirmed")
+        status = reopened.mission_status("ouvrir")
+        self.assertEqual((status["status"], status["abandoned_request_id"]), ("in_progress", None))
+
+    def test_finished_request_cannot_be_abandoned(self):
+        session = self.session()
+        action = self.prepare_open(session)
+        self.assertEqual(session.execute("open", action, self.ref(session))["status"], "finished")
+        with self.assertRaisesRegex(Uncertain, "en attente ou incertaine"):
+            self.abandon(session)
+        self.assertEqual(session.request_status("open")["status"], "finished")
+
+    def test_unknown_request_or_other_world_is_refused_and_nothing_changes(self):
+        self.abandoned_open()
+        reopened = self.new_process()
+        with self.assertRaisesRegex(Uncertain, "inconnue"):
+            self.abandon(reopened, "absent")
+        with self.assertRaisesRegex(Uncertain, "inconnue"):
+            abandon_request(reopened.memory, "simulation.autre", reopened.dimension, "open")
+        with self.assertRaisesRegex(Uncertain, "inconnue"):
+            abandon_request(reopened.memory, reopened.world, "minecraft:the_nether", "open")
+        self.assertEqual(reopened.memory.pending(*reopened.scope)["request_id"], "open")
+        self.assertEqual(reopened.request_status("open")["status"], "uncertain")
+
+    def test_abandon_only_touches_the_designated_request(self):
+        self.abandoned_open()
+        reopened = self.new_process()
+        reopened.memory.begin("simulation.autre", reopened.dimension, "open", {"op": "execute"}, session_id="s2")
+        self.abandon(reopened, "open")
+        self.assertEqual(reopened.memory.pending("simulation.autre", reopened.dimension)["request_id"], "open")
+        self.assertEqual(reopened.memory.get("simulation.autre", reopened.dimension, "open")["status"], "pending")
+
+    def test_invalid_reason_is_refused(self):
+        self.abandoned_open()
+        reopened = self.new_process()
+        with self.assertRaises(Uncertain):
+            reopened.memory.abandon(*reopened.scope, "open", reason="")
+        self.assertEqual(reopened.request_status("open")["status"], "uncertain")
+
+    def test_json_and_mcp_cannot_abandon(self):
+        self.abandoned_open()
+        reopened = self.new_process()
+        self.assertNotIn("request_abandon", MANAGED_OPERATIONS)
+        for operation in ("request_abandon", "abandon"):
+            for extra in ({}, {"request_id": "open"}):
+                request = {"version": 1, "op": operation, **extra}
+                with self.assertRaisesRegex(Uncertain, "Opération inconnue"):
+                    dispatch(self.engine, request, None, reopened)
+        names = set(tools_for(self.engine, None, reopened))
+        self.assertFalse([name for name in names if "abandon" in name])
+        self.assertEqual(reopened.request_status("open")["status"], "uncertain")

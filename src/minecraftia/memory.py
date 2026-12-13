@@ -428,13 +428,49 @@ class WorldMemory:
                 raise Uncertain("Requête à terminer introuvable.")
             if existing["status"] == status and existing["result"] == payload:
                 return _request_record(existing)
-            if (existing["status"] == "finished"
+            if (existing["status"] in ("finished", "abandoned")
                     or existing["status"] == "uncertain" and not (reconcile and status == "finished")):
                 raise Uncertain("Ce résultat est déjà enregistré ou exige une réconciliation.")
             db.execute(
                 """UPDATE requests SET result = ?, status = ?, updated_at = ?
                    WHERE world_id = ? AND dimension = ? AND request_id = ?""",
                 (payload, status, self.wall_clock(), *scope, request_id),
+            )
+            return _request_record(_request(db, scope, request_id))
+
+    def abandon(self, world_id, dimension, request_id, *, reason):
+        """Abandon explicite d'une attente (statut additif ``abandoned``, effet **inconnu**, jamais confirmé ni absent).
+
+        Réservé à la commande d'opérateur : aucune opération JSON/MCP n'y mène. Seule une requête ``pending`` ou
+        ``uncertain`` du monde et de la dimension désignés est touchée ; une requête terminée est refusée ; un second
+        abandon rend l'enregistrement tel quel. Le statut ``abandoned`` sort de l'index des requêtes non résolues : les
+        actions suivantes redeviennent possibles. Aucune entrée n'est émise (cette couche n'en connaît aucune)."""
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        if not isinstance(reason, str) or not 1 <= len(reason) <= 500:
+            raise Uncertain("Un motif d’abandon de 1 à 500 caractères est requis.")
+        with self._connect(write=True) as db:
+            existing = _request(db, scope, request_id)
+            if existing is None:
+                raise Uncertain("Requête inconnue dans ce monde et cette dimension.")
+            if existing["status"] == "abandoned":
+                return _request_record(existing)
+            if existing["status"] not in ("pending", "uncertain"):
+                raise Uncertain("Seule une requête en attente ou incertaine peut être abandonnée.")
+            previous = None if existing["result"] is None else json.loads(existing["result"])
+            prepared = None if existing["prepared"] is None else json.loads(existing["prepared"])
+            source = previous or prepared or {}
+            now = self.wall_clock()
+            result = {
+                "status": "unknown", "reason": reason, "action": source.get("action"), "role": source.get("role"),
+                "stage": source.get("stage", 0),
+                "abandoned": {"previous_status": existing["status"], "abandoned_at": now, "by": "operator"},
+                "previous_result": previous,
+            }
+            db.execute(
+                """UPDATE requests SET result = ?, status = 'abandoned', updated_at = ?
+                   WHERE world_id = ? AND dimension = ? AND request_id = ?""",
+                (_json(result), now, *scope, request_id),
             )
             return _request_record(_request(db, scope, request_id))
 

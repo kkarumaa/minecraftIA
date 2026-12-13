@@ -684,3 +684,13 @@ Constat de 10.30 : un `open` resté incertain dans un processus terminé bloquai
 - **Même session.** Inchangée : tick ultérieur exigé.
 - **Correctif associé.** Les partenaires de double coffre et les centres de cases de la référence persistée, convertis en listes par JSON, sont rétablis en tuples avant la vérification (sans cela, un `open` de double coffre ne pouvait pas être relu depuis la mémoire).
 - **À qualifier en jeu.** Un `open` émis par `json --screen`, processus terminé, puis un nouveau processus : levée de l’attente par `request_reconcile` sur la lecture du coffre ouvert (cas de `id3-01ebc7-open`, dépendant aussi de l’écart de lecture F3 de 10.30), puis action suivante acceptée ; contrôle du refus quand le coffre est fermé.
+
+### 10.33 Abandon explicite d’une attente, réservé au joueur (simulation)
+
+Constat de 10.32 : une attente dont la fenêtre a disparu reste bloquée, `request_reconcile` ne levant que l'effet prouvé présent. Décision du joueur : opération d'**abandon explicite**, réservée au joueur. Qualifié **en simulation seulement** (`tests/test_manager.py`, `tests/test_mc_abandon.py`, mémoire SQLite temporaire) ; rien n'a été lancé dans Minecraft et aucune entrée Windows n'est possible dans ce chemin.
+
+- **Voie.** Commande d'opérateur `scripts/mc.py abandon --world … --request-id …` (ni `json` ni `mcp`, protocole v1 inchangé : `request_abandon` et `abandon` sont des opérations inconnues et aucun outil MCP ne porte ce nom). Elle affiche la requête, exige **ABANDONNER**, puis appelle `abandon_request` (verrou d'effet de la mémoire, comme une action ou une réconciliation) et journalise sous `reports/abandon-<id>.jsonl`.
+- **Effet noté.** Statut additif `abandoned` dans la table `requests` (colonne texte, aucun changement de schéma ni de `user_version` ; le statut sort de l'index des requêtes non résolues) et résultat `{"status": "unknown", …}` : l'effet n'est jamais « confirmé » ni « absent ». La requête désignée et son monde sont seuls touchés ; une requête terminée est refusée ; l'abandon est idempotent ; `finish` et `request_reconcile` ne réécrivent plus une requête abandonnée ; renvoyer son identifiant rend l'enregistrement sans entrée.
+- **Mission.** Suspendue tant que la dernière requête de la mission est l'abandonnée (`suspension_reason`) ; l'action suivante repart d'une observation fraîche, sous un nouvel identifiant.
+- **Limite.** Un processus `json`/`mcp` resté ouvert garde son attente interne (`Engine.pending`) : il doit être relancé.
+- **À qualifier en jeu.** Abandon de `id3-01ebc7-open` sur la mémoire réelle puis action suivante acceptée depuis une observation fraîche.

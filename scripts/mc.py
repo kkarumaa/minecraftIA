@@ -273,6 +273,62 @@ def memory_query(args):
     )}
 
 
+ABANDON_WORD = "ABANDONNER"
+
+
+def abandon_command(args, *, read_line=input, reports=None, clock=time.time, write=None):
+    """Abandon explicite d'une attente, **réservé au joueur** : commande d'opérateur, absente de ``json`` et de ``mcp``.
+
+    Affiche la requête (identifiant, action, statut, âge, mission), exige la saisie de ``ABANDONNER`` puis note
+    l'effet **inconnu** (statut ``abandoned``) : la mission concernée reste suspendue, le monde de mémoire est libéré,
+    aucune entrée n'est envoyée et aucune fenêtre n'est ouverte. Toute autre saisie ne change rien. Un abandon déjà
+    enregistré est rendu tel quel sans saisie ; une requête terminée est refusée. Chaque tentative est journalisée
+    sous ``reports/abandon-<id>.jsonl`` (dossier ignoré)."""
+    from minecraftia.manager import abandon_request
+    from minecraftia.memory import WorldMemory
+
+    if not args.memory.is_file():
+        raise ValueError("Le fichier de mémoire n’existe pas.")
+    write = (lambda text: print(text, file=sys.stderr)) if write is None else write
+    dimension = args.dimension or Config.load(args.config or ROOT / "config.example.json").dimension
+    world = f"{args.backend}.{args.world}"
+    memory = WorldMemory(args.memory)
+    record = memory.get(world, dimension, args.request_id)
+    if record is None:
+        raise ValueError("Requête inconnue dans ce monde et cette dimension : rien n’a changé.")
+    if record["status"] == "abandoned":
+        return {"abandoned": True, "changed": False, "request": record}
+    if record["status"] not in ("pending", "uncertain"):
+        raise ValueError(f"La requête est terminée ({record['status']}) : seule une attente peut être abandonnée.")
+    action = (record["prepared"] or {}).get("action") or (record["result"] or {}).get("action") or record["request"]
+    action = action.get("action", action) if isinstance(action, dict) else action
+    mission = record["request"].get("mission_id")
+    age = max(0.0, clock() - record["started_at"])
+    summary = {"world": world, "dimension": dimension, "request_id": record["request_id"],
+               "status": record["status"], "mission_id": mission, "age_seconds": round(age, 1),
+               "action": action.get("name") if isinstance(action, dict) else None}
+    reports = ROOT / "reports" if reports is None else Path(reports)
+    reports.mkdir(parents=True, exist_ok=True)
+    path = reports / f"abandon-{uuid4().hex}.jsonl"
+    with path.open("x", encoding="utf-8") as log:
+        def event(**fields):
+            log.write(json.dumps({**fields, "at": clock()}, ensure_ascii=True, allow_nan=False, default=str) + "\n")
+            log.flush()
+
+        event(event="shown", **summary)
+        write(f"Journal {path}")
+        write("Requête en attente : " + json.dumps(summary, ensure_ascii=False))
+        write("L’abandon note l’effet INCONNU (ni confirmé ni absent), suspend la mission concernée et libère le "
+              "monde de mémoire. Aucune entrée n’est envoyée ni renvoyée ; vérifiez l’état du jeu avant de continuer.")
+        answer = read_line(f"Saisir {ABANDON_WORD} pour abandonner cette attente > ").strip()
+        if answer != ABANDON_WORD:
+            event(event="cancelled")
+            raise ValueError("Abandon annulé : rien n’a changé.")
+        done = abandon_request(memory, world, dimension, args.request_id)
+        event(event="abandoned", request_id=args.request_id, status=done["status"])
+    return {"abandoned": True, "changed": True, "journal": str(path), "request": done}
+
+
 def benchmark(args):
     from minecraftia.engine import VERSION
     from minecraftia.inference import load_agent
@@ -357,6 +413,14 @@ def main():
     memory.add_argument("--max-age", type=float)
     memory.add_argument("--limit", type=int, default=100)
     memory.add_argument("--history", action="store_true")
+    abandon = commands.add_parser(
+        "abandon", help="Abandonner une attente laissée par un processus terminé (opérateur ; effet noté inconnu).")
+    abandon.add_argument("--memory", type=Path, default=ROOT / "reports" / "worlds.sqlite3")
+    abandon.add_argument("--world", required=True)
+    abandon.add_argument("--backend", choices=("simulation", "forge", "screen"), default="screen")
+    abandon.add_argument("--request-id", required=True)
+    abandon.add_argument("--dimension")
+    abandon.add_argument("--config", type=Path, help="Configuration dont la dimension sert de portée.")
     game = commands.add_parser("qualify-game", help="Qualifier les actions dans une instance Forge isolée.")
     game.add_argument("--telemetry", type=Path, required=True)
     game.add_argument("--session-id", required=True)
@@ -386,6 +450,8 @@ def main():
     args = parser.parse_args()
     if args.command == "memory":
         return memory_query(args)
+    if args.command == "abandon":
+        return abandon_command(args)
     if args.command == "setup-local":
         from runtime.local_setup import setup_local
 

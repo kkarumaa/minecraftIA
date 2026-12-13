@@ -34,6 +34,17 @@ def transfer_entries(plan):
     return instructions
 
 
+def abandon_request(memory, world, dimension, request_id, *, reason=None):
+    """Abandon explicite d'une attente, **hors protocole** : appelé seulement par ``mc.py abandon`` (opérateur).
+
+    Ne propose ni n'exécute rien et ne touche à aucun backend : l'effet de la requête est noté inconnu, le monde de
+    mémoire est libéré, la mission concernée est suspendue (``progress``) jusqu'à une nouvelle requête prise sur une
+    observation fraîche. Le verrou d'effet est pris comme pour une action ou une réconciliation."""
+    reason = reason or "Attente abandonnée par le joueur : effet inconnu, aucune entrée renvoyée."
+    with memory.exclusive_effect():
+        return memory.abandon(world, dimension, request_id, reason=reason)
+
+
 class ManagedSession:
     def __init__(self, engine, memory, world_id, source, agent=None):
         self.engine = engine
@@ -128,9 +139,14 @@ class ManagedSession:
             elif role == "cleanup":
                 stages[result.get("stage", 0)]["status"] = "confirmed"
         pending = self.memory.pending(*self.scope)
+        # Attente abandonnée par le joueur (effet inconnu) : la mission reste suspendue tant qu'aucune requête
+        # n'a été enregistrée après elle ; la manageuse la lit ici avec son motif.
+        abandoned = records[-1] if records and records[-1]["status"] == "abandoned" else None
         complete = bool(stages) and all(stage["status"] == "confirmed" for stage in stages)
         return records, plan, last_action, {
-            "status": "confirmed" if complete else "suspended" if pending else "in_progress",
+            "status": "confirmed" if complete else "suspended" if pending or abandoned else "in_progress",
+            "abandoned_request_id": abandoned["request_id"] if abandoned else None,
+            "suspension_reason": abandoned["result"]["reason"] if abandoned else None,
             "taken_confirmed": sum(stage["taken_confirmed"] for stage in stages),
             "deposited_confirmed": sum(stage["deposited_confirmed"] for stage in stages),
             "remaining": sum(stage["quantity"] - stage["deposited_confirmed"] for stage in stages)
@@ -251,8 +267,8 @@ class ManagedSession:
     def request_reconcile(self, request_id):
         with self.memory.exclusive_effect():
             record = self.request_status(request_id)
-            if record["status"] == "finished":
-                return record
+            if record["status"] in ("finished", "abandoned"):
+                return record  # une attente abandonnée par le joueur n'est jamais rouverte : effet inconnu
             proof = record["prepared"]
             if proof is None:
                 return self.finish(request_id, {"status": "refused", "reason": "Aucun envoi préparé."},

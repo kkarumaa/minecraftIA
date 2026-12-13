@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Abandon explicite d’une attente (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Décision du joueur : abandon explicite d’une attente orpheline, réservé au joueur.
+- **Réalisé** — Commande d’opérateur `mc.py abandon --world … --request-id …` (affichage de la requête, saisie `ABANDONNER`, journal `reports/abandon-<id>.jsonl`) ; `WorldMemory.abandon` (statut additif `abandoned`, résultat `unknown`, garde dans `finish`) ; `manager.abandon_request`, `mission_status` (clés additives `abandoned_request_id`, `suspension_reason`). Absente de `json`/`mcp`. Tests (`AbandonTests`, `tests/test_mc_abandon.py`), README, `manager.md`, section 10.33.
+- **Vérifications** — Simulation : 1 445 tests, dont deux sautés, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant (mineurs : saisie tolérée aux espaces près, ouverture de la base qui applique les migrations existantes, journal écrit même en cas d’annulation).
+- **Décisions** — Joueur : abandon explicite.
+- **Non terminé / blocages** — Abandon de l’attente réelle `id3-01ebc7-open`, puis nouvel essai à l’échelle 3 (autorisation du joueur). Les critères `action_effect` d’une requête abandonnée ressortent `unmet` (`unknown`). Un processus `json`/`mcp` ouvert pendant l’abandon doit être relancé.
+- **Passation** — Sauvegarder la mémoire locale, abandonner `id3-01ebc7-open`, puis rejouer l’échelle 3.
+
 ## 2026-12-13 — Lecture F3 sous un menu et réconciliation entre processus (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, deux agents Sonnet au développement (fichiers disjoints), Haiku à la vérification indépendante.
