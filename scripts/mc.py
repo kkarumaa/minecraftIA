@@ -3,6 +3,7 @@
 import argparse
 import json
 import multiprocessing
+import os
 import sys
 import time
 from contextlib import nullcontext
@@ -149,11 +150,19 @@ def screen_session_command(args, *, desktop=None, build=None, session=None, make
             except OSError:
                 return None
     reports = ROOT / "reports" if reports is None else Path(reports)
+    trace_dir = getattr(args, "trace_dir", None)
+    if trace_dir is not None:  # validé avant toute construction ; liens et jonctions résolus
+        trace_dir = Path(os.path.normpath(Path(trace_dir).absolute())).resolve()
+        allowed = [Path(os.path.normpath(Path(folder).absolute())).resolve() for folder in (reports, ROOT / "captures")]
+        if not any(trace_dir != folder and trace_dir.is_relative_to(folder) for folder in allowed):
+            raise ValueError("--trace-dir doit désigner un sous-dossier de reports/ ou de captures/.")
     target = desktop.choose(args.hwnd, load_window_criteria(args.config))
     hwnd = target["hwnd"]
     control = build(hwnd, desktop=desktop, target=target, screen=screen, layout=make_layout(hwnd),
                     calibration_dir=reports / "screen", aim_path=reports / "screen" / "aim.json",
                     qualified=SESSION_QUALIFIED, start=False, require_day=config.require_day)
+    if trace_dir is not None:
+        control.trace_dir = trace_dir
     with control:  # verrou d'entrées unique de la session et moniteur de relâchement
         return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus)
 
@@ -221,6 +230,9 @@ def main():
     screen_session.add_argument("--hwnd", type=int)
     screen_session.add_argument("--focus", action="store_true",
                                 help="Donner le premier plan au jeu avant chaque commande (aucune entrée de jeu).")
+    screen_session.add_argument("--trace-dir", type=Path,
+                                help="Dossier sous reports/ ou captures/ où écrire en PNG les trames d’un refus de "
+                                     "stationnement après pose (aucune trace sans cette option).")
     guarded = commands.add_parser("session")
     guarded.add_argument("--hwnd", type=int)
     guarded.add_argument("--config", type=Path, required=True)

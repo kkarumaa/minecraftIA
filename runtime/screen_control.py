@@ -179,9 +179,13 @@ class MaintenanceEntry:
     read_seq: int | None = None
     effect: str | None = None
     next: str | None = None
+    data: dict | None = None  # preuves scalaires d'un refus (clé absente quand il n'y en a pas)
 
     def to_dict(self):
-        return asdict(self)
+        entry = asdict(self)
+        if entry["data"] is None:
+            del entry["data"]
+        return entry
 
 
 @dataclass(frozen=True)
@@ -665,6 +669,7 @@ class ScreenControl:
         self.stack_pending = None  # ``StackPending`` : clic de case émis dont l'effet n'est pas encore prouvé
         self.carried = None  # ``(objet ou None, quantité)`` de la dernière pile prise et prouvée, jusqu'à sa pose
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
+        self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1002,7 +1007,7 @@ class ScreenControl:
         clock = getattr(self.observer, "clock", time.monotonic)
         self.journal.append(MaintenanceEntry(self._count, clock() if at is None else at, kind, action, str(reason),
                                              detail, **{k: v for k, v in fields.items()
-                                                        if k in ("act", "read_seq", "effect", "next")}))
+                                                        if k in ("act", "read_seq", "effect", "next", "data")}))
 
     # -- clic de menu gardé (E6.3) -----------------------------------------------------------------------
 
@@ -1129,6 +1134,30 @@ class ScreenControl:
         cycle = self.maintain_once(only="park")
         return None if cycle.status == "resolved" else f"park_{cycle.status}"
 
+    def _refusal_data(self, error):
+        """Preuves scalaires d'un refus de stationnement ; écrit les trames en PNG si ``trace_dir`` est configuré."""
+        refusal = error if hasattr(error, "evidence") else error.__cause__  # l'exécuteur enveloppe le refus
+        data = getattr(refusal, "evidence", None)
+        if data is None:
+            return None
+        data = dict(data)
+        frames = getattr(refusal, "frames", None) or {}
+        if self.trace_dir is not None and frames:
+            try:
+                folder = Path(self.trace_dir)
+                folder.mkdir(parents=True, exist_ok=True)
+                stamp = f"{int(time.time() * 1000)}-{data.get('check', 'refus')}"
+                written = {}
+                for name, frame in frames.items():
+                    if frame is not None:
+                        path = folder / f"{stamp}-{name}.png"
+                        write_png(path, frame)
+                        written[name] = path.name
+                data["trace_files"] = ",".join(f"{k}={v}" for k, v in written.items())
+            except (OSError, ValueError, Uncertain) as failure:  # le diagnostic ne doit jamais masquer le refus
+                data["trace_error"] = type(failure).__name__
+        return data
+
     def _park_after_masked_place(self, read, pending):
         """Une autorisation de déplacement liée au clic consommé. La preuve du dépôt reste séparée."""
         attempt = pending.expectation
@@ -1141,7 +1170,7 @@ class ScreenControl:
             self.observer.clear_menu_memory()
             if isinstance(error, InputStopped):
                 raise
-            self._journal("aborted", "park", error.code, str(error))
+            self._journal("aborted", "park", error.code, str(error), data=self._refusal_data(error))
             return error.code
         self.last_input = result
         pending.parking_proof = Expectation("park", result.frame_seq, result.ended_at, fingerprint=attempt.fingerprint,
@@ -1371,6 +1400,27 @@ def _plain(value):
         return jsonable(value)
     except Uncertain:
         return str(value)
+
+
+def write_png(path, frame):
+    """Écrit une trame RGB 8 bits en PNG (bibliothèque standard seulement), sans surcharger un fichier existant."""
+    import struct
+    import zlib
+
+    width, height = frame.width, frame.height
+    if (type(width) is not int or type(height) is not int or width <= 0 or height <= 0
+            or len(frame.rgb) < width * height * 3):
+        raise Uncertain("Trame invalide : aucune trace écrite.")
+    stride = width * 3
+    raw = b"".join(b"\x00" + bytes(frame.rgb[y * stride:(y + 1) * stride]) for y in range(height))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+    with Path(path).open("xb") as out:
+        out.write(data)
 
 
 def _journal_line(log, event):

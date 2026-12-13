@@ -268,6 +268,43 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual((calls["session"]["focus"], calls["session"]["hwnd"]), (True, 1001))
         self.assertTrue(calls["entered"] and calls["closed"])
 
+    def test_trace_dir_is_optional_and_limited_to_ignored_folders(self):
+        config = self.config(screen={"instance_dir": str(self.tmp)})
+
+        class Desktop:
+            def choose(self, hwnd, criteria):
+                return {"hwnd": 1001, "pid": 4242}
+
+        class Control:
+            trace_dir = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return None
+
+        def run(**extra):
+            control = Control()
+            self.cli.screen_session_command(
+                Namespace(config=config, hwnd=None, focus=False, **extra), desktop=Desktop(),
+                build=lambda hwnd, **options: control, session=lambda *args, **options: {"status": "closed"},
+                make_layout=lambda hwnd: None, reports=self.tmp / "reports")
+            return control.trace_dir
+
+        self.assertIsNone(run())  # aucune trace par défaut
+        self.assertIsNone(run(trace_dir=None))
+        self.assertEqual(run(trace_dir=self.tmp / "reports" / "traces"), self.tmp / "reports" / "traces")
+        for refused in (self.tmp / "reports", self.tmp / "ailleurs", self.tmp / "reports" / ".." / "x"):
+            with self.subTest(refused), self.assertRaises(ValueError):
+                run(trace_dir=refused)
+        seen = {}
+        self.cli.screen_session_command = lambda args: seen.update(vars(args)) or {"ok": True}
+        with mock.patch.object(sys, "argv", ["mc.py", "screen-session", "--config", "c.json", "--trace-dir",
+                                             "reports/t"]):
+            self.cli.main()
+        self.assertEqual(seen["trace_dir"], Path("reports/t"))
+
     def test_a_configuration_without_the_screen_key_is_refused_before_touching_any_window(self):
         class Desktop:
             def choose(self, *_):

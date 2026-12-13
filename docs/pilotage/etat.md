@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-13.
-Dernière vérification automatisée le 2026-12-13 sur le correctif de stationnement de `b91540a`. `unittest` a exécuté 1 114 tests, dont un sauté, sans échec. Ruff, `compileall`, `pip check` et `git diff --check` ont réussi. La revue indépendante a vérifié le parcours et les refus ciblés. Dernier essai en jeu le 2026-12-13 sur `b91540a`. Ouverture et prise confirmées, clic de pose émis, stationnement refusé sur la trame d’exécution, fermeture non exécutée. [Qualification en direct](../execution-ecran.md#1011-refus-du-stationnement-sur-la-dernière-trame-en-jeu)
+Dernière vérification automatisée le 2026-12-13 sur `8fa1cda` augmenté du diagnostic de stationnement (commité avec cette mise à jour). `unittest` a exécuté 1 130 tests, dont un sauté, sans échec (vérification indépendante). Ruff, `compileall`, `pip check` et `git diff --check` ont réussi ; après le déplacement de la validation de `--trace-dir`, ruff et les 31 tests concernés ont été relancés. Dernier essai en jeu le 2026-12-13 sur `b91540a`. Ouverture et prise confirmées, clic de pose émis, stationnement refusé sur la trame d’exécution, fermeture non exécutée. [Qualification en direct](../execution-ecran.md#1011-refus-du-stationnement-sur-la-dernière-trame-en-jeu)
 
 ## Exigences et état de livraison
 
@@ -27,7 +27,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-1. E6.4 (`ScreenControl`). La session a confirmé l’ouverture et la prise sans identifiant, puis émis le clic de pose sous la garde Q7. Distinguer et diagnostiquer les motifs de refus à la confirmation du stationnement sur titre masqué. Après accord du joueur, restaurer le monde et rejouer la séquence complète dans un seul processus. [Dernier essai](../execution-ecran.md#1011-refus-du-stationnement-sur-la-dernière-trame-en-jeu)
+1. E6.4 (`ScreenControl`). La session a confirmé l’ouverture et la prise sans identifiant, puis émis le clic de pose sous la garde Q7. Les motifs de refus du stationnement sont désormais distincts et tracés (section 10.12). Après accord du joueur, restaurer le monde et rejouer la séquence complète dans un seul processus avec `--trace-dir`, puis corriger la garde d’après le contrôle désigné. [Dernier essai](../execution-ecran.md#1011-refus-du-stationnement-sur-la-dernière-trame-en-jeu)
 2. Livrer E6.5 (`transfer_exact`, pile entière), puis E6.6 (`json`/`mcp --screen`, et `memory --backend screen` après le parcours manageuse et l’accord du joueur) selon N11.
 3. Reprendre la dette, notamment le seuil de distance F3, l’abandon d’un `pending`, les cases non lues près du stationnement et la détection automatique des chemins de police et de langue.
 
@@ -54,6 +54,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 - « F3 fermé » exige désormais la barre d’objets retrouvée : en mode F1 (HUD masqué), en spectateur ou barre recouverte, F3 est non établi et l’entretien n’agit pas (échec fermé, non qualifié). Un échec isolé de la suite, non reproduit, reste à surveiller.
 - `ScreenControl`. Une sortie du processus sans `close()` (ou `with`) tue le moniteur sans relâcher les entrées. Le délai provisoire de stabilisation après `open` reste à mesurer et la confirmation légère par pixels avant `open` reste à qualifier. Aucune commande n’abandonne le `pending` du moteur après une entrée partielle. La preuve de prise et de pose tolère jusqu’à 4 cases non lues autour du stationnement (`MAX_UNREAD_SLOTS`), à mesurer en direct.
 - Pile portée : prouvée au stationnement par la quantité ou par une masse d’au moins 12 cellules GUI étrangères ; ce seuil, choisi par conception, a été confirmé en direct sur une torche seule ; d’autres objets restent à qualifier. La pile stationnée touche le cadre haut de la rangée de cases (`PARK_OFFSET`).
+- Tests du refus de stationnement : `park_geometry` (centre de la case), `park_menu_identity` (`open_chest`) et les sous-cas DPI, minimisé et dimension de la décision ne sont pas testés isolément.
 - Première lecture à froid plus lente (~0,7 s de construction et d’imports) : réchauffer l’observateur au démarrage de session pour E6.
 - Mains dans un coffre ouvert. La case de la barre est relue à partir de la dernière sélection observée en vue de jeu. La main secondaire est reportée de cette même vue. Un échange par la touche de main secondaire sur une case survolée reste invisible. La pose d’un objet dans la case choisie pendant l’ouverture reste à qualifier en direct.
 - `engine.propose` vérifie l’âge sur la première lecture alors qu’il en enchaîne plusieurs (marge actuelle d’environ 2×) : budget d’âge à prévoir pour E6.

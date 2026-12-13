@@ -18,7 +18,10 @@ Règles de la section 8, appliquées ici :
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from dataclasses import fields as dataclass_fields
 from enum import StrEnum
+
+import numpy as np
 
 from .engine import MAX_AGE, RULES
 from .screen_f3 import F3Expectation, F3State, F3Verdict, verify_f3_opened
@@ -37,11 +40,13 @@ from .screen_input import (
     plan_pulse_look,
     plan_shift_click,
 )
+from .screen_layout import pixels_of
 from .screen_menus import carried_zone, region_thumbnail, same_stack_rendering
 from .screen_observation import BLOCKING_PROBLEMS, Interface
 from .screen_policy import ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile, ProfileReason
 from .screen_reader import ScreenRead
+from .state import Uncertain
 
 PARK_TOLERANCE = 2  # px : écart admis entre le point de stationnement demandé et le curseur relu
 
@@ -539,39 +544,132 @@ def prepare_stack(name, read, index, *, carried=None, fallback=None):
                             before=before, visual_before=read if item is None else None)
 
 
+def _place_context_failure(before, now):
+    """Premier contrôle nommé en échec du contexte de pose, ou ``None``. Mêmes conditions que l'ancienne conjonction."""
+    if not before.window.same_window(now.window):
+        return "park_window_changed"
+    if not now.window.foreground or now.window.minimized or now.window.dpi != before.window.dpi:
+        return "park_window_state"
+    if now.session_id != before.session_id or now.profile_fingerprint != before.profile_fingerprint:
+        return "park_session_changed"
+    if (not before.world.position.ok or not now.field_is_current(now.world.position)
+            or now.world.position.value != before.world.position.value
+            or not before.world.dimension.ok or not now.field_is_current(now.world.dimension)
+            or now.world.dimension.value != before.world.dimension.value):
+        return "park_world_changed"
+    return None
+
+
 def _same_place_context(before, now):
-    return (before.window.same_window(now.window) and now.window.foreground and not now.window.minimized
-            and now.window.dpi == before.window.dpi and now.session_id == before.session_id
-            and now.profile_fingerprint == before.profile_fingerprint
-            and before.world.position.ok and now.field_is_current(now.world.position)
-            and now.world.position.value == before.world.position.value
-            and before.world.dimension.ok and now.field_is_current(now.world.dimension)
-            and now.world.dimension.value == before.world.dimension.value)
+    return _place_context_failure(before, now) is None
+
+
+class ParkRefused(InputRefused):
+    """Refus de stationnement après une pose. ``code`` reste ``park_context_changed`` (motif publié, inchangé) ;
+    ``check`` nomme le contrôle en échec, ``evidence`` ne porte que des valeurs scalaires et ``frames`` les trames
+    utiles au diagnostic (écrites seulement si un dossier de traces est configuré)."""
+
+    def __init__(self, check, message, evidence=None, frames=None):
+        super().__init__("park_context_changed", message)
+        self.check = check
+        self.evidence = {"check": check, **(evidence or {})}
+        self.frames = dict(frames or {})
+
+
+def _scalar(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (tuple, list)) and all(v is None or isinstance(v, (bool, int, float, str)) for v in value):
+        return ",".join(str(v) for v in value)
+    return str(type(value).__name__)
+
+
+def _cursor_differences(before, after):
+    """Champs différents de deux ``CursorState`` : ``{nom: [avant, après]}`` en valeurs scalaires."""
+    return {f.name: [_scalar(getattr(before, f.name)), _scalar(getattr(after, f.name))]
+            for f in dataclass_fields(before) if getattr(before, f.name) != getattr(after, f.name)}
+
+
+def _panel_differences(reference, frame, panel):
+    """Pixels différents du panneau entre deux trames : nombre, boîte englobante (coordonnées du panneau), écart
+    maximal par canal. Diagnostic seulement."""
+    try:
+        a = pixels_of(reference)[panel.y:panel.bottom, panel.x:panel.right].astype(np.int16)
+        b = pixels_of(frame)[panel.y:panel.bottom, panel.x:panel.right].astype(np.int16)
+    except (Uncertain, ValueError):
+        return {"panel_diff": "trame_illisible"}
+    if a.shape != b.shape:
+        return {"panel_diff": "dimensions_differentes"}
+    delta = np.abs(a - b)
+    mask = delta.any(axis=2)
+    count = int(mask.sum())
+    evidence = {"panel_diff_pixels": count, "panel_size": f"{a.shape[1]}x{a.shape[0]}"}
+    if count:
+        rows, cols = np.nonzero(mask)
+        evidence["panel_diff_bbox"] = f"{int(cols.min())},{int(rows.min())},{int(cols.max()) + 1},{int(rows.max()) + 1}"
+        evidence["panel_diff_max_channel"] = int(delta.max())
+    return evidence
 
 
 def masked_place_parking(attempt, before, read, *, clock, limits=DEFAULT_LIMITS):
-    """Décision interne à une pose consommée. Rend le déplacement et sa confirmation d'exécution."""
+    """Décision interne à une pose consommée. Rend le déplacement et sa confirmation d'exécution.
+
+    Un refus lève ``ParkRefused`` (code publié ``park_context_changed``, contrôle précis dans ``check``)."""
     now = read.observation
     layout, cursor = read.interface.layout, read.cursor
-    if (not now.interface.ok or now.interface.value is not Interface.UNKNOWN or now.menu is not None
-            or not _same_place_context(before, now)
-            or now.seq <= attempt.after_seq or not 0 <= clock() - now.captured_at <= MAX_AGE
-            or any(p.code in BLOCKING_PROBLEMS for p in now.problems)
-            or read.interface.menu.fingerprint != attempt.fingerprint
-            or not before.menu.open_chest.ok or before.menu.open_chest.value != read.memory.menu.open_chest
-            or layout.slots[attempt.slot].center != attempt.point
-            or read.parking_point is None):
-        raise InputRefused("park_context_changed", "Le contexte de pose ne permet pas de garer le pointeur.")
+    frames = {"decision": read.reference}
+    # Chaque groupe est évalué paresseusement et dans l'ordre de l'ancienne condition unique.
+    checks = (
+        ("park_interface_state", lambda: (not now.interface.ok or now.interface.value is not Interface.UNKNOWN
+                                          or now.menu is not None)),
+        ("park_context", lambda: not _same_place_context(before, now)),
+        ("park_read_order", lambda: now.seq <= attempt.after_seq),
+        ("park_read_stale", lambda: not 0 <= clock() - now.captured_at <= MAX_AGE),
+        ("park_problems", lambda: any(p.code in BLOCKING_PROBLEMS for p in now.problems)),
+        ("park_menu_identity", lambda: (read.interface.menu.fingerprint != attempt.fingerprint
+                                        or not before.menu.open_chest.ok
+                                        or before.menu.open_chest.value != read.memory.menu.open_chest)),
+        ("park_geometry", lambda: (layout.slots[attempt.slot].center != attempt.point
+                                   or read.parking_point is None)),
+    )
+    for name, failed in checks:
+        if failed():
+            detail = _place_context_failure(before, now) if name == "park_context" else None
+            raise ParkRefused(detail or name, "Le contexte de pose ne permet pas de garer le pointeur.",
+                              {"stage": "decision", "group": name, "decision_seq": now.seq,
+                               "decision_age_ms": round((clock() - now.captured_at) * 1000)}, frames)
     panel = layout.region("gui")
     thumbnail = region_thumbnail(read.reference, panel)
 
     def confirm(frame):
-        if (not now.window.same_window(frame.window) or not frame.window.foreground or frame.window.minimized
-                or now.window.dpi != frame.window.dpi or frame.cursor != cursor
-                or frame.seq <= now.seq or frame.captured_at <= now.captured_at
-                or not 0 <= clock() - now.captured_at <= MAX_AGE
-                or region_thumbnail(frame.frame, panel) != thumbnail):
-            raise InputRefused("park_context_changed", "Le coffre ou le curseur a changé avant le stationnement.")
+        check = None
+        if not now.window.same_window(frame.window):
+            check = "park_window_changed"
+        elif not frame.window.foreground or frame.window.minimized or now.window.dpi != frame.window.dpi:
+            check = "park_window_state"
+        elif frame.cursor != cursor:
+            check = "park_cursor_changed"
+        elif frame.seq <= now.seq or frame.captured_at <= now.captured_at:
+            check = "park_frame_order"
+        elif not 0 <= clock() - now.captured_at <= MAX_AGE:
+            check = "park_read_stale"
+        elif region_thumbnail(frame.frame, panel) != thumbnail:
+            check = "park_panel_changed"
+        if check is None:
+            return
+        at = clock()
+        evidence = {"stage": "confirm", "decision_seq": now.seq, "frame_seq": frame.seq,
+                    "decision_age_ms": round((at - now.captured_at) * 1000),
+                    "frame_age_ms": round((at - frame.captured_at) * 1000)}
+        if check == "park_cursor_changed":
+            evidence["cursor_differences"] = _cursor_differences(cursor, frame.cursor)
+        elif check == "park_panel_changed":
+            evidence.update(_panel_differences(read.reference, frame.frame, panel))
+        elif check == "park_window_state":
+            evidence.update(foreground=bool(frame.window.foreground), minimized=bool(frame.window.minimized),
+                            dpi_before=_scalar(now.window.dpi), dpi_now=_scalar(frame.window.dpi))
+        raise ParkRefused(check, "Le coffre ou le curseur a changé avant le stationnement.", evidence,
+                          {"decision": read.reference, "refused": frame.frame})
 
     return plan_park(read.parking_point, now.window.size, limits=limits), confirm
 
@@ -844,7 +942,8 @@ def action_limits(name):
 
 __all__ = [
     "PARK_TOLERANCE", "SHEETS", "ActionSheet", "Decision", "Effect", "EffectCheck", "Expectation", "FixedKeys",
-    "MAX_UNREAD_SLOTS", "MaintenanceState", "Next", "StackExpectation", "action_limits", "after_input", "arm_stack",
+    "MAX_UNREAD_SLOTS", "MaintenanceState", "Next", "ParkRefused", "StackExpectation", "action_limits",
+    "after_input", "arm_stack",
     "decide_f3_open", "decide_park", "decide_pause_exit", "make_planner", "observe_state", "plan_close",
     "plan_f3_open", "plan_for", "plan_open", "plan_park", "plan_pause_exit", "plan_pickup_stack", "plan_place_stack",
     "plan_transfer", "prepare_stack", "reconcile", "slot_contents", "verify_f3_open", "verify_parked",

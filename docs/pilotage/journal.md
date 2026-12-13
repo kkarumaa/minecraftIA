@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Diagnostic discriminant du refus de stationnement
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et à l’intégration, Sonnet au développement, Haiku à la vérification indépendante.
+- **Objectif de la session** — Rendre discriminant le refus `park_context_changed` après la pose, sans changer les gardes.
+- **Réalisé** — `ParkRefused` et motifs précis (`check`) dans `screen_actions.py` ; preuves scalaires `data` dans le journal et traces PNG facultatives (`ScreenControl.trace_dir`, `write_png`) dans `runtime/screen_control.py` ; option `mc.py screen-session --trace-dir`, validée avant la construction (correction du chef de projet) ; README ; 16 tests. Rejeu hors jeu : curseur et âge écartés, panneau stable au repos. Section 10.12 d’`execution-ecran.md`.
+- **Vérifications** — Simulation : 1 130 tests, dont un sauté, sans échec ; ruff, `compileall`, `pip check`, `git diff --check` ; revue indépendante sans écart bloquant. Après la dernière correction, ruff et 31 tests ciblés.
+- **Décisions** — Code publié inchangé, motif précis additif. Aucune correction de garde avant une trace en jeu.
+- **Non terminé / blocages** — Essai en jeu avec `--trace-dir` à autoriser ; monde à restaurer.
+- **Passation** — Après accord, restaurer `MinecraftIA-Qualification` et rejouer `open → pickup → place → close` dans une seule `screen-session --trace-dir reports/…`.
+
 ## 2026-12-13 — Stationnement refusé sur la dernière trame en direct
 
 - **Agent / modèle** — Codex au pilotage et aux opérations en jeu.
