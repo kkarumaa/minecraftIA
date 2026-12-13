@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -23,7 +24,7 @@ from runtime.screen_observer import ScreenObserver, load_icon_reader
 
 import screen_fixtures as fx
 from minecraftia.engine import Engine, Stopped
-from minecraftia.screen_contracts import Rect
+from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_icons import (
     TOOLTIP_STYLE,
     ConfirmStatus,
@@ -37,6 +38,7 @@ from minecraftia.screen_icons import (
 )
 from minecraftia.screen_identity import needs_tooltip_confirmation
 from minecraftia.screen_input import LEFT_BUTTON, InputRefused
+from minecraftia.screen_menus import read_interface
 from minecraftia.screen_observation import Field, Quality, Source
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.state import Config, IdentityConfig, Uncertain
@@ -275,6 +277,52 @@ class ConfirmationTests(HoverCase):
         self.assertEqual(len(self.clicks()), 1)
         self.assertIn("tooltip_confirmed", [e.reason for e in self.hover_entries()])
 
+    def test_the_catalogue_refuses_a_replacement_pile_in_the_resolved_slot(self):
+        state = self.open_parked()
+        parked_read = self.control._parked_read
+
+        def replace_before_read():
+            self.source.slots[1] = (IRON, 64)
+            return parked_read()
+
+        with patch.object(self.control, "_parked_read", side_effect=replace_before_read):
+            outcome = self.engine.propose("transfer_exact", TAKE, state)
+        self.assertEqual((outcome["status"], outcome["code"]), ("refused", "precondition"), outcome)
+        self.assertIn("transfer_source_changed", outcome["reason"])
+        self.assertEqual(self.source.slots[1], (IRON, 64))
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.hover_entries(), [])
+        self.assertIsNone(self.engine.pending)
+
+    def test_the_catalogue_refuses_an_inventory_change_after_the_hover(self):
+        state = self.open_parked()
+
+        def add_stack(event):
+            self.game(event)
+            if event == ("point", *self.source.park):
+                self.source.slots[2] = (IRON, 5)
+
+        self.desktop.on_input = add_stack
+        outcome = self.engine.propose("transfer_exact", TAKE, state)
+        self.assertEqual((outcome["status"], outcome["code"]), ("refused", "precondition"), outcome)
+        self.assertIn("transfer_context_changed", outcome["reason"])
+        self.assertEqual(self.clicks(), [])
+        self.assertIsNone(self.engine.pending)
+
+    def test_the_operator_transfer_proves_the_effect_from_the_read_after_the_hover(self):
+        self.open_parked()
+
+        def add_stack(event):
+            self.game(event)
+            if event == ("point", *self.source.park):
+                self.source.slots[2] = (IRON, 5)
+
+        self.desktop.on_input = add_stack
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason), ("done", "transfer_done"), result)
+        self.assertEqual(self.source.slots[2], (IRON, 5))
+        self.assertEqual(len(self.clicks()), 1)
+
     def refused(self, reason, *, setup=None):
         self.open_parked()
         if setup is not None:
@@ -386,6 +434,122 @@ class HoverGuardTests(HoverCase):
         self.assertEqual(self.clicks(), [])
         self.assertEqual(self.points()[-1], ("point", *self.source.park))
         self.assertNotIn("coordinates", str(result.to_dict()))
+
+    def test_a_failed_post_move_capture_is_refused_and_the_cursor_is_parked(self):
+        self.open_parked()
+        grab = self.source.grab
+
+        def fail(not_before=0.0):
+            if not_before and self.source.hovered() == 1:
+                raise Uncertain("capture de survol indisponible")
+            return grab(not_before=not_before)
+
+        with patch.object(self.source, "grab", side_effect=fail):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "observation_failed"), result)
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_hidden_cursor_on_the_post_move_frame_is_refused_and_parked(self):
+        self.open_parked()
+        grab = self.source.grab
+
+        def hide(not_before=0.0):
+            frame = grab(not_before=not_before)
+            if not_before and self.source.hovered() == 1:
+                return dataclasses.replace(frame, cursor=CursorState(False, None))
+            return frame
+
+        with patch.object(self.source, "grab", side_effect=hide):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "cursor_hidden"), result)
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual(self.clicks(), [])
+
+    def test_an_observation_error_reading_the_tooltip_parks_the_cursor(self):
+        self.open_parked()
+        with patch("runtime.screen_control.read_hover_tooltip", side_effect=Uncertain("infobulle illisible")):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "tooltip_unreadable"), result)
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual(self.clicks(), [])
+
+    def test_focus_loss_after_the_move_refuses_the_return_without_input(self):
+        self.open_parked()
+        since = len(self.points())
+
+        def lose_focus(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.desktop.lost_focus_at = time.monotonic()
+
+        self.desktop.on_input = lose_focus
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertIn("focus_lost", result.detail)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_return_move_is_forbidden_after_the_menu_closes(self):
+        self.open_parked()
+        since = len(self.points())
+
+        def close_menu(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.source.world = True
+
+        self.desktop.on_input = close_menu
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertIn("hover_menu_changed", result.detail)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_wrong_parking_point_is_refused_without_retry(self):
+        self.open_parked()
+        since = len(self.points())
+
+        def land_elsewhere(event):
+            self.game(event)
+            if event == ("point", *self.source.park):
+                self.source.cursor = CursorState(True, (self.source.park[0] + 30, self.source.park[1]))
+
+        self.desktop.on_input = land_elsewhere
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+        self.assertEqual(self.clicks(), [])
+
+    def test_an_emergency_stop_after_the_move_has_priority_over_parking(self):
+        self.open_parked()
+        since = len(self.points())
+
+        def stop(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.desktop.stop_file = True
+
+        self.desktop.on_input = stop
+        with self.assertRaises(Stopped):
+            self.control.hover_slot(1)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.desktop.down, set())
+
+    def test_a_tooltip_covering_the_title_still_allows_the_return(self):
+        self.open_parked()
+        self.source.tooltips = False
+        self.source.tooltip = True  # recouvre la bande du titre, à côté de l'intérieur de la case
+        self.source.cursor = CursorState(True, self.center(1))
+        masked = read_interface(self.source.fixture().frame, self.profile, captured_at=time.monotonic(),
+                                cursor=self.source.cursor, font=self.observer.config.font)
+        self.source.cursor = CursorState(True, self.source.park)
+        self.assertTrue(masked.title_obscured)
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("done", "tooltip_unreadable"), result)
+        self.assertEqual(self.points()[-1], ("point", *self.source.park))
+        self.assertEqual(self.clicks(), [])
 
     def test_a_carried_pile_forbids_the_hover_without_any_input(self):
         self.open_parked()
@@ -577,6 +741,24 @@ class TestLearning(LearningCase):
         self.assertEqual(report.learned, ())
         self.assertEqual([status for _, status in report.attempts], ["unstable"])
         self.assertEqual(self.calibrated(), 0)
+
+    def test_a_pile_replaced_only_during_the_hover_is_not_learned(self):
+        self.open_parked()
+
+        def swap(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.source.slots[1] = (IRON, 64)
+            elif event == ("point", *self.source.park):
+                self.source.slots[1] = (COBBLE, 64)
+
+        self.desktop.on_input = swap
+        report = self.control.learn_by_hover({64})
+        self.assertEqual(report.attempts, ((1, "hover_slot_changed"),), report)
+        self.assertEqual(report.learned, ())
+        self.assertEqual(self.calibrated(), 0)
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual(self.clicks(), [])
 
     def test_the_emergency_stop_interrupts_the_learning_and_releases_everything(self):
         self.open_parked()

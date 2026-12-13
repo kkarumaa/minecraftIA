@@ -46,7 +46,7 @@ from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
-from minecraftia.engine import RULES, Engine, Stopped
+from minecraftia.engine import RULES, Engine, Observation, Stopped, same_evidence
 from minecraftia.navigation import angle_difference
 from minecraftia.screen_actions import (
     Decision,
@@ -909,12 +909,12 @@ class ScreenControl:
         refus sans entrée lève ``InputRefused`` (le moteur rend ``refused``) ; une entrée émise dont l'effet n'est pas
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
         if getattr(action, "label", None) == "transfer_exact":
-            result = self.transfer_slot(self._transfer_source(action, before))
+            result = self._stack("transfer_exact", self._transfer_source(action, before), catalogue=(action, before))
             if result.status == "done":
                 return
             if result.status == "refused":
                 detail = f" {self.last_refusal_detail}" if self.last_refusal_detail else ""
-                raise InputRefused(result.reason, f"Transfert refusé avant toute entrée : {result.reason}.{detail}")
+                raise InputRefused(result.reason, f"Transfert refusé avant tout clic : {result.reason}.{detail}")
             raise Uncertain(f"Transfert non prouvé ({result.status} : {result.reason}) : relire sans renvoyer.")
         plan = self._plan(action, before)
         try:
@@ -1245,7 +1245,7 @@ class ScreenControl:
             return self._stacked(StackResult("unresolved", why, action, slot))
         return self._prove_stack()
 
-    def _stack(self, name, index, carried=None):
+    def _stack(self, name, index, carried=None, *, catalogue=None):
         self.last_refusal_detail = ""
         if self.suspended is not None:
             return self._stacked(StackResult("suspended", self.suspended, name, index))
@@ -1257,17 +1257,21 @@ class ScreenControl:
         try:
             if name == "transfer_exact":
                 prepared = prepare_transfer(read, index)
+                if catalogue is not None:
+                    self._check_transfer_request(read, prepared, *catalogue)
+                if prepared.item is not None:
+                    parked, confirmed = self._confirm_source(read, prepared)
+                    if parked is not read and catalogue is not None:
+                        self._check_transfer_request(parked, confirmed, *catalogue)
+                    read, prepared = parked, confirmed
             else:
                 prepared = prepare_stack(name, read, index, carried=carried, fallback=self.carried)
+        except Stopped:
+            raise
         except InputRefused as error:
+            self.last_refusal_detail = str(error)
             self._journal("decision", name, error.code, str(error), act=False, read_seq=read.observation.seq)
             return self._stacked(StackResult("refused", error.code, name, index))
-        if name == "transfer_exact" and prepared.item is not None:
-            read, refusal = self._confirm_source(read, index, prepared)
-            if refusal is not None:
-                self.last_refusal_detail = refusal[1]
-                self._journal("decision", name, refusal[0], refusal[1], act=False)
-                return self._stacked(StackResult("refused", refusal[0], name, index))
         self._journal("decision", name, "slot_guarded", f"{prepared.item or 'vignette anonyme'} x{prepared.count}",
                       act=True,
                       read_seq=read.observation.seq)
@@ -1290,6 +1294,20 @@ class ScreenControl:
         if why is not None:
             return self._stacked(StackResult("unresolved", why, name, index))
         return self._prove_stack()
+
+    def _check_transfer_request(self, read, prepared, action, before):
+        if (prepared.item, prepared.count) != (action.item, action.quantity):
+            raise InputRefused("transfer_source_changed",
+                               "La case relue ne contient plus l'objet et la quantité demandés.")
+        if isinstance(before, Observation):
+            thumbnails = read.interface.thumbnails if self.observer.identification_active() else None
+            try:
+                fresh = read.observation.to_engine(now=self.inputs.clock(), thumbnails=thumbnails)
+            except Uncertain as error:
+                raise InputRefused("transfer_context_changed", str(error)) from error
+            if not same_evidence(before, fresh):
+                raise InputRefused("transfer_context_changed",
+                                   "Le contexte du transfert a changé depuis la proposition.")
 
     def _parked_read(self):
         """Lecture complète curseur garé, en garant le pointeur au besoin ; ``(lecture, motif de refus)``."""
@@ -1459,6 +1477,8 @@ class ScreenControl:
             return refused("suspended" if self.suspended is not None else "pending")
         try:
             readers = self._tooltip_readers()
+        except Stopped:
+            raise
         except Uncertain as error:
             return refused("tooltip_reader_unavailable", str(error))
         if read is None:
@@ -1471,37 +1491,43 @@ class ScreenControl:
             if content.ok and content.value is None:  # case vide : pas d'infobulle, rien à apprendre ni à confirmer
                 return refused("slot_empty", "la case est lue vide")
         self._journal("decision", "hover", "slot_hover", f"case {index}", act=True, read_seq=read.observation.seq)
+        failure = None
         try:
-            hovered = self._sequencer().hover(read, index)
+            sequencer = self._sequencer()
+            hovered = sequencer.hover(read, index)
         except Stopped:
             raise
         except InputRefused as error:
             emitted = bool(getattr(error, "emitted", False))
             self._journal("aborted", "hover", error.code, f"entrée émise : {emitted} ; {error}")
-            if emitted:  # le pointeur a pu rester sur la case : le regarer, sans lui faire confiance
-                self._repark_after_failed_hover(read, index)
-            return refused(error.code, str(error))
-        frame = hovered.frame
-        tooltip = read_hover_tooltip(frame.frame, frame.cursor.client_xy, readers, captured_at=frame.captured_at)
-        self._journal("verification", "hover", "tooltip_read" if tooltip.ok else "tooltip_unreadable",
-                      f"case {index} : " + ("nom lu" if tooltip.ok else tooltip.evidence), at=frame.captured_at)
-        try:  # le pointeur quitte la case : l'infobulle recouvre des cases voisines, donc aucune lecture ne le garerait
-            self._sequencer().leave(read, index)
+            if not emitted:
+                return refused(error.code, str(error))
+            failure = error
+        else:
+            frame = hovered.frame
+            try:
+                tooltip = read_hover_tooltip(frame.frame, frame.cursor.client_xy, readers,
+                                             captured_at=frame.captured_at)
+            except Stopped:
+                raise
+            except Uncertain as error:
+                failure = InputRefused("tooltip_unreadable", str(error))
+                self._journal("aborted", "hover", failure.code, str(error))
+            else:
+                self._journal("verification", "hover", "tooltip_read" if tooltip.ok else "tooltip_unreadable",
+                              f"case {index} : " + ("nom lu" if tooltip.ok else tooltip.evidence), at=frame.captured_at)
+        try:
+            again = self._park_after_hover(sequencer, read, index)
         except Stopped:
             raise
-        except InputRefused as error:
-            self._journal("aborted", "hover", error.code, f"regarage : entrée émise : "
-                          f"{bool(getattr(error, 'emitted', False))} ; {error}")
-            self._repark_after_failed_hover(read, index)
-            return refused("hover_not_parked", str(error))
-        again = self._read_for_maintenance()
-        if again is None or again.needs_parking:
-            return refused("hover_not_parked", "lecture complète curseur garé impossible après le survol")
-        layout = again.interface.layout
-        xy = again.cursor.client_xy
-        if (layout is None or not 0 <= index < len(layout.slots) or xy is None or not again.cursor.showing
-                or layout.slots[index].contains(xy)):
-            return refused("hover_not_parked", "le pointeur est resté sur la case après le survol")
+        except Uncertain as error:
+            detail = f"{getattr(error, 'code', 'read_failed')} : {error}"
+            self._journal("aborted", "hover", "hover_not_parked", detail)
+            if failure is not None:
+                detail = f"{failure.code} : {failure}. Regarage non confirmé ({detail})."
+            return refused("hover_not_parked", detail)
+        if failure is not None:
+            return refused(failure.code, str(failure))
         return self._hovered(HoverResult("done", "tooltip_read" if tooltip.ok else "tooltip_unreadable", index,
                                          tooltip, tooltip.evidence, again))
 
@@ -1509,13 +1535,28 @@ class ScreenControl:
         self.last_hover = result
         return result
 
-    def _repark_after_failed_hover(self, read, index):
-        try:
-            self._sequencer().leave(read, index)
-        except Stopped:
-            raise
-        except InputRefused as error:  # l'état du pointeur reste inconnu : la lecture suivante le dira
-            self._journal("aborted", "hover", error.code, f"regarage après échec : {error}")
+    def _park_after_hover(self, sequencer, read, index):
+        """Une seule tentative de retour, suivie d'une lecture garée distincte du même contexte."""
+        frame = sequencer.leave(read, index)
+        before = read.observation
+        expectation = Expectation("park", frame.seq, frame.captured_at, fingerprint=before.menu.fingerprint,
+                                  point=read.parking_point)
+        after = self._read_for_maintenance(not_before=frame.captured_at + NOT_BEFORE_MARGIN)
+        if after is None:
+            raise InputRefused("read_failed", "Lecture complète curseur garé impossible après le survol.")
+        check = verify_parked(expectation, after)
+        if check.effect is not Effect.EXPECTED:
+            raise InputRefused(check.code, check.detail)
+        now = after.observation
+        if (now.session_id != before.session_id or now.profile_fingerprint != before.profile_fingerprint
+                or not before.window.same_window(now.window) or now.window.dpi != before.window.dpi
+                or not now.window.foreground or now.world.position.value != before.world.position.value
+                or now.world.dimension.value != before.world.dimension.value
+                or now.menu.open_chest.value != before.menu.open_chest.value
+                or now.menu.open_chest_partner.value != before.menu.open_chest_partner.value
+                or now.menu.title.value != before.menu.title.value):
+            raise InputRefused("hover_menu_changed", "Le contexte du menu a changé pendant le survol.")
+        return after
 
     def _tooltip_readers(self):
         config = self.observer.config
@@ -1530,36 +1571,38 @@ class ScreenControl:
             raise Uncertain("aucune table de noms d'objets (fichier de langue) pour comparer l'infobulle")
         return loader()
 
-    def _confirm_source(self, read, index, prepared):
-        """Confirmation par l'infobulle de la pile source d'une action qui déplace (I4), avant tout clic. Rend
-        ``(lecture, None)`` si l'action peut continuer (lecture garée **neuve** qui suit le survol, même case, même
-        objet, même quantité) ou ``(None, (motif, détail))`` : désaccord, illisible, ambigu, nom inconnu, curseur non
-        vide, lecture changée. Sans confirmation requise par ``confirm_by_tooltip`` (identité par empreinte apprise
-        ou recoupée, ``never``), rend la lecture inchangée."""
+    def _confirm_source(self, read, prepared):
+        """Confirme la pile source par l'infobulle (I4), puis prépare la preuve sur la lecture garée obtenue."""
+        index = prepared.slot
         identity = read.observation.menu.slots[index].item
         if not needs_tooltip_confirmation(identity, self.identity_config.confirm_by_tooltip):
-            return read, None
+            return read, prepared
         try:
             names = self._item_names()
+        except Stopped:
+            raise
         except Uncertain as error:
-            return None, ("confirmation_unavailable", str(error))
+            raise InputRefused("confirmation_unavailable", str(error)) from error
         result = self.hover_slot(index, read=read)
         if result.status != "done":
-            return None, (result.reason if result.reason.startswith(("tooltip", "hover", "cursor")) else
-                          f"hover_{result.reason}", result.detail)
+            reason = result.reason if result.reason.startswith(("tooltip", "hover", "cursor")) else (
+                f"hover_{result.reason}")
+            raise InputRefused(reason, result.detail)
         verdict = confirm_item_name(prepared.item, result.tooltip, names)
         reason = "tooltip_confirmed" if verdict.confirmed else CONFIRM_REASONS[verdict.status]
         self._journal("verification", "hover", reason, f"{prepared.item} : {verdict.detail}",
                       read_seq=result.read.observation.seq)
         if not verdict.confirmed:
-            return None, (reason, verdict.detail)
+            raise InputRefused(reason, verdict.detail)
         try:
             again = prepare_transfer(result.read, index)
         except InputRefused as error:
-            return None, ("hover_slot_changed", f"après le survol : {error}")
-        if (again.item, again.count, again.slot) != (prepared.item, prepared.count, prepared.slot):
-            return None, ("hover_slot_changed", "la case n'est plus la pile confirmée après le survol")
-        return result.read, None
+            raise InputRefused("hover_slot_changed", f"Après le survol : {error}") from error
+        thumbnail = read.interface.thumbnails.get(index)
+        if ((again.item, again.count) != (prepared.item, prepared.count)
+                or thumbnail is None or thumbnail != result.read.interface.thumbnails.get(index)):
+            raise InputRefused("hover_slot_changed", "La case n'est plus la pile confirmée après le survol.")
+        return result.read, again
 
     def _learning_wanted(self, read):
         return (self.learn_quantities is not None and self.hover_left > 0 and read is not None
@@ -1644,12 +1687,10 @@ class ScreenControl:
                            self.hover_left)
 
     def _slot_prints(self, read, slots, icons):
-        """Empreintes ``{case: IconPrint}`` des cases ``slots`` sur une trame **neuve** curseur garé (hors de toutes les
-        cases demandées) ; ``None`` si le curseur n'est pas garé ou si la trame est illisible."""
+        """Empreintes ``{case: IconPrint}`` des cases ``slots`` sur leur trame garée de référence."""
         layout = read.interface.layout
-        frame = self.inputs.source.grab()
-        xy = frame.cursor.client_xy
-        if layout is None or not frame.cursor.showing or xy is None:
+        frame, xy = read.reference, read.cursor.client_xy
+        if layout is None or frame is None or not read.cursor.showing or xy is None:
             return None
         scale = layout.scale
         prints = {}
@@ -1658,8 +1699,7 @@ class ScreenControl:
             if cell.contains(xy):
                 return None
             try:
-                prints[index] = icons.fingerprint(frame.frame, Rect(cell.x + scale, cell.y + scale, 16 * scale,
-                                                                    16 * scale))
+                prints[index] = icons.fingerprint(frame, Rect(cell.x + scale, cell.y + scale, 16 * scale, 16 * scale))
             except Uncertain:
                 return None
         return prints

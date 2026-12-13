@@ -27,8 +27,8 @@ import math
 import time
 from dataclasses import dataclass
 
-from .engine import MAX_AGE
-from .screen_actions import Expectation
+from .engine import MAX_AGE, Stopped
+from .screen_actions import PARK_TOLERANCE, Expectation
 from .screen_contracts import CapturedFrame
 from .screen_input import (
     DEFAULT_FIXED_KEYS,
@@ -124,6 +124,8 @@ class ClickSequencer:
 
     ``grab(not_before=...)`` rend un ``CapturedFrame`` ; ``move(plan)`` exécute un plan de déplacement absolu du
     curseur système (``plan_move_to``, pixels client) et rend quand il est terminé ;
+    ``move(plan, confirm=...)`` vérifie aussi la trame d'avant l'entrée pour les déplacements d'identification
+    et rend son numéro de trame dans le compte rendu (``frame_seq``) ;
     ``press(plan, frames=..., confirm=...)`` exécute le plan de clic et rend son compte rendu (``completed``,
     ``started_at``, ``ended_at``, ``frame_seq``, ``frame_age``) ou lève ``InputRefused``
     (avec ``emitted`` si une entrée a eu lieu). ``clock`` : ``time.monotonic``."""
@@ -212,21 +214,34 @@ class ClickSequencer:
         aucun bouton, puis une trame distincte où le curseur est prouvé sur la case (lot ID4, S3 : lecture de
         l'infobulle). Mêmes préconditions que le clic (menu accepté, case vérifiée et lue, lecture récente, curseur
         garé hors de la case, point de stationnement) plus un **curseur vide prouvé** : une pile portée suivrait le
-        pointeur et masquerait la case. Refus sans entrée (``InputRefused``) ; une entrée interrompue lève
-        ``InputAborted`` (le pointeur peut alors être resté sur la case : l'appelant le regare). Ne conclut rien :
-        l'appelant lit l'infobulle sur la trame rendue puis regare le pointeur."""
+        pointeur et masquerait la case. Un refus après un déplacement effectué ou incertain porte ``emitted`` :
+        l'appelant doit tenter de regarer. Il lit l'infobulle sur la trame rendue puis regare le pointeur."""
         cell, center = self._precheck(read, index)
         cursor_empty = read.observation.menu.cursor_empty
         if not cursor_empty.ok or cursor_empty.value is not True:
             raise InputRefused("cursor_not_empty", "Survol : curseur vide non prouvé (pile portée ou état inconnu).")
-        frame = self._look_at(center, cell, read.observation.window.size)
+        move = self._move_in_menu(read, index, center)
+        try:
+            frame = self._cursor_frame(cell, after_seq=move.frame_seq)
+            self._confirm_hover_menu(frame, read, index)
+            try:
+                hovered_slot_thumbnail(frame.frame, read.reference, cell, read.interface.layout.scale,
+                                       style=self.style)
+            except Uncertain as error:
+                raise InputRefused("hover_slot_changed", str(error)) from error
+        except Stopped:
+            raise
+        except Uncertain as error:
+            refused = InputRefused(getattr(error, "code", "observation_failed"), str(error))
+            refused.emitted = True
+            raise refused from error
         return HoverFrame(index, center, frame)
 
     def leave(self, read, index):
         """Regare le pointeur après un survol de la case ``index`` : **un seul** déplacement vers le point de
-        stationnement de ``read``, puis une trame distincte où le curseur est prouvé hors de la case (lot ID4). Ne
-        dépend d'aucune lecture de l'interface : l'infobulle d'un survol recouvre les cases voisines et parfois le
-        titre, donc l'interface survolée peut être illisible. Rend la trame."""
+        stationnement de ``read``, puis une trame distincte où le curseur est prouvé au point attendu (lot ID4).
+        La garde avant déplacement s'appuie sur la géométrie du menu : l'infobulle peut cacher le titre et des cases.
+        Rend la trame."""
         layout = getattr(getattr(read, "interface", None), "layout", None)
         point = getattr(read, "parking_point", None)
         if (layout is None or type(index) is not int or not 0 <= index < len(layout.slots) or point is None
@@ -236,7 +251,12 @@ class ClickSequencer:
         if cell.contains(tuple(point)) or not (0 <= point[0] < size[0] and 0 <= point[1] < size[1]):
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Point de stationnement absent ou sur la case.")
         # Aucun contrôle d'âge de ``read`` ici : le pointeur doit quitter la case même si le survol a pris du temps.
-        return self._look_at(point, cell, size, parked=True)
+        move = self._move_in_menu(read, index, point)
+        frame = self._cursor_frame(cell, parked=True, after_seq=move.frame_seq)
+        if any(abs(actual - expected) > PARK_TOLERANCE
+               for actual, expected in zip(frame.cursor.client_xy, point, strict=True)):
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Le curseur n'a pas atteint le point de stationnement.")
+        return frame
 
     # -- étapes ------------------------------------------------------------------------------------------
 
@@ -335,9 +355,29 @@ class ClickSequencer:
         """Déplace le curseur au point demandé, puis prend une trame postérieure au déplacement ; refuse si le curseur
         n'est pas là où il doit être (sur la case, ou hors d'elle pour la relecture garée)."""
         self.move(plan_move_to(tuple(point), size, label="click_move", limits=self.limits))
-        frame = self.grab(not_before=self.clock() + self.hover_settle)
+        return self._cursor_frame(cell, parked=parked)
+
+    def _move_in_menu(self, read, index, point):
+        plan = plan_move_to(tuple(point), read.observation.window.size, label="click_move", limits=self.limits)
+        return self.move(plan, confirm=lambda frame: self._confirm_hover_menu(frame, read, index))
+
+    def _confirm_hover_menu(self, frame, read, index):
+        check, _ = read_confirmation(frame, self.profile, index, style=self.style, templates=self.templates)
+        window, menu = read.observation.window, read.observation.menu
+        if (not window.same_window(check.window) or check.window.dpi != window.dpi
+                or not check.window.foreground or check.window.minimized):
+            raise InputRefused("hover_window_changed", "La fenêtre a changé depuis la lecture garée.")
+        if (check.interface is not self.policy.expected_interface or check.menu_fingerprint != menu.fingerprint
+                or check.slot_centers != tuple(slot.center for slot in menu.slots)):
+            raise InputRefused("hover_menu_changed", "Le menu de départ n'est plus établi sur la trame de garde.")
+
+    def _cursor_frame(self, cell, *, parked=False, after_seq=None):
+        not_before = self.clock() + self.hover_settle
+        frame = self.grab(not_before=not_before)
         if not isinstance(frame, CapturedFrame):
             raise InputRefused("frames_insufficient", "Trame de confirmation invalide.")
+        if after_seq is not None and (frame.seq <= after_seq or frame.captured_at < not_before):
+            raise InputRefused("frames_insufficient", "Trame de confirmation antérieure au déplacement.")
         xy = frame.cursor.client_xy
         if not frame.cursor.showing or xy is None:
             raise _refuse(ClickMotif.CURSOR_HIDDEN, "Curseur non visible sur la trame de confirmation.")
