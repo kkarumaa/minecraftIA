@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — ID3 en jeu : refus sûr
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Qualifier ID3 en direct, avec l’accord du joueur.
+- **Réalisé** — `31e32c1` poussé avec l’accord du joueur. Monde restauré, instance relancée ; épée enchantée et charbon à reflet placés par `/item replace` ; mission `json --screen` (`id3.py`, `prep2.py`, copies locales sous `captures/qualification-e6/operateur/`). Section 10.23.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla, solo, échelle 4 : `open` et `close` confirmés, `transfer_exact` refusé sans entrée (`item_unidentified`, deux piles `unknown`).
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Cas d’une pile anonyme écartée (candidats lus excluant l’objet) non produit en jeu ; `context.observation.identity` non relevé par le script ; ID4 ; échelles 2 et 3. Jeu laissé ouvert, monde modifié.
+- **Passation** — Contexte du chef de projet plein : le suivant reprend à partir d’`etat.md` et de ce journal.
+
 ## 2026-12-13 — Lot ID3 : piles non identifiées dans le moteur (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage, Sonnet au développement, Haiku à la vérification indépendante.

@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-13.
-Dernière vérification automatisée le 2026-12-13 sur `2c74eac` augmenté du lot ID3 (commité avec cette mise à jour) : 1 351 tests, dont deux sautés, sans échec (vérification indépendante) ; ruff, `compileall`, `pip check` et `git diff --check` ont réussi. Derniers essais en jeu le 2026-12-13 sur `b3c0c33` : nouveau processus démarré coffre ouvert — `state` lisible, `open`, `sleep` et `transfer_exact` refusés sans entrée, `close` confirmé, démarrage complet en vue de jeu ; auparavant dépôt et reprise par `json`/`mcp --screen` (`e8e12e0`). [Bilan 10.22](../execution-ecran.md#1022-nouveau-processus-démarré-coffre-ouvert-en-direct)
+Dernière vérification automatisée le 2026-12-13 sur `2c74eac` augmenté du lot ID3 (commité avec cette mise à jour) : 1 351 tests, dont deux sautés, sans échec (vérification indépendante) ; ruff, `compileall`, `pip check` et `git diff --check` ont réussi. Derniers essais en jeu le 2026-12-13 sur `31e32c1` : ID3 — dépôt de charbon refusé sans entrée (`item_unidentified`) avec une épée enchantée et du charbon à reflet voisins, ouverture et fermeture confirmées ; auparavant nouveau processus démarré coffre ouvert (`b3c0c33`). [Bilan 10.23](../execution-ecran.md#1023-piles-non-identifiées-voisines-id3-en-direct)
 
 ## Exigences et état de livraison
 

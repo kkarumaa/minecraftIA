@@ -563,3 +563,13 @@ Essai autorisé le 2026-12-13 sur `b3c0c33`, Minecraft Java 1.20.6 vanilla en so
 
 Conclusion : la règle de la section 10.21 (mains inconnues publiées `null` sous un menu, option B du démarrage) est qualifiée en direct pour ce scénario.
 
+### 10.23 Piles non identifiées voisines (ID3), en direct
+
+Essai autorisé le 2026-12-13 sur `31e32c1`, Minecraft Java 1.20.6 vanilla en solo, instance FTB, `MinecraftIA-Qualification` restauré, échelle 4, gabarits actifs (`config-identification.json`). Préparation par l’opérateur : 16 charbons dans la barre d’action, une épée en fer enchantée et 8 charbons à reflet forcé (`enchantment_glint_override`) dans l’inventaire principal. Mission par `json --screen` :
+
+- `open` : **confirmé** ; mains vides en vue de jeu ;
+- `transfer_exact` (dépôt de 16 charbons) : **refusé avant toute entrée**, motif `item_unidentified` : « 2 pile(s) non identifiée(s) (unknown × 2) ne peuvent pas être écartées comme minecraft:coal » ;
+- `close` : **confirmé**.
+
+Conclusion : la règle de sûreté d’ID3 tient en direct : les deux piles anonymes n’ont pas de candidats établis (`unknown`), le stock de charbon n’est donc pas établi et le refus a lieu sans entrée. Le cas où une pile anonyme est écartée (candidats lus qui excluent l’objet, gabarit de l’objet confirmé) n’a pas été produit en jeu : à qualifier avec un objet plat dont les gabarits se lisent mais ne correspondent pas. `context.observation.identity` n’a pas été relevé par le script (clé absente à l’endroit lu) : à vérifier.
+
