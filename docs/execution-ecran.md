@@ -640,3 +640,13 @@ Essai autorisé le 2026-12-13 sur `917bfb1`, mêmes conditions que 10.27 (monde 
 
 Conclusion : la règle d’ID3 qui écarte une pile non identifiée à bon droit est qualifiée en direct (pile ambiguë dont les candidats excluent l’objet demandé) ; le refus quand les candidats ne sont pas établis l’était déjà (10.23).
 
+### 10.30 Échelle d’interface 3 par redimensionnement : lecture du coffre refusée
+
+Essai autorisé le 2026-12-13 sur `05044fb`. L’instance a `guiScale:0` (échelle automatique) : l’opérateur a réduit la zone cliente de 2752 × 1104 à 2752 × 900 par `SetWindowPos` (processus conscient du DPI), sans modifier les options du client. Le profil lu passe à `gui_scale` 3, sans problème.
+
+- Vue de jeu : lecture valide ; 16 charbons préparés.
+- `open` (processus `json --screen` neuf) : entrée émise, résultat **`uncertain`** : la lecture du coffre ouvert est refusée, « Champs non validés (unreadable) : target_block, target_type ». Lecture seule `mc.py observe` : interface `chest` établie (63/63 cadres), charbon identifié, mais la ligne F3 du bloc visé est jugée « absente, une ligne illisible pourrait être celle-ci » : le panneau du coffre, plus large relativement à la fenêtre à l’échelle 3, recouvre une partie de la colonne droite de F3. À l’échelle 4, ces champs étaient masqués sans ambiguïté.
+- Conséquence : l’ouverture reste **en attente** dans la mémoire (`screen.MinecraftIA-Qualification`). Un nouveau processus lit bien le coffre ouvert (après retour à 1104 pixels de haut, échelle 4) mais refuse toute action (« Réconcilier la requête … avant toute autre action ») et `request_reconcile` exige « une lecture fraîche d’un tick ultérieur de la même session » : le processus émetteur étant terminé, l’attente ne peut plus être levée par l’entrée publique. Échec fermé, aucune entrée supplémentaire ; Minecraft fermé coffre ouvert.
+
+Deux écarts à traiter avant de poursuivre : (1) sous un menu, une ligne F3 recouverte par le panneau doit être publiée masquée (comme en 10.21) plutôt que de rendre toute l’observation illisible ; (2) réconcilier ou abandonner une attente laissée par un processus terminé (dette `request_reconcile`). La mesure de l’échelle 2 n’a pas été tentée.
+

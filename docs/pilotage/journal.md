@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-13 — Échelle 3 par redimensionnement : deux écarts
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Point d de la passation : obtenir les échelles 2 et 3 en redimensionnant la fenêtre (méthode choisie par le joueur ; `guiScale:0`), puis qualifier la mission avec confirmation.
+- **Réalisé** — Push de `05044fb` avec l’accord du joueur. Monde restauré, zone cliente réduite à 2752 × 900 : échelle 3 détectée. `open` émis, lecture du coffre refusée (ligne F3 recouverte), attente orpheline après la fin du processus ; `request_reconcile` refusé depuis un nouveau processus. Retour à 2752 × 1104, Minecraft fermé coffre ouvert. Section 10.30, dette d’`etat.md`. Scripts `taille.py` et `reconcilier.py`, lecture `obs3.json` copiés sous `captures/qualification-e6/`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, `en_us` : profil `gui_scale` 3 ; interface coffre établie, charbon identifié ; `target_block`, `target_type` illisibles. Aucune modification du code.
+- **Décisions** — À prendre par le joueur : traitement de l’attente orpheline (développement de la réconciliation entre processus ou de l’abandon explicite, ou levée manuelle dans la mémoire locale).
+- **Non terminé / blocages** — Toute action écran dans `screen.MinecraftIA-Qualification` est bloquée par l’attente `id3-01ebc7-open`. Correctif de lecture à l’échelle 3 ; échelle 2 non tentée.
+- **Passation** — Faire corriger en simulation la lecture F3 sous un menu (ligne recouverte publiée masquée) et traiter l’attente orpheline selon la décision du joueur, puis rejouer l’échelle 3.
+
 ## 2026-12-13 — ID3 : pile ambiguë écartée en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
