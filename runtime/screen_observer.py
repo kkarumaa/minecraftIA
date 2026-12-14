@@ -26,6 +26,7 @@ from runtime.client_files import (
     read_lang_from_assets,
     read_mod_names,
     read_png,
+    resolve_client_version,
     resource_stack_signature,
 )
 from runtime.icon_store import calibration_path, load_calibration, save_calibration
@@ -342,6 +343,11 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
     if policy is not None and (not isinstance(policy, ScreenPolicy) or not policy.require_parked_recheck):
         raise Uncertain("Le backend écran exige ScreenPolicy.strict() : relecture garée avant tout clic de case.")
     detection_problems = ()
+    if detect_paths and instance_dir is not None and version is None:
+        try:  # version non déclarée : celle des métadonnées d'instance, sinon le profil reste sans version (signalé)
+            version = resolve_client_version(instance_dir)
+        except Uncertain:
+            pass
     if detect_paths and instance_dir is not None:
         want_font = font is None and font_path is None and font_member is None
         want_identity = (client_jar is None and icons is None and identity is None

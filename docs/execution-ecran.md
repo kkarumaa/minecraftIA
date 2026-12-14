@@ -940,3 +940,19 @@ Essais du 2026-12-14 sur `e227b1b`, autorisés par le joueur : Minecraft Java 1.
 | 4, nouvel essai | aucun survol : empreinte apprise réutilisée (décision en 0,9 s contre 2,6 s) ; `destination_full` | confirmé | confirmée |
 
 Conclusion : 10.54 est qualifié aux échelles 4, 3 et 2. Une seule pile survolée suffit pour toutes les piles d’empreinte identique ; l’empreinte apprise est conservée dans le dossier de calibration (hors Git) et réutilisée par les missions suivantes.
+
+### 10.56 Client moddé Forge 1.20.1, en direct
+
+Essai du 2026-12-14, autorisé par le joueur : instance FTB « Minecraft 1.20.1 » composée par le joueur (Forge 47.4.16, Create 6.0.8, Create Crafts & Additions 1.3.3, Mekanism et Mekanism Generators 10.4.16.80), solo, monde `MinecraftIA-Qualification-Mods` restauré avant l’essai ([monde moddé](monde-qualification.md#monde-de-qualification-moddé)), `en_us`, échelle 4. Configuration réduite à `instance_dir` et `loader` : jar, police, langue, version et noms des mods détectés.
+
+| Étape | Résultat |
+| --- | --- |
+| Version non déclarée | **Défaut corrigé** : la version détectée (1.20.1) n’atteignait pas le profil du client, F3 restait coupé (`unknown_format`). Elle est désormais reprise des métadonnées d’instance (`build_screen_observer`, test `test_an_undeclared_version_comes_from_the_instance_metadata_and_reaches_the_profile`). |
+| F3 de Forge 1.20.1 | Position, lacet, tangage, dimension et immobilité lus ; bloc visé et type (`chest`) lus coffre en vue ; observation acceptée et catalogue complet. |
+| Regard au loin | **Écart de version** : F3 1.20.1 affiche le bloc visé jusqu’à environ 20 blocs, au-delà de la portée de 6 mesurée sur 1.20.6 ; lecture déclarée incohérente et `look` bloqué (`observation_blocked`) sans entrée émise. Contourné par l’opérateur (regard baissé à la souris) ; portée par version à corriger. |
+| `open` | Confirmé, titre `Chest` lu. |
+| `hover` 0 à 5 | Six noms lus : `Osmium Ingot`, `Andesite Alloy`, `Capacitor`, `Infused Alloy` (en jaune), `Cogwheel` (bloc en 3D), `Iron Ingot`. |
+| `learn` (deux appels, 4 survols au plus par appel) | `mekanism:ingot_osmium`, `create:andesite_alloy`, `createaddition:capacitor`, `mekanism:alloy_infused`, `create:cogwheel` appris par leurs noms lus dans les jars des mods ; relecture : les six piles identifiées avec leur quantité (le fer par gabarit vanilla). |
+| `close`, fermeture du jeu, restauration | Confirmés ; monde restauré identique à la référence. |
+
+Restent à qualifier sur ce client : tailles de pile 1.20.1 (sans elles, `transfer_exact` est refusé), échelles 3 et 2, mission de bout en bout, portée du bloc visé par version.

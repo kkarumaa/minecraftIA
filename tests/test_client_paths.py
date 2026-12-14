@@ -276,6 +276,17 @@ class ObserverWiringTests(Launcher):
             self.assertEqual(calls[-1], (str(explicit), "assets/x.png"))
             self.assertEqual(observer.identity.client_jar, str(explicit))
 
+    def test_an_undeclared_version_comes_from_the_instance_metadata_and_reaches_the_profile(self):
+        self.add_jar()
+        self.add_assets()
+        write(self.instance / "instance.json", {"mcVersion": V})
+        observer = self.build(instance_dir=self.instance, screen=ScreenConfig(), version=None, font=fx.fictive_font())
+        self.assertEqual(observer.profile.version.value, V)
+        self.assertEqual(observer.detection_problems, ())
+        observer = self.build(instance_dir=self.instance, screen=ScreenConfig(), version=None, font=fx.fictive_font(),
+                              detect_paths=False)  # détection coupée : rien n'est déduit, le profil reste sans version
+        self.assertFalse(observer.profile.version.ok)
+
     def test_detection_can_be_disabled_and_changes_nothing_without_an_instance(self):
         self.add_jar()
         observer = self.build(instance_dir=self.instance, screen=ScreenConfig(version=V), font=fx.fictive_font(),

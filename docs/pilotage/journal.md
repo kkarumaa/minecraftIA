@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Client moddé Forge 1.20.1, en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Qualifier la lecture d’écran et les noms des mods sur l’instance Forge 1.20.1 du joueur.
+- **Réalisé** — Correctif : la version déduite des métadonnées d’instance alimente le profil du client (`runtime/screen_observer.py`, test dans `tests/test_client_paths.py`). Section 10.56, README.
+- **Vérifications** — Minecraft Java 1.20.1, Forge 47.4.16, solo, échelle 4 : F3 lu, `open` et `close` confirmés, six noms d’infobulle lus, cinq objets de mods appris par survol et identifiés ensuite ; monde restauré identique. Simulation : voir la dernière vérification d’`etat.md`.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Portée du bloc visé en F3 selon la version (≈ 20 en 1.20.1, 6 en 1.20.6) : `look` bloqué au loin. Tailles de pile 1.20.1, échelles 3 et 2, mission de bout en bout. Commits locaux non poussés.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Instance moddée et monde de qualification moddé
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur dans FTB et en jeu, avec l’accord du joueur.
