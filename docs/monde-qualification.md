@@ -66,4 +66,4 @@ Pour qualifier le client moddé, un second monde figé suit les mêmes règles (
 | Créé le | 2026-12-14, avec l’accord du joueur |
 | Référence | `worlds/MinecraftIA-Qualification-Mods/` (ignoré par Git), copiée sans `session.lock` et vérifiée par empreintes SHA-256 |
 
-Au premier lancement, l’écran d’accueil (narrateur, accessibilité) a été fermé par « Continue » sans changer aucun réglage. Le script `restaurer.py` ne vise encore que le monde vanilla : l’adapter à ce monde avant le premier essai.
+Au premier lancement, l’écran d’accueil (narrateur, accessibilité) a été fermé par « Continue » sans changer aucun réglage. L’outil de restauration de l’opérateur (`captures/requalification-2/restaurer.py`, hors Git) vise ce monde avec `--monde MinecraftIA-Qualification-Mods` ; il n’accepte que les deux mondes de qualification, chacun dans son instance. Il vérifie que Minecraft est fermé par ses fenêtres de jeu et que `session.lock` est libre, sans jamais lire la ligne de commande des processus, qui contient le jeton d’accès du compte.
