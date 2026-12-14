@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : capture d’infobulles colorées et à plusieurs lignes (en cours)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.
+- **Objectif de la session** — Capturer des trames réelles d’infobulles colorées et à plusieurs lignes pour un lot de lecture.
+- **Réalisé** — Monde restauré ; pomme dorée ×4, flèche de rapidité ×4, potion de rapidité ×1, lingots ×16 en cases 27 à 30 (script local `prep_infobulles.py`) ; survols par `id4_survol.py` (trames `id4-survol/4ac0da6b-*`, lecture `serie1/obs_potion.json`).
+- **Constats (Minecraft 1.20.6 vanilla solo, échelle 4)** — (1) **Fausse identification** : la potion de rapidité est lue `minecraft:glass_bottle`, « gabarit unique (case) ». (2) Nom coloré « Golden Apple » : `tooltip_unreadable` (« couleur non reconnue »). (3) Infobulle à plusieurs lignes de la flèche : elle masque le menu, le survol est refusé (`hover_not_parked`) **sans regarer le pointeur**, les survols suivants et un processus `json` neuf sont bloqués (menu non lu) ; l’opérateur a écarté le pointeur à la main. Hors du fond de l’inventaire, `cursor_empty` est illisible et `close` n’est pas offert ; pointeur replacé sur une case vide, puis `close` confirmé par une `screen-session` neuve (stationnement automatique). (4) Pomme dorée : `identity_ambiguous` (pomme dorée ou enchantée), correct.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Correctifs confiés à deux agents (fausse identification ; infobulles et retour du pointeur après un survol refusé). Commits locaux non poussés.
+- **Passation** — Intégrer les deux lots, vérifier, requalifier en jeu.
+
 ## 2026-12-14 — Reprise autonome : fermeture et fusion E6.5 en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.
