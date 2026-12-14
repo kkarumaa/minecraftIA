@@ -24,7 +24,9 @@ sont **injectés** par l'appelant.
 
 Pile portée par le curseur (fond inconnu) : ``TemplateIconReader.held()`` ne compare que les texels
 **entièrement opaques** ; les texels semi-transparents sont ignorés et comptés, et un candidat unique qui s'appuie sur
-trop peu de texels opaques ou en ignore trop reste inconnu.
+trop peu de texels opaques ou en ignore trop reste inconnu. Un gabarit qui enclôt des texels non opaques (contour
+fermé : bouteille, cadre, porte) n'est jamais rendu pour une pile portée non plus : une couche ajoutée dans le
+contour (liquide d'une potion) ne s'y verrait pas (``TemplateSet.hollow``).
 
 Désaccord avec une empreinte apprise (S4, ``learned``) : inconnu, jamais l'un des deux. Accord : confiance 1,0
 (recoupement). Empreinte apprise seule (S1 sans avis) : sa propre lecture.
@@ -253,10 +255,34 @@ class TemplateSet:
             raise Uncertain("Gabarits : identifiants en double.")
         texels.setflags(write=False)
         self.items, self.texels = items, texels
+        self._hollow = None
         self.skipped: Mapping[str, ItemModel] = MappingProxyType(dict(skipped))
 
     def __len__(self):
         return len(self.items)
+
+    def hollow(self):
+        """Nombre, pour chaque gabarit, de texels **non opaques enclos** : transparents ou semi-transparents, sans
+        chemin (voisins par un côté) de texels non opaques jusqu'au bord de l'icône. C'est l'intérieur d'un contour
+        fermé (panse d'une bouteille, cadre, porte) où une couche ajoutée (liquide) peut se loger sans toucher un
+        texel opaque du gabarit. Calculé une fois (cache sur l'instance)."""
+        if self._hollow is None:
+            free = self.texels[..., 3] != 255
+            reach = np.zeros_like(free)
+            reach[:, [0, -1], :] = free[:, [0, -1], :]
+            reach[:, :, [0, -1]] |= free[:, :, [0, -1]]
+            while True:
+                grown = reach.copy()
+                grown[:, 1:, :] |= reach[:, :-1, :]
+                grown[:, :-1, :] |= reach[:, 1:, :]
+                grown[:, :, 1:] |= reach[:, :, :-1]
+                grown[:, :, :-1] |= reach[:, :, 1:]
+                grown &= free
+                if (grown == reach).all():
+                    break
+                reach = grown
+            self._hollow = (free & ~reach).sum(axis=(1, 2))
+        return self._hollow
 
     def template(self, item):
         """Gabarit (16, 16, 4) de ``item`` ou ``None`` s'il n'est pas couvert."""
@@ -354,7 +380,7 @@ class MatchStatus(StrEnum):
     AMBIGUOUS = "ambiguous"  # plusieurs identifiants candidats
     UNKNOWN = "unknown"  # aucun gabarit ne correspond
     UNREADABLE = "unreadable"  # région invalide, texel non uniforme
-    INSUFFICIENT = "insufficient"  # pile portée : trop peu de texels opaques ou trop de texels ignorés
+    INSUFFICIENT = "insufficient"  # pile portée : trop peu de texels opaques, trop de texels ignorés ou contour fermé
     CONFLICT = "conflict"  # désaccord avec l'empreinte apprise
     ANIMATED = "animated"  # reflet probable : jamais identifiée ; ``candidates`` = gabarits de silhouette compatible
 
@@ -545,6 +571,11 @@ class TemplateIconReader:
             if opaque < self.min_opaque or semi > self.max_semi:
                 return TemplateMatch(MatchStatus.INSUFFICIENT, candidates=names,
                                      detail=f"pile portée : {opaque} texels opaques, {semi} semi-transparents ignorés")
+            hollow = int(self.templates.hollow()[index])
+            if hollow:  # le fond est inconnu : une couche ajoutée dans le contour fermé serait invisible
+                return TemplateMatch(MatchStatus.INSUFFICIENT, candidates=names,
+                                     detail=f"pile portée : {hollow} texels enclos par le contour, une couche "
+                                            "ajoutée (liquide, teinte) y resterait invisible")
         return TemplateMatch(MatchStatus.IDENTIFIED, names[0], names, "gabarit unique")
 
     def identify(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:

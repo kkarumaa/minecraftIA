@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : pile portée à contour fermé (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome ; agent Sonnet ; vérification Haiku.
+- **Objectif de la session** — Lever la limite de 10.45 sur la pile portée.
+- **Réalisé** — Mesure sur le jar 1.20.6 : seule paire à risque `glass_bottle` contre `potion`. `TemplateSet.hollow()` ; un candidat unique de pile portée à texels non opaques enclos n’est plus rendu (103 objets sur 606). Section 10.49, `identification-objets.md` 5.3.
+- **Vérifications** — Simulation : 1 535 tests, 2 sautés ; ruff, `compileall`, `pip check`, `git diff --check`. Constat du vérificateur sur l’empreinte apprise jugé non bloquant (empreinte exacte, fond compris) et documenté.
+- **Décisions** — Moins d’identifications en pile portée plutôt qu’un risque de fausse identification (« jamais presque »).
+- **Non terminé / blocages** — Questions d’`etat.md`. Commits locaux non poussés.
+- **Passation** — Dette d’`etat.md`.
+
 ## 2026-12-14 — Reprise autonome : échelles 3 et 2
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.

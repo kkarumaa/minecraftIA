@@ -539,6 +539,62 @@ class HeldStackTests(unittest.TestCase):
         self.assertNotEqual(match.status, MatchStatus.IDENTIFIED)
 
 
+class HeldHollowTemplateTests(unittest.TestCase):
+    """Pile portée (fond inconnu) : un gabarit à contour fermé n'est jamais rendu, car une couche ajoutée dans le
+    contour (liquide d'une potion) ne s'y verrait pas ; un gabarit sans contour fermé reste identifié."""
+
+    BOTTLE = "minecraft:glass_bottle"
+
+    @staticmethod
+    def closed_bottle():
+        """Bouteille au contour fermé (goulot compris), comme celle du jeu : l'intérieur est enclos."""
+        out = bottle_texels()
+        out[5:8, 6] = out[5:8, 9] = (190, 200, 210, 255)
+        return out
+
+    def setUp(self):
+        textures = {"item/glass_bottle": rgba_png(self.closed_bottle())}
+        models = {"item/glass_bottle": generated("minecraft:item/glass_bottle")}
+        self.reader, self.templates = reader_for(catalog(models, textures), [self.BOTTLE, COAL, TORCH], min_opaque=8)
+
+    def held_read(self, texels, seed=3):
+        rng = np.random.default_rng(seed)
+
+        def paint(pixels, rect):  # le monde derrière : bruit hors des texels opaques du dessin
+            region = pixels[rect.y:rect.bottom, rect.x:rect.right]
+            opaque = np.repeat(np.repeat(texels[:, :, 3] > 0, 2, axis=0), 2, axis=1)
+            noise = rng.integers(0, 256, size=region.shape, dtype=np.uint8)
+            region[~opaque] = noise[~opaque]
+        return explain(self.reader.held(), texels, background=(0, 0, 0), tweak=paint)
+
+    def test_hollow_counts_only_enclosed_non_opaque_texels(self):
+        counts = dict(zip(self.templates.items, (int(n) for n in self.templates.hollow()), strict=True))
+        self.assertGreater(counts[self.BOTTLE], 0)
+        self.assertEqual((counts[COAL], counts[TORCH]), (0, 0))
+
+    def test_the_empty_held_bottle_is_no_longer_identified(self):
+        match = self.held_read(self.closed_bottle())
+        self.assertEqual(match.status, MatchStatus.INSUFFICIENT)
+        self.assertEqual(match.candidates, (self.BOTTLE,))
+        field = self.reader.held().identify(*slot_frame(self.closed_bottle(), background=(0, 0, 0)), captured_at=T)
+        self.assertFalse(field.ok)
+        self.assertIsNone(field.value)
+
+    def test_the_held_bottle_with_a_liquid_outside_its_silhouette_is_never_the_bottle(self):
+        for rows in (range(9, 13), range(9, 14), range(5, 8)):
+            with self.subTest(rows=list(rows)):
+                match = self.held_read(liquid(self.closed_bottle(), rows))
+                self.assertNotEqual(match.status, MatchStatus.IDENTIFIED)
+                self.assertIsNone(match.item)
+
+    def test_held_flat_items_without_enclosed_texels_are_unchanged(self):
+        self.assertEqual(self.held_read(coal_texels()).item, COAL)
+        self.assertEqual(self.held_read(torch_texels()).item, TORCH)
+
+    def test_the_slot_reader_still_identifies_the_bottle(self):
+        self.assertEqual(explain(self.reader, self.closed_bottle()).item, self.BOTTLE)
+
+
 class LearnedDisagreementTests(unittest.TestCase):
     """Désaccord avec une empreinte apprise (S4) : inconnu, jamais l'un des deux."""
 
