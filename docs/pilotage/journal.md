@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Instance moddée et monde de qualification moddé
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur dans FTB et en jeu, avec l’accord du joueur.
+- **Objectif de la session** — Préparer la qualification des noms des mods sur un client moddé.
+- **Réalisé** — Essais d’instances Fabric et NeoForge 1.20.6 abandonnés et supprimés à la demande du joueur (Mekanism absent en 1.20.6). Le joueur a composé l’instance Forge 1.20.1 (Create, Create Crafts & Additions, Mekanism, Mekanism Generators). Monde `MinecraftIA-Qualification-Mods` créé avec les réglages du monde vanilla et copié en référence. `docs/monde-qualification.md`.
+- **Vérifications** — Hors jeu, lecture seule : version 1.20.1 et jar client détectés sans problème ; 1 198 noms d’objets lus dans les 4 jars. Copie de référence identique (23 fichiers, SHA-256). Aucune modification du code.
+- **Décisions** — Instance et mods choisis par le joueur.
+- **Non terminé / blocages** — Restauration du monde moddé, qualification de la lecture d’écran en 1.20.1, tailles de pile 1.20.1, essai des noms des mods en infobulle. `restaurer.py` lit les lignes de commande des processus java : à vérifier contre la décision ID5.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Identification par survol en mission, en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.

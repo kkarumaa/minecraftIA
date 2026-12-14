@@ -52,3 +52,19 @@ Relevés dans `options.txt` de l’instance le 2026-12-11, avant tout réglage p
 L’outil doit s’adapter à ces réglages plutôt que les faire modifier (voir [AGENTS.md](../AGENTS.md#indépendance-vis-à-vis-du-client-et-du-serveur)). Les qualifier tels quels ; le contrôleur actuel ne le permet pas encore (voir la dette dans l’[état du projet](pilotage/etat.md)).
 
 Ces réglages appartiennent au client, pas au monde : ils ne sont pas restaurés par la copie de référence.
+
+## Monde de qualification moddé
+
+Pour qualifier le client moddé, un second monde figé suit les mêmes règles (restauré avant chaque essai, commandes réservées à l’opérateur, aucun autre monde de l’instance touché).
+
+| Élément | Valeur |
+| --- | --- |
+| Instance | Application FTB, instance « Minecraft 1.20.1 » composée par le joueur : Forge 47.4.16, Create 6.0.8, Create Crafts & Additions 1.3.3, Mekanism et Mekanism Generators 10.4.16.80 |
+| Dossier de l’instance | `%LOCALAPPDATA%\.ftba\instances\minecraft 1201(2)` (le nom affiché est partagé avec une autre instance : se fier au chargeur et aux mods) |
+| Nom du monde (et du dossier `saves`) | `MinecraftIA-Qualification-Mods` |
+| Réglages du monde | Identiques au monde vanilla : Survie, Paisible, commandes autorisées, Superflat par défaut, graine `minecraftia`, structures et coffre bonus désactivés |
+| Créé le | 2026-12-14, avec l’accord du joueur |
+| Référence | `worlds/MinecraftIA-Qualification-Mods/` (ignoré par Git), copiée sans `session.lock` et vérifiée par empreintes SHA-256 |
+
+Au premier lancement, l’écran d’accueil (narrateur, accessibilité) a été fermé par « Continue » sans changer aucun réglage. Le script `restaurer.py` ne vise encore que le monde vanilla : l’adapter à ce monde avant le premier essai.
+
