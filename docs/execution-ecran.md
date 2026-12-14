@@ -752,3 +752,19 @@ Correction du constat (2) de 10.35, sans Minecraft ni entrée : vérifiée en si
 Restent à traiter les constats (1) et (3) de 10.35 (quantités) et la qualification en jeu.
 
 Après la vérification indépendante, l’enveloppe par ligne des montants (`_side_envelope`) est initialisée hors plage : une ligne qu’aucune ligne GUI entière ne couvre est refusée au lieu de dépendre d’une mémoire non initialisée (cas aujourd’hui exclu par la hauteur multiple de l’échelle).
+
+### 10.38 Série 1 d’objets à l’échelle 4 : requalification
+
+Essai autorisé le 2026-12-14 sur `da2d276` (correctifs 10.36 et 10.37), mêmes conditions que 10.35 : Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde restauré, échelle 4, `en_us`, `config-identification.json`, mêmes douze objets en cases 27 à 38.
+
+| Étape | Résultat |
+| --- | --- |
+| Survol des 12 piles (`screen-session`, cadre capturé) | 11 noms lus : Iron Ingot, Raw Iron, Torch, Bucket, Hopper, Block of Iron, Oak Planks, Iron Ore, Furnace, Chest, White Bed (0,70 à 0,85 s par survol, 1,74 s pour le premier avec stationnement) ; pomme dorée enchantée refusée (`hover_slot_changed`, reflet animé). |
+| Mission `json --screen`, 16 lingots, avant apprentissage | `open` confirmé ; dépôt **refusé avant toute entrée** (`item_unidentified` : 7 piles non identifiées ne peuvent pas être écartées), comportement ID3 attendu. |
+| `learn` (opérateur) | bloc de fer, planches de chêne, minerai de fer, four, coffre, lit blanc appris en un essai chacun ; pomme refusée (`hover_slot_changed`). |
+| Mission après apprentissage | dépôt refusé avant entrée (`item_unidentified`, 1 pile : la pomme). |
+| Mission sans la pomme (retirée par l’opérateur) | `open` 0,70 s, dépôt 2,35 s, reprise 2,34 s, `close` 0,64 s ; chaque transfert précédé de `tooltip_confirmed` (« l’infobulle nomme minecraft:iron_ingot ») ; mission `confirmed`. |
+
+Incident d’opérateur, sans effet sur l’outil : le script de retrait de la pomme rejouait le regard vers le bas de la préparation (+18,9°), et `look` de `screen-session` est relatif. Le moteur a refusé `open` (« le type du bloc visé doit être confirmé ») tant que le coffre n’était plus visé ; une lecture sur le ciel a donné `observation_blocked`. Le regard a été ramené par l’opérateur (tangage 19,6°, coffre visé) avant la mission confirmée.
+
+Conclusion : à l’échelle 4, les quantités des icônes claires et les infobulles au-dessus de cases occupées sont qualifiées en direct ; ID3 refuse un transfert tant qu’une pile non identifiée subsiste, et `learn` lève ce refus pour les objets non animés. Restent : piles à reflet animé (aucun apprentissage possible par survol), échelles 3 et 2 de la série.

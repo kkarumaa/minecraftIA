@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Série 1 d’objets à l’échelle 4 : requalification
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Rejouer la série 1 à l’échelle 4 après `da2d276`, autorisé par le joueur.
+- **Réalisé** — Monde restauré, instance relancée. Survol des 12 piles, mission de lingots (refusée par ID3), `learn`, mission (refusée : pomme), retrait de la pomme par l’opérateur, mission confirmée. Section 10.38.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, échelle 4 : 11 infobulles lues ; 6 objets appris ; mission de 16 lingots `confirmed` (open 0,70 s, dépôt 2,35 s, reprise 2,34 s, close 0,64 s). Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Pile à reflet animé non identifiable (bloque ID3) ; échelles 3 et 2 de la série ; erreur d’opérateur sur le regard (script relatif), corrigée. Commits locaux non poussés.
+- **Passation** — Proposer au joueur : échelles 3 et 2 de la série 1, puis traitement des piles animées.
+
 ## 2026-12-14 — Quantités des icônes claires et infobulle sur cases occupées (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage ; deux agents Sonnet en parallèle (quantités ; infobulle) ; vérification Haiku.
