@@ -60,6 +60,7 @@ from .screen_observation import (
 from .screen_policy import ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile, ProfileReason
 from .screen_reader import ScreenRead
+from .stack_sizes import stack_limit as qualified_stack_limit
 from .state import Uncertain
 
 PARK_TOLERANCE = 2  # px : écart admis entre le point de stationnement demandé et le curseur relu
@@ -653,7 +654,7 @@ def _predict_transfer(menu, before, source, item, count, order, limit):
     return changes, remaining
 
 
-def prepare_transfer(read, index, *, stack_limit=None):
+def prepare_transfer(read, index, *, stack_limit=None, version=None):
     """Préconditions d'un transfert Maj + clic de la pile entière de la case ``index`` (lecture complète curseur
     garé). Rend la ``TransferExpectation`` **non armée** (``arm_stack``). Refus sans entrée (``InputRefused``) :
 
@@ -667,7 +668,9 @@ def prepare_transfer(read, index, *, stack_limit=None):
     Pile source identifiée : l'effet est **prédit** (``_predict_transfer``, règle vanilla de ``quickMoveStack``) et
     prouvé tel quel par ``verify_transfer`` : arrivées exactes dans les cases prédites, source vidée ou réduite du reste
     prédit. ``stack_limit`` : taille maximale de pile de l'objet, à ne fournir que si elle est connue de façon fiable
-    (aucune table d'objets dans ce code : sans elle, seules les arrivées indépendantes de cette taille sont acceptées).
+    (sans elle, seules les arrivées indépendantes de cette taille sont acceptées). ``version`` : version du client ;
+    si ``stack_limit`` est omis, la taille vient de la table vanilla de ``stack_sizes`` quand l'objet y est couvert
+    **et** la valeur qualifiée en jeu, sinon elle reste inconnue (règle ci-dessus).
     Pile source anonyme (sans identifiant) : une case vide lue est exigée, l'arrivée exacte dans une case vide est
     prouvée visuellement, toute fusion reste non prouvable."""
     observation = read.observation
@@ -697,6 +700,8 @@ def prepare_transfer(read, index, *, stack_limit=None):
         raise InputRefused("stack_precondition", "Pile anonyme : confirmer le contexte et lire la trame garée.")
     predicted, remainder = (), 0
     if item is not None:
+        if stack_limit is None and version is not None:
+            stack_limit = qualified_stack_limit(item, version)
         if stack_limit is not None and count > stack_limit:
             raise InputRefused("stack_precondition", "La pile source dépasse la taille maximale fournie.")
         changes, remainder = _predict_transfer(menu, before, index, item, count,

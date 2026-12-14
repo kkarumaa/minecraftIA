@@ -86,11 +86,15 @@ class ClickAttempt:
 @dataclass(frozen=True)
 class HoverFrame:
     """Résultat d'un survol (lot ID4) : la trame **distincte** prise après le déplacement, curseur prouvé sur la case
-    (``frame.cursor``). Aucun bouton n'a été pressé."""
+    (``frame.cursor``). Aucun bouton n'a été pressé. ``covered`` : le menu n'était plus établi sur cette trame à cause
+    d'une infobulle (garde encadrée de ``ClickSequencer.hover``) ; ``tooltip`` est alors le nom déjà lu sur elle, que
+    l'appelant ne doit retenir qu'après avoir revérifié le menu sur la trame garée qui suit le retour."""
 
     slot: int
     point: tuple
     frame: CapturedFrame
+    tooltip: object = None
+    covered: bool = False
 
 
 @dataclass(frozen=True)
@@ -210,13 +214,21 @@ class ClickSequencer:
             raise
         return ClickOutcome(attempt(report=report), report, permission)
 
-    def hover(self, read, index):
+    def hover(self, read, index, *, covered_name=None):
         """Survole la case ``index`` de ``read`` (lecture complète curseur garé) : **un seul** déplacement du pointeur,
         aucun bouton, puis une trame distincte où le curseur est prouvé sur la case (lot ID4, S3 : lecture de
         l'infobulle). Mêmes préconditions que le clic (menu accepté, case vérifiée et lue, lecture récente, curseur
         garé hors de la case, point de stationnement) plus un **curseur vide prouvé** : une pile portée suivrait le
         pointeur et masquerait la case. Un refus après un déplacement effectué ou incertain porte ``emitted`` :
-        l'appelant doit tenter de regarer. Il lit l'infobulle sur la trame rendue puis regare le pointeur."""
+        l'appelant doit tenter de regarer. Il lit l'infobulle sur la trame rendue puis regare le pointeur.
+
+        ``covered_name(frame)`` (facultatif) rend le champ du nom d'infobulle lu sur une trame. Sans lui, ou s'il ne
+        lit rien, une trame de survol où le menu n'est plus établi est refusée (``hover_menu_changed``). Avec lui,
+        elle est acceptée seulement si le menu était établi sur la trame d'avant le déplacement (garde de
+        ``_move_in_menu``, toujours stricte), si la fenêtre est la même, si le curseur est visible sur la case,
+        si l'interface de la trame est lue comme le menu attendu (même géométrie) ou inconnue, et si un cadre
+        d'infobulle unique, entièrement vérifié, donne le nom : ``HoverFrame.covered`` est alors vrai. L'appelant
+        doit encore revérifier le menu inchangé après le retour (``leave`` puis lecture garée)."""
         cell, center = self._precheck(read, index)
         cursor_empty = read.observation.menu.cursor_empty
         if not cursor_empty.ok or cursor_empty.value is not True:
@@ -224,7 +236,7 @@ class ClickSequencer:
         move = self._move_in_menu(read, index, center)
         try:
             frame = self._cursor_frame(cell, after_seq=move.frame_seq)
-            self._confirm_hover_menu(frame, read, index)
+            tooltip = self._confirm_hover_menu(frame, read, index, covered_name=covered_name)
             try:
                 hovered_slot_thumbnail(frame.frame, read.reference, cell, read.interface.layout.scale,
                                        style=self.style)
@@ -236,7 +248,7 @@ class ClickSequencer:
             refused = InputRefused(getattr(error, "code", "observation_failed"), str(error))
             refused.emitted = True
             raise refused from error
-        return HoverFrame(index, center, frame)
+        return HoverFrame(index, center, frame, tooltip, tooltip is not None)
 
     def leave(self, read, index):
         """Regare le pointeur après un survol de la case ``index`` : **un seul** déplacement vers le point de
@@ -365,9 +377,11 @@ class ClickSequencer:
         plan = plan_move_to(tuple(point), read.observation.window.size, label="click_move", limits=self.limits)
         return self.move(plan, confirm=lambda frame: self._confirm_hover_menu(frame, read, index, leaving=leaving))
 
-    def _confirm_hover_menu(self, frame, read, index, *, leaving=False):
+    def _confirm_hover_menu(self, frame, read, index, *, leaving=False, covered_name=None):
         """Garde d'un déplacement du survol. ``leaving`` : retour au stationnement après un survol déjà émis, où le
-        menu peut être caché par l'infobulle (le survol lui-même exige toujours le menu établi)."""
+        menu peut être caché par l'infobulle. ``covered_name`` : trame de survol (voir ``hover``) où une infobulle qui
+        masque le menu est admise si son nom se lit. Rend ``None``, ou le champ du nom dans ce dernier cas. Le
+        déplacement aller exige toujours le menu établi (ni ``leaving`` ni ``covered_name``)."""
         check, _ = read_confirmation(frame, self.profile, index, style=self.style, templates=self.templates)
         window, menu = read.observation.window, read.observation.menu
         if (not window.same_window(check.window) or check.window.dpi != window.dpi
@@ -376,8 +390,33 @@ class ClickSequencer:
         if (check.interface is not self.policy.expected_interface or check.menu_fingerprint != menu.fingerprint
                 or check.slot_centers != tuple(slot.center for slot in menu.slots)):
             if leaving and self._tooltip_hides_menu(frame, read, index, check):
-                return
+                return None
+            if covered_name is not None:
+                tooltip = self._covered_tooltip(frame, read, index, check, covered_name)
+                if tooltip is not None:
+                    return tooltip
             raise InputRefused("hover_menu_changed", "Le menu de départ n'est plus établi sur la trame de garde.")
+        return None
+
+    def _covered_tooltip(self, frame, read, index, check, covered_name):
+        """Nom lu sur une trame de survol où une infobulle masque le menu, ou ``None`` (refus). Plus strict que le
+        retour : en plus des preuves de ``_tooltip_hides_menu`` (curseur visible sur la case, interface attendue ou
+        inconnue, cadre d'infobulle), une géométrie lue doit être celle du menu de départ, et le nom doit se lire sur
+        un cadre unique entièrement vérifié (``covered_name``)."""
+        menu = read.observation.menu
+        if (check.menu_fingerprint not in ("", menu.fingerprint)
+                or check.slot_centers not in ((), tuple(slot.center for slot in menu.slots))
+                or not self._tooltip_hides_menu(frame, read, index, check)):
+            return None
+        try:
+            tooltip = covered_name(frame)
+        except Stopped:
+            raise
+        except Uncertain:
+            return None
+        if not getattr(tooltip, "ok", False) or not tooltip.value:
+            return None
+        return tooltip
 
     def _tooltip_hides_menu(self, frame, read, index, check):
         """Le menu n'est plus établi sur la trame de garde du retour **à cause d'une infobulle** : le curseur visible

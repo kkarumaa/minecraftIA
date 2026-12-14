@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-14.
-Dernière vérification automatisée le 2026-12-14 sur `2f284ac` augmenté du correctif 10.49 (pile portée à contour fermé), commité avec cette mise à jour : 1 535 tests en simulation, dont deux sautés, sans échec (vérification indépendante) ; ruff, `compileall`, `pip check` et `git diff --check` ont réussi.
+Dernière vérification automatisée le 2026-12-14 sur `7f9421e` augmenté d’ID5, de la garde encadrée du survol (10.50) et de la table des tailles de pile (10.51), commités avec cette mise à jour : 1 576 tests en simulation, dont deux sautés, sans échec (vérification indépendante, avant retrait de deux entrées douteuses de la table, tests de la table relancés) ; ruff, `compileall`, `pip check` et `git diff --check` ont réussi.
 
 Dernier essai en jeu le 2026-12-14 sur `9e80587` : fusion E6.5 et infobulles colorées confirmées aux échelles 3 et 2. [Bilan 10.48](../execution-ecran.md#1048-fusion-e65-et-infobulles-colorées-aux-échelles-3-et-2-en-direct) ; échelle 4 : [10.47](../execution-ecran.md#1047-potion-pomme-dorée-et-flèche-en-direct), [10.44](../execution-ecran.md#1044-fermeture-par-screen-session-neuve-et-fusion-e65-en-direct)
 
@@ -33,7 +33,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 1. **ID4 qualifié en direct à l’échelle 4** pour le charbon et la pierre : confirmation par l’infobulle en mission `json` et `mcp --screen`, `learn` et réutilisation après redémarrage (10.27, 10.28). Restent les autres objets, les infobulles colorées ou à plusieurs lignes et les échelles 2 et 3.
 2. **Série 1 (I10).** Qualifiée aux échelles 2, 3 et 4, pile animée comprise (10.38 à 10.41). Restent : infobulles colorées ou à plusieurs lignes (le nom de la pomme enchantée en est une), puis série 2 (pack de ressources, moddé, serveur) avec l’accord du joueur. [Identification des objets](../identification-objets.md)
-3. **Suite.** ID5 pour la détection des chemins de ressources, E6.5 pour la fusion et la destination sans case vide, `request_reconcile` après un clic réel sans preuve, puis la dette ci-dessous. `memory --backend screen` attend un parcours de bout en bout par la manageuse et l’accord du joueur.
+3. **Suite.** Qualifier en jeu la garde encadrée du survol (10.50) et les premières tailles de pile (10.51), puis E6.5 répartition et destination sans case vide en direct, `request_reconcile` après un clic réel sans preuve, puis la dette ci-dessous. `memory --backend screen` attend un parcours de bout en bout par la manageuse et l’accord du joueur.
 
 La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant chaque essai. À l’échelle 4, `state` prend 0,13 à 0,17 s en vue de jeu, 0,9 à 1,0 s au premier appel et 0,16 à 0,18 s coffre ouvert. Avec preuves, `open` prend 0,75 s et `close` 0,56 s. Le refus de stationnement de la section 10.11 reste inexpliqué et l’option `--trace-dir` est disponible pour en relever les preuves. [Mesures](../observation-ecran.md) · [Qualification](../execution-ecran.md)
 
@@ -57,6 +57,10 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 | 2026-12-13 | Nouveau processus démarré coffre ouvert : `reading.empty_hands` publié `null` sous un menu quand les mains ne sont pas établies ; démarrage du moteur selon l’option B (lecture du coffre sans démarrer la session, seul `close` offert, démarrage complet en vue de jeu à l’origine). | Joueur |
 | 2026-12-13 | Apprentissage d’identité par survol (ID4) : réservé à la commande d’opérateur `learn` de `screen-session` ; aucun déclenchement automatique en mission pour l’instant (budget en configuration à reconsidérer après qualification du survol en jeu). | Joueur |
 | 2026-12-13 | Attente orpheline : réconciliation entre processus sur preuve de l’effet (10.32), puis abandon explicite réservé au joueur par la commande d’opérateur `mc.py abandon` (statut additif `abandoned`, effet inconnu, mission suspendue, protocole v1 inchangé, 10.33). Échelles 2 et 3 obtenues en redimensionnant la fenêtre (échelle automatique), sans modifier les options du client. | Joueur |
+| 2026-12-14 | ID5 : chemins du client (jar, index d’actifs) détectés depuis les dossiers de l’instance et du lanceur, jamais depuis la ligne de commande du processus (elle contient le jeton d’accès). | Joueur |
+| 2026-12-14 | E6.5 : taille maximale des piles tirée d’une table vanilla par version, écrite à la main et relue (la valeur est dans le code du jeu, pas dans ses données), versionnée dans le dépôt ; une valeur n’est utilisée qu’après qualification en jeu ; objet ou version non couverts = règle actuelle (plus grande pile vue). | Joueur |
+| 2026-12-14 | Survol : garde assouplie de façon encadrée quand l’infobulle masque le menu (menu établi juste avant, même fenêtre, curseur sur la case, cadre d’infobulle unique lu, menu revérifié après le retour du pointeur). | Joueur |
+| 2026-12-14 | Pas de `ruff format` : seul `ruff check` reste exigé. | Joueur |
 
 ## Dette et anomalies connues
 
@@ -93,10 +97,6 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 
 - Chaque série d’entrées en jeu reste soumise à l’accord du joueur (N12).
 
-### Questions pour le joueur (reprise autonome du 2026-12-14)
+### Questions pour le joueur
 
-- **Push** : commits locaux en attente depuis `15d5dab` ; à pousser avec ton accord.
-- **ID5 (détection automatique des chemins du client)** : lire la ligne de commande du processus Minecraft donnerait le jar et l’index d’actifs, mais elle contient le jeton d’accès du compte ; alternatives : dossiers de l’instance et fichiers du lanceur. Choix à faire avant de l’engager.
-- **Taille maximale des piles (E6.5)** : la répartition sur plusieurs piles et la destination sans case vide demandent une taille maximale fiable ; elle n’est jamais devinée aujourd’hui. Sources possibles : table vanilla par version (à qualifier par variante), ou mesure observée. Choix à faire.
-- **Garde du survol** : une infobulle qui masque le menu (flèche, potion) fait refuser le survol ; lire le nom malgré tout assouplirait la garde. Choix à faire.
-- **Formatage automatique (`ruff format`)** : à activer ou non, dans un commit dédié.
+Aucune.

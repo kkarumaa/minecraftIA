@@ -13,6 +13,7 @@ import struct
 import zipfile
 import zlib
 from ctypes import wintypes as W
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -587,3 +588,241 @@ def open_resource_stack(client_jar, resource_sources, *, max_bytes=MAX_RESOURCE_
             source.close()
         return None, tuple(problems)
     return ResourceStack(opened), ()
+
+
+# --------------------------------------------------------------------------------------------------
+# Détection des chemins du client (lot ID5) : dossiers de l'instance et du lanceur, jamais la ligne de commande
+# du processus (elle contient le jeton d'accès) ni un fichier de compte. Lecture seule.
+# --------------------------------------------------------------------------------------------------
+
+MAX_ANCESTORS = 4  # dossiers parents de l'instance examinés (l'instance elle-même en plus)
+# Sous-dossiers d'un lanceur qui contiennent ``versions``, ``libraries`` ou ``assets`` (ni lanceur ni modpack précis).
+LAUNCHER_SUBDIRS = ("", "bin", ".minecraft", "minecraft")
+VERSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+\-]{0,63}")  # un identifiant de version n'est jamais un chemin
+ASSET_INDEX_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}")
+MAX_METADATA_BYTES = 8 << 20
+MAX_JAR_VERSION_BYTES = 64 << 10
+FONT_MEMBER = "assets/minecraft/textures/font/ascii.png"
+# Seuls ces fichiers de métadonnées sont ouverts, et seules ces clés en sont lues : la version de Minecraft.
+# (Aucun fichier de compte ou de jeton : ``launcher_accounts*.json``, ``accounts*.json``… ne figure jamais ici.)
+METADATA_FILES = ("instance.json", "mmc-pack.json", "minecraftinstance.json")
+
+
+@dataclass(frozen=True)
+class DetectedPaths:
+    """Résultat de ``detect_client_paths`` : ce qui a été trouvé et les ``Problem`` de ce qui ne l'a pas été (sans
+    chemin absolu : les emplacements sont écrits relativement au dossier d'instance, ``<instance>/../bin/...``)."""
+
+    version: str | None = None
+    client_jar: Path | None = None
+    assets_dir: Path | None = None
+    assets_index: str | None = None
+    problems: tuple = ()
+
+
+def _norm(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _label(depth, sub):
+    return "/".join(["<instance>", *([".."] * depth), *([sub] if sub else [])])
+
+
+def _search_roots(instance_dir, max_ancestors):
+    """``[(dossier, étiquette relative à l'instance)]`` : l'instance, ses ancêtres (profondeur bornée) et leurs
+    sous-dossiers usuels de lanceur, existants, sans doublon (même dossier réel), dans l'ordre de proximité."""
+    base = Path(os.path.abspath(instance_dir))
+    roots, seen = [], set()
+    for depth, folder in enumerate([base, *list(base.parents)[:max_ancestors]]):
+        for sub in LAUNCHER_SUBDIRS:
+            candidate = folder / sub if sub else folder
+            try:
+                real = _norm(candidate)
+                if real in seen or not candidate.is_dir():
+                    continue
+            except OSError:
+                continue
+            seen.add(real)
+            roots.append((candidate, _label(depth, sub)))
+    return roots
+
+
+def _read_json(path, limit=MAX_METADATA_BYTES):
+    """Objet JSON d'un petit fichier de métadonnées, ou ``None`` (absent, trop gros, illisible). Lecture seule."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            return None
+        value = json.loads(data.decode("utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _metadata_versions(instance_dir):
+    """Versions de Minecraft déclarées par les métadonnées d'instance (liste blanche de fichiers et de clés), dans
+    le dossier d'instance et son parent immédiat (``.minecraft`` d'une instance de lanceur)."""
+    base = Path(os.path.abspath(instance_dir))
+    found = []
+    for folder in (base, base.parent):
+        info = _read_json(folder / "instance.json")
+        if info is not None:
+            found.append(info.get("mcVersion"))
+        info = _read_json(folder / "mmc-pack.json")
+        if info is not None and isinstance(info.get("components"), list):
+            found.extend(item.get("version") for item in info["components"]
+                         if isinstance(item, dict) and item.get("uid") == "net.minecraft")
+        info = _read_json(folder / "minecraftinstance.json")
+        if info is not None:
+            found.append(info.get("gameVersion"))
+    return {value for value in found if isinstance(value, str) and VERSION_ID.fullmatch(value)}
+
+
+def resolve_client_version(instance_dir, version=None):
+    """Version de Minecraft : celle qui est configurée, sinon celle des métadonnées d'instance si elles s'accordent.
+    ``Uncertain`` si elle est invalide, inconnue ou si les métadonnées se contredisent (jamais supposée)."""
+    if version is not None:
+        if not isinstance(version, str) or not VERSION_ID.fullmatch(version):
+            raise Uncertain("Version de Minecraft invalide.")
+        return version
+    if not instance_dir:
+        raise Uncertain("Version de Minecraft inconnue : indiquer screen.version.")
+    versions = _metadata_versions(instance_dir)
+    if len(versions) != 1:
+        raise Uncertain("Version de Minecraft inconnue ou ambiguë dans les métadonnées de l'instance "
+                        + (f"({', '.join(sorted(versions))}) " if versions else "") + ": indiquer screen.version.")
+    return next(iter(versions))
+
+
+def _jar_version(path):
+    """Identifiant de version du ``version.json`` interne d'un jar, ou ``None``."""
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            info = archive.NameToInfo.get("version.json")
+            if info is None or info.file_size > MAX_JAR_VERSION_BYTES:
+                return None
+            data = archive.read(info)
+        content = json.loads(data.decode("utf-8-sig"))
+    except (OSError, ValueError, RecursionError, zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError):
+        return None
+    value = content.get("id") if isinstance(content, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _failure(what, version, found, rejected):
+    lines = [f"{what} {version} : "]
+    if found:
+        lines.append("plusieurs candidats différents (" + ", ".join(label for _p, label in found)
+                     + "), configurer le bon explicitement.")
+    else:
+        lines.append("aucun candidat valide.")
+    if rejected:
+        lines.append(" Refusés : " + ", ".join(f"{label} ({why})" for label, why in rejected) + ".")
+    return Uncertain("".join(lines))
+
+
+def detect_client_jar(instance_dir, version=None, *, max_ancestors=MAX_ANCESTORS):
+    """Jar du client de la ``version`` (configurée, sinon lue dans les métadonnées), cherché dans l'instance, ses
+    ancêtres et les sous-dossiers usuels de lanceur : ``versions/<v>/<v>.jar`` et
+    ``libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar``. Un jar n'est retenu que si son ``version.json``
+    interne donne exactement cette version. ``Path`` unique ; ``Uncertain`` (candidats listés, chemins relatifs à
+    l'instance) si aucun ou plusieurs candidats différents (des copies identiques comptent pour un seul)."""
+    version = resolve_client_version(instance_dir, version)
+    layouts = (f"versions/{version}/{version}.jar",
+               f"libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar")
+    valid, rejected, seen = [], [], set()
+    for root, label in _search_roots(instance_dir, max_ancestors):
+        for relative in layouts:
+            path = root / relative
+            try:
+                if not path.is_file() or _norm(path) in seen:
+                    continue
+                seen.add(_norm(path))
+            except OSError:
+                continue
+            where = f"{label}/{relative}"
+            actual = _jar_version(path)
+            if actual == version:
+                valid.append((path, where))
+            else:
+                rejected.append((where, "version interne " + (actual if actual and VERSION_ID.fullmatch(actual)
+                                                              else "illisible ou absente")))
+    distinct, hashes = [], set()
+    for path, where in valid:
+        try:
+            key = (path.stat().st_size, _sha256(path))
+        except OSError:
+            rejected.append((where, "illisible"))
+            continue
+        if key not in hashes:
+            hashes.add(key)
+            distinct.append((path, where))
+    if len(distinct) != 1:
+        raise _failure("Jar du client", version, distinct, rejected)
+    return distinct[0][0]
+
+
+def detect_assets(instance_dir, version=None, *, max_ancestors=MAX_ANCESTORS):
+    """``(dossier d'actifs, identifiant d'index)`` du lanceur : l'identifiant vient du ``versions/<v>/<v>.json``
+    (clés ``assetIndex.id`` ou ``assets`` seulement), le dossier est celui qui porte ``assets/indexes/<id>.json``.
+    ``Uncertain`` si l'identifiant est inconnu ou ambigu, ou si aucun ou plusieurs dossiers conviennent."""
+    version = resolve_client_version(instance_dir, version)
+    roots = _search_roots(instance_dir, max_ancestors)
+    ids = set()
+    for root, _label_text in roots:
+        content = _read_json(root / "versions" / version / f"{version}.json")
+        if content is None or content.get("id") != version:
+            continue
+        index = content.get("assetIndex")
+        value = index.get("id") if isinstance(index, dict) else content.get("assets")
+        if isinstance(value, str) and ASSET_INDEX_ID.fullmatch(value):
+            ids.add(value)
+    if len(ids) != 1:
+        raise Uncertain(f"Index d'actifs de {version} : identifiant "
+                        + ("ambigu (" + ", ".join(sorted(ids)) + ")" if ids else "introuvable (versions/<v>/<v>.json)")
+                        + ", configurer screen.assets_dir et screen.assets_index.")
+    index_id = next(iter(ids))
+    found, seen = [], set()
+    for root, label in roots:
+        folder = root / "assets"
+        try:
+            if (folder / "indexes" / f"{index_id}.json").is_file() and _norm(folder) not in seen:
+                seen.add(_norm(folder))
+                found.append((folder, f"{label}/assets"))
+        except OSError:
+            continue
+    if len(found) != 1:
+        raise _failure(f"Dossier d'actifs (index {index_id}) de", version, found if found else [], [])
+    return found[0][0], index_id
+
+
+def detect_client_paths(instance_dir, version=None, *, want_jar=True, want_assets=True, max_ancestors=MAX_ANCESTORS):
+    """Détection groupée, sans exception : ``DetectedPaths`` dont ``problems`` décrit chaque échec (``Problem`` de
+    champ ``client.jar``, ``client.assets`` ou ``client.version``, sans chemin absolu). Lecture seule ; ne lit jamais
+    la ligne de commande d'un processus ni un fichier de compte."""
+    try:
+        version = resolve_client_version(instance_dir, version)
+    except Uncertain as error:
+        return DetectedPaths(problems=(Problem("masked", "client.version", str(error)),))
+    jar = assets = index = None
+    problems = []
+    if want_jar:
+        try:
+            jar = detect_client_jar(instance_dir, version, max_ancestors=max_ancestors)
+        except Uncertain as error:
+            problems.append(Problem("masked", "client.jar", str(error)))
+    if want_assets:
+        try:
+            assets, index = detect_assets(instance_dir, version, max_ancestors=max_ancestors)
+        except Uncertain as error:
+            problems.append(Problem("masked", "client.assets", str(error)))
+    return DetectedPaths(version, jar, assets, index, tuple(problems))

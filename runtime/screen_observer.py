@@ -15,10 +15,15 @@ import os
 from functools import partial
 
 from runtime.client_files import (
+    FONT_MEMBER,
+    LANG_MEMBER,
     decode_png,
+    detect_client_paths,
     load_client_profile,
     open_resource_stack,
     read_configured_lang,
+    read_lang,
+    read_lang_from_assets,
     read_png,
     resource_stack_signature,
 )
@@ -49,7 +54,8 @@ class ScreenObserver(ScreenAdapter):
     (langue illisible => titres de repli), publiés dans ``context["resources"]``."""
 
     def __init__(self, *args, calibration_dir=None, startup_problems=(), policy_factory=None, resource_problems=(),
-                 identity=None, identity_problems=(), identity_config=None, names_loader=None, **kwargs):
+                 identity=None, identity_problems=(), identity_config=None, names_loader=None,
+                 detection_problems=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.identity_config = identity_config if identity_config is not None else IdentityConfig()
         self.names_loader = names_loader  # ``langue -> mapping`` du fichier de langue du client, en lecture seule
@@ -60,6 +66,7 @@ class ScreenObserver(ScreenAdapter):
         self.resource_problems = tuple(resource_problems)
         self.identity = identity
         self.identity_problems = tuple(identity_problems)
+        self.detection_problems = tuple(detection_problems)  # chemins du client non détectés (lot ID5), sans chemin
 
     def _refresh_profile(self, frame):
         before = self.profile
@@ -118,6 +125,9 @@ class ScreenObserver(ScreenAdapter):
                                   for p in self.startup_problems]
         context["resources"] = [{"code": p.code, "field": p.field, "detail": p.detail}
                                 for p in (*self.resource_problems, *self.identity_problems)]
+        if self.detection_problems:  # clé additive : absente tant que tout est configuré ou détecté
+            context["client_paths"] = [{"code": p.code, "field": p.field, "detail": p.detail}
+                                      for p in self.detection_problems]
         if self.identity is not None:
             context["identity_sources"] = dict(self.identity.status)
         context["menu_titles"]["source"] = self.titles_source
@@ -244,7 +254,7 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
                           resolution=None, version=None, loader=None, layout=None, font=None, font_path=None,
                           font_member=None, icons=None, calibration_dir=None, policy=None, plugin_titles=None,
                           lang=None, lang_loader=None, reader_options=None, client_jar=None, resource_sources=None,
-                          identity=None, **adapter_options):
+                          identity=None, detect_paths=True, **adapter_options):
     """``ScreenObserver`` prêt pour ``Engine``. Chaque morceau se fournit déjà construit ou se construit :
 
     - ``source`` (``FrameSource``) ou ``api`` + ``hwnd`` (``Win32FrameSource``) ; sans eux, ``DesktopApi`` réel ;
@@ -259,6 +269,12 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
       objets par gabarits calculés depuis les ressources du client (lot ID2), lues en lecture seule. Sans
       ``client_jar`` ni ``resource_sources`` (ni dans ``screen``), le lecteur d'icônes est celui de la calibration,
       inchangé ; avec ``icons`` explicite, aucun gabarit n'est ajouté ;
+    - chemins du client absents (lot ID5) : ``font_path``, ``client_jar`` et la source de langue qui manquent sont
+      détectés en lecture seule depuis ``instance_dir`` et les dossiers du lanceur parents
+      (``runtime.client_files.detect_client_paths`` ; jamais la ligne de commande du processus). Une valeur explicite
+      l'emporte toujours ; ``detect_paths=False`` désactive la détection. Un échec (aucun candidat, plusieurs
+      candidats différents, version inconnue) est un ``Problem`` ``client.*`` dans ``context["client_paths"]`` (sans
+      chemin), et une erreur explicite seulement si la police manque ;
     - ``policy`` : doit exiger la relecture curseur garé (``ScreenPolicy.strict()``, valeur par défaut). Fournie, elle
       est utilisée telle quelle ; sinon les titres standard de coffre viennent du fichier de langue du client
       (``lang`` : mapping déjà lu, ou ``lang_loader(langue)`` : lecteur ; sans eux, ``screen.lang_path`` ou
@@ -270,6 +286,7 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
       ``names``.
     """
     identity_config = None
+    explicit_lang = lang is not None or lang_loader is not None
     if screen is not None:
         if not isinstance(screen, ScreenConfig):
             raise Uncertain("La configuration d'écran doit être un ScreenConfig.")
@@ -286,6 +303,23 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
             lang_loader = partial(_configured_lang, screen)
     if policy is not None and (not isinstance(policy, ScreenPolicy) or not policy.require_parked_recheck):
         raise Uncertain("Le backend écran exige ScreenPolicy.strict() : relecture garée avant tout clic de case.")
+    detection_problems = ()
+    if detect_paths and instance_dir is not None:
+        want_font = font is None and font_path is None and font_member is None
+        want_identity = (client_jar is None and icons is None and identity is None
+                         and (identity_config is None or identity_config.templates_enabled))
+        want_lang = not explicit_lang and not (screen is not None and (screen.lang_path or screen.assets_dir))
+        if want_font or want_identity or want_lang:
+            detected = detect_client_paths(instance_dir, version, want_jar=client_jar is None,
+                                           want_assets=want_lang)
+            detection_problems = detected.problems
+            jar = client_jar if client_jar is not None else detected.client_jar
+            if want_font and jar is not None:
+                font_path, font_member = str(jar), FONT_MEMBER
+            if want_identity and jar is not None:
+                client_jar = str(jar)
+            if want_lang and (detected.assets_dir is not None or jar is not None):
+                lang_loader = partial(_detected_lang, dataclasses.replace(detected, client_jar=jar))
     if source is None:
         if type(hwnd) is not int or hwnd <= 0:
             raise Uncertain("Indiquer le HWND de la fenêtre du jeu (ou fournir une source de trames).")
@@ -297,7 +331,8 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         source = Win32FrameSource(api, hwnd, **timing)
     if font is None:
         if font_path is None:
-            raise Uncertain("Fournir la police du client (feuille de glyphes) ou une GlyphFont.")
+            raise Uncertain("Fournir la police du client (feuille de glyphes) ou une GlyphFont."
+                            + "".join(f" Détection : {p.detail}" for p in detection_problems))
         font = font_from_glyph_sheet(read_png(font_path, font_member))
 
     profile_factory = None
@@ -336,7 +371,7 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         identity_config = identity.config
     return ScreenObserver(source, profile, config, profile_factory=profile_factory, calibration_dir=calibration_dir,
                           startup_problems=problems, policy_factory=policy_factory,
-                          resource_problems=resource_problems, identity=identity,
+                          resource_problems=resource_problems, identity=identity, detection_problems=detection_problems,
                           identity_problems=identity_problems, identity_config=identity_config,
                           names_loader=names_loader, **adapter_options)
 
@@ -344,6 +379,16 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
 def _configured_lang(screen, language):
     return read_configured_lang(language, lang_path=screen.lang_path, lang_member=screen.lang_member,
                                 assets_dir=screen.assets_dir, assets_index=screen.assets_index)
+
+
+def _detected_lang(detected, language):
+    """Fichier de langue depuis les chemins détectés : ``en_us`` est dans le jar du client, les autres langues passent
+    par l'index d'actifs du lanceur. Lecture seule ; ``Uncertain`` si la source détectée ne le fournit pas."""
+    if language == "en_us" and detected.client_jar is not None:
+        return read_lang(detected.client_jar, LANG_MEMBER.format(language=language))
+    if detected.assets_dir is None:
+        raise Uncertain("Aucun dossier d'actifs détecté pour cette langue.")
+    return read_lang_from_assets(detected.assets_dir, language, detected.assets_index)
 
 
 def _policy_factory(lang, lang_loader, plugin_titles):

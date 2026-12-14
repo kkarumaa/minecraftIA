@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -29,7 +30,8 @@ from runtime.screen_observer import ScreenObserver, load_icon_reader
 
 import screen_fixtures as fx
 from minecraftia.engine import Engine, Stopped
-from minecraftia.screen_contracts import CursorState, Rect
+from minecraftia.screen_click import ClickSequencer
+from minecraftia.screen_contracts import CapturedFrame, CursorState, Rect, WindowIdentity
 from minecraftia.screen_icons import (
     _BLENDED_TOP,
     TOOLTIP_COLORS,
@@ -48,8 +50,9 @@ from minecraftia.screen_icons import (
 )
 from minecraftia.screen_identity import needs_tooltip_confirmation
 from minecraftia.screen_input import LEFT_BUTTON, InputRefused
-from minecraftia.screen_menus import read_interface
-from minecraftia.screen_observation import Field, Quality, Source
+from minecraftia.screen_menus import read_confirmation, read_interface
+from minecraftia.screen_observation import Field, Interface, Quality, Source
+from minecraftia.screen_policy import ScreenPolicy
 from minecraftia.screen_text import TemplateGlyphReader, TextStyle, font_from_glyph_sheet
 from minecraftia.state import Config, IdentityConfig, Uncertain
 
@@ -287,6 +290,37 @@ class RealColouredFrameReplayTests(unittest.TestCase):
                 self.assertEqual(names, {expected})
                 self.assertTrue(framed)
 
+    def test_the_hover_guard_reads_the_arrow_name_when_the_tooltip_hides_the_menu(self):
+        """Trame survolée réelle de la flèche (échelle 4, l'infobulle recouvre le menu) : le menu n'y est pas établi
+        (interface inconnue), mais le nom se lit sous la garde encadrée du survol ; sans lecteur, elle refuse."""
+        scale, name = 4, "4ac0da6b-2"
+        frame, pixels = self.load(f"{name}-hover_frame.png")
+        reader = TemplateGlyphReader(self.font, scale, style=TOOLTIP_STYLE)
+        profile = fx.fictive_profile(scale=scale, size=(frame.width, frame.height))
+        window = WindowIdentity(1, 1, "Minecraft", (0, 0, frame.width, frame.height), 96, True, False)
+        sequencer = ClickSequencer(profile, ScreenPolicy.strict(), grab=lambda **_: None, move=lambda *_: None,
+                                   press=lambda *_, **__: None)
+        names = set()
+        for cursor in self.candidate_cursors(pixels, scale):
+            if not read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok:
+                continue
+            cell = Rect(cursor[0] - 8 * scale, cursor[1] - 8 * scale, 16 * scale, 16 * scale)
+            read = SimpleNamespace(
+                observation=SimpleNamespace(window=window, menu=SimpleNamespace(
+                    fingerprint="coffre", slots=[SimpleNamespace(center=(0, 0))])),
+                interface=SimpleNamespace(layout=SimpleNamespace(slots=[cell], scale=scale)))
+            captured = CapturedFrame(1, frame, window, CursorState(True, cursor), 1.0, 1.0)
+
+            def read_name(item):
+                return read_hover_tooltip(item.frame, item.cursor.client_xy, [reader], captured_at=1.0)
+
+            with self.assertRaises(InputRefused) as refused:
+                sequencer._confirm_hover_menu(captured, read, 0)
+            self.assertEqual(refused.exception.code, "hover_menu_changed")
+            tooltip = sequencer._confirm_hover_menu(captured, read, 0, covered_name=read_name)
+            names.add(tooltip.value)
+        self.assertEqual(names, {"Arrow of Swiftness"})
+
     def test_the_return_frame_of_a_coloured_tooltip_gives_no_name(self):
         scale = 4
         reader = TemplateGlyphReader(self.font, scale, style=TOOLTIP_STYLE)
@@ -305,6 +339,7 @@ class TooltipSource(fx.LiveHoverSource):
         super().__init__(*args, **kwargs)
         self.names, self.tooltips, self._tips = {}, True, {}
         self.lines = None  # infobulle à plusieurs lignes (textes), au lieu du nom de l'objet
+        self.second = None  # décalage vertical (px GUI) d'un second cadre d'une ligne, avec ``lines``
 
     def fixture(self):
         base = super().fixture()
@@ -312,13 +347,16 @@ class TooltipSource(fx.LiveHoverSource):
         if self.world or index is None or not self.tooltips or self.slots[index] is None or self.carried is not None:
             return base
         name = self.names.get(index, NAME_OF.get(self.slots[index][0], "Unknown"))
-        key = (id(base), name, xy, self.lines)
+        key = (id(base), name, xy, self.lines, self.second)
         if key not in self._tips:
             canvas = fx.Canvas(base.frame.width, base.frame.height)
             canvas.pixels = bytearray(base.frame.rgb)
             if self.lines is not None:
                 draw_multiline_tooltip(canvas, self.lines, xy[0] + 12 * self.scale, xy[1] - 12 * self.scale,
                                        self.scale)
+                if self.second is not None:
+                    draw_tooltip(canvas, "Torch", xy[0] + 12 * self.scale, xy[1] - (12 + self.second) * self.scale,
+                                 self.scale)
             else:
                 draw_tooltip(canvas, name, xy[0] + 12 * self.scale, xy[1] - 12 * self.scale, self.scale)
             self._tips[key] = dataclasses.replace(base, frame=canvas.freeze())
@@ -1109,23 +1147,218 @@ class HoverGuardTests(HoverCase):
 
     BIG = ("Arrow of Swiftness", "W" * 40, "", "When Applied:", "+20 Speed", "x" * 30, "y", "z", "w", "q")
 
-    def test_a_large_tooltip_hiding_the_menu_refuses_the_hover_then_parks_the_pointer(self):
+    def test_a_large_tooltip_hiding_the_menu_gives_its_name_once_the_menu_is_checked_again_after_the_return(self):
         self.open_parked()
-        since, mark = len(self.points()), len(self.log)
+        since, mark, seen = len(self.points()), len(self.log), len(self.control.journal)
         self.source.lines = self.BIG
         result = self.control.hover_slot(1)
-        self.assertEqual((result.status, result.reason), ("refused", "hover_menu_changed"), result)
-        self.assertNotIn("Regarage non confirmé", result.detail)
+        self.assertEqual((result.status, result.reason, result.tooltip.value), ("done", "tooltip_read",
+                                                                               "Arrow of Swiftness"), result)
         # un déplacement sur la case, un seul retour au point de stationnement, jamais de bouton ni de touche
         self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
         self.assertEqual(self.source.cursor.client_xy, self.source.park)
-        self.assertEqual(self.clicks(), [])
         self.assertEqual([e for e in self.log[mark:] if e[0] in ("button", "key")], [])
+        self.assertEqual(self.clicks(), [])
         self.assertEqual(self.desktop.down, set())
-        # le menu est de nouveau lu ouvert : le survol suivant n'est pas refusé pour cette raison
+        self.assertFalse(result.read.needs_parking)
+        reasons = [e.reason for e in list(self.control.journal)[seen:] if e.action == "hover"]
+        self.assertIn("covered_menu_rechecked", reasons)
+        self.assertLess(reasons.index("tooltip_read"), reasons.index("covered_menu_rechecked"))
+        # le survol suivant, sans grande infobulle, suit le chemin ordinaire
         self.source.lines = None
         again = self.control.hover_slot(1)
         self.assertEqual((again.status, again.reason, again.tooltip.value), ("done", "tooltip_read", "Cobblestone"))
+        self.assertNotIn("covered_menu_rechecked", [e.reason for e in list(self.control.journal)[-2:]])
+
+    def test_a_menu_that_changed_after_the_return_rejects_the_name_read_under_the_tooltip(self):
+        self.open_parked()
+        since, mark = len(self.points()), len(self.log)
+        self.source.lines = self.BIG
+
+        def replace_pile(event):
+            self.game(event)
+            if event == ("point", *self.source.park):
+                self.source.slots[1] = (IRON, 64)  # la pile survolée a changé pendant le survol
+
+        self.desktop.on_input = replace_pile
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertIn("hover_menu_changed", result.detail)
+        self.assertIsNone(result.tooltip)
+        self.assertIsNone(result.to_dict()["name"])
+        self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+        self.assertEqual([e for e in self.log[mark:] if e[0] in ("button", "key")], [])
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_menu_closed_after_the_return_rejects_the_name_read_under_the_tooltip(self):
+        self.open_parked()
+        self.source.lines = self.BIG
+
+        def close_menu(event):
+            self.game(event)
+            if event == ("point", *self.source.park):
+                self.source.world = True
+
+        self.desktop.on_input = close_menu
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertIsNone(result.tooltip)
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_catalogue_transfer_is_refused_before_any_click_when_the_menu_changed_after_the_return(self):
+        self.open_parked()
+        self.source.lines = self.BIG
+
+        def replace_pile(event):
+            self.game(event)
+            if event == ("point", *self.source.park) and self.source.slots[1] == (COBBLE, 64):
+                self.source.slots[1] = (COBBLE, 32)
+
+        self.desktop.on_input = replace_pile
+        result = self.control.transfer_slot(1)
+        self.assertEqual(result.status, "refused", result)
+        self.assertEqual(self.clicks(), [])
+
+    def test_two_tooltip_frames_refuse_the_name_and_park_the_pointer(self):
+        self.open_parked()
+        since, mark = len(self.points()), len(self.log)
+        self.source.lines, self.source.second = self.BIG, 22
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_menu_changed"), result)
+        self.assertIsNone(result.tooltip)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+        self.assertEqual([e for e in self.log[mark:] if e[0] in ("button", "key")], [])
+        self.source.second = None  # le même scénario à un seul cadre est lu : l'ambiguïté vient du second cadre
+        self.assertEqual(self.control.hover_slot(1).reason, "tooltip_read")
+
+    def test_an_unreadable_name_under_a_hiding_tooltip_refuses_the_hover_and_parks_the_pointer(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+        unreadable = Field.unknown(Quality.MASKED, 1.0, "cadre d'infobulle non vérifié")
+        with patch("runtime.screen_control.read_hover_tooltip", return_value=unreadable):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_menu_changed"), result)
+        self.assertNotIn("Regarage non confirmé", result.detail)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.desktop.down, set())
+
+    def hover_frame_reading(self, **changes):
+        """Patch de ``read_confirmation`` : la **première** trame survolée (curseur sur la case 1) est lue avec
+        ``changes`` ; les autres trames, dont celle d'avant le déplacement, restent lues normalement."""
+        real, seen = read_confirmation, []
+        self.replaced = seen
+
+        def reading(frame, profile, index, **options):
+            item, interface = real(frame, profile, index, **options)
+            if frame.cursor.client_xy is not None and index == 1 and not seen and self.cell_contains(frame, 1):
+                seen.append(True)
+                item = dataclasses.replace(item, **changes)
+            return item, interface
+        return patch("minecraftia.screen_click.read_confirmation", side_effect=reading)
+
+    def cell_contains(self, frame, index):
+        return self.source.hovered() == index and frame.cursor.client_xy == self.center(index)
+
+    def test_a_hover_frame_read_as_the_world_or_another_screen_refuses_the_name(self):
+        for interface in (Interface.WORLD, Interface.PAUSE, Interface.INVENTORY, Interface.CHAT):
+            with self.subTest(interface=interface):
+                if self.source.world:
+                    self.open_parked()
+                self.source.lines = self.BIG
+                since = len(self.points())
+                with self.hover_frame_reading(interface=interface):
+                    result = self.control.hover_slot(1)
+                self.assertTrue(self.replaced)
+                self.assertEqual((result.status, result.reason), ("refused", "hover_menu_changed"), result)
+                self.assertIsNone(result.tooltip)
+                self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+                self.assertEqual(self.clicks(), [])
+
+    def test_a_hover_frame_read_as_another_geometry_of_the_expected_menu_refuses_the_name(self):
+        self.open_parked()
+        self.source.lines = self.BIG
+        for changes in ({"interface": Interface.CHEST, "menu_fingerprint": "autre-menu"},
+                        {"interface": Interface.CHEST, "slot_centers": ((1, 1), (2, 2))}):
+            with self.subTest(changes=changes), self.hover_frame_reading(**changes):
+                result = self.control.hover_slot(1)
+                self.assertTrue(self.replaced)
+                self.assertEqual((result.status, result.reason), ("refused", "hover_menu_changed"), result)
+                self.assertIsNone(result.tooltip)
+                self.assertEqual(self.clicks(), [])
+
+    def test_a_hover_frame_with_the_cursor_off_the_hovered_slot_refuses_the_name_and_parks(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+        moved = (self.center(1)[0], self.center(1)[1] + 3 * self.source.scale * 18 * 2)
+        grab = self.source.grab
+
+        def drift(not_before=0.0):
+            frame = grab(not_before=not_before)
+            if not_before and self.source.hovered() == 1:  # trame prise après le déplacement vers la case
+                return dataclasses.replace(frame, cursor=CursorState(True, moved))
+            return frame
+
+        with patch.object(self.source, "grab", side_effect=drift):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "cursor_outside_cell"), result)
+        self.assertIsNone(result.tooltip)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_hover_frame_with_a_hidden_cursor_refuses_the_name(self):
+        self.open_parked()
+        self.source.lines = self.BIG
+        grab = self.source.grab
+
+        def hide(not_before=0.0):
+            frame = grab(not_before=not_before)
+            if not_before and self.source.hovered() == 1:
+                return dataclasses.replace(frame, cursor=CursorState(False, None))
+            return frame
+
+        with patch.object(self.source, "grab", side_effect=hide):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "cursor_hidden"), result)
+        self.assertIsNone(result.tooltip)
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_window_that_lost_focus_or_changed_refuses_the_name_under_a_hiding_tooltip(self):
+        self.open_parked()
+        self.source.lines = self.BIG
+        grab = self.source.grab
+
+        def background(not_before=0.0):
+            frame = grab(not_before=not_before)
+            if not_before and self.source.hovered() == 1:
+                return dataclasses.replace(frame, window=dataclasses.replace(frame.window, foreground=False))
+            return frame
+
+        with patch.object(self.source, "grab", side_effect=background):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_window_changed"), result)
+        self.assertIsNone(result.tooltip)
+        self.assertEqual(self.clicks(), [])
+
+    def test_the_emergency_stop_after_a_hidden_menu_hover_sends_no_further_input(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+
+        def stop(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.desktop.stop_file = True
+
+        self.desktop.on_input = stop
+        with self.assertRaises(Stopped):
+            self.control.hover_slot(1)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.desktop.down, set())
 
     def test_without_a_visible_tooltip_frame_the_hidden_menu_does_not_allow_the_return(self):
         self.open_parked()

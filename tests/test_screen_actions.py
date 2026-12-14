@@ -1015,6 +1015,36 @@ class TestTransferProof(Bench):
         left = slots_with(s1=(cobble, 5), s30=(cobble, 64), s31=(cobble, 64), s62=(cobble, 21))
         self.assertEqual(verify_transfer(expectation, self.read(bench, left)).code, "transfer_partial")
 
+    def test_a_qualified_table_value_drives_the_spread_and_an_unqualified_one_changes_nothing(self):
+        from minecraftia import stack_sizes
+        cobble = "minecraft:cobblestone"
+        start = slots_with(s30=(cobble, 40), s31=(cobble, 50))
+        bench, read = self.before(start)
+        # non qualifiée, version non couverte, sans version : règle actuelle (refus, limite inconnue)
+        for version in ("1.20.6", "1.19.4", None):
+            refused(self, "stack_precondition", prepare_transfer, read, 1, version=version)
+        with unittest.mock.patch.dict(stack_sizes.QUALIFIED["1.20.6"], {cobble: 64}):
+            refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.19.4")
+            expectation = self.armed(bench, read, 1, version="1.20.6")
+            self.assertEqual((expectation.limit, expectation.predicted, expectation.remainder),
+                             (64, ((30, (cobble, 64)), (31, (cobble, 64)), (62, (cobble, 26))), 0))
+            # une limite explicite l'emporte sur la table
+            self.assertEqual(self.armed(bench, read, 1, stack_limit=128, version="1.20.6").limit, 128)
+            # destination sans case vide : le reste demeure prédit dans la source
+            full = {f"s{i}": ("minecraft:stick", 7) for i in range(27, 63)} | {"s30": (cobble, 40)}
+            bench, read = self.before(slots_with(**full))
+            expectation = self.armed(bench, read, 1, version="1.20.6")
+            self.assertEqual((expectation.predicted, expectation.remainder), (((30, (cobble, 64)),), 40))
+            # destination pleine de piles pleines : aucun clic
+            packed = {f"s{i}": ("minecraft:stick", 7) for i in range(27, 63)} | {"s30": (cobble, 64)}
+            refused(self, "destination_full", prepare_transfer, self.before(slots_with(**packed))[1], 1,
+                    version="1.20.6")
+            # valeur de la table inférieure à une pile lue : refus
+            with unittest.mock.patch.dict(stack_sizes.QUALIFIED["1.20.6"], {cobble: 16}):
+                with unittest.mock.patch.dict(stack_sizes._TABLES["1.20.6"], {cobble: 16}):
+                    refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6")
+        refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6")  # qualification retirée
+
     def test_a_destination_without_an_empty_slot_leaves_the_predicted_remainder_in_the_source(self):
         cobble = "minecraft:cobblestone"
         full = {f"s{i}": ("minecraft:stick", 7) for i in range(27, 63)} | {"s30": (cobble, 40)}

@@ -1256,7 +1256,7 @@ class ScreenControl:
             return self._stacked(StackResult("refused", why, name, index))
         try:
             if name == "transfer_exact":
-                prepared = prepare_transfer(read, index)
+                prepared = prepare_transfer(read, index, version=self._client_version())
                 if catalogue is not None:
                     self._check_transfer_request(read, prepared, *catalogue)
                 if prepared.item is not None:
@@ -1308,6 +1308,11 @@ class ScreenControl:
             if not same_evidence(before, fresh):
                 raise InputRefused("transfer_context_changed",
                                    "Le contexte du transfert a changé depuis la proposition.")
+
+    def _client_version(self):
+        """Version du client lue dans le profil (pour la table qualifiée des tailles de pile), sinon None."""
+        version = getattr(getattr(self.observer, "profile", None), "version", None)
+        return version.value if version is not None and getattr(version, "ok", False) else None
 
     def _parked_read(self):
         """Lecture complète curseur garé, en garant le pointeur au besoin ; ``(lecture, motif de refus)``."""
@@ -1491,10 +1496,12 @@ class ScreenControl:
             if content.ok and content.value is None:  # case vide : pas d'infobulle, rien à apprendre ni à confirmer
                 return refused("slot_empty", "la case est lue vide")
         self._journal("decision", "hover", "slot_hover", f"case {index}", act=True, read_seq=read.observation.seq)
-        failure = None
+        failure, covered = None, False
         try:
             sequencer = self._sequencer()
-            hovered = sequencer.hover(read, index)
+            hovered = sequencer.hover(
+                read, index, covered_name=lambda frame: read_hover_tooltip(
+                    frame.frame, frame.cursor.client_xy, readers, captured_at=frame.captured_at))
         except Stopped:
             raise
         except InputRefused as error:
@@ -1504,10 +1511,10 @@ class ScreenControl:
                 return refused(error.code, str(error))
             failure = error
         else:
-            frame = hovered.frame
-            try:
-                tooltip = read_hover_tooltip(frame.frame, frame.cursor.client_xy, readers,
-                                             captured_at=frame.captured_at)
+            frame, covered = hovered.frame, hovered.covered
+            try:  # menu masqué par l'infobulle : nom déjà lu sur cette trame, à revérifier au retour
+                tooltip = hovered.tooltip if covered else read_hover_tooltip(
+                    frame.frame, frame.cursor.client_xy, readers, captured_at=frame.captured_at)
             except Stopped:
                 raise
             except Uncertain as error:
@@ -1515,9 +1522,11 @@ class ScreenControl:
                 self._journal("aborted", "hover", failure.code, str(error))
             else:
                 self._journal("verification", "hover", "tooltip_read" if tooltip.ok else "tooltip_unreadable",
-                              f"case {index} : " + ("nom lu" if tooltip.ok else tooltip.evidence), at=frame.captured_at)
+                              f"case {index} : " + (("nom lu, menu masqué par l'infobulle (à revérifier au retour)"
+                                                     if covered else "nom lu") if tooltip.ok else tooltip.evidence),
+                              at=frame.captured_at)
         try:
-            again = self._park_after_hover(sequencer, read, index)
+            again = self._park_after_hover(sequencer, read, index, covered=covered)
         except Stopped:
             raise
         except Uncertain as error:
@@ -1535,8 +1544,11 @@ class ScreenControl:
         self.last_hover = result
         return result
 
-    def _park_after_hover(self, sequencer, read, index):
-        """Une seule tentative de retour, suivie d'une lecture garée distincte du même contexte."""
+    def _park_after_hover(self, sequencer, read, index, *, covered=False):
+        """Une seule tentative de retour, suivie d'une lecture garée distincte du même contexte. ``covered`` : le nom
+        a été lu sur une trame où l'infobulle masquait le menu ; la lecture garée doit alors montrer le menu attendu
+        **inchangé** (mêmes cases que la lecture de départ, même vignette sur la case survolée), sinon refus : le
+        nom n'est pas rendu."""
         frame = sequencer.leave(read, index)
         before = read.observation
         expectation = Expectation("park", frame.seq, frame.captured_at, fingerprint=before.menu.fingerprint,
@@ -1556,6 +1568,14 @@ class ScreenControl:
                 or now.menu.open_chest_partner.value != before.menu.open_chest_partner.value
                 or now.menu.title.value != before.menu.title.value):
             raise InputRefused("hover_menu_changed", "Le contexte du menu a changé pendant le survol.")
+        if covered:
+            thumbnail = read.interface.thumbnails.get(index)
+            if (tuple(slot.center for slot in now.menu.slots) != tuple(slot.center for slot in before.menu.slots)
+                    or thumbnail is None or after.interface.thumbnails.get(index) != thumbnail):
+                raise InputRefused("hover_menu_changed", "Le menu n'est pas inchangé après le retour du pointeur : "
+                                   "le nom lu sous une infobulle qui masquait le menu est rejeté.")
+            self._journal("verification", "hover", "covered_menu_rechecked", f"case {index} : menu inchangé au retour",
+                          read_seq=now.seq)
         return after
 
     def _tooltip_readers(self):
@@ -1595,7 +1615,7 @@ class ScreenControl:
         if not verdict.confirmed:
             raise InputRefused(reason, verdict.detail)
         try:
-            again = prepare_transfer(result.read, index)
+            again = prepare_transfer(result.read, index, version=self._client_version())
         except InputRefused as error:
             raise InputRefused("hover_slot_changed", f"Après le survol : {error}") from error
         thumbnail = read.interface.thumbnails.get(index)

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Décisions du joueur : ID5, survol, tailles de pile (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) ; trois agents Sonnet ; vérification Haiku.
+- **Objectif de la session** — Mettre en œuvre les décisions du joueur du 2026-12-14.
+- **Réalisé** — ID5 : chemins du client détectés depuis les dossiers de l’instance et du lanceur, jamais la ligne de commande (rejoué en lecture seule sur l’instance FTB : version, jar et actifs trouvés). 10.50 : nom d’une infobulle qui masque le menu lu sous garde encadrée, menu revérifié au retour. 10.51 : table 1.20.6 des tailles de pile écrite à la main, utilisée seulement pour les valeurs qualifiées (aucune encore) ; branchée dans `ScreenControl` par la version du profil. `written_book` (relectures en désaccord) et `music_disc_relic` (postérieur à 1.20.6) retirés de la table.
+- **Vérifications** — Simulation : 1 576 tests, 2 sautés ; ruff, `compileall`, `pip check`, `git diff --check`. Un test du survol remplacé (refus devenu lecture sous garde, décision du joueur).
+- **Décisions** — Celles du joueur, consignées dans `etat.md` ; pas de `ruff format`.
+- **Non terminé / blocages** — Qualification en jeu de 10.50 et des tailles de pile. Commits locaux non poussés.
+- **Passation** — Essais en jeu.
+
 ## 2026-12-14 — Reprise autonome : pile portée à contour fermé (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome ; agent Sonnet ; vérification Haiku.
