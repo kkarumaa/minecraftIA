@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Destination sans case vide : défaut corrigé, E6.5 qualifié
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.
+- **Objectif de la session** — Qualifier la destination sans case vide et la répartition aux échelles 3 et 2.
+- **Réalisé** — Défaut trouvé en jeu : un `transfer_exact` dont la prévision laissait un reste était cliqué puis rendu `uncertain`. Correction dans `ScreenControl._stack` (refus `destination_full` avant entrée) et test. Requête orpheline abandonnée par `mc.py abandon` sur décision du joueur. Section 10.53. Scripts locaux `prep_plein.py`, `plein.py`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla solo : refus avant clic puis dépôt de 8 confirmé (échelle 4), répartition confirmée aux échelles 3 et 2. Simulation : 1 578 tests, 2 sautés ; ruff, `compileall`, `pip check`.
+- **Décisions** — Abandon de la requête `json-328923-1` (joueur).
+- **Non terminé / blocages** — Blocs rendus en 3D non identifiés (bloquent les transferts du même coffre). Commit local non poussé.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Survol encadré, tailles de pile et répartition en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.

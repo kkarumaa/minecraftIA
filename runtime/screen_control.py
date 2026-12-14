@@ -1257,6 +1257,9 @@ class ScreenControl:
         try:
             if name == "transfer_exact":
                 prepared = prepare_transfer(read, index, version=self._client_version())
+                if prepared.remainder:  # la pile entière n'entrerait pas : jamais un transfert exact
+                    raise InputRefused("destination_full", f"Seuls {prepared.count - prepared.remainder} sur "
+                                       f"{prepared.count} entreraient dans l'autre inventaire : aucun clic.")
                 if catalogue is not None:
                     self._check_transfer_request(read, prepared, *catalogue)
                 if prepared.item is not None:

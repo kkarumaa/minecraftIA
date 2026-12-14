@@ -912,3 +912,14 @@ Essais du 2026-12-14 sur `9ea5e18`, autorisés par le joueur : Minecraft Java 1.
 | Répartition E6.5, échelle 4 | Dépôt de 16 lingots vers un coffre contenant une pile de 56 : `open`, `transfer_exact`, `close` confirmés, mission vérifiée ; « arrivée exactement celle prédite dans la destination (case vide et pile identique) », soit 8 sur la pile, 8 dans la première case vide. Sans la taille qualifiée, la règle de 10.43 aurait refusé avant toute entrée. |
 
 Note d’opérateur : une case sélectionnée de la barre d’action qui tient un objet rend `empty_hands` non établi et fait refuser `open` ; l’opérateur a sélectionné une case vide (molette) avant d’ouvrir.
+
+### 10.53 Destination sans case vide, et répartition aux échelles 3 et 2, en direct
+
+Essais du 2026-12-14, autorisés par le joueur : Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde restauré avant chaque essai, `en_us`.
+
+- **Coffre plein de pierre taillée** (échelle 4) : 26 piles de `cobblestone` (bloc rendu en 3D, non identifié) et une pile de 56 lingots. Les deux dépôts sont refusés avant toute entrée (`item_unidentified` : les 26 piles non identifiées pourraient être l’objet déplacé, règle ID3). Comportement sûr attendu.
+- **Coffre plein de charbon, avant correctif** (échelle 4, `ca52eb0`) : 26 piles de 64 charbons et une pile de 56 lingots ; dépôt de 16 lingots. La taille qualifiée (64) prédisait 8 sur la pile et un reste de 8 dans la source, mais le clic a été envoyé : l’effet constaté était exactement celui prédit, et l’action a été rendue `uncertain` (le transfert n’était pas exact), mission suspendue. **Défaut corrigé** : `ScreenControl._stack` refuse désormais un `transfer_exact` dont la prévision laisse un reste dans la source (`destination_full`, « Seuls 8 sur 16 entreraient dans l’autre inventaire : aucun clic. »), avant toute entrée ; test `test_a_predicted_remainder_refuses_the_exact_transfer_without_any_input`. La requête restée en attente a été abandonnée par `mc.py abandon` sur décision du joueur (le monde avait été restauré, l’effet n’était plus prouvable ; effet réel connu : 8 déposés, 8 restés).
+- **Coffre plein de charbon, après correctif** (échelle 4) : dépôt de 16 refusé avant tout clic (`destination_full`, « Seuls 8 sur 16… ») ; dépôt de 8 confirmé (« arrivée exactement celle prédite dans la destination (pile identique) »), `close` confirmé, mission vérifiée.
+- **Répartition** (16 lingots vers une pile de 56), échelles 3 et 2 : `open`, `transfer_exact`, `close` confirmés, arrivée prédite « case vide et pile identique ».
+
+Conclusion : E6.5 (fusion, répartition, destination sans case vide) est qualifié aux échelles 4, 3 et 2 pour les objets dont la taille est qualifiée.

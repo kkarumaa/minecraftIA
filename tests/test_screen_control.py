@@ -1413,6 +1413,23 @@ class TestTransfer(StackCase):
         self.assertIsNone(self.control.stack_pending)
         self.assertIsNone(self.control.suspended)
 
+    def test_a_predicted_remainder_refuses_the_exact_transfer_without_any_input(self):
+        # Constat en jeu (10.53) : taille de pile qualifiée, destination sans case vide, une seule pile identique
+        # à compléter : la prévision laisse un reste dans la source, le transfert exact est refusé avant toute entrée.
+        self.build()
+        for index in range(27, 63):
+            self.source.slots[index] = ("minecraft:stick", 7)
+        self.source.slots[40] = ("minecraft:cobblestone", 56)
+        self.source.slots[1] = ("minecraft:cobblestone", 16)
+        with mock.patch("minecraftia.screen_actions.qualified_stack_limit", return_value=64), \
+                mock.patch.object(self.control, "_client_version", return_value="1.20.6"):
+            refused = self.control.transfer_slot(1)
+        self.assertEqual((refused.status, refused.reason), ("refused", "destination_full"), refused)
+        self.assertIn("Seuls 8 sur 16", self.control.last_refusal_detail)
+        self.assertEqual(self.inputs(), [])
+        self.assertIsNone(self.control.stack_pending)
+        self.assertIsNone(self.control.suspended)
+
     def test_an_empty_source_sends_nothing(self):
         self.build()
         self.assertEqual(self.control.transfer_slot(2).reason, "stack_precondition")
