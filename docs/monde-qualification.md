@@ -67,4 +67,3 @@ Pour qualifier le client moddé, un second monde figé suit les mêmes règles (
 | Référence | `worlds/MinecraftIA-Qualification-Mods/` (ignoré par Git), copiée sans `session.lock` et vérifiée par empreintes SHA-256 |
 
 Au premier lancement, l’écran d’accueil (narrateur, accessibilité) a été fermé par « Continue » sans changer aucun réglage. Le script `restaurer.py` ne vise encore que le monde vanilla : l’adapter à ce monde avant le premier essai.
-
