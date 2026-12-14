@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Série 1 d’objets aux échelles 3 et 2
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Série 1 aux échelles 3 et 2, autorisée par le joueur ; push de `79de26b` avec son accord.
+- **Réalisé** — Pour chaque échelle : monde restauré, instance relancée, fenêtre réduite (900 puis 700 pixels), survol des 12 piles, `learn`, retrait de la pomme, mission de 16 lingots. Fenêtre remise à 2752 × 1104. Section 10.39.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, `en_us` : échelles lues 3 et 2 ; 11 infobulles lues, 6 objets appris et mission `confirmed` à chaque échelle. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Piles à reflet animé ; infobulles colorées ou à plusieurs lignes ; fermeture par `screen-session` neuve pointeur sur les cases ; ID5, E6.5. Commit local non poussé.
+- **Passation** — Proposer au joueur le traitement des piles animées ou la série 2.
+
 ## 2026-12-14 — Série 1 d’objets à l’échelle 4 : requalification
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

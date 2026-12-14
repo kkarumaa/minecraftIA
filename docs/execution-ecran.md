@@ -768,3 +768,16 @@ Essai autorisé le 2026-12-14 sur `da2d276` (correctifs 10.36 et 10.37), mêmes 
 Incident d’opérateur, sans effet sur l’outil : le script de retrait de la pomme rejouait le regard vers le bas de la préparation (+18,9°), et `look` de `screen-session` est relatif. Le moteur a refusé `open` (« le type du bloc visé doit être confirmé ») tant que le coffre n’était plus visé ; une lecture sur le ciel a donné `observation_blocked`. Le regard a été ramené par l’opérateur (tangage 19,6°, coffre visé) avant la mission confirmée.
 
 Conclusion : à l’échelle 4, les quantités des icônes claires et les infobulles au-dessus de cases occupées sont qualifiées en direct ; ID3 refuse un transfert tant qu’une pile non identifiée subsiste, et `learn` lève ce refus pour les objets non animés. Restent : piles à reflet animé (aucun apprentissage possible par survol), échelles 3 et 2 de la série.
+
+### 10.39 Série 1 d’objets aux échelles 3 et 2
+
+Essai autorisé le 2026-12-14 sur `79de26b`, mêmes conditions que 10.38, la zone cliente étant réduite par l’opérateur (`SetWindowPos`, options inchangées) après le chargement du monde ; monde restauré avant chaque échelle, fenêtre remise à 2752 × 1104 à la fin. Script d’opérateur local : `captures/qualification-e6/operateur/serie_echelle.sh`.
+
+| Zone cliente | Échelle lue | Survols lus | `learn` | `open` | Dépôt | Reprise | `close` | Mission |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2752 × 900 | 3 | 11 sur 12 (0,62 à 0,69 s ; 1,46 s le premier) | 6 objets en 3D | 0,67 s | 2,14 s | 1,99 s | 0,54 s | `confirmed` |
+| 2752 × 700 | 2 | 11 sur 12 (0,51 à 0,61 s ; 1,24 s le premier) | 6 objets en 3D | 0,58 s | 1,97 s | 1,86 s | 0,48 s | `confirmed` |
+
+À chaque échelle, mêmes noms lus qu’en 10.38, pomme enchantée refusée au survol et à l’apprentissage (`hover_slot_changed`) puis retirée par l’opérateur avant la mission ; chaque transfert de 16 lingots précédé de `tooltip_confirmed`. Les empreintes apprises sont propres à chaque échelle (fichier de calibration par échelle).
+
+Conclusion : la série 1 (hors piles à reflet animé) est qualifiée en direct aux échelles 2, 3 et 4 en vanilla 1.20.6 solo, `en_us`.
