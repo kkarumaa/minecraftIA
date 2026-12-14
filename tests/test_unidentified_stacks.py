@@ -384,6 +384,20 @@ class VerifyTests(Case):
         with self.assertRaises(Uncertain):
             self.verify(layout(chest={2: (DIAMOND, 5)}, player={0: (IRON, 12), 1: (DIAMOND, 64)}))
 
+    def test_a_persisted_proof_stays_closed_with_an_unidentified_or_animated_pile(self):
+        # Reprise après redémarrage : l'observation stockée est publique, donc sans marqueur ; le groupe est inconnu
+        # et l'effet n'est jamais conclu (échec fermé), que la pile soit animée (silhouette) ou non.
+        for evidence in ("", "animated:0123456789ab reflet probable"):
+            with self.subTest(evidence=evidence):
+                engine = self.engine(Icons(unknown=("minecraft:golden_apple",), evidence=evidence))
+                before = self.read(engine, self.BEFORE)
+                action = plan_observed(self.config, before, "transfer_exact", take())
+                stored = dataclasses.replace(before, unidentified=None)
+                self.assertIsNone(stored.chest_slots)
+                after = self.read(engine, self.DONE)
+                with self.assertRaises(Uncertain):
+                    verify_observed(self.config, stored, after, action)
+
     def test_evidence_is_the_same_while_only_the_diagnostic_of_a_pile_changes(self):
         engine = self.engine(Icons(unknown=()))
         first = self.read(engine, self.BEFORE)

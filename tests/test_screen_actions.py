@@ -26,6 +26,7 @@ from minecraftia.screen_actions import (
     decide_f3_open,
     decide_park,
     decide_pause_exit,
+    is_animated_content,
     make_planner,
     observe_state,
     plan_for,
@@ -33,6 +34,7 @@ from minecraftia.screen_actions import (
     prepare_transfer,
     reconcile,
     resolve_transfer_source,
+    slot_contents,
     verify_f3_open,
     verify_parked,
     verify_pause_exit,
@@ -56,7 +58,7 @@ from minecraftia.screen_input import (
     wait,
 )
 from minecraftia.screen_menus import NullIconReader
-from minecraftia.screen_observation import Interface, Problem
+from minecraftia.screen_observation import Field, Interface, Problem, Quality
 from minecraftia.screen_policy import ClickMotif, ScreenPolicy
 from minecraftia.screen_profile import EXTENDED_FLAG
 
@@ -754,6 +756,107 @@ class TestStackProof(Bench):
         done = verify_place(expectation, self.after(bench, slots_with(s1=None, s5=COBBLE)))
         self.assertEqual(done.effect, Effect.EXPECTED)
         self.assertIn("non lue", done.detail)
+
+
+class AnimatedIcons:
+    """Lecteur d'icônes de test : la case ``index`` (centre ``center``) est lue comme une pile à reflet animé (inconnue,
+    jamais identifiée, preuve ``animated:<signature>``) tant que ``animated`` est vrai ; les autres cases gardent la
+    lecture du lecteur d'empreintes fictif."""
+
+    def __init__(self, base, center, scale):
+        self.base, self.center, self.scale = base, center, scale
+        self.animated, self.signature = True, "0123456789ab"
+        self.geometry = base.geometry
+        self.calibration = getattr(base, "calibration", None)
+
+    def fingerprint(self, frame, rect):
+        return self.base.fingerprint(frame, rect)
+
+    def with_calibration(self, calibration):
+        return self
+
+    def identify(self, frame, rect, *, captured_at):
+        if self.animated and (rect.x + rect.width // 2, rect.y + rect.height // 2) == self.center:
+            return Field.unknown(Quality.UNREADABLE, captured_at, f"animated:{self.signature} reflet probable",
+                                    candidates=("minecraft:golden_apple",))
+        return self.base.identify(frame, rect, captured_at=captured_at)
+
+
+class TestAnimatedStackProof(Bench):
+    """Pile à reflet animé : sa vignette change à chaque lecture, sa silhouette non. Elle est comparée par quantité,
+    silhouette et état animé ; elle n'est jamais source d'un transfert. Résultats en simulation."""
+
+    ANIMATED = 40
+    PILE = ("minecraft:coal", 5)
+
+    def scene(self, slots, wiggle=0):
+        fixture = fx.menu_frame("chest27", slots=slots)
+        if wiggle:  # le reflet : un pixel du coin de l'icône change de teinte, donc la vignette
+            cx, cy = fixture.truth["centers"][self.ANIMATED]
+            canvas = fx.Canvas(fixture.frame.width, fixture.frame.height)
+            canvas.pixels = bytearray(fixture.frame.rgb)
+            canvas.rect(cx - 7 * fixture.scale, cy - 7 * fixture.scale, 2, 2, (100 + wiggle, 40, 160))
+            fixture = dataclasses.replace(fixture, frame=canvas.freeze())
+        return fx.menu_scene(fixture, SPEC), CursorState(True, CHEST.truth["park"])
+
+    def setUp(self):
+        scene, cursor = self.scene(slots_with(s40=self.PILE))
+        self.bench_ = self.bench(scene, cursor)
+        base = self.bench_.adapter.config.icons
+        centers = scene.truth["centers"][self.ANIMATED]
+        self.icons = AnimatedIcons(base, tuple(centers), scene.scale)
+        self.bench_.adapter.config = dataclasses.replace(self.bench_.adapter.config, icons=self.icons)
+
+    def read(self, slots, wiggle=0):
+        scene, cursor = self.scene(slots, wiggle)
+        return self.bench_.read(scene, cursor)
+
+    def armed(self, read, index):
+        prepared = prepare_transfer(read, index)
+        return arm_stack(prepared, Expectation("transfer_exact", read.observation.seq, self.bench_.clock()))
+
+    def test_the_pile_is_read_as_animated_and_its_thumbnail_varies_while_the_content_is_stable(self):
+        first, second = self.read(slots_with(s40=self.PILE)), self.read(slots_with(s40=self.PILE), wiggle=1)
+        self.assertNotEqual(first.interface.thumbnails[self.ANIMATED], second.interface.thumbnails[self.ANIMATED])
+        contents = [slot_contents(r.observation.menu, r.interface.thumbnails)[self.ANIMATED] for r in (first, second)]
+        self.assertEqual(contents[0], contents[1])
+        self.assertTrue(is_animated_content(contents[0]))
+        self.assertEqual(contents[0][:2], (None, 5))
+
+    def test_another_item_is_transferred_next_to_an_animated_pile_whose_thumbnail_changes(self):
+        read = self.read(slots_with(s40=self.PILE))
+        expectation = self.armed(read, 1)
+        done = verify_transfer(expectation, self.read(slots_with(s1=None, s28=COBBLE, s40=self.PILE), wiggle=2))
+        self.assertEqual((done.effect, done.code, done.next), (Effect.EXPECTED, "transfer_done", Next.CONTINUE))
+        absent = verify_transfer(expectation, self.read(slots_with(s40=self.PILE), wiggle=3))
+        self.assertEqual((absent.effect, absent.code), (Effect.ABSENT, "transfer_absent"))
+
+    def test_any_other_change_of_the_animated_pile_is_a_contradiction(self):
+        expectation = self.armed(self.read(slots_with(s40=self.PILE)), 1)
+        for name, slots in (("quantité", {"s40": ("minecraft:coal", 4)}), ("disparition", {"s40": None})):
+            with self.subTest(name):
+                check = verify_transfer(expectation,
+                                        self.read(slots_with(s1=None, s28=COBBLE, **slots), wiggle=2))
+                self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "other_state",
+                                                                          Next.SUSPEND))
+        self.icons.signature = "ba9876543210"  # autre silhouette
+        check = verify_transfer(expectation, self.read(slots_with(s1=None, s28=COBBLE, s40=self.PILE), wiggle=2))
+        self.assertEqual((check.code, check.next), ("other_state", Next.SUSPEND))
+        self.icons.signature = "0123456789ab"
+        self.icons.animated = False  # passage animé -> non animé
+        check = verify_transfer(expectation, self.read(slots_with(s1=None, s28=COBBLE, s40=self.PILE), wiggle=2))
+        self.assertEqual((check.code, check.next), ("other_state", Next.SUSPEND))
+
+    def test_an_arrival_in_the_animated_pile_is_never_a_proof(self):
+        expectation = self.armed(self.read(slots_with(s40=self.PILE)), 1)
+        merged = slots_with(s1=None, s40=("minecraft:cobblestone", 64))
+        self.assertEqual(verify_transfer(expectation, self.read(merged, wiggle=2)).code, "other_state")
+
+    def test_an_animated_pile_is_never_a_source_and_refuses_before_any_input(self):
+        read = self.read(slots_with(s40=self.PILE))
+        refused(self, "stack_precondition", prepare_transfer, read, self.ANIMATED)
+        refused(self, "stack_precondition", prepare_stack, "pickup_stack", read, self.ANIMATED)
+        self.assertEqual(prepare_transfer(read, 1).targets, tuple(range(27, 63)))  # un autre objet reste transférable
 
 
 class TestTransferProof(Bench):

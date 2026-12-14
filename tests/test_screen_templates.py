@@ -15,7 +15,7 @@ import numpy as np
 from runtime.client_files import decode_png
 
 import icon_fixtures as ic
-from minecraftia.screen_contracts import Rect
+from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
 from minecraftia.screen_observation import Quality
 from minecraftia.screen_templates import (
@@ -552,6 +552,270 @@ class CandidatesTests(unittest.TestCase):
                                       learned=LearnedDisagreementTests().learned_reader(TORCH, coal_texels()))
         self.assertEqual(unidentified_reason(conflict.identify(*slot_frame(coal_texels()), captured_at=T)),
                          "conflict")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Pile à reflet d'enchantement animé (lot ID3) : jamais identifiée, mais écartée comme candidate
+# ---------------------------------------------------------------------------------------------------
+
+def add_glint(texels, scale, phase=0):
+    """Reflet additif simulé : sur chaque texel **opaque**, un motif de pixels (vers le violet) qui varie dans le
+    texel, donc non uniforme, et ne rend jamais un pixel plus sombre. Rend ``tweak(pixels, rect)``."""
+    def tweak(pixels, rect):
+        for ty, tx in zip(*np.nonzero(texels[:, :, 3] == 255), strict=True):
+            for py in range(scale):
+                for px in range(scale):
+                    gx, gy = tx * scale + px, ty * scale + py
+                    add = ((gx + 2 * gy + phase) % 4) * 15
+                    y, x = rect.y + gy, rect.x + gx
+                    pixels[y, x] = np.clip(pixels[y, x].astype(int) + (add, add // 3, add), 0, 255)
+    return tweak
+
+
+def shifted(texels, delta):
+    """Même silhouette, couleurs décalées de ``delta`` niveaux."""
+    out = texels.copy()
+    out[:, :, :3] = np.clip(texels[:, :, :3].astype(int) + delta, 0, 255)
+    return out
+
+
+NEAR, LIGHT = "minecraft:near_shade", "minecraft:light_shade"
+
+
+class GlintCandidatesTests(unittest.TestCase):
+    """Un reflet animé laisse la silhouette intacte et ne peut qu'éclaircir : la pile reste **non identifiée**, mais
+    les gabarits de silhouette incompatible sont écartés de ses candidats."""
+
+    def setUp(self):
+        models = {"item/near_shade": generated("item/near_shade"), "item/light_shade": generated("item/light_shade")}
+        textures = {"item/near_shade": rgba_png(shifted(coal_texels(), 5)),
+                    "item/light_shade": rgba_png(shifted(coal_texels(), 80))}
+        self.items = [COAL, TORCH, NEAR, LIGHT]
+        self.files = catalog(models, textures)
+        self.templates = build(self.files, self.items)
+
+    def reader(self, scale=2, **kwargs):
+        return TemplateIconReader(self.templates, IconGeometry(scale), **kwargs)
+
+    def glint_frame(self, scale=2, phase=0, **kwargs):
+        return slot_frame(coal_texels(), scale, tweak=add_glint(coal_texels(), scale, phase), **kwargs)
+
+    def test_a_glinting_pile_is_never_identified_and_rules_out_a_different_silhouette(self):
+        for scale in (2, 3, 4):
+            for phase in range(4):
+                with self.subTest(scale=scale, phase=phase):
+                    reader = self.reader(scale)
+                    frame, rect = self.glint_frame(scale, phase)
+                    match = reader.explain(frame, rect)
+                    self.assertEqual(match.status, MatchStatus.ANIMATED)
+                    self.assertIsNone(match.item)
+                    field = reader.identify(frame, rect, captured_at=T)
+                    self.assertFalse(field.ok)
+                    self.assertIsNone(field.value)
+                    self.assertEqual(field.quality, Quality.UNREADABLE)
+                    self.assertIn(COAL, field.candidates)
+                    self.assertNotIn(TORCH, field.candidates)
+
+    def test_the_silhouette_is_the_same_at_every_phase(self):
+        reader = self.reader()
+        seen = {reader.identify(*self.glint_frame(phase=phase), captured_at=T).candidates for phase in range(4)}
+        self.assertEqual(len(seen), 1)
+
+    def test_a_template_with_the_same_silhouette_and_a_slightly_lighter_texture_stays_a_candidate(self):
+        candidates = self.reader().identify(*self.glint_frame(), captured_at=T).candidates
+        self.assertIn(NEAR, candidates)  # 5 niveaux de plus que la pile : sous la marge, rien n'est prouvé
+
+    def test_a_template_far_lighter_than_the_pile_is_ruled_out_because_a_glint_only_lightens(self):
+        candidates = self.reader().identify(*self.glint_frame(), captured_at=T).candidates
+        self.assertNotIn(LIGHT, candidates)  # 80 niveaux de plus : la pile observée est nettement plus sombre
+
+    def test_a_learned_fingerprint_never_identifies_a_glinting_pile(self):
+        helper = LearnedDisagreementTests()
+        learned = helper.learned_reader(COAL, coal_texels())
+        reader = self.reader(learned=learned)
+        field = reader.identify(*self.glint_frame(), captured_at=T)
+        self.assertFalse(field.ok)
+        self.assertIsNone(field.value)
+        self.assertNotIn(TORCH, field.candidates)
+
+    def test_a_partly_hidden_silhouette_rules_nothing_out(self):
+        def hide_outside(pixels, rect):  # un aplat clair qui déborde de l'icône sur le fond : silhouette fausse
+            pixels[rect.y:rect.y + 10, rect.x:rect.x + 14] = (240, 240, 240)
+
+        def hide_inside(pixels, rect):  # un aplat au fond exact sur le bord de l'icône : texels opaques effacés
+            pixels[rect.y + 10:rect.y + 20, rect.x + 8:rect.x + 16] = BG
+
+        add = add_glint(coal_texels(), 2)
+        for cover in (hide_outside, hide_inside):
+            with self.subTest(cover=cover.__name__):
+                frame, rect = slot_frame(coal_texels(), 2, tweak=lambda p, r, c=cover: (add(p, r), c(p, r)))
+                match = self.reader().explain(frame, rect)
+                self.assertEqual(match.status, MatchStatus.UNREADABLE)
+                self.assertEqual(match.candidates, ())
+                field = self.reader().identify(frame, rect, captured_at=T)
+                self.assertIsNone(field.candidates)
+
+    def test_a_hovered_or_unknown_background_rules_nothing_out(self):
+        frame, rect = slot_frame(coal_texels(), 2, background=(200, 200, 220),
+                                 tweak=add_glint(coal_texels(), 2))
+        self.assertIsNone(self.reader().identify(frame, rect, captured_at=T).candidates)
+
+    def test_a_few_irregular_pixels_are_not_a_glint(self):
+        def split(pixels, rect):
+            pixels[rect.y + 14, rect.x + 14] = (200, 10, 10)
+        match = explain(self.reader(), coal_texels(), tweak=split)
+        self.assertEqual(match.status, MatchStatus.UNREADABLE)
+
+    def test_the_held_reader_has_no_glint_logic(self):
+        frame, rect = self.glint_frame()
+        self.assertNotEqual(self.reader().held().explain(frame, rect).status, MatchStatus.ANIMATED)
+
+    def test_an_unlit_silhouette_that_no_template_shares_is_not_a_glint(self):
+        def widen(pixels, rect):  # un texel opaque en plus, hors du gabarit
+            pixels[rect.y:rect.y + 2, rect.x:rect.x + 2] = (250, 250, 250)
+
+        add = add_glint(coal_texels(), 2)
+        frame, rect = slot_frame(coal_texels(), 2, tweak=lambda p, r: (add(p, r), widen(p, r)))
+        self.assertIsNone(self.reader().identify(frame, rect, captured_at=T).candidates)
+
+    def test_the_engine_rules_out_the_glinting_pile_for_a_different_requested_item_only(self):
+        from minecraftia.engine import Unidentified, UnidentifiedStack, anonymous_blockers
+
+        reader = self.reader()
+        glint = reader.identify(*self.glint_frame(), captured_at=T)
+        pile = UnidentifiedStack(2, "unknown", glint.candidates)
+        view = ((TORCH, 4), pile)
+        state = type("State", (), {})()
+        state.unidentified = Unidentified((None,), view, frozenset(), frozenset({0}))
+        state.chest_slots, state.player_slots = None, None
+        self.assertEqual(anonymous_blockers(state, TORCH, ("player", 0)), ())
+        self.assertEqual(len(anonymous_blockers(state, COAL, ("player", 0))), 1)  # elle pourrait en être
+        self.assertEqual(len(anonymous_blockers(state, NEAR, ("player", 0))), 1)  # même silhouette : non prouvé
+
+    def test_the_reason_stays_a_known_one(self):
+        from minecraftia.screen_observation import UNIDENTIFIED_REASONS, unidentified_reason
+
+        field = self.reader().identify(*self.glint_frame(), captured_at=T)
+        self.assertIn(unidentified_reason(field), UNIDENTIFIED_REASONS)
+
+
+
+REPLAY_ROOT = Path(__file__).resolve().parents[1]
+REPLAY_FRAMES = REPLAY_ROOT / "captures" / "qualification-e6" / "id4-survol"
+REPLAY_SERIES = {"55546ac7": 4, "336255d3": 3, "95267103": 2}  # préfixes de séries -> échelle de l'interface
+
+
+def _replay_jar():
+    """Jar du client de ``config.local.json`` (``screen.client_jar``, sinon ``screen.font_path``), ou ``None``."""
+    config = REPLAY_ROOT / "config.local.json"
+    if not config.is_file():
+        return None
+    try:
+        screen = json.loads(config.read_text(encoding="utf-8")).get("screen") or {}
+    except ValueError:
+        return None
+    path = Path(screen.get("client_jar") or screen.get("font_path") or "")
+    return path if path.suffix == ".jar" and path.is_file() else None
+
+
+@unittest.skipUnless(_replay_jar() is not None and all(
+    (REPLAY_FRAMES / f"{prefix}-{k}-{kind}_frame.png").is_file()
+    for prefix in REPLAY_SERIES for k in range(1, 13) for kind in ("hover", "return")),
+    "trames réelles locales, jar du client ou config.local.json absents (ignorés par Git)")
+class RealGlintReplayTests(unittest.TestCase):
+    """Rejeu passif (simulation, aucune entrée, pas de Minecraft) des trames locales de qualification 10.38 et 10.39
+    (1.20.6 vanilla, échelles 4, 3 et 2) : une pomme dorée enchantée, reflet animé, est en case 38 du menu de coffre,
+    à des phases différentes du reflet, et un lingot de fer est en case 27."""
+
+    INGOT, APPLE = "minecraft:iron_ingot", "minecraft:golden_apple"
+
+    @classmethod
+    def setUpClass(cls):
+        import zipfile
+
+        from runtime.client_files import read_png
+
+        from minecraftia.screen_text import font_from_glyph_sheet
+
+        screen = json.loads((REPLAY_ROOT / "config.local.json").read_text(encoding="utf-8"))["screen"]
+        cls.font = font_from_glyph_sheet(read_png(screen["font_path"], screen.get("font_member")))
+        with zipfile.ZipFile(_replay_jar()) as jar:
+            names = set(jar.namelist())
+            cls.templates = build_templates(lambda path: jar.read(path) if path in names else None,
+                                            items_from_model_paths(names), decode_png)
+
+    def read(self, prefix, scale, k, kind):
+        from runtime.client_files import read_png
+
+        from minecraftia.screen_menus import read_interface
+        from minecraftia.screen_observation import Field, Source
+        from minecraftia.screen_profile import ClientProfile
+
+        sheet = read_png(REPLAY_FRAMES / f"{prefix}-{k}-{kind}_frame.png")
+        frame = Frame(sheet.width, sheet.height, bytes(sheet.data))
+        profile = ClientProfile(
+            resolution=(sheet.width, sheet.height), version=Field.valid("1.20.6", Source.CONFIG, 0.9, None, "rejeu"),
+            gui_scale=Field.valid(scale, Source.DERIVED, 1.0, None, "rejeu"),
+            key_codes=Field.valid((("key.forward", 0x11),), Source.CONFIG, 0.9, None, "rejeu"),
+            reduced_debug_info=Field.valid(False, Source.CONFIG, 0.9, None, "rejeu"))
+        reader = TemplateIconReader(self.templates, IconGeometry(scale))
+        return frame, read_interface(frame, profile, captured_at=1.0, cursor=CursorState(True, (10, 10)),
+                                     font=self.font, icons=reader)
+
+    def test_the_ingot_is_ruled_out_for_the_apple_at_every_scale_and_phase_and_it_is_never_identified(self):
+        for prefix, scale in REPLAY_SERIES.items():
+            readable = 0
+            for k in range(1, 13):
+                for kind in ("hover", "return"):
+                    with self.subTest(scale=scale, series=k, frame=kind):
+                        _, reading = self.read(prefix, scale, k, kind)
+                        item = reading.menu.slots[38].item
+                        self.assertFalse(item.ok)
+                        self.assertIsNone(item.value)
+                        if not reading.layout.verified[38]:  # infobulle sur la case : rien n'est lu, rien n'est exclu
+                            self.assertIsNone(item.candidates)
+                            continue
+                        readable += 1
+                        self.assertIsNotNone(item.candidates)
+                        self.assertNotIn(self.INGOT, item.candidates)
+                        self.assertIn(self.APPLE, item.candidates)
+            self.assertGreaterEqual(readable, 20, scale)  # des phases différentes du reflet à chaque échelle
+
+    def test_the_animated_pile_compares_equal_by_silhouette_across_phases_although_its_thumbnail_changes(self):
+        from minecraftia.screen_actions import is_animated_content, slot_contents
+
+        for prefix, scale in REPLAY_SERIES.items():
+            contents, thumbnails = set(), set()
+            for k in range(1, 13):
+                for kind in ("hover", "return"):
+                    _, reading = self.read(prefix, scale, k, kind)
+                    if not reading.layout.verified[38]:
+                        continue
+                    content = slot_contents(reading.menu, reading.thumbnails)[38]
+                    self.assertTrue(is_animated_content(content), (scale, k, kind))
+                    contents.add(content)
+                    thumbnails.add(reading.thumbnails[38])
+            with self.subTest(scale=scale):
+                self.assertEqual(len(contents), 1)  # même quantité, même silhouette, à toutes les phases
+                self.assertGreater(len(thumbnails), 10)  # alors que la vignette change presque à chaque lecture
+
+    def test_the_engine_no_longer_counts_the_apple_among_the_piles_that_could_be_the_ingot(self):
+        from minecraftia.engine import anonymous_blockers
+        from minecraftia.screen_observation import _split_slots
+
+        for prefix, scale in REPLAY_SERIES.items():
+            for k in range(1, 13):
+                with self.subTest(scale=scale, series=k):
+                    frame, reading = self.read(prefix, scale, k, "return")
+                    chest, player, _, marker = _split_slots(reading.menu.slots, frame.width, frame.height,
+                                                            reading.thumbnails)
+                    state = type("State", (), {})()
+                    state.unidentified, state.chest_slots, state.player_slots = marker, chest, player
+                    self.assertTrue(marker.player_confirmed)  # le lingot identifié confirme son gabarit
+                    blockers = anonymous_blockers(state, self.INGOT, ("player", 0))
+                    self.assertNotIn(11, [position for group, position, _ in blockers if group == "player"])
+                    # la pomme reste une pile qui pourrait être une pomme dorée : jamais identifiée ni exclue à tort
+                    self.assertEqual(len(anonymous_blockers(state, self.APPLE, ("player", 0))), len(blockers) + 1)
 
 
 class ConstructionTests(unittest.TestCase):

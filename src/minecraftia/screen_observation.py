@@ -447,6 +447,18 @@ IDENTITY_PREFIXES = ("identity_ambiguous", "identity_conflict", "identity_insuff
 UNIDENTIFIED_REASONS = ("ambiguous", "conflict", "insufficient", "unmatched", "unknown")
 
 
+ANIMATED_PREFIX = "animated:"  # début de la preuve d'une pile à reflet animé : ``animated:<signature de silhouette>``
+
+
+def animated_token(item):
+    """Jeton ``animated:<signature>`` d'une pile lue à reflet animé (``MatchStatus.ANIMATED``), sinon ``None``. La
+    signature est celle de sa silhouette : stable d'une trame à l'autre alors que la vignette varie avec le reflet."""
+    evidence = getattr(item, "evidence", "")
+    if isinstance(evidence, str) and not getattr(item, "ok", True) and evidence.startswith(ANIMATED_PREFIX):
+        return evidence.split(" ", 1)[0]
+    return None
+
+
 def unidentified_reason(item):
     """Motif (``UNIDENTIFIED_REASONS``) d'une pile inconnue d'après le champ de son objet."""
     for prefix in IDENTITY_PREFIXES:

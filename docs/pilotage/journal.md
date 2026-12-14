@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Piles à reflet animé (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage ; un agent Sonnet (deux passes) ; vérification Haiku.
+- **Objectif de la session** — Ne plus bloquer un transfert par une pile à reflet animé, choix du joueur ; extension de la preuve d'effet acceptée par le joueur.
+- **Réalisé** — `MatchStatus.ANIMATED` (`screen_templates.py`) : un gabarit est écarté des candidats sur contradiction de silhouette ou de couleur, avec témoin de silhouette exacte ; la pile reste non identifiée. Preuve d'effet (`screen_actions.py`, `screen_observation.py`) : case animée avant et après comparée par quantité et signature de silhouette ; pile animée jamais source ; arrivée dans une case animée = contradiction. Section 10.40, `identification-objets.md` (précision sur la sérialisation de `candidates` après relecture).
+- **Vérifications** — Simulation : 1 489 tests, 2 sautés ; ruff, `compileall`, `pip check`, `git diff --check`. Rejeu des trames locales de la pomme aux échelles 4, 3, 2 : lingot exclu, contenu stable malgré des vignettes différentes. Pas de Minecraft.
+- **Décisions** — Le joueur accepte de prouver l'effet sur une case animée par quantité et signature de silhouette.
+- **Non terminé / blocages** — Qualification en jeu avec la pomme dans le menu. Commit local non poussé.
+- **Passation** — Demander l'autorisation de l'essai en jeu.
+
 ## 2026-12-14 — Série 1 d’objets aux échelles 3 et 2
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

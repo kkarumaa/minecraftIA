@@ -781,3 +781,34 @@ Essai autorisé le 2026-12-14 sur `79de26b`, mêmes conditions que 10.38, la zon
 À chaque échelle, mêmes noms lus qu’en 10.38, pomme enchantée refusée au survol et à l’apprentissage (`hover_slot_changed`) puis retirée par l’opérateur avant la mission ; chaque transfert de 16 lingots précédé de `tooltip_confirmed`. Les empreintes apprises sont propres à chaque échelle (fichier de calibration par échelle).
 
 Conclusion : la série 1 (hors piles à reflet animé) est qualifiée en direct aux échelles 2, 3 et 4 en vanilla 1.20.6 solo, `en_us`.
+
+### 10.40 Pile à reflet d’enchantement animé écartée comme candidate (simulation et rejeu local)
+
+Résultat en **simulation et rejeu passif** de trames locales (aucune entrée, pas de Minecraft, pas de réseau) ; rien de nouveau n’est qualifié en direct.
+
+**Constat de départ (10.38, 10.39).** La pomme dorée enchantée (reflet animé) restait non identifiée, sans candidats lus (`candidates` absent, la case étant « non uniforme »), donc bloquait par ID3 le transfert de tout autre objet (`iron_ingot`) tant qu’elle était dans le menu.
+
+**Hypothèse vérifiée sur les trames réelles** (séries 10.35, 10.38 et 10.39, échelles 4, 3 et 2 ; case 38 lue sur 21 des 24 trames par échelle, les 3 autres étant sous le curseur ou l’infobulle, donc non vérifiées par la grille de cadres) :
+
+| Mesure (identique aux trois échelles, sauf mention) | Résultat |
+| --- | --- |
+| Silhouette (texels qui s’écartent du fond exact, hors zones de quantité et de durabilité) | une seule silhouette sur les 21 phases de chaque échelle, égale au masque non transparent du gabarit de `golden_apple` (même texture pour `enchanted_golden_apple`) |
+| Fond de case | texels transparents du gabarit toujours au fond exact `(139, 139, 139)` |
+| Texels non uniformes | 47 à 52 sur environ 52 visibles : le reflet varie à l’intérieur de chaque texel opaque |
+| Plus sombre que la texture | jamais de plus de 3 niveaux sous la texture de base (4 à 10 texels sur 1092 à −3 par échelle), jamais de dépassement de silhouette |
+| Écart au lingot de fer | 55 texels incompatibles au moins par trame (3 de silhouette, 52 de couleur, marge de 12) ; 0 pour la pomme |
+| Vignette de la case | 9 vignettes différentes sur 9 lectures : le pixel-hash varie d’une trame à l’autre |
+
+L’hypothèse tient : la silhouette est stable, le fond reste net, aucun dépassement.
+
+**Règle retenue.** `TemplateIconReader.explain` rend le nouvel état `animated` (`MatchStatus.ANIMATED`) quand une icône a des texels non uniformes (au moins 8, au moins la moitié des texels qui s’écartent du fond), au moins 8 texels de fond exact (le fond est donc bien celui attendu : pas de voile de survol) et un **gabarit témoin** (même silhouette exactement, aucune incompatibilité). Un gabarit est alors **écarté** des candidats quand au moins 4 texels (hors zones neutralisées) lui sont incompatibles : texel observé hors de sa silhouette (gabarit transparent, observation hors du fond exact), ou texel opaque du gabarit dont un pixel observé est plus sombre que la texture de plus de 12 niveaux (le rendu en donne 3 au plus ; un reflet additif ne peut qu’éclaircir). Les texels semi-transparents ne comptent pas. Les autres gabarits sont les candidats de la pile, qui reste **non identifiée** (`Field` inconnu, `UNREADABLE`, motif `unknown`) même si une empreinte apprise est d’accord ; sans témoin (recouvrement, silhouette 3D, fond de survol, quelques pixels isolés), l’état reste « illisible » sans candidats, donc la pile continue de bloquer. La condition d’ID3 sur le gabarit de l’objet visé, confirmé par une pile identifiée, est inchangée.
+
+**Pourquoi c’est sûr.** Le moteur n’écarte la pile que s’il prouve que l’objet visé ne peut pas produire ce rendu : une pile de cet objet est la silhouette de son gabarit plus, au plus, un calque additif sur ses texels opaques. Le doute (silhouette partielle, fond inconnu, curseur ou pile portée, quantité illisible, texel opaque dont la couleur propre est déjà sous le fond) ne retire aucun candidat. Un gabarit de même silhouette et de couleurs voisines (écart sous la marge) reste candidat. La pile portée (`held`, fond inconnu) n’utilise pas cette logique.
+
+**Rejeu des trames locales** (`RealGlintReplayTests`, `skipUnless`), lecteur de gabarits sur le jar 1.20.6 : à chaque échelle (4, 3, 2), case 38 non identifiée sur toutes les trames lues (21), `iron_ingot` hors des candidats, `golden_apple` dedans (18 à 20 candidats, surtout des vitres teintées de faible opacité) ; les 3 trames où la case est sous l’infobulle ou le curseur restent sans candidats. Au niveau du moteur, sur les 12 trames « curseur garé » de chaque échelle : la pomme n’est plus parmi les piles qui pourraient être le lingot, les six blocs 3D non appris restent bloquants (non uniformes sans témoin), et la pomme reste bloquante pour `golden_apple`.
+
+**Preuve d'effet avec une pile animée (extension, simulation et rejeu local).** Lever `item_unidentified` ne suffisait pas : `verify_transfer` comparait les vignettes des autres cases, et celle de la pomme changeait à chaque lecture (9 sur 9 différentes). Désormais la preuve de lecture d'une pile animée porte `animated:<signature>`, signature de sa silhouette (hachage des texels qui s'écartent du fond, indépendant de l'échelle), et `screen_actions.slot_contents` la compare par **quantité, silhouette et état animé** au lieu de la vignette. Toute autre différence reste une contradiction (`other_state`, suspension, aucun renvoi) : quantité, silhouette, disparition, apparition, passage animé ↔ non animé, et arrivée dans la pile animée (case de destination changée autrement que par l'arrivée de la pile). Une pile animée n'est jamais source : `prepare_transfer` et `prepare_stack` (prise) la refusent avant toute entrée (`stack_precondition`) ; une destination animée n'est pas connue avant le clic (le jeu choisit la case), elle est donc couverte par la preuve : tout changement de cette case est une contradiction. La signature est la seule preuve de l'identité de la pile entre deux lectures (elle ne dit rien de son objet) : une pile remplacée par une autre de même quantité et de même silhouette ne se distingue pas, ce qui n'arrive pas à un Maj + clic sur une autre case.
+
+Rejeu local : à chaque échelle, les 21 phases lisibles de la case 38 donnent un seul contenu (`(None, 2, animated:…)`) et plus de dix vignettes différentes. Reprise après redémarrage (`verify_persisted_effect`) : inchangée et fermée. L'observation stockée est publique, donc sans le marqueur interne ; le groupe contenant une pile non identifiée, animée ou non, est inconnu, et `verify_observed` lève `Uncertain` (testé) : l'effet reste non prouvé, jamais conclu, jamais renvoyé.
+
+Reste à qualifier en direct : le transfert de 16 lingots avec la pomme enchantée dans le menu, sans la retirer.

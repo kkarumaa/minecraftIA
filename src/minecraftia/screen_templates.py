@@ -29,10 +29,19 @@ trop peu de texels opaques ou en ignore trop reste inconnu.
 Désaccord avec une empreinte apprise (S4, ``learned``) : inconnu, jamais l'un des deux. Accord : confiance 1,0
 (recoupement). Empreinte apprise seule (S1 sans avis) : sa propre lecture.
 
+Pile à reflet d'enchantement animé (``MatchStatus.ANIMATED``, lot ID3) : le reflet est un calque **additif** limité
+aux texels opaques de l'objet, donc ses texels ne sont plus uniformes mais la silhouette sur le fond de case est
+conservée et chaque texel opaque ne peut qu'être plus clair que sa texture. Quand l'icône porte ce motif (assez de
+texels non uniformes, du fond net exact), ``explain`` ne l'identifie **jamais** : il écarte seulement les gabarits dont
+la silhouette est incompatible (texel observé hors du gabarit, ou texel opaque du gabarit nettement plus sombre que
+l'observation) et rend les autres comme candidats. L'absence de tout gabarit compatible (recouvrement, rendu inconnu)
+laisse la case illisible, sans candidats.
+
 Hypothèses à qualifier en jeu : fond de case ``(139, 139, 139)``, rendu des texels semi-transparents par mélange
 alpha à ± 3 près, aucun fond au survol ou à la sélection (leurs cases restent inconnues, jamais fausses).
 """
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -44,13 +53,19 @@ import numpy as np
 
 from .screen_contracts import FrameLike, Rect, frame_ok
 from .screen_icons import EMPTY_CONFIDENCE, IconGeometry
-from .screen_observation import Field, Quality, Source
+from .screen_observation import ANIMATED_PREFIX, Field, Quality, Source
 from .state import Uncertain
 
 TEXELS = 16
 TEMPLATE_CONFIDENCE = 0.9  # correspondance unique non recoupée ; 1.0 est réservé au recoupement
 CROSS_CHECKED_CONFIDENCE = 1.0
 DEFAULT_TOLERANCE = 3
+# Pile à reflet animé : mesuré sur 1.20.6 (pomme dorée enchantée, échelles 2, 3 et 4) : 47 à 52 texels non uniformes,
+# écart observé jamais plus sombre que la texture de plus de 3 niveaux, silhouette identique à toutes les phases.
+GLINT_MIN_TEXELS = 8  # texels non uniformes (hors zones neutralisées) pour parler de reflet
+GLINT_MIN_CLEAN = 8  # texels de fond exact exigés : prouvent que le fond de case est bien celui attendu
+GLINT_DARKER_MARGIN = 12  # écart de plus sombre toléré (le rendu en donne 3 au plus) ; ``tolerance`` si plus grand
+GLINT_EVIDENCE = 4  # texels incompatibles à partir desquels un gabarit est écarté (en dessous : candidat conservé)
 MAX_MODEL_DEPTH = 32
 MAX_JSON_BYTES = 1 << 20
 MAX_TEXTURE_BYTES = 1 << 20
@@ -341,6 +356,7 @@ class MatchStatus(StrEnum):
     UNREADABLE = "unreadable"  # région invalide, texel non uniforme
     INSUFFICIENT = "insufficient"  # pile portée : trop peu de texels opaques ou trop de texels ignorés
     CONFLICT = "conflict"  # désaccord avec l'empreinte apprise
+    ANIMATED = "animated"  # reflet probable : jamais identifiée ; ``candidates`` = gabarits de silhouette compatible
 
 
 @dataclass(frozen=True)
@@ -425,6 +441,39 @@ class TemplateIconReader:
         region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right]
         return region.reshape(TEXELS, scale, TEXELS, scale, 3), ""
 
+    def _glint_candidates(self, blocks, uniform):
+        """``(gabarits compatibles, signature de silhouette)`` d'une icône à reflet animé, ou ``None`` sans preuve que
+        c'en est une. La signature (hachage des texels qui s'écartent du fond) permet de comparer deux lectures d'une
+        même pile malgré la variation du reflet.
+
+        Le reflet vanilla s'ajoute (calque additif) sur les seuls texels opaques de l'objet. Un gabarit est donc
+        **incompatible** de l'observation pour chaque texel (hors zones neutralisées) où : le gabarit est
+        transparent mais l'observation s'écarte du fond ; ou le gabarit est opaque mais un pixel de l'observation
+        est plus sombre que sa texture de plus de ``GLINT_DARKER_MARGIN``. Les texels semi-transparents du gabarit
+        ne comptent pas. Un gabarit n'est écarté qu'à ``GLINT_EVIDENCE`` texels incompatibles ; ``None`` (aucun avis)
+        sauf si l'icône a assez de texels non uniformes (au moins la moitié de ceux qui s'écartent du fond), assez de
+        texels de fond exact, et au moins un gabarit **témoin** : même silhouette exactement (texels non nuls hors
+        zones neutralisées) et aucune incompatibilité. Sans témoin (recouvrement, cube 3D, rendu inconnu), rien n'est
+        prouvé."""
+        keep = ~self._neutral
+        at_background = (blocks == np.array(self.background, dtype=np.uint8)).all(axis=(1, 3, 4))
+        visible = int((~at_background & keep).sum())
+        irregular = int((~uniform & keep).sum())
+        clean = int((at_background & keep).sum())
+        if irregular < GLINT_MIN_TEXELS or 2 * irregular < visible or clean < GLINT_MIN_CLEAN:
+            return None
+        floor = blocks.min(axis=(1, 3)).astype(np.int16)  # plus faible valeur de chaque canal dans le texel
+        base = self.templates.texels[..., :3].astype(np.int16)
+        margin = max(self.tolerance, GLINT_DARKER_MARGIN)
+        outside = self._transparent & (~at_background & keep)[None]
+        darker = self._opaque & keep[None] & (floor[None] < base - margin).any(axis=3)
+        score = outside.sum(axis=(1, 2)) + darker.sum(axis=(1, 2))
+        same_shape = ((self.templates.texels[..., 3] > 0) == ~at_background[None]) | ~keep[None]
+        if not ((score == 0) & same_shape.all(axis=(1, 2))).any():
+            return None
+        signature = hashlib.sha256(np.packbits(~at_background & keep).tobytes()).hexdigest()[:12]
+        return tuple(self.templates.items[i] for i in np.flatnonzero(score < GLINT_EVIDENCE)), signature
+
     def explain(self, frame: FrameLike, rect: Rect) -> TemplateMatch:
         """Résultat détaillé de S1 seule (sans l'empreinte apprise)."""
         blocks, problem = self._observe(frame, rect)
@@ -438,6 +487,12 @@ class TemplateIconReader:
         uniform = (blocks == first).all(axis=(1, 3, 4))
         observed = blocks[:, 0, :, 0, :]
         if self.background is not None and not uniform[~self._neutral].all():
+            found = self._glint_candidates(blocks, uniform)
+            if found is not None:
+                compatible, signature = found
+                return TemplateMatch(MatchStatus.ANIMATED, candidates=compatible,
+                                     detail=f"{ANIMATED_PREFIX}{signature} reflet probable : {len(compatible)} "
+                                            "gabarit(s) de silhouette compatible")
             return TemplateMatch(MatchStatus.UNREADABLE, detail="texel non uniforme hors zones neutralisées")
         found = self._candidates(observed, uniform)
         if found.size == 0:
@@ -466,6 +521,8 @@ class TemplateIconReader:
                 else () if match.status is MatchStatus.UNKNOWN else None)
         if match.status is MatchStatus.EMPTY:
             return Field.valid(None, Source.SCREEN, EMPTY_CONFIDENCE, captured_at, match.detail)
+        if match.status is MatchStatus.ANIMATED:  # jamais identifiée, même d'accord avec une empreinte : seuls les
+            return _unknown(Quality.UNREADABLE, captured_at, match.detail, match.candidates)  # candidats changent
         if learned is not None and learned.ok and learned.value is not None:
             item = learned.value
             if match.status is MatchStatus.IDENTIFIED and match.item != item:

@@ -49,7 +49,7 @@ from .screen_input import (
 )
 from .screen_layout import pixels_of
 from .screen_menus import carried_zone, region_thumbnail, same_stack_rendering
-from .screen_observation import BLOCKING_PROBLEMS, PLAYER_SLOTS, Interface
+from .screen_observation import ANIMATED_PREFIX, BLOCKING_PROBLEMS, PLAYER_SLOTS, Interface, animated_token
 from .screen_policy import ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile, ProfileReason
 from .screen_reader import ScreenRead
@@ -499,10 +499,17 @@ def _content(slot, thumbnail):
     item, count = slot.item.value, slot.count.value
     occupied = type(count) is int and count > 0
     if not slot.item.ok:
-        return (None, count, thumbnail) if occupied and thumbnail else False
+        # Pile à reflet animé : sa vignette change à chaque lecture ; la silhouette tient lieu de vignette.
+        return (None, count, animated_token(slot.item) or thumbnail) if occupied and thumbnail else False
     if item is None:
         return None if not count else False
     return (item, count) if occupied else False
+
+
+def is_animated_content(content):
+    """Vrai si ``content`` (``slot_contents``) est une pile à reflet animé, comparée par sa silhouette."""
+    return (isinstance(content, tuple) and len(content) == 3 and isinstance(content[2], str)
+            and content[2].startswith(ANIMATED_PREFIX))
 
 
 def slot_contents(menu, thumbnails=None):
@@ -532,6 +539,9 @@ def prepare_stack(name, read, index, *, carried=None, fallback=None):
     if name == "pickup_stack":
         if content is None or cursor_empty is not True:
             raise InputRefused("stack_precondition", "Prise : case source occupée et curseur vide exigés.")
+        if is_animated_content(content):
+            raise InputRefused("stack_precondition", "Pile à reflet animé : jamais prise, sa vignette n'est pas "
+                                                     "une preuve.")
         item, count = content[:2]
     else:
         if cursor_empty is not False or content is not None:
@@ -591,6 +601,9 @@ def prepare_transfer(read, index):
     targets = tuple(range(container, len(menu.slots))) if index < container else tuple(range(container))
     if not any(before[target] is None for target in targets):
         raise InputRefused("destination_full", "Aucune case vide lue dans l'inventaire de destination : aucun clic.")
+    if is_animated_content(before[index]):
+        raise InputRefused("stack_precondition", "Pile à reflet animé : jamais source d'un transfert, sa vignette "
+                                                 "n'est pas une preuve.")
     item, count = before[index][:2]
     if type(count) is not int or count <= 0:
         raise InputRefused("stack_precondition", "La quantité de la pile n'est pas connue.")
