@@ -6,6 +6,8 @@ envoyée au système, aucun poids de modèle. Les horloges sont réelles (``Engi
 et persisté (I5), circuit de validation du survol (curseur vide, arrêt, focus, relâchement)."""
 
 import dataclasses
+import json
+import random
 import sys
 import tempfile
 import time
@@ -13,11 +15,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from runtime.client_files import read_png
 from runtime.icon_store import calibration_path
 from runtime.screen_control import ScreenControl, ScreenInputs
 from runtime.screen_observer import ScreenObserver, load_icon_reader
@@ -26,11 +31,14 @@ import screen_fixtures as fx
 from minecraftia.engine import Engine, Stopped
 from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_icons import (
+    _BLENDED_TOP,
     TOOLTIP_STYLE,
+    TOOLTIP_TOP_BORDER,
     ConfirmStatus,
     FingerprintIconReader,
     IconCalibration,
     IconGeometry,
+    _rgb_in_any,
     confirm_item_name,
     item_names_from_lang,
     locate_tooltip,
@@ -40,7 +48,7 @@ from minecraftia.screen_identity import needs_tooltip_confirmation
 from minecraftia.screen_input import LEFT_BUTTON, InputRefused
 from minecraftia.screen_menus import read_interface
 from minecraftia.screen_observation import Field, Quality, Source
-from minecraftia.screen_text import TemplateGlyphReader, TextStyle
+from minecraftia.screen_text import TemplateGlyphReader, TextStyle, font_from_glyph_sheet
 from minecraftia.state import Config, IdentityConfig, Uncertain
 
 SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(102, 65, 100),
@@ -74,6 +82,118 @@ def draw_tooltip(canvas, name, x, y, scale, *, full_width=False, ink=(252, 252, 
     for advance, char in enumerate(name):
         canvas.glyph(x + advance * fx.ADVANCE * scale, y, char, scale, ink)
     return Rect(x, y, width, height)
+
+
+NOISE_COLORS = ((0, 0, 0), (255, 255, 255), (255, 200, 0), (200, 50, 20), (40, 40, 40), (139, 139, 139),
+                (30, 120, 255), (90, 220, 90))
+
+
+def blend_pixel(under, color, alpha):
+    return tuple(int(round(c * alpha + u * (1 - alpha))) for c, u in zip(color, under, strict=True))
+
+
+def draw_blended_tooltip(canvas, name, x, y, scale, *, border_top=(80, 0, 255), border_bottom=(40, 0, 127),
+                         border_alpha=0x50, background=(16, 0, 16), background_alpha=0xF0, ink=(252, 252, 252)):
+    """Infobulle au rendu vanilla : fond ``0xF0100010`` puis liseré en dégradé à l'alpha ``0x50`` mélangés à ce que
+    la trame montrait déjà (``canvas`` doit déjà contenir les icônes voisines). ``x, y`` : origine du texte."""
+    width, height = (len(name) * fx.ADVANCE + 2) * scale, (fx.GLYPH_H + 1) * scale
+
+    def mix(px, py, color, alpha):
+        at = (py * canvas.width + px) * 3
+        canvas.pixels[at:at + 3] = bytes(blend_pixel(canvas.pixels[at:at + 3], color, alpha / 255))
+
+    left, top, right, bottom = x - 3 * scale, y - 3 * scale, x + width + scale, y + height + 3 * scale
+    for py in range(top, bottom):
+        for px in range(left, right):
+            mix(px, py, background, background_alpha)
+    rows = height // scale
+
+    def edge(px, py, along):
+        color = tuple(a + (b - a) * along for a, b in zip(border_top, border_bottom, strict=True))
+        mix(px, py, color, border_alpha)
+
+    for px in range(left, right):
+        for offset in range(scale):
+            edge(px, top + offset, 0)
+            edge(px, y + height + scale + offset, 1)
+    for row in range(rows + 2):
+        for py in range(y + (row - 1) * scale, y + row * scale):
+            for px in (*range(left, left + scale), *range(x + width, x + width + scale)):
+                edge(px, py, (row + 1) / (rows + 3))
+    for advance, char in enumerate(name):
+        canvas.glyph(x + (advance * fx.ADVANCE + 1) * scale, y + scale, char, scale, (62, 62, 62))
+    for advance, char in enumerate(name):
+        canvas.glyph(x + advance * fx.ADVANCE * scale, y, char, scale, ink)
+    return Rect(x, y, width, height)
+
+
+def noisy_canvas(width, height, scale, seed):
+    """Fond fictif d'icônes voisines : un pixel GUI sur deux change de teinte, extrêmes compris."""
+    rng = random.Random(seed)
+    canvas = fx.Canvas(width, height)
+    for py in range(0, height, scale):
+        for px in range(0, width, scale):
+            canvas.rect(px, py, scale, scale, rng.choice(NOISE_COLORS))
+    return canvas
+
+
+REPLAY = ROOT / "captures" / "qualification-e6" / "id4-survol"
+REPLAY_CONFIG = REPLAY.parent / "config-identification.json"
+REPLAY_FRAMES = {"7ed0795f-1": "Coal", "7ed0795f-2": "Coal", "7ed0795f-3": "Coal", "bf7ae38a-1": "Coal",
+                 "bf7ae38a-2": "Coal", "bf7ae38a-3": "Coal", "d7b2e684-1": "Iron Ingot", "d7b2e684-2": "Bucket"}
+
+
+@unittest.skipUnless(REPLAY_CONFIG.is_file() and all((REPLAY / f"{name}-hover_frame.png").is_file()
+                                                     for name in REPLAY_FRAMES),
+                     "trames réelles locales de qualification absentes (ignorées par Git)")
+class RealFrameReplayTests(unittest.TestCase):
+    """Rejeu passif des trames réelles locales : jamais d'entrée, jamais de Minecraft."""
+
+    @classmethod
+    def setUpClass(cls):
+        config = json.loads(REPLAY_CONFIG.read_text(encoding="utf-8-sig"))["screen"]
+        cls.font = font_from_glyph_sheet(read_png(config["font_path"], config.get("font_member")))
+
+    @staticmethod
+    def load(name):
+        sheet = read_png(REPLAY / name)
+        pixels = np.frombuffer(sheet.data, np.uint8).reshape(sheet.height, sheet.width, sheet.channels)[:, :, :3]
+        return fx.FakeFrame(sheet.width, sheet.height, pixels.tobytes()), pixels
+
+    @staticmethod
+    def candidate_cursors(pixels, scale):
+        """Curseurs compatibles avec chaque segment de liseré haut, sans coordonnée enregistrée."""
+        mask = _rgb_in_any(pixels.astype(int), TOOLTIP_TOP_BORDER, _BLENDED_TOP)
+        found = set()
+        for row in np.flatnonzero(mask.sum(axis=1) >= 12 * scale):
+            edges = np.flatnonzero(np.diff(np.r_[False, mask[row], False]))
+            for start in edges[::2]:
+                for text_x in (int(start), int(start) + 3 * scale):
+                    found.add((text_x - 12 * scale, int(row) + 3 * scale + 12 * scale))
+        return found
+
+    def test_every_real_hover_frame_reads_its_item_and_no_other_name(self):
+        for name, expected in REPLAY_FRAMES.items():
+            with self.subTest(frame=name):
+                scale = json.loads((REPLAY / f"{name}.json").read_text(encoding="utf-8-sig"))["scale"]
+                reader = TemplateGlyphReader(self.font, scale, style=TOOLTIP_STYLE)
+                frame, pixels = self.load(f"{name}-hover_frame.png")
+                names = set()
+                for cursor in self.candidate_cursors(pixels, scale):
+                    result = read_hover_tooltip(frame, cursor, [reader], captured_at=1.0)
+                    if result.ok:
+                        names.add(result.value)
+                self.assertEqual(names, {expected})
+
+    def test_real_parked_frames_give_no_name_near_the_hover_cursor(self):
+        for name in REPLAY_FRAMES:
+            with self.subTest(frame=name):
+                scale = json.loads((REPLAY / f"{name}.json").read_text(encoding="utf-8-sig"))["scale"]
+                reader = TemplateGlyphReader(self.font, scale, style=TOOLTIP_STYLE)
+                _, hover_pixels = self.load(f"{name}-hover_frame.png")
+                frame, _ = self.load(f"{name}-return_frame.png")
+                for cursor in self.candidate_cursors(hover_pixels, scale):
+                    self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
 
 
 class TooltipSource(fx.LiveHoverSource):
@@ -244,6 +364,76 @@ class TooltipPureTests(unittest.TestCase):
         canvas = fx.Canvas(1280, 720)
         for y in (cursor[1] - 17 * scale, cursor[1] + 10 * scale):
             draw_tooltip(canvas, "Torch", x, y, scale, full_width=True)
+        frame = canvas.freeze()
+        rect, detail = locate_tooltip(frame, cursor, scale, reader.line_height)
+        self.assertIsNone(rect)
+        self.assertIn("ambigu", detail)
+        self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
+
+    def test_a_blended_border_over_varied_neighbouring_icons_is_located_and_read(self):
+        for scale in (2, 3, 4):
+            reader = self.reader(scale)
+            for seed in range(4):
+                for name in ("Iron Ingot", "Torch"):
+                    with self.subTest(scale=scale, seed=seed, name=name):
+                        cursor = (150 * scale, 100 * scale)
+                        canvas = noisy_canvas(320 * scale, 200 * scale, scale, seed)
+                        at = (cursor[0] + 12 * scale, cursor[1] - 12 * scale)
+                        expected = draw_blended_tooltip(canvas, name, *at, scale)
+                        frame = canvas.freeze()
+                        self.assertEqual(locate_tooltip(frame, cursor, scale, reader.line_height)[0], expected)
+                        result = read_hover_tooltip(frame, cursor, [reader], captured_at=1.0)
+                        self.assertEqual((result.ok, result.value), (True, name))
+
+    def test_a_blended_border_over_empty_neighbours_is_unchanged(self):
+        scale, cursor, name = 4, (636, 322), "Iron Ingot"
+        for under in ((0, 0, 0), (139, 139, 139), (255, 255, 255)):
+            with self.subTest(under=under):
+                canvas = fx.Canvas(1280, 720, under)
+                draw_blended_tooltip(canvas, name, cursor[0] + 12 * scale, cursor[1] - 12 * scale, scale)
+                result = read_hover_tooltip(canvas.freeze(), cursor, [self.reader(scale)], captured_at=1.0)
+                self.assertEqual((result.ok, result.value), (True, name))
+
+    def test_a_false_frame_with_a_foreign_or_unblended_border_is_refused_over_icons(self):
+        scale, cursor = 4, (636, 322)
+        reader = self.reader(scale)
+        x, y = cursor[0] + 12 * scale, cursor[1] - 12 * scale
+        variants = {
+            "green border": {"border_top": (0, 255, 0), "border_bottom": (0, 255, 0)},
+            "opaque border": {"border_alpha": 255},
+            "light border": {"border_alpha": 0xC0},
+            "transparent background": {"background_alpha": 0x30},
+            "orange background": {"background": (200, 100, 0)},
+        }
+        for label, options in variants.items():
+            for seed in range(3):
+                with self.subTest(label=label, seed=seed):
+                    canvas = noisy_canvas(1280, 720, scale, seed)
+                    draw_blended_tooltip(canvas, "Torch", x, y, scale, **options)
+                    frame = canvas.freeze()
+                    self.assertIsNone(locate_tooltip(frame, cursor, scale, reader.line_height)[0])
+                    self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
+
+    def test_a_single_pixel_outside_the_blend_envelope_refuses_a_blended_frame(self):
+        scale, cursor = 4, (636, 322)
+        reader = self.reader(scale)
+        x, y = cursor[0] + 12 * scale, cursor[1] - 12 * scale
+        spots = {"top": (x + scale, y - 3 * scale), "left": (x - 3 * scale, y + scale),
+                 "bottom": (x + scale, y + (fx.GLYPH_H + 1) * scale + scale)}
+        for label, (px, py) in spots.items():
+            with self.subTest(side=label):
+                canvas = noisy_canvas(1280, 720, scale, 5)
+                draw_blended_tooltip(canvas, "Torch", x, y, scale)
+                canvas.rect(px, py, scale, scale, (120, 120, 120))
+                frame = canvas.freeze()
+                self.assertIsNone(locate_tooltip(frame, cursor, scale, reader.line_height)[0])
+
+    def test_two_blended_frames_over_icons_are_ambiguous(self):
+        scale, cursor = 4, (636, 322)
+        reader = self.reader(scale)
+        canvas = noisy_canvas(1280, 720, scale, 2)
+        for y in (cursor[1] - 17 * scale, cursor[1] + 10 * scale):
+            draw_blended_tooltip(canvas, "Torch", cursor[0] + 12 * scale, y, scale)
         frame = canvas.freeze()
         rect, detail = locate_tooltip(frame, cursor, scale, reader.line_height)
         self.assertIsNone(rect)

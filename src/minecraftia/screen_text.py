@@ -196,6 +196,48 @@ class TemplateGlyphReader:
             return Field.unknown(Quality.UNREADABLE, captured_at, "masque de glyphes vide ou invalide")
         return self._read_columns(self._pack_columns(ink), captured_at, None, aligned=False)
 
+    def read_over_artwork(self, frame: FrameLike, rect: Rect, *, captured_at: float, end_cell: int,
+                          max_chars: int, alphabet: str | None = None) -> Field[str]:
+        """Lit un texte **à ombre** dessiné par-dessus une illustration (quantité d'une pile sur son icône).
+
+        Le client dessine l'illustration, puis l'ombre, puis le texte : sur l'empreinte d'un glyphe les cellules sont
+        exactement la couleur du texte (encre) ou de l'ombre ; ailleurs elles appartiennent à l'illustration, dont les
+        texels clairs peuvent avoir la couleur du texte. La lecture reste fermée :
+
+        - l'**encre prouvée** est un pixel uniforme de la couleur du texte dont la cellule d'ombre portée est uniforme
+          de la couleur de l'ombre ; sans encre prouvée, rien n'est lu (``MASKED``), quels que soient les pixels
+          clairs ;
+        - une lecture est un texte de 1 à ``max_chars`` glyphes qui se termine exactement à la colonne ``end_cell``
+          (avance du dernier glyphe comprise) et dont **toute l'empreinte** concorde (encre sur la couleur du texte,
+          ombre sur la couleur de l'ombre) ; toute l'encre prouvée doit se trouver dans cette empreinte ;
+        - zéro lecture avec de l'encre prouvée (glyphe partiel ou masqué, inconnu) ou plusieurs lectures ⇒ illisible ;
+        - les pixels clairs hors empreinte, y compris ceux des cellules non uniformes, sont l'illustration.
+
+        Un style sans ombre est refusé : rien ne distingue alors un glyphe d'un texel clair. Les glyphes sans encre
+        (espace) sont ignorés : l'alphabet est celui de chiffres."""
+        if (self.style.shadow is None or type(end_cell) is not int or type(max_chars) is not int or max_chars < 1):
+            return Field.unknown(Quality.UNREADABLE, captured_at, "lecture sur illustration : style sans ombre")
+        try:
+            text_cells, shadow_cells = self._artwork_cells(frame, rect, end_cell)
+        except _Reject as reject:
+            return Field.unknown(reject.quality, captured_at, reject.evidence)
+        o, rows = self.style.shadow_offset, self.font.height
+        support = np.zeros_like(text_cells)
+        support[:-o, :-o] = shadow_cells[o:, o:]
+        proven = text_cells & support
+        proven[rows:] = False  # sous la hauteur d'un glyphe : jamais de l'encre
+        readings = self._anchored_readings(text_cells, shadow_cells, proven, end_cell, max_chars,
+                                           self.alphabet if alphabet is None else alphabet)
+        if len(readings) > 1:
+            return Field.unknown(Quality.UNREADABLE, captured_at, "lecture ambiguë : plusieurs textes possibles")
+        if readings:
+            return Field.valid(readings[0], Source.SCREEN, TEXT_CONFIDENCE, captured_at,
+                               f"gabarits exacts avec ombre, échelle {self.scale}")
+        if proven.any():
+            return Field.unknown(Quality.UNREADABLE, captured_at,
+                                 "encre prouvée hors de tout texte ancré (glyphe partiel, masqué ou inconnu)")
+        return Field.unknown(Quality.MASKED, captured_at, "aucun glyphe prouvé dans la région")
+
     # -- lecture ----------------------------------------------------------------------------------
 
     def _read(self, frame, rect, captured_at, alphabet, aligned):
@@ -256,6 +298,58 @@ class TemplateGlyphReader:
         if stray[:, :int(glyph_cols[-1]) + 2].any():
             raise _Reject(Quality.UNREADABLE, "pixels de texte sans ombre (zone recouverte ?)")
         return self._pack_columns(accepted[:height])
+
+    def _artwork_cells(self, frame, rect, end_cell):
+        """Grilles (couleur du texte, couleur de l'ombre) des cellules uniformes d'une ligne sur illustration."""
+        scale = self.scale
+        if not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height):
+            raise _Reject(Quality.UNREADABLE, "trame invalide ou région hors de la trame")
+        cells_h, cells_w = rect.height // scale, rect.width // scale
+        if cells_h < self.line_cells or cells_w < max(1, end_cell):
+            raise _Reject(Quality.UNREADABLE, "région trop petite pour une ligne de texte")
+        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+        pixels = pixels.reshape(frame.height, frame.width, 3)
+        sub = pixels[rect.y:rect.y + cells_h * scale, rect.x:rect.x + cells_w * scale]
+        blocks = sub.reshape(cells_h, scale, cells_w, scale, 3)
+        cells = blocks[:, 0, :, 0, :]
+        uniform = (blocks == cells[:, None, :, None, :]).all(axis=(1, 3, 4))
+        return uniform & self._text_mask(cells), uniform & self._match(cells, self.style.shadow)
+
+    def _anchored_readings(self, text_cells, shadow_cells, proven, end_cell, max_chars, alphabet):
+        """Textes dont l'empreinte entière concorde avec les cellules et qui contiennent toute l'encre prouvée."""
+        o, font = self.style.shadow_offset, self.font
+        glyphs = {}
+        for char, glyph in font.glyphs.items():
+            if alphabet is not None and char not in alphabet:
+                continue
+            ink = {(r, c) for c, column in enumerate(glyph.columns) for r in range(font.height) if column >> r & 1}
+            if ink:
+                glyphs[char] = (glyph.advance, sorted(ink), sorted({(r + o, c + o) for r, c in ink} - ink))
+        shape = text_cells.shape
+        found = []
+
+        def fits(char, left):
+            advance, ink, shadow = glyphs[char]
+            if left < 0 or any(not 0 <= c + left < shape[1] or not text_cells[r, c + left] for r, c in ink):
+                return False
+            return all(r < shape[0] and 0 <= c + left < shape[1] and shadow_cells[r, c + left] for r, c in shadow)
+
+        def explore(position, text, footprint):
+            if text:
+                if not (proven & ~footprint).any():
+                    found.append(text)
+            if len(text) == max_chars:
+                return
+            for char, (advance, ink, _) in glyphs.items():
+                left = position - advance
+                if fits(char, left):
+                    grown = footprint.copy()
+                    for r, c in ink:
+                        grown[r, c + left] = True
+                    explore(left, char + text, grown)
+
+        explore(end_cell, "", np.zeros(shape, dtype=bool))
+        return found
 
     @staticmethod
     def _pack_columns(ink):

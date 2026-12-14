@@ -340,9 +340,67 @@ TOOLTIP_DEFAULT_DX = 12  # px GUI : décalage horizontal du positionneur vanilla
 
 
 def _rgb_band(rgb, low, high):
+    """Pixels dans la plage ; ``low`` et ``high`` peuvent aussi être des tableaux diffusables par ligne."""
     red, green, blue = np.moveaxis(rgb, -1, 0)
-    return ((red >= low[0]) & (red <= high[0]) & (green >= low[1]) & (green <= high[1])
-            & (blue >= low[2]) & (blue <= high[2]))
+    low, high = np.asarray(low), np.asarray(high)
+    return ((red >= low[..., 0]) & (red <= high[..., 0]) & (green >= low[..., 1]) & (green <= high[..., 1])
+            & (blue >= low[..., 2]) & (blue <= high[..., 2]))
+
+
+# Le fond de l'infobulle vanilla (0xF0100010) puis son liseré (alpha 0x50) sont dessinés par-dessus ce que la
+# trame montrait déjà : chaque canal du liseré vaut donc ``a*liseré + (1-a)*(0.941*fond + 0.059*dessous)`` avec un
+# dessous inconnu mais compris entre 0 et 255. Cette enveloppe explique la couleur d'un liseré posé sur des icônes
+# voisines et sert de tolérance : aucune couleur hors d'elle n'est acceptée.
+_TOOLTIP_BACKGROUND = (16, 0, 16)
+_TOOLTIP_BACKGROUND_ALPHA = 0xF0 / 255
+_TOOLTIP_BORDER_ALPHA = 0x50 / 255
+_BLEND_MARGIN = 1.5  # arrondis de deux mélanges successifs sur 8 bits
+
+
+def _blend_envelope(border_colors, *, background=False):
+    """Plage ``(bas, haut)`` par canal d'un pixel du fond (ou d'un liseré de couleurs données) sur un dessous
+    quelconque."""
+    low, high = [], []
+    for channel in range(3):
+        values = []
+        for border in border_colors or [None]:
+            for under in (0, 255):
+                value = (_TOOLTIP_BACKGROUND[channel] * _TOOLTIP_BACKGROUND_ALPHA
+                         + under * (1 - _TOOLTIP_BACKGROUND_ALPHA))
+                if not background:
+                    value = (border[channel] * _TOOLTIP_BORDER_ALPHA + value * (1 - _TOOLTIP_BORDER_ALPHA))
+                values.append(value)
+        low.append(max(0, int(np.floor(min(values) - _BLEND_MARGIN))))
+        high.append(min(255, int(np.ceil(max(values) + _BLEND_MARGIN))))
+    return tuple(low), tuple(high)
+
+
+# Liserés vanilla : haut 0x505000FF, bas 0x5028007F, montants dégradés entre les deux.
+_BORDER_TOP, _BORDER_BOTTOM = (80, 0, 255), (40, 0, 127)
+_BLENDED_TOP = _blend_envelope([_BORDER_TOP])
+_BLENDED_BOTTOM = _blend_envelope([_BORDER_BOTTOM])
+_BLENDED_BACKGROUND = _blend_envelope([], background=True)
+
+
+def _side_envelope(rows, scale, height):
+    """Plages ``(bas, haut)`` par ligne de pixels d'un montant : le dégradé du liseré suit la hauteur, avec une
+    marge d'une ligne GUI de part et d'autre pour la position exacte de ses extrémités."""
+    # Une ligne non couverte par une ligne GUI entière reste hors plage : refusée plutôt qu'indéterminée.
+    low, high = np.full((height, 3), 256, int), np.full((height, 3), -1, int)
+    for row in range(rows):
+        start, end = max(0, (row - 1) / (rows + 1)), min(1, (row + 2) / (rows + 1))
+        colors = [tuple(a + (b - a) * at for a, b in zip(_BORDER_TOP, _BORDER_BOTTOM, strict=True))
+                  for at in (start, end)]
+        band = _blend_envelope(colors)
+        low[row * scale:(row + 1) * scale], high[row * scale:(row + 1) * scale] = band
+    return low[:, None, :], high[:, None, :]
+
+
+def _rgb_in_any(rgb, *bands):
+    result = _rgb_band(rgb, *bands[0])
+    for band in bands[1:]:
+        result = result | _rgb_band(rgb, *band)
+    return result
 
 
 def _tooltip_borders_match(pixels, rect, scale, *, full_width=False):
@@ -356,12 +414,14 @@ def _tooltip_borders_match(pixels, rect, scale, *, full_width=False):
     upper = pixels[y - 3 * scale:y - 2 * scale, start:end]
     left = pixels[y:bottom, x - 3 * scale:x - 2 * scale]
     right_edge = pixels[y:bottom, right:right + scale]
-    # Les deux plages du montant gauche couvrent les teintes mesurées sans étendre les autres liserés.
-    return (_rgb_band(lower, (25, 2, 52), (33, 23, 81)).all()
-            and _rgb_band(upper, *TOOLTIP_TOP_BORDER).all()
-            and (_rgb_band(left, (26, 2, 56), (41, 8, 91))
-                 | _rgb_band(left, (30, 7, 83), (41, 35, 98))).all()
-            and _rgb_band(right_edge, (28, 2, 59), (41, 8, 91)).all())
+    side = _side_envelope((bottom - y) // scale, scale, bottom - y)
+    # Chaque côté accepte les plages mesurées d'origine ou l'enveloppe du mélange avec ce qui est dessous.
+    # Les deux plages mesurées du montant gauche couvrent les teintes sans étendre les autres liserés.
+    return (_rgb_in_any(lower, ((25, 2, 52), (33, 23, 81)), _BLENDED_BOTTOM).all()
+            and _rgb_in_any(upper, TOOLTIP_TOP_BORDER, _BLENDED_TOP).all()
+            and (_rgb_in_any(left, ((26, 2, 56), (41, 8, 91)), ((30, 7, 83), (41, 35, 98)))
+                 | _rgb_in_any(left, side)).all()
+            and (_rgb_band(right_edge, (28, 2, 59), (41, 8, 91)) | _rgb_in_any(right_edge, side)).all())
 
 
 def _read_common_tooltip(frame, rect, reader, captured_at):
@@ -391,7 +451,7 @@ def _read_common_tooltip(frame, rect, reader, captured_at):
     # rester dans la même classe, sans vote ni correction de la forme des lettres.
     ink_pixels = _rgb_band(line, (239, 245, 252), TOOLTIP_STYLE.color)
     shadow_pixels = _rgb_band(line, (61, 62, 62), (62, 67, 73))
-    background = _rgb_band(line, (18, 3, 18), (30, 23, 47))
+    background = _rgb_in_any(line, ((18, 3, 18), (30, 23, 47)), _BLENDED_BACKGROUND)
     if not (ink_pixels | shadow_pixels | background).all():
         return unreadable("couleur non reconnue dans l'infobulle")
     ink = ink_pixels.all(axis=(1, 3))
@@ -447,7 +507,7 @@ def locate_tooltip(frame, cursor_xy, scale, line_height) -> tuple[Rect | None, s
     top, bottom = max(0, cy - TOOLTIP_REACH * scale), min(frame.height, cy + TOOLTIP_REACH * scale)
     pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
     pixels = pixels.reshape(frame.height, frame.width, 3)
-    mask = _rgb_band(pixels[top:bottom], *TOOLTIP_TOP_BORDER)
+    mask = _rgb_in_any(pixels[top:bottom], TOOLTIP_TOP_BORDER, _BLENDED_TOP)
     minimum, slack = 3 * scale, 2 * scale
     found = None
     for row in np.flatnonzero(mask.sum(axis=1) >= minimum):

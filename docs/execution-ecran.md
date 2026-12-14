@@ -722,3 +722,33 @@ Essai autorisé le 2026-12-14 sur `94d5105`, Minecraft Java 1.20.6 vanilla en so
 
 Conclusion : échec fermé sur toute la ligne, aucune entrée de transfert émise. Trois limites de lecture à corriger avant de poursuivre la série 1 : (1) quantité d’une pile dont l’icône est claire ; (2) repérage du cadre d’infobulle au-dessus de cases occupées ; (3) pile unique (sans chiffre) d’un objet clair. Les échelles 3 et 2 n’ont pas été essayées pour cette série.
 
+
+### 10.36 Quantité d'une pile dont l'icône est claire (simulation)
+
+Correctif des limites (1) et (3) de 10.35 (quantité d'une icône claire ; pile sans chiffre d'un objet clair). Cause : la lecture exigeait que tout pixel de la couleur du texte de la zone de quantité ait une ombre portée, et rejetait tout pixel de cette couleur hors de la grille d'échelle. Les texels clairs d'une icône (lingot, seau, lit en rendu 3D) ont cette couleur : la case entière devenait illisible, y compris la pile sans chiffre.
+
+**Règle retenue** (`TemplateGlyphReader.read_over_artwork`, utilisée pour les cases de menu ; la pile portée garde la lecture stricte) :
+
+- l'**encre prouvée** est un pixel uniforme de la couleur du texte dont la cellule d'ombre portée est uniforme de la couleur de l'ombre ;
+- une quantité est un texte de 1 à 3 chiffres qui se termine exactement à la colonne 18 de la case et dont toute l'empreinte (encre sur la couleur du texte, ombre sur la couleur de l'ombre) concorde avec les cellules ; toute l'encre prouvée doit se trouver dans cette empreinte ;
+- les pixels clairs hors empreinte, y compris dans des cellules non uniformes, sont l'icône ;
+- encre prouvée sans lecture complète (glyphe partiel, masqué ou inconnu), ou plusieurs lectures ⇒ illisible ; aucune encre prouvée ⇒ pile non annotée (`1`, `DERIVED`), sauf si la garde d'ombre (au moins 4 pixels de la couleur de l'ombre sans chiffre) subsiste ⇒ illisible.
+
+**Pourquoi c'est sûr.** Un chiffre réel laisse toujours des pixels de la couleur du texte avec leur ombre : sa lecture est donc soit complète et ancrée, soit illisible. Un texel d'icône ne peut produire un chiffre qu'en dessinant l'empreinte complète d'un glyphe, ombre comprise, à l'emplacement exact d'un texte aligné à droite. Il ne peut pas non plus faire lire un autre chiffre : un texel clair qui emprunte l'ombre d'un glyphe voisin (cas du lingot ×16, où l'ombre du texel est sous l'encre du « 1 ») reste hors empreinte et est ignoré, alors que l'ancienne règle le comptait comme encre et échouait. Limite inchangée : un chiffre de tête entièrement recouvert, sans résidu, n'est pas détectable.
+
+**Rejeu de la trame réelle de 10.35** (`id4-survol/d7b2e684-1-return_frame.png`, cases 27 à 38, fichier local ignoré par Git) : les douze quantités attendues sont lues, dont lingot de fer ×16 et seau ×2, auparavant illisibles, et le lit ×1 publié `1` (source `DERIVED`) ; les neuf autres sont inchangées. Test de rejeu `RealCountReplayTests`, sauté si la trame ou `config.local.json` manquent. Tests synthétiques : icône claire avec 16, 2 et sans chiffre ; texel clair adossé à l'encre ; texels isolés d'un rendu 3D ; glyphe partiel ou masqué, ombre seule, texte non ancré : illisible ; style sans ombre refusé ; pile portée toujours stricte.
+
+**Statut.** Simulation et rejeu d'une trame réelle seulement ; aucun essai dans Minecraft. À requalifier en direct avec la série 1 (échelle 4, puis 3 et 2). Reste la limite (2) de 10.35, le repérage du cadre d'infobulle, traitée ailleurs.
+
+### 10.37 Cadre d’infobulle au-dessus de cases occupées, en simulation
+
+Correction du constat (2) de 10.35, sans Minecraft ni entrée : vérifiée en simulation et en rejeu passif de trames locales ignorées par Git.
+
+- **Cause confirmée.** Dans les trames de 10.35, le liseré passe bien au-dessus des icônes voisines, mais les plages de couleur mesurées en 10.26 (cases voisines vides) étaient trop étroites. Sur le liseré bas, quelques pixels ont un bleu de 50 pour un minimum accepté de 52 ; sur le montant droit, le bas du dégradé a un bleu de 57 ou 58 pour un minimum de 59. Le repérage ne retenait alors aucun cadre. Les valeurs observées suivent le rendu vanilla : fond `0xF0100010`, puis liseré `0x50` (haut `0x505000FF`, bas `0x5028007F`, montants en dégradé), mélangés à ce que la trame montrait déjà dessous.
+- **Règle.** La couleur d’un pixel de liseré ou de fond est comprise dans l’enveloppe de ce mélange : chaque canal vaut `a·liseré + (1 − a)·(0,941·fond + 0,059·dessous)` pour un dessous quelconque entre 0 et 255, avec 1,5 de marge pour les arrondis. Les montants suivent le dégradé selon la ligne, à une ligne GUI près. Cette enveloppe s’ajoute aux plages mesurées d’origine, qui restent acceptées : toute lecture de 10.26 est conservée. Rien d’autre ne change : cadre **unique** (deux candidats : ambigu), géométrie des quatre côtés cohérente avec l’échelle, fond opaque, encre et ombre exactes, avance des glyphes lue par les gabarits de police. Une couleur hors de l’enveloppe (liseré d’une autre teinte, plus opaque ou plus clair, fond transparent ou d’une autre couleur, un seul pixel étranger) refuse le cadre.
+- **Tests.** Liseré mélangé sur des icônes voisines variées aux échelles 2, 3 et 4 (noms lus, cadre exact), voisines vides inchangé, cinq faux cadres refusés sur icônes, un pixel hors enveloppe refusé sur chacun de trois côtés, deux cadres mélangés ambigus. Un rejeu facultatif des trames locales est ignoré si elles sont absentes.
+- **Rejeu passif.** Les deux trames de survol de 10.35 encore disponibles localement rendent `Iron Ingot` et `Bucket` (l’ancien code : aucun cadre), les six trames de 10.26 rendent toujours `Coal`, et les trames de retour ne donnent aucun nom. Un balayage de curseurs voisins ne produit que le nom attendu ou aucun nom. Les dix autres trames de 10.35 ne sont plus disponibles : la correction reste à qualifier en jeu sur la série 1.
+
+Restent à traiter les constats (1) et (3) de 10.35 (quantités) et la qualification en jeu.
+
+Après la vérification indépendante, l’enveloppe par ligne des montants (`_side_envelope`) est initialisée hors plage : une ligne qu’aucune ligne GUI entière ne couvre est refusée au lieu de dépendre d’une mémoire non initialisée (cas aujourd’hui exclu par la hauteur multiple de l’échelle).

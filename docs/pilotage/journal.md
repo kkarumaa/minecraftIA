@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Quantités des icônes claires et infobulle sur cases occupées (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage ; deux agents Sonnet en parallèle (quantités ; infobulle) ; vérification Haiku.
+- **Objectif de la session** — Corriger les limites de lecture de 10.35, accord du joueur.
+- **Réalisé** — `read_over_artwork` (`screen_text.py`, `screen_menus.py`) : chiffre accepté seulement avec encre et ombre prouvées sur toute son empreinte ancrée (10.36). Enveloppe de mélange du liseré et du fond d’infobulle (`screen_icons.py`), ajoutée aux plages d’origine, cadre toujours unique (10.37). Initialisation hors plage de `_side_envelope` après relecture. README (une phrase), `observation-ecran.md`.
+- **Vérifications** — Simulation : 1 468 tests, 2 sautés, ruff, `compileall`, `pip check`, `git diff --check`. Rejeu des trames réelles locales : 12 quantités justes ; « Iron Ingot », « Bucket » lus, « Coal » inchangé sur les trames de 10.26. Pas de Minecraft.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Requalification de la série 1 en jeu (échelles 4, 3, 2) ; 10 trames de 10.35 non conservées, donc non rejouées ; pile animée ; fermeture par `screen-session` neuve pointeur sur les cases. Commits locaux non poussés.
+- **Passation** — Demander l’autorisation de rejouer la série 1 à l’échelle 4.
+
 ## 2026-12-14 — Série 1 d’objets à l’échelle 4 : premier essai
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

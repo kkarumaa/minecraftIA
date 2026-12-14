@@ -50,7 +50,7 @@ from minecraftia.screen_policy import (
     standard_container_geometry,
 )
 from minecraftia.screen_profile import ClientProfile
-from minecraftia.screen_text import TextStyle
+from minecraftia.screen_text import TemplateGlyphReader, TextStyle
 from minecraftia.state import Uncertain
 
 T = 100.0
@@ -387,12 +387,84 @@ class TestSlotReading(unittest.TestCase):
         self.assertFalse(reading.menu.slots[1].count.ok)
         self.assertIsNone(engine_observation(reading).to_engine().chest_slots)
 
-    def test_text_coloured_icon_pixel_without_shadow_is_unreadable_not_a_count(self):
+    @staticmethod
+    def cell(fixture, index, column, row, scale=2):
+        """Cellule GUI (``column``, ``row`` depuis le haut de la zone de quantité) de la case ``index``."""
+        rect = fixture.rects[f"slot_{index}"]
+        return Rect(rect.x + column * scale, rect.y + (STYLE.count_top + row) * scale, scale, scale)
+
+    def paint_cells(self, fixture, index, cells, color=fx.TEXT):
+        for column, row in cells:
+            fixture = paint(fixture, self.cell(fixture, index, column, row), color)
+        return fixture
+
+    def test_light_icon_texels_in_the_count_zone_do_not_hide_the_quantity(self):
+        slots = [None] * 63
+        slots[0], slots[1], slots[2], slots[3] = (("minecraft:coal", 16), ("minecraft:coal", 2),
+                                                  ("minecraft:torch", 1), ("minecraft:stick", 64))
+        fixture = fx.menu_frame("chest27", slots=slots)
+        fixture = self.paint_cells(fixture, 0, [(5, 0), (6, 0), (3, 4)])  # touche le chiffre « 1 »
+        fixture = self.paint_cells(fixture, 1, [(6, 0), (6, 1), (11, 0)])
+        fixture = self.paint_cells(fixture, 2, [(4, 2), (5, 2), (6, 2), (9, 5)])  # pile sans chiffre
+        fixture = self.paint_cells(fixture, 3, [(c, r) for c in range(2, 5) for r in range(0, 6)])
+        counts = [read(fixture).menu.slots[i].count for i in range(4)]
+        self.assertEqual([c.value for c in counts], [16, 2, 1, 64])
+        self.assertEqual([c.source for c in counts], [Source.SCREEN, Source.SCREEN, Source.DERIVED, Source.SCREEN])
+
+    def test_light_texel_against_the_ink_of_a_digit_is_not_taken_for_ink(self):
+        for char in "23456789":  # cellule vide du glyphe dont l'ombre serait sous l'encre du glyphe
+            ink = {(i // fx.GLYPH_W, i % fx.GLYPH_W) for i, on in enumerate(fx.FONT[char]) if on}
+            holes = [(r, c) for r in range(fx.GLYPH_H - 1) for c in range(fx.GLYPH_W - 1)
+                     if (r, c) not in ink and (r - 1, c - 1) not in ink and (r + 1, c + 1) in ink]
+            if holes:
+                break
+        else:
+            self.fail("police fictive : aucune cellule vide adossée à de l'encre")
+        slots = [None] * 63
+        slots[0] = ("minecraft:coal", int(char))
+        fixture = fx.menu_frame("chest27", slots=slots)
+        row, column = holes[0]
+        fixture = self.paint_cells(fixture, 0, [(18 - fx.ADVANCE + column, row)])
+        self.assertEqual(read(fixture).menu.slots[0].count.value, int(char))
+
+    def test_light_texels_inside_a_cell_of_a_3d_icon_leave_a_unannotated_stack_at_one(self):
         fixture = fx.menu_frame("chest27")
-        rect = fixture.rects["slot_54"]  # la torche : pile non annotée, aucun texte attendu
-        slot = read(paint(fixture, Rect(rect.x + 20, rect.y + 24, 2, 2), fx.TEXT)).menu.slots[54]
+        rect = fixture.rects["slot_54"]  # la torche : pile non annotée
+        for dx, dy in ((20, 21), (22, 21), (26, 25)):  # pixels isolés : jamais un aplat d'une cellule GUI
+            fixture = paint(fixture, Rect(rect.x + dx, rect.y + dy, 1, 1), fx.TEXT)
+        slot = read(fixture).menu.slots[54]
         self.assertTrue(slot.item.ok)
-        self.assertFalse(slot.count.ok)  # un pixel de la couleur du texte sans ombre : jamais « 1 »
+        self.assertEqual((slot.count.value, slot.count.source), (1, Source.DERIVED))
+
+    def test_a_proven_glyph_fragment_is_never_a_smaller_quantity(self):
+        slots = [None] * 63
+        slots[0] = ("minecraft:coal", 64)
+        fixture = fx.menu_frame("chest27", slots=slots)
+        for column in range(3, 8):  # masque tout ou partie du premier chiffre : jamais « 4 »
+            covered = paint(fixture, Rect(self.cell(fixture, 0, column, 0).x, self.cell(fixture, 0, 0, 0).y,
+                                          (12 - column) * 2, 8 * 2), fx.TOOLTIP)
+            count = read(covered).menu.slots[0].count
+            self.assertFalse(count.ok and count.value not in (64,), (column, count))
+        lone = self.paint_cells(fixture, 0, [(2, 3)], fx.SHADOW)  # une ombre sans encre ne passe pas pour une icône
+        self.assertFalse(read(lone).menu.slots[0].count.ok and read(lone).menu.slots[0].count.value != 64)
+
+    def test_light_texel_with_a_shadow_coloured_neighbour_is_unreadable_not_one(self):
+        fixture = fx.menu_frame("chest27")  # torche non annotée : un « début de glyphe » prouvé sans texte entier
+        fixture = self.paint_cells(fixture, 54, [(10, 2)])
+        fixture = self.paint_cells(fixture, 54, [(11, 3)], fx.SHADOW)
+        self.assertFalse(read(fixture).menu.slots[54].count.ok)
+
+    def test_held_stack_count_stays_strict_about_light_pixels(self):
+        from minecraftia.screen_menus import _read_count
+        fixture = fx.menu_frame("chest27")
+        rect = fixture.rects["slot_54"]
+        marked = paint(fixture, Rect(rect.x + 20, rect.y + 24, 2, 2), fx.TEXT)
+        pixels = np.frombuffer(marked.frame.rgb, dtype=np.uint8).reshape(marked.frame.height, marked.frame.width, 3)
+        reader = TemplateGlyphReader(FONT, 2, style=STYLE.count, alphabet="0123456789")
+        strict = _read_count(pixels, rect, 2, reader, STYLE, T, bevel=False)
+        self.assertFalse(strict.ok)  # pile portée : la tolérance de l'icône ne s'y applique pas
+        tolerant = _read_count(pixels, rect, 2, reader, STYLE, T, bevel=True)
+        self.assertEqual(tolerant.value, 1)
 
     def test_shadow_pixels_without_digits_do_not_make_a_unannotated_stack(self):
         fixture = fx.menu_frame("chest27")
@@ -465,6 +537,42 @@ class TestSlotReading(unittest.TestCase):
         before = bytes(fixture.frame.rgb)
         self.assertEqual(read(fixture), read(fixture))
         self.assertEqual(bytes(fixture.frame.rgb), before)
+
+
+class RealCountReplayTests(unittest.TestCase):
+    """Rejeu d'une trame réelle (1.20.6 vanilla, échelle 4, coffre ouvert) : fichiers locaux ignorés par Git ; sauté
+    s'ils sont absents. Cases 27 à 38 : lingot de fer, fer brut, torche, seau, entonnoir, bloc de fer, planches,
+    minerai, four, coffre, lit (sans chiffre), pomme dorée enchantée."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+    CAPTURE = ROOT / "captures" / "qualification-e6" / "id4-survol" / "d7b2e684-1-return_frame.png"
+    EXPECTED = {27: 16, 28: 4, 29: 4, 30: 2, 31: 2, 32: 2, 33: 4, 34: 2, 35: 2, 36: 2, 37: 1, 38: 2}
+
+    def test_counts_over_light_icons_are_read_on_the_real_frame(self):
+        import json
+
+        from runtime.client_files import read_png
+
+        from minecraftia.screen_text import font_from_glyph_sheet
+        config = self.ROOT / "config.local.json"
+        if not self.CAPTURE.is_file() or not config.is_file():
+            self.skipTest("trame réelle ou config.local.json absents (fichiers locaux, non versionnés)")
+        screen = json.loads(config.read_text(encoding="utf-8")).get("screen") or {}
+        if not screen.get("font_path") or not Path(screen["font_path"]).exists():
+            self.skipTest("police du client introuvable (clé screen.font_path)")
+        font = font_from_glyph_sheet(read_png(screen["font_path"], screen.get("font_member")))
+        sheet = read_png(self.CAPTURE)
+        frame = fx.FakeFrame(sheet.width, sheet.height, bytes(sheet.data))
+        prof = ClientProfile(
+            resolution=(sheet.width, sheet.height), version=Field.valid("1.20.6", Source.CONFIG, 0.9, None, "rejeu"),
+            gui_scale=Field.valid(4, Source.DERIVED, 1.0, None, "rejeu"),
+            key_codes=Field.valid((("key.forward", 0x11),), Source.CONFIG, 0.9, None, "rejeu"),
+            reduced_debug_info=Field.valid(False, Source.CONFIG, 0.9, None, "rejeu"))
+        reading = read_interface(frame, prof, captured_at=T, cursor=CursorState(True, (10, 10)), font=font)
+        if reading.menu is None or len(reading.menu.slots) < 39:
+            self.skipTest("la trame locale n'est plus un coffre lisible")
+        counts = {i: reading.menu.slots[i].count.value for i in self.EXPECTED}
+        self.assertEqual(counts, self.EXPECTED)
 
 
 class TestCursor(unittest.TestCase):

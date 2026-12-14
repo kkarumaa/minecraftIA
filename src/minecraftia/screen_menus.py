@@ -604,7 +604,10 @@ def _read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured
 
 
 def _read_count(pixels, rect, scale, reader, style, captured_at, *, bevel):
-    """Quantité d'une case occupée : chiffres alignés à droite en bas ; aucune quantité ⇒ 1 (pile non annotée)."""
+    """Quantité d'une case occupée : chiffres alignés à droite en bas ; aucune quantité ⇒ 1 (pile non annotée).
+
+    ``bevel`` (case d'un menu) : la quantité est lue sur l'icône (``read_over_artwork``) ; sinon (pile portée) la
+    lecture reste stricte, tout pixel clair sans ombre la rend illisible."""
     top = rect.y + style.count_top * scale
     line = reader.line_height
     height, width = pixels.shape[:2]
@@ -624,8 +627,16 @@ def _read_count(pixels, rect, scale, reader, style, captured_at, *, bevel):
             strip = sub[max(first, 0):max((18 * scale) - style.count_top * scale, 0), :]
             if strip.size:
                 strip[color_mask(strip, count_style.color, count_style.tolerance)] = neutral
-    result = reader.read_aligned(_Pixels(right - left, line, sub.tobytes()), Rect(0, 0, right - left, line),
-                                 captured_at=captured_at, alphabet=DIGITS)
+    region = _Pixels(right - left, line, sub.tobytes())
+    if bevel:
+        # Case de menu : la quantité est dessinée sur l'icône, dont les texels clairs peuvent avoir la couleur du texte.
+        # Le texte finit à la colonne 18 (cadre de la case) ; un pixel clair sans ombre appartient à l'icône.
+        result = reader.read_over_artwork(region, Rect(0, 0, right - left, line), captured_at=captured_at,
+                                          end_cell=(right - left) // scale, max_chars=style.max_digits,
+                                          alphabet=DIGITS)
+    else:
+        result = reader.read_aligned(region, Rect(0, 0, right - left, line), captured_at=captured_at,
+                                     alphabet=DIGITS)
     if result.ok:
         text = result.value
         if re.fullmatch(f"[1-9][0-9]{{0,{style.max_digits - 1}}}", text) and int(text) >= 2:

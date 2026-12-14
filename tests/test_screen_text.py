@@ -246,6 +246,149 @@ class FixtureReadingTests(unittest.TestCase):
         self.assertEqual(before, fixture.frame.rgb)
 
 
+class OverArtworkTests(unittest.TestCase):
+    """Texte à ombre dessiné sur une illustration (quantité d'une pile) : ``read_over_artwork``, fond de 18 colonnes."""
+
+    SCALE, COLUMNS, ROWS = 2, 18, 8
+    ICON = (34, 46, 40)  # fond de la trame fictive ; les texels clairs de l'icône ont la couleur du texte
+
+    def reader(self, scale=None, style=STYLE):
+        return TemplateGlyphReader(FONT, scale or self.SCALE, style=style, alphabet="0123456789")
+
+    def frame(self, label=None, paints=(), scale=None):
+        scale = scale or self.SCALE
+        canvas = fx.Canvas(self.COLUMNS * scale, self.ROWS * scale)
+        if label is not None:
+            canvas.text(17 * scale - fx.text_width(label, scale), 0, label, scale)
+        for column, row, color in paints:
+            canvas.rect(column * scale, row * scale, scale, scale, color)
+        return canvas.freeze(), Rect(0, 0, self.COLUMNS * scale, self.ROWS * scale)
+
+    def read(self, frame, rect, scale=None, reader=None, **options):
+        return (reader or self.reader(scale)).read_over_artwork(frame, rect, captured_at=T, end_cell=self.COLUMNS,
+                                                                max_chars=3, **options)
+
+    @staticmethod
+    def ink(char):
+        return {(i // fx.GLYPH_W, i % fx.GLYPH_W) for i, on in enumerate(fx.FONT[char]) if on}
+
+    def diagonal_hole(self):
+        """(chiffre, ligne, colonne) : cellule vide du glyphe, hors de son ombre, dont la diagonale basse est de
+        l'encre (son ombre serait sous le glyphe) : le cas d'un texel clair collé au glyphe."""
+        for char in "23456789":
+            ink = self.ink(char)
+            for row in range(fx.GLYPH_H - 1):
+                for column in range(fx.GLYPH_W - 1):
+                    cell = (row, column)
+                    if cell not in ink and (row - 1, column - 1) not in ink and (row + 1, column + 1) in ink:
+                        return char, row, column
+        self.fail("police fictive : aucune cellule vide adossée à de l'encre")
+
+    def test_clean_quantities_are_read_at_each_scale(self):
+        for scale in (1, 2, 3, 4):
+            for label in ("2", "16", "64", "128"):
+                with self.subTest(scale=scale, label=label):
+                    frame, rect = self.frame(label, scale=scale)
+                    field = self.read(frame, rect, scale)
+                    self.assertEqual((field.value, field.source), (label, Source.SCREEN))
+
+    def test_light_icon_texels_near_the_digits_are_the_icon_not_text(self):
+        char, row, column = self.diagonal_hole()
+        start = 18 - fx.ADVANCE * 2
+        cases = {
+            "far left of the text": [(3, 0, fx.TEXT), (4, 0, fx.TEXT)],
+            "column just before the text": [(start - 1, 0, fx.TEXT), (start - 1, 1, fx.TEXT)],
+            "on the glyph box, shadow hidden under the ink": [(start + column, row, fx.TEXT)],
+            "wide light area of the icon": [(c, r, fx.TEXT) for c in range(0, start - 1) for r in range(3, 7)],
+        }
+        for name, paints in cases.items():
+            with self.subTest(name):
+                frame, rect = self.frame(char + char, paints)
+                self.assertEqual(self.read(frame, rect).value, char + char)
+
+    def test_a_stack_without_digit_is_masked_whatever_the_light_texels(self):
+        scale = self.SCALE
+        for paints in ([], [(5, 2, fx.TEXT)], [(c, 3, fx.TEXT) for c in range(3, 15)]):
+            frame, rect = self.frame(None, paints)
+            self.assertIs(self.read(frame, rect).quality, Quality.MASKED)
+        # texels clairs d'un rendu 3D : pixels isolés à l'intérieur de cellules non uniformes
+        canvas = fx.Canvas(self.COLUMNS * scale, self.ROWS * scale)
+        for x, y in ((9, 1), (10, 1), (13, 6), (14, 9)):
+            canvas.rect(x, y, 1, 1, fx.TEXT)
+        field = self.read(canvas.freeze(), Rect(0, 0, self.COLUMNS * scale, self.ROWS * scale))
+        self.assertIs(field.quality, Quality.MASKED)
+
+    def test_glyph_drawn_without_its_shadow_is_not_proven_text(self):
+        frame, rect = self.frame("16", [(0, 0, fx.BACKGROUND)])
+        shadowless = fx.Canvas(18 * 2, 8 * 2)
+        shadowless.text(17 * 2 - fx.text_width("16", 2), 0, "16", 2, shadow=False)
+        self.assertIs(self.read(shadowless.freeze(), rect).quality, Quality.MASKED)
+        self.assertEqual(self.read(frame, rect).value, "16")
+
+    def test_partial_or_covered_glyph_is_unreadable_never_a_shorter_number(self):
+        start = 18 - fx.ADVANCE * 2
+        for first in "23456789":
+            ink = self.ink(first)
+            # encre de la première colonne dont l'ombre (colonne suivante) reste visible
+            if any(column == 0 and (row + 1, 1) not in ink for row, column in ink):
+                break
+        else:
+            self.fail("police fictive : pas de glyphe à encre prouvée en première colonne")
+        frame, rect = self.frame(first + "4")
+        canvas = fx.Canvas(18 * 2, 8 * 2)
+        canvas.pixels = bytearray(frame.rgb)
+        canvas.rect((start + 2) * 2, 0, 4 * 2, 8 * 2, fx.TOOLTIP)  # masque la droite du premier chiffre
+        self.assertIs(self.read(canvas.freeze(), rect).quality, Quality.UNREADABLE)
+
+    def test_altered_glyph_or_unknown_ink_is_unreadable(self):
+        frame, rect = self.frame("16")
+        canvas = fx.Canvas(18 * 2, 8 * 2)
+        canvas.pixels = bytearray(frame.rgb)
+        row, column = sorted(self.ink("6"))[0]
+        canvas.rect((12 + column) * 2, row * 2, 2, 2, self.ICON)
+        self.assertIs(self.read(canvas.freeze(), rect).quality, Quality.UNREADABLE)
+
+    def test_text_must_end_on_the_anchor_column(self):
+        frame, rect = self.frame("16")
+        reader = self.reader()
+        for end in (17, 19):
+            field = reader.read_over_artwork(frame, rect, captured_at=T, end_cell=end, max_chars=3)
+            self.assertFalse(field.ok)
+        # un chiffre manquant à gauche (hors de la zone du texte) : la lecture reste ancrée sur le dernier glyphe
+        self.assertEqual(self.read(*self.frame("6")).value, "6")
+
+    def test_style_without_shadow_and_invalid_arguments_are_refused(self):
+        frame, rect = self.frame("16")
+        flat = self.reader(style=TextStyle(color=fx.TEXT, shadow=None))
+        self.assertIs(self.read(frame, rect, reader=flat).quality, Quality.UNREADABLE)
+        reader = self.reader()
+        for options in ({"end_cell": 0, "max_chars": 3}, {"end_cell": 18, "max_chars": 0},
+                        {"end_cell": 18.0, "max_chars": 3}, {"end_cell": 40, "max_chars": 3}):
+            self.assertIs(reader.read_over_artwork(frame, rect, captured_at=T, **options).quality, Quality.UNREADABLE)
+        too_far = Rect(frame.width - 10, 0, 100, 16)
+        self.assertIs(self.read(frame, too_far).quality, Quality.UNREADABLE)
+        self.assertIs(self.read(replace(frame, rgb=frame.rgb[:-3]), rect).quality, Quality.UNREADABLE)
+
+    def test_two_readings_of_the_same_cells_are_ambiguous(self):
+        glyph = Glyph.from_rows([[1, 1], [1, 1]], 3)
+        font = GlyphFont({"a": glyph, "b": glyph}, 2)
+        reader = TemplateGlyphReader(font, 1, style=STYLE)
+        canvas = fx.Canvas(6, 3)
+        for x, y, color in ((5, 1, fx.SHADOW), (4, 2, fx.SHADOW), (5, 2, fx.SHADOW),
+                            (3, 0, fx.TEXT), (4, 0, fx.TEXT), (3, 1, fx.TEXT), (4, 1, fx.TEXT)):
+            canvas.rect(x, y, 1, 1, color)
+        field = reader.read_over_artwork(canvas.freeze(), Rect(0, 0, 6, 3), captured_at=T, end_cell=6, max_chars=2)
+        self.assertFalse(field.ok)
+        self.assertIn("ambiguë", field.evidence)
+
+    def test_strict_readers_still_refuse_light_pixels_without_shadow(self):
+        frame, rect = self.frame("16", [(3, 0, fx.TEXT)])
+        strict = self.reader()
+        self.assertIs(strict.read_aligned(frame, rect, captured_at=T, alphabet="0123456789").quality,
+                      Quality.UNREADABLE)
+        self.assertEqual(self.read(frame, rect).value, "16")
+
+
 class VariableWidthTests(unittest.TestCase):
     def setUp(self):
         self.font = GlyphFont({
