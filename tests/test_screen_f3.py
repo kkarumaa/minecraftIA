@@ -274,8 +274,14 @@ class CrossCheckTests(unittest.TestCase):
             bad = read(fx.f3_frame(spec=replace(spec, target=target)), checks=ray)
             self.assertIs(bad.target_block.quality, Quality.INCONSISTENT, target)
             self.assertIs(bad.target_type.quality, Quality.INCONSISTENT, target)
-        # activé par défaut : portée 6,0 et rayon du regard
-        self.assertEqual(F3Checks().target_max_distance, 6.0)
+        # activé par défaut : portée de F3 (20,0) et rayon du regard
+        self.assertEqual(F3Checks().target_max_distance, 20.0)
+        level = fx.F3Spec(position=(4.5, -60.0, 8.5), yaw=0.0, pitch=5.3, target=(4, -61, 26))  # cas mesuré, 1.20.1
+        self.assertTrue(read(fx.f3_frame(spec=level)).target_block.ok)
+        self.assertIs(read(fx.f3_frame(spec=level), checks=F3Checks(target_max_distance=6.0)).target_block.quality,
+                      Quality.INCONSISTENT)  # l'ancienne portée bloquait ce regard au loin
+        beyond = fx.F3Spec(position=(0.5, 64.0, 0.5), yaw=0.0, pitch=0.0, target=(0, 65, 22))
+        self.assertIs(read(fx.f3_frame(spec=beyond)).target_block.quality, Quality.INCONSISTENT)
         self.assertTrue(read(fx.f3_variants()["f3_nominal_s2"]).target_block.ok)
         self.assertEqual(read(fx.f3_variants()["f3_nominal_s2"]).target_block.confidence, 1.0)
         out = read(fx.f3_variants()["f3_target_out_of_range"])

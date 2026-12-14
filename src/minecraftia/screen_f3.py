@@ -159,19 +159,24 @@ class F3Geometry:
 DEFAULT_GEOMETRY = F3Geometry()
 
 
+F3_TARGET_RANGE = 20.0  # blocs : portée du bloc visé affiché par F3 (constatée en jeu, voir F3Checks)
+
+
 @dataclass(frozen=True)
 class F3Checks:
     """Recoupement entre bloc visé, position et orientation, activé par défaut (échec fermé).
 
-    ``target_max_distance`` : portée maximale (œil -> bloc), 6,0 par défaut (portée d'interaction 4,5 de la 1.20.6
-    plus une marge ; cohérent sur la capture 1.20.6 du 2026-12-12 : bloc visé à ~2,2 blocs de l'œil, regard vers le
-    bas, mais une seule capture, à qualifier ; un client moddé peut l'augmenter, ``None`` la supprime) ;
+    ``target_max_distance`` : portée maximale (œil -> bloc), ``F3_TARGET_RANGE`` (20,0) par défaut. F3 n'affiche pas
+    la portée d'interaction (4,5, vérifiée à part avant toute action, ``interactions.near``) mais son propre lancer de
+    rayon : bloc visé lu à ~17,6 blocs de l'œil sur Forge 1.20.1 le 2026-12-14 (l'ancienne valeur de 6,0 rendait
+    alors la lecture incohérente) ; sur 1.20.6 vanilla, seul un bloc à ~2,2 blocs a été lu. Un client moddé peut
+    l'augmenter, ``None`` la supprime ;
     ``target_ray`` : le rayon du regard doit traverser le bloc (marge ``ray_margin``). Les hauteurs d'œil essayées
     couvrent debout, accroupi
     et nageant.
     """
 
-    target_max_distance: float | None = 6.0
+    target_max_distance: float | None = F3_TARGET_RANGE
     target_ray: bool = True
     eye_heights: tuple = (1.62, 1.27, 0.4)
     ray_margin: float = 0.1
@@ -800,7 +805,8 @@ def verify_f3_opened(expectation: F3Expectation, reading: F3Reading, *, seq, cap
 
 
 __all__ = [
-    "DEFAULT_CHECKS", "DEFAULT_FORMAT", "DEFAULT_GEOMETRY", "F3_KEY", "F3_STYLE", "F3Check", "F3Checks",
+    "DEFAULT_CHECKS", "DEFAULT_FORMAT", "DEFAULT_GEOMETRY", "F3_KEY", "F3_STYLE", "F3_TARGET_RANGE", "F3Check",
+    "F3Checks",
     "F3Expectation",
     "F3Format", "F3Geometry", "F3OpenDecision", "F3Reading", "F3State", "F3Verdict", "OpenReason",
     "decide_f3_open", "read_f3", "verify_f3_opened",

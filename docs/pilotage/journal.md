@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Portée du bloc visé en F3
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Corriger le blocage de `look` au loin relevé en 10.56.
+- **Réalisé** — `F3Checks.target_max_distance` passe de 6,0 à `F3_TARGET_RANGE` (20,0) dans `src/minecraftia/screen_f3.py`. Tests dans `tests/test_screen_f3.py`, section 10.57, `observation-ecran.md`.
+- **Vérifications** — Forge 1.20.1, solo, échelle 4 : `look` aligné vers le bas puis vers l’horizon, observation acceptée avec un bloc visé à ~14 blocs ; monde restauré identique. Simulation : voir `etat.md`.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Portée de F3 non mesurée en 1.20.6. Arrêt F8 déclenché par le joueur pendant l’essai, levé avec son accord.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Client moddé Forge 1.20.1, en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.

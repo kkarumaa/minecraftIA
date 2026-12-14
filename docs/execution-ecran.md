@@ -949,10 +949,27 @@ Essai du 2026-12-14, autorisé par le joueur : instance FTB « Minecraft 1.20.1 
 | --- | --- |
 | Version non déclarée | **Défaut corrigé** : la version détectée (1.20.1) n’atteignait pas le profil du client, F3 restait coupé (`unknown_format`). Elle est désormais reprise des métadonnées d’instance (`build_screen_observer`, test `test_an_undeclared_version_comes_from_the_instance_metadata_and_reaches_the_profile`). |
 | F3 de Forge 1.20.1 | Position, lacet, tangage, dimension et immobilité lus ; bloc visé et type (`chest`) lus coffre en vue ; observation acceptée et catalogue complet. |
-| Regard au loin | **Écart de version** : F3 1.20.1 affiche le bloc visé jusqu’à environ 20 blocs, au-delà de la portée de 6 mesurée sur 1.20.6 ; lecture déclarée incohérente et `look` bloqué (`observation_blocked`) sans entrée émise. Contourné par l’opérateur (regard baissé à la souris) ; portée par version à corriger. |
+| Regard au loin | **Écart de version** : F3 1.20.1 affiche le bloc visé jusqu’à environ 20 blocs, au-delà de la portée de 6 mesurée sur 1.20.6 ; lecture déclarée incohérente et `look` bloqué (`observation_blocked`) sans entrée émise. Contourné par l’opérateur (regard baissé à la souris) ; corrigé en 10.57. |
 | `open` | Confirmé, titre `Chest` lu. |
 | `hover` 0 à 5 | Six noms lus : `Osmium Ingot`, `Andesite Alloy`, `Capacitor`, `Infused Alloy` (en jaune), `Cogwheel` (bloc en 3D), `Iron Ingot`. |
 | `learn` (deux appels, 4 survols au plus par appel) | `mekanism:ingot_osmium`, `create:andesite_alloy`, `createaddition:capacitor`, `mekanism:alloy_infused`, `create:cogwheel` appris par leurs noms lus dans les jars des mods ; relecture : les six piles identifiées avec leur quantité (le fer par gabarit vanilla). |
 | `close`, fermeture du jeu, restauration | Confirmés ; monde restauré identique à la référence. |
 
-Restent à qualifier sur ce client : tailles de pile 1.20.1 (sans elles, `transfer_exact` est refusé), échelles 3 et 2, mission de bout en bout, portée du bloc visé par version.
+Restent à qualifier sur ce client : tailles de pile 1.20.1 (sans elles, `transfer_exact` est refusé), échelles 3 et 2, mission de bout en bout.
+
+### 10.57 Portée du bloc visé en F3, en direct
+
+Correctif de l’écart relevé en 10.56 : la portée maximale du recoupement entre bloc visé, position et regard (`F3Checks.target_max_distance`) passe de 6,0 à `F3_TARGET_RANGE` = 20,0 blocs. F3 affiche le bloc rencontré par son propre rayon, plus long que la portée d’interaction : celle-ci (4,5) reste vérifiée à part avant toute action sur un bloc. Le rayon du regard doit toujours traverser le bloc ; au-delà de 20 blocs, la lecture reste incohérente.
+
+Essai du 2026-12-14, autorisé par le joueur, même instance Forge 1.20.1, même monde restauré, sans coffre posé, échelle 4.
+
+| Étape | Résultat |
+| --- | --- |
+| `look 0 5`, `look 0 15` | Alignés, 3 puis 9 impulsions, chacune prouvée par F3 ; aucune lecture incohérente (auparavant bloquées). |
+| `look 0 35` | 12 impulsions prouvées, arrêt à la limite d’impulsions par commande (`max_impulses`), tangage 46,4°. |
+| Retour vers l’horizon (`look 0 -40`, puis `look 0 -18`) | Observation acceptée à chaque fois ; bloc visé lu à environ 3,4 puis 14,1 blocs de l’œil, recoupé avec la position et le regard. |
+| Fermeture, restauration | Jeu fermé, monde restauré identique à la référence. |
+
+Simulation : `test_screen_f3` couvre le cas mesuré (bloc à ~17,6 blocs accepté, refusé avec l’ancienne portée de 6,0) et un bloc au-delà de 20 blocs, refusé. La portée exacte de F3 n’est pas mesurée sur 1.20.6 ; 20 blocs reste une borne constatée en 1.20.1.
+
+Pendant l’essai, le joueur a déclenché l’arrêt F8 : toutes les entrées et quatre tests du protocole ont été refusés (`stopped`) jusqu’à ce qu’il autorise la levée (`mc.py reset-stop`).
