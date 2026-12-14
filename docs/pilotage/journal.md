@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Série 1 d’objets à l’échelle 4 : premier essai
+
+- **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.
+- **Objectif de la session** — Série 1 de I10 à l’échelle 4, autorisée par le joueur.
+- **Réalisé** — Push de `94d5105` avec l’accord du joueur. Monde restauré ; Minecraft relancé par le joueur (fenêtre FTB active : clic en arrière-plan refusé). Douze objets placés ; survols par `screen-session` et capture des trames (`id4_survol.py`) ; lecture seule `mc.py observe` ; mission `json --screen` sur 16 lingots de fer. Section 10.35, dette d’`etat.md`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, échelle 4 : 4 objets plats identifiés ; quantités claires illisibles ; 11 infobulles non repérées (cases voisines occupées), 1 refus pour reflet animé ; transfert refusé avant entrée ; fermeture confirmée par `json`. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Trois limites de lecture à corriger en simulation (quantité d’icône claire, cadre d’infobulle sur cases occupées, pile unique claire). Échelles 3 et 2 de la série non essayées. Jeu ouvert, monde modifié.
+- **Passation** — Proposer au joueur un lot de correction de ces trois limites, à partir des trames locales de 10.35.
+
 ## 2026-12-14 — Abandon de l’attente orpheline et missions aux échelles 3 et 2
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage et aux opérations en jeu.

@@ -708,3 +708,17 @@ Essai autorisé le 2026-12-14 sur `7a34e44` (correctif d’ancrage F3 de 10.31 i
 
 Conclusion : lecture, identification du charbon, survol, confirmation par l’infobulle et transfert sont qualifiés en direct aux échelles 2, 3 et 4 pour la mission de charbon.
 
+### 10.35 Série 1 d’objets à l’échelle 4 : premier essai
+
+Essai autorisé le 2026-12-14 sur `94d5105`, Minecraft Java 1.20.6 vanilla en solo, instance FTB (relancée par le joueur), `MinecraftIA-Qualification` restauré, échelle 4, `en_us`, `config-identification.json`. Préparation par l’opérateur (`/item replace`) dans l’inventaire principal, cases 27 à 38 : lingot de fer ×16, fer brut ×4, torche ×4, seau ×2, entonnoir ×2, bloc de fer ×2, planches de chêne ×4, minerai de fer ×2, four ×2, coffre ×2, lit blanc ×1, pomme dorée enchantée ×2. Captures et lecture locales sous `captures/qualification-e6/serie1/` et `id4-survol/`.
+
+| Constat | Détail |
+| --- | --- |
+| Identification par gabarit | lingot de fer, fer brut, torche, seau : « gabarit unique » ; entonnoir non lu (case sous le pointeur lors de la lecture) ; blocs rendus en 3D, coffre, lit, pomme enchantée : « texel non uniforme », non identifiés, comme prévu. |
+| Quantités | lues pour les piles foncées (fer brut 4, torche 4, planches 4, minerai 2…) ; **illisibles** pour le lingot de fer ×16 et le seau ×2 (« pixels de texte sans ombre ») et pour le lit ×1 (« pixels de la couleur du texte hors de la grille ») : les texels clairs de l’icône touchent la zone de quantité. |
+| Survol | 11 survols sur 12 : « aucun cadre d’infobulle complet près du curseur » alors que l’infobulle est affichée (capture : « Iron Ingot ») ; le liseré semi-transparent du cadre passe au-dessus des icônes des cases voisines occupées, ce que le repérage de 10.26 (cases voisines vides) n’avait pas rencontré. Pomme enchantée : `hover_slot_changed` (reflet animé). |
+| Mission `json --screen` (16 lingots de fer) | `open` confirmé ; `transfer_exact` **refusé avant toute entrée** (« capacité indisponible ») : cases non lues dans l’inventaire. |
+| Fermeture | refusée par une nouvelle `screen-session` (pointeur sur les cases, capacité retirée) ; confirmée par un nouveau processus `json --screen`, qui gare d’abord le pointeur. |
+
+Conclusion : échec fermé sur toute la ligne, aucune entrée de transfert émise. Trois limites de lecture à corriger avant de poursuivre la série 1 : (1) quantité d’une pile dont l’icône est claire ; (2) repérage du cadre d’infobulle au-dessus de cases occupées ; (3) pile unique (sans chiffre) d’un objet clair. Les échelles 3 et 2 n’ont pas été essayées pour cette série.
+
