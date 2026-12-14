@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Client moddé aux échelles 3 et 2
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.
+- **Objectif de la session** — Qualifier le client Forge 1.20.1 aux échelles 3 et 2.
+- **Réalisé** — Section 10.59 ; aucun changement de code.
+- **Vérifications** — Forge 1.20.1, solo, échelles 3 et 2 : survol, apprentissage des objets des mods, relecture et dépôt exact en mission confirmés ; monde restauré identique après chaque échelle. Simulation : voir `etat.md`.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Dépôt d’un objet de mod (taille de pile non couverte).
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Tailles de pile 1.20.1
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.

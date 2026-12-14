@@ -988,4 +988,22 @@ Essai du 2026-12-14, autorisé par le joueur : instance Forge 1.20.1 du joueur, 
 
 Notes d’opérateur : une case sous le pointeur reste illisible (`case sous le curseur`), relue après déplacement du pointeur en zone neutre ; une session d’opérateur ne ferme pas un coffre qu’elle n’a pas ouvert (`close` hors catalogue), fermé alors par Échap.
 
-Restent à qualifier sur ce client : échelles 3 et 2, mission de bout en bout avec des objets de mods.
+Échelles 3 et 2 : voir 10.59.
+
+### 10.59 Client moddé Forge 1.20.1 aux échelles 3 et 2, en direct
+
+Essais du 2026-12-14, autorisés par le joueur : même instance et même monde moddé, restauré avant chaque échelle, `en_us`. Échelle automatique obtenue en redimensionnant la fenêtre (2752 × 900 : échelle 3 ; 2752 × 600 : échelle 2), sans changer aucun réglage du client ; l’échelle est confirmée par la lecture (« pas de 18 x 3 », « gabarits exacts, échelle 2 »). Coffre garni de cinq objets des mods et d’une pile de lingots.
+
+| Étape | Échelle 3 | Échelle 2 |
+| --- | --- | --- |
+| `open`, `close` | Confirmés | Confirmés |
+| `hover` 0 à 5 | Six noms lus (`Osmium Ingot`, `Andesite Alloy`, `Capacitor`, `Infused Alloy`, `Cogwheel`, `Iron Ingot`) | Idem |
+| `learn` (deux appels) | Cinq objets des mods appris à cette échelle | Idem |
+| Relecture du coffre | Objets des mods par empreinte exacte, lingots par gabarit, quantités justes | Idem |
+| Dépôt de 16 lingots en mission `json --screen` | `open`, `transfer_exact`, `close` confirmés, arrivée exactement celle prédite (deux piles existantes), mission vérifiée | `open`, `transfer_exact`, `close` confirmés, arrivée exactement celle prédite (pile identique), mission vérifiée |
+
+Le client moddé Forge 1.20.1 est ainsi qualifié aux échelles 4, 3 et 2 pour la lecture de F3 et du coffre, l’identification des objets des mods par survol, et le dépôt exact des objets vanilla dont la taille de pile est qualifiée.
+
+Notes d’opérateur : (1) au premier passage à l’échelle 3, la relecture a refusé les cases (« curseur absent : objet porté non exclu ») parce que le script d’opérateur plaçait le pointeur hors d’une fenêtre de 900 pixels de haut, refus prudent attendu ; relue après correction du script. (2) Le même passage a réutilisé l’identifiant de mission `q1`, conservé dans la mémoire du monde depuis 10.58 : `mission_create` a été rejoué à l’identique et `mission_execute` refusé (« Cet identifiant désigne déjà une autre requête »), sans aucune entrée ; essai refait avec un identifiant neuf.
+
+Reste à qualifier sur ce client : le dépôt d’un objet de mod, dont la taille de pile n’est jamais couverte par la table.
