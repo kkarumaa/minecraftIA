@@ -973,3 +973,19 @@ Essai du 2026-12-14, autorisé par le joueur, même instance Forge 1.20.1, même
 Simulation : `test_screen_f3` couvre le cas mesuré (bloc à ~17,6 blocs accepté, refusé avec l’ancienne portée de 6,0) et un bloc au-delà de 20 blocs, refusé. La portée exacte de F3 n’est pas mesurée sur 1.20.6 ; 20 blocs reste une borne constatée en 1.20.1.
 
 Pendant l’essai, le joueur a déclenché l’arrêt F8 : toutes les entrées et quatre tests du protocole ont été refusés (`stopped`) jusqu’à ce qu’il autorise la levée (`mc.py reset-stop`).
+
+### 10.58 Tailles de pile et répartition sur Forge 1.20.1, en direct
+
+Table 1.20.1 ajoutée à `stack_sizes.py` : valeurs relues pour la 1.20.6, sans les objets que le jar client 1.20.1 ne connaît pas (`wolf_armor`, ajouté en 1.20.5, relevé en comparant la table aux modèles d’objets du jar). Comme en 1.20.6, une valeur ne sert qu’une fois qualifiée en jeu (`QUALIFIED`) ; un objet de mod n’est jamais couvert (le moteur garde alors la plus grande pile vue).
+
+Essai du 2026-12-14, autorisé par le joueur : instance Forge 1.20.1 du joueur, solo, monde `MinecraftIA-Qualification-Mods` restauré, `en_us`, échelle 4.
+
+| Essai | Résultat |
+| --- | --- |
+| Tailles de pile (procédure de 10.52) | Piles pleines posées par commande d’opérateur, puis un objet de plus par `/give` : lingot de fer, charbon, torche 64 ; perle de l’Ender, seau, boule de neige 16 ; seau d’eau 1. Coffre ouvert par `open` (confirmé), chaque pile pleine lue à cette quantité (cases 27 à 33) et chaque objet de plus dans une autre case de la barre d’action (54 à 60). Les sept valeurs sont ajoutées à `QUALIFIED["1.20.1"]`. |
+| Répartition E6.5, mission `json --screen` | 16 lingots déposés vers un coffre contenant une pile de 56 : `open`, `transfer_exact`, `close` confirmés, « arrivée exactement celle prédite dans la destination (case vide et pile identique) », mission vérifiée. |
+| Fermeture, restauration | Jeu fermé, monde restauré identique à la référence. |
+
+Notes d’opérateur : une case sous le pointeur reste illisible (`case sous le curseur`), relue après déplacement du pointeur en zone neutre ; une session d’opérateur ne ferme pas un coffre qu’elle n’a pas ouvert (`close` hors catalogue), fermé alors par Échap.
+
+Restent à qualifier sur ce client : échelles 3 et 2, mission de bout en bout avec des objets de mods.

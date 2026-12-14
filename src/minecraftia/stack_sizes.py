@@ -15,7 +15,7 @@ Qualifier une valeur : voir la procédure dans ``docs/execution-ecran.md`` (sect
 
 from __future__ import annotations
 
-TABLE_VERSION = "1.20.6"
+TABLE_VERSION = "1.20.6"  # version de référence de la relecture ; autres versions dans ``_TABLES``
 
 _WOODS = ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "bamboo")
 _COLORS = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan",
@@ -82,10 +82,19 @@ _STACK_64 = _ids(
     "barrel", "hopper", "dispenser", "dropper", "piston", "sticky_piston", "observer", "anvil", "ender_chest",
 )
 
-# Table par version : objet -> taille maximale. Un objet absent n'est pas couvert.
+# Objets de la table absents de la 1.20.1 : relevé le 2026-12-14 en comparant la table aux modèles d'objets
+# (``assets/minecraft/models/item/``) du jar client 1.20.1 ; ``wolf_armor`` n'apparaît qu'en 1.20.5.
+_ABSENT_1_20_1 = _ids("wolf_armor")
+
+_TABLE_1_20_6 = {**dict.fromkeys(sorted(_STACK_1), 1), **dict.fromkeys(sorted(_STACK_16), 16),
+                 **dict.fromkeys(sorted(_STACK_64), 64)}
+
+# Table par version : objet -> taille maximale. Un objet absent n'est pas couvert. La 1.20.1 reprend les valeurs
+# relues pour la 1.20.6 (aucun changement de taille connu entre les deux pour ces objets), sans les objets qu'elle
+# ne connaît pas ; ces valeurs ne servent qu'après qualification en jeu (``QUALIFIED``), comme pour la 1.20.6.
 _TABLES: dict[str, dict[str, int]] = {
-    "1.20.6": {**dict.fromkeys(sorted(_STACK_1), 1), **dict.fromkeys(sorted(_STACK_16), 16),
-               **dict.fromkeys(sorted(_STACK_64), 64)},
+    "1.20.6": _TABLE_1_20_6,
+    "1.20.1": {item: size for item, size in _TABLE_1_20_6.items() if item not in _ABSENT_1_20_1},
 }
 
 # Valeurs qualifiées en jeu, par version : seules celles-ci sont utilisées. Vide au départ. Une entrée par objet,
@@ -96,6 +105,14 @@ QUALIFIED: dict[str, dict[str, int]] = {
     # pile pleine lue à cette quantité, un objet de plus donné par /give arrivé dans une autre case
     # (docs/execution-ecran.md, section 10.52).
     "1.20.6": {
+        "minecraft:iron_ingot": 64, "minecraft:coal": 64, "minecraft:torch": 64,
+        "minecraft:ender_pearl": 16, "minecraft:bucket": 16, "minecraft:snowball": 16,
+        "minecraft:water_bucket": 1,
+    },
+    # Qualifié le 2026-12-14, Minecraft Java 1.20.1, Forge 47.4.16 solo (FTB, instance du joueur), échelle 4, monde
+    # de qualification moddé : même preuve, pile pleine lue à cette quantité, un objet de plus par /give arrivé dans
+    # la barre d'action (docs/execution-ecran.md, section 10.58).
+    "1.20.1": {
         "minecraft:iron_ingot": 64, "minecraft:coal": 64, "minecraft:torch": 64,
         "minecraft:ender_pearl": 16, "minecraft:bucket": 16, "minecraft:snowball": 16,
         "minecraft:water_bucket": 1,

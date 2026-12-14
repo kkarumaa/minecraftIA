@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Tailles de pile 1.20.1
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Rendre `transfer_exact` disponible sur Forge 1.20.1 pour les objets vanilla.
+- **Réalisé** — Table 1.20.1 et sept valeurs qualifiées dans `src/minecraftia/stack_sizes.py`, tests dans `tests/test_stack_sizes.py`, section 10.58.
+- **Vérifications** — Forge 1.20.1, solo, échelle 4 : sept tailles confirmées, dépôt de 16 lingots vers une pile de 56 vérifié en mission ; monde restauré identique. Simulation : voir `etat.md`.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Échelles 3 et 2 et mission avec objets de mods sur ce client.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Portée du bloc visé en F3
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.

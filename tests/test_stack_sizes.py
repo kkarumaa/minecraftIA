@@ -41,6 +41,20 @@ class TestStackSizes(unittest.TestCase):
         self.assertTrue(all(item.startswith("minecraft:") for item in table))
         self.assertTrue(set(QUALIFIED["1.20.6"]) <= set(table))
 
+    def test_the_1_20_1_table_drops_later_items_and_is_not_used_before_qualification(self):
+        older, newer = stack_sizes._TABLES["1.20.1"], stack_sizes._TABLES["1.20.6"]
+        self.assertNotIn("minecraft:wolf_armor", older)  # ajouté en 1.20.5
+        self.assertEqual(set(newer) - set(older), {"minecraft:wolf_armor"})
+        self.assertTrue(all(newer[item] == size for item, size in older.items()))
+        self.assertEqual(table_value("minecraft:ender_pearl", "1.20.1"), 16)
+        self.assertIsNone(stack_limit("minecraft:gold_ingot", "1.20.1"))  # dans la table, pas qualifié
+        self.assertEqual(stack_limit("minecraft:iron_ingot", "1.20.1"), 64)  # qualifié en jeu (10.58)
+        for item, size in QUALIFIED["1.20.1"].items():
+            self.assertEqual(table_value(item, "1.20.1"), size)
+        self.assertIsNone(stack_limit("mekanism:ingot_osmium", "1.20.1"))  # objet de mod : jamais couvert
+        with unittest.mock.patch.dict(QUALIFIED["1.20.1"], {"minecraft:wolf_armor": 1}):
+            self.assertIsNone(stack_limit("minecraft:wolf_armor", "1.20.1"))  # absent de la table 1.20.1
+
     def test_doubtful_or_later_items_are_not_covered(self):
         # written_book : relectures en désaccord (1 ou 16) ; music_disc_relic : ajouté après 1.20.6.
         for item in ("minecraft:written_book", "minecraft:music_disc_relic"):
