@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : échelles 3 et 2
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.
+- **Objectif de la session** — Qualifier la fusion E6.5 et les infobulles colorées aux échelles 3 et 2.
+- **Réalisé** — Quatre essais, monde restauré avant chacun (script local `essai_echelle.sh`). Section 10.48.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla solo : tout confirmé aux échelles 3 et 2. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Questions d’`etat.md` en attente du joueur (push, ID5, taille de pile maximale, garde du survol). Commits locaux non poussés.
+- **Passation** — Dette d’`etat.md`.
+
 ## 2026-12-14 — Reprise autonome : potion et infobulles en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.

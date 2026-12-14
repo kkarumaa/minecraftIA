@@ -869,3 +869,14 @@ Essai du 2026-12-14 sur `00814c4` (10.45, 10.46), reprise autonome autorisée pa
 | Survols 27, 28, 29, 30, 27 | « Golden Apple » lu (nom aqua), deux fois ; flèche et potion : `hover_menu_changed` (grande infobulle qui masque le menu), **pointeur regaré** : les survols suivants réussissent (« Iron Ingot ») et `close` est confirmé dans la même session. |
 
 Conclusion : la fausse identification de la potion ne se reproduit pas, un nom coloré se lit, et un survol refusé ne bloque plus la session. Une infobulle qui masque le menu fait toujours refuser le survol (garde inchangée).
+
+### 10.48 Fusion E6.5 et infobulles colorées aux échelles 3 et 2, en direct
+
+Essai du 2026-12-14 sur `9e80587`, reprise autonome autorisée par le joueur : Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde restauré avant chaque essai, `en_us`, échelle automatique (hauteur client 900 puis 700, fenêtre remise à 1104 après l’essai).
+
+| Échelle | Fusion (16 lingots vers une pile de 8 du coffre) | Survols 27, 28, 29, 30, 27 |
+| --- | --- | --- |
+| 3 | `open`, `transfer_exact`, `close` confirmés ; arrivée prédite (pile identique) | « Golden Apple », refus `hover_menu_changed` (flèche, potion) avec pointeur regaré, « Iron Ingot », « Golden Apple » ; `close` confirmé |
+| 2 | idem | idem |
+
+Conclusion : 10.43 et 10.46 sont qualifiés aux échelles 4, 3 et 2.
