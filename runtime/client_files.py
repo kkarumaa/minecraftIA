@@ -12,12 +12,14 @@ import re
 import struct
 import zipfile
 import zlib
+from collections.abc import Mapping
 from ctypes import wintypes as W
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from minecraftia.screen_icons import LANG_KEY
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_profile import (
     EXTENDED_FLAG,
@@ -588,6 +590,127 @@ def open_resource_stack(client_jar, resource_sources, *, max_bytes=MAX_RESOURCE_
             source.close()
         return None, tuple(problems)
     return ResourceStack(opened), ()
+
+
+# --------------------------------------------------------------------------------------------------
+# Noms d'objets des mods installés (identification par infobulle) : jars de ``mods/`` lus en lecture seule.
+# Aucun code de mod n'est chargé ni exécuté : seuls les fichiers de langue JSON sont extraits des archives.
+# --------------------------------------------------------------------------------------------------
+
+MAX_MOD_JARS = 4096  # jars examinés dans ``mods/`` ; les suivants sont ignorés et signalés
+MAX_MOD_LANG_TOTAL = 128 << 20  # octets de langue décompressés au total ; au-delà, les jars suivants sont ignorés
+MAX_MOD_NAMES = MAX_RESOURCE_ENTRIES  # noms retenus au total (même borne que les autres ressources)
+MOD_NAMESPACE = re.compile(r"[a-z0-9_-]+")  # même alphabet que ``LANG_KEY`` (espace de noms d'un identifiant)
+_ARCHIVE_ERRORS = (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, zlib.error, NotImplementedError,
+                   RuntimeError, ValueError, KeyError, OverflowError, Uncertain)
+
+
+@dataclass(frozen=True)
+class ModNames:
+    """Noms d'objets des mods : ``tables`` = un mapping ``clé de langue -> nom`` par jar (clés ``item.<espace>.<nom>``
+    et ``block.<espace>.<nom>`` de l'espace du jar uniquement), ``problems`` = ``Problem`` (jar ignoré, borne atteinte,
+    sans chemin : nom de fichier seulement), ``status`` = comptes pour le contexte."""
+
+    tables: tuple = ()
+    problems: tuple = ()
+    status: Mapping = None
+
+
+def locate_mods_dir(instance_dir):
+    """Dossier ``mods`` du jeu : celui du dossier de ``options.txt`` s'il existe, sinon le premier sous-dossier
+    usuel de l'instance qui en contient un ; ``None`` pour une instance sans mods (vanilla)."""
+    if not instance_dir:
+        return None
+    base = Path(instance_dir)
+    options = locate_options(instance_dir)
+    candidates = ([options.parent] if options is not None else []) + [base / sub if sub else base
+                                                                     for sub in GAME_SUBDIRS]
+    for folder in candidates:
+        try:
+            if (folder / "mods").is_dir():
+                return folder / "mods"
+        except OSError:
+            continue
+    return None
+
+
+def _jar_label(path):
+    name = re.sub(r"[^A-Za-z0-9._+ ()\-]", "?", path.name)
+    return name[:80]
+
+
+def _read_jar_names(path, language):
+    """``(mapping filtré, octets lus)`` des fichiers ``assets/<espace>/lang/<langue>.json`` d'un jar. Seules les
+    clés d'objets et de blocs de l'espace qui porte le fichier sont gardées (jamais ``minecraft``)."""
+    member = re.compile(r"assets/(" + MOD_NAMESPACE.pattern + r")/lang/" + re.escape(language) + r"\.json")
+    table, read = {}, 0
+    with zipfile.ZipFile(path, "r") as archive:
+        if len(archive.NameToInfo) > MAX_RESOURCE_ENTRIES:
+            raise Uncertain("archive : trop d'entrées")
+        for name, info in sorted(archive.NameToInfo.items()):
+            found = member.fullmatch(name)
+            if not found or found.group(1) == "minecraft" or info.is_dir():
+                continue
+            if info.file_size > MAX_LANG_BYTES:
+                raise Uncertain("fichier de langue anormalement volumineux")
+            with archive.open(info) as handle:
+                data = handle.read(MAX_LANG_BYTES + 1)  # la taille annoncée n'est jamais crue
+            read += len(data)
+            namespace = found.group(1)
+            for key, value in parse_lang(data).items():
+                match = LANG_KEY.fullmatch(key)
+                if match and match.group(2) == namespace and "%" not in value:
+                    table[key] = value
+    return table, read
+
+
+def read_mod_names(instance_dir, language):
+    """Noms d'objets des mods de ``<jeu>/mods`` pour la ``language`` active, en lecture seule (jars ouverts comme des
+    archives zip, jamais exécutés ni écrits). Un jar illisible, trop gros ou sans fichier de langue est ignoré
+    (signalé s'il est illisible) : jamais d'échec global. Formats ``.lang`` anciens non couverts. Sans dossier
+    ``mods`` : ``None`` (instance vanilla, rien à signaler)."""
+    folder = locate_mods_dir(instance_dir)
+    if folder is None:
+        return None
+    if not isinstance(language, str) or not LANGUAGE_CODE.fullmatch(language):
+        return ModNames(problems=(Problem("masked", "mods.names", "langue invalide : noms des mods non lus"),),
+                        status={"jars": 0, "with_lang": 0, "names": 0})
+    problems, tables, jars, with_lang, names, total = [], [], 0, 0, 0, 0
+    try:
+        entries = sorted((entry for entry in folder.iterdir() if entry.name.lower().endswith(".jar")),
+                         key=lambda entry: entry.name)
+    except OSError as error:
+        detail = f"dossier mods illisible : {type(error).__name__}"
+        return ModNames(problems=(Problem("unreadable", "mods.names", detail),),
+                        status={"jars": 0, "with_lang": 0, "names": 0})
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        if jars >= MAX_MOD_JARS:
+            problems.append(Problem("masked", "mods.names", f"plus de {MAX_MOD_JARS} jars : les suivants sont ignorés"))
+            break
+        jars += 1
+        try:
+            table, read = _read_jar_names(entry, language)
+        except _ARCHIVE_ERRORS as error:
+            problems.append(Problem("unreadable", "mods.names",
+                                    f"jar ignoré {_jar_label(entry)} : {type(error).__name__}"))
+            continue
+        except RecursionError:
+            problems.append(Problem("unreadable", "mods.names", f"jar ignoré {_jar_label(entry)} : RecursionError"))
+            continue
+        total += read
+        if total > MAX_MOD_LANG_TOTAL or names + len(table) > MAX_MOD_NAMES:
+            problems.append(Problem("masked", "mods.names", "borne de taille atteinte : jars suivants ignorés"))
+            break
+        if table:
+            with_lang += 1
+            names += len(table)
+            tables.append(table)
+    return ModNames(tuple(tables), tuple(problems), {"jars": jars, "with_lang": with_lang, "names": names})
 
 
 # --------------------------------------------------------------------------------------------------

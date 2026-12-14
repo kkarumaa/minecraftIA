@@ -24,6 +24,7 @@ from runtime.client_files import (
     read_configured_lang,
     read_lang,
     read_lang_from_assets,
+    read_mod_names,
     read_png,
     resource_stack_signature,
 )
@@ -32,7 +33,13 @@ from runtime.identity_store import cache_key, cache_path, is_inside, load_templa
 from runtime.screen_source import DesktopApi, Win32FrameSource
 
 from minecraftia.screen_adapter import ScreenAdapter
-from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry, item_names_from_lang
+from minecraftia.screen_icons import (
+    FingerprintIconReader,
+    IconCalibration,
+    IconGeometry,
+    ItemNames,
+    item_names_from_lang,
+)
 from minecraftia.screen_identity import CompositeIconReader, identity_key
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_policy import ScreenPolicy, policy_from_language
@@ -55,11 +62,14 @@ class ScreenObserver(ScreenAdapter):
 
     def __init__(self, *args, calibration_dir=None, startup_problems=(), policy_factory=None, resource_problems=(),
                  identity=None, identity_problems=(), identity_config=None, names_loader=None,
-                 detection_problems=(), **kwargs):
+                 detection_problems=(), mod_names_loader=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.identity_config = identity_config if identity_config is not None else IdentityConfig()
         self.names_loader = names_loader  # ``langue -> mapping`` du fichier de langue du client, en lecture seule
         self._names = {}
+        self.mod_names_loader = mod_names_loader  # ``langue -> ModNames | None`` (jars de ``mods/``, lecture seule)
+        self.mod_problems = ()
+        self.mod_status = None
         self.calibration_dir = calibration_dir
         self.startup_problems = tuple(startup_problems)
         self.policy_factory = policy_factory
@@ -94,8 +104,29 @@ class ScreenObserver(ScreenAdapter):
             mapping = self.names_loader(language)
             if not mapping:
                 raise Uncertain("fichier de langue vide ou absent : les noms d'infobulle ne peuvent pas être comparés")
-            self._names[language] = item_names_from_lang(mapping)
+            names = item_names_from_lang(mapping)
+            if self.mod_names_loader is not None:
+                names = self._with_mod_names(names, language)
+            self._names[language] = names
         return self._names[language]
+
+    def _with_mod_names(self, names, language):
+        """``names`` complétée par les noms des mods installés. Un nom porté par plusieurs identifiants (vanilla et
+        mod, ou deux mods) reste ambigu : la table rend alors tous les identifiants. Jamais d'échec : un mod illisible
+        est ignoré et signalé (``context["mod_names"]``)."""
+        try:
+            found = self.mod_names_loader(language)
+        except Uncertain as error:
+            self.mod_problems = (Problem("unreadable", "mods.names", str(error)),)
+            return names
+        if found is None:
+            return names
+        self.mod_problems, self.mod_status = found.problems, found.status
+        merged = {name: set(ids) for name, ids in names.by_name.items()}
+        for table in found.tables:
+            for name, ids in item_names_from_lang(table).by_name.items():
+                merged.setdefault(name, set()).update(ids)
+        return ItemNames({name: tuple(sorted(ids)) for name, ids in merged.items()})
 
     def adopt_calibration(self, calibration):
         """Persiste ``calibration`` (empreintes apprises par survol, lot ID4) dans le dossier de calibration hors Git
@@ -128,6 +159,9 @@ class ScreenObserver(ScreenAdapter):
         if self.detection_problems:  # clé additive : absente tant que tout est configuré ou détecté
             context["client_paths"] = [{"code": p.code, "field": p.field, "detail": p.detail}
                                       for p in self.detection_problems]
+        if self.mod_status is not None or self.mod_problems:  # additif : absent sans dossier mods (vanilla)
+            context["mod_names"] = {**(self.mod_status or {}), "problems": [
+                {"code": p.code, "field": p.field, "detail": p.detail} for p in self.mod_problems]}
         if self.identity is not None:
             context["identity_sources"] = dict(self.identity.status)
         context["menu_titles"]["source"] = self.titles_source
@@ -254,7 +288,7 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
                           resolution=None, version=None, loader=None, layout=None, font=None, font_path=None,
                           font_member=None, icons=None, calibration_dir=None, policy=None, plugin_titles=None,
                           lang=None, lang_loader=None, reader_options=None, client_jar=None, resource_sources=None,
-                          identity=None, detect_paths=True, **adapter_options):
+                          identity=None, detect_paths=True, mod_names=True, **adapter_options):
     """``ScreenObserver`` prêt pour ``Engine``. Chaque morceau se fournit déjà construit ou se construit :
 
     - ``source`` (``FrameSource``) ou ``api`` + ``hwnd`` (``Win32FrameSource``) ; sans eux, ``DesktopApi`` réel ;
@@ -275,6 +309,10 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
       l'emporte toujours ; ``detect_paths=False`` désactive la détection. Un échec (aucun candidat, plusieurs
       candidats différents, version inconnue) est un ``Problem`` ``client.*`` dans ``context["client_paths"]`` (sans
       chemin), et une erreur explicite seulement si la police manque ;
+    - ``mod_names`` (vrai par défaut) : avec ``instance_dir``, les noms d'objets des mods du dossier ``mods/`` du jeu
+      complètent la table nom -> identifiants de l'infobulle (``read_mod_names``, lecture seule des fichiers de langue
+      de la langue active) ; ``False`` coupe cette lecture. Ignoré si ``lang`` ou ``lang_loader`` est fourni
+      (table explicite, utilisée seule). Sans dossier ``mods/``, rien ne change ;
     - ``policy`` : doit exiger la relecture curseur garé (``ScreenPolicy.strict()``, valeur par défaut). Fournie, elle
       est utilisée telle quelle ; sinon les titres standard de coffre viennent du fichier de langue du client
       (``lang`` : mapping déjà lu, ou ``lang_loader(langue)`` : lecteur ; sans eux, ``screen.lang_path`` ou
@@ -367,13 +405,16 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         names_loader = lambda _language: lang  # noqa: E731 - mapping déjà lu, quelle que soit la langue
     elif lang_loader is not None:
         names_loader = lang_loader
+    mod_names_loader = None
+    if mod_names and instance_dir is not None and not explicit_lang:
+        mod_names_loader = partial(read_mod_names, instance_dir)
     if identity is not None:
         identity_config = identity.config
     return ScreenObserver(source, profile, config, profile_factory=profile_factory, calibration_dir=calibration_dir,
                           startup_problems=problems, policy_factory=policy_factory,
                           resource_problems=resource_problems, identity=identity, detection_problems=detection_problems,
                           identity_problems=identity_problems, identity_config=identity_config,
-                          names_loader=names_loader, **adapter_options)
+                          names_loader=names_loader, mod_names_loader=mod_names_loader, **adapter_options)
 
 
 def _configured_lang(screen, language):

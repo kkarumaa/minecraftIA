@@ -46,7 +46,16 @@ from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
-from minecraftia.engine import RULES, Engine, Observation, Stopped, same_evidence
+from minecraftia.engine import (
+    RULES,
+    Engine,
+    Observation,
+    Stopped,
+    UnidentifiedStack,
+    anonymous_blockers,
+    inventory_view,
+    same_evidence,
+)
 from minecraftia.navigation import angle_difference
 from minecraftia.screen_actions import (
     Decision,
@@ -722,8 +731,9 @@ class ScreenControl:
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
-                 open_settle=OPEN_SETTLE, hover_budget=MISSION_HOVER_BUDGET):
-        if (not isinstance(inputs, ScreenInputs) or type(hover_budget) is not int or hover_budget < 0
+                 open_settle=OPEN_SETTLE, hover_budget=None):
+        if (not isinstance(inputs, ScreenInputs) or hover_budget is not None
+                and (type(hover_budget) is not int or hover_budget < 0)
                 or not hasattr(observer, "observe") or settle < 0
                 or type(open_settle) not in (int, float) or not 0 <= open_settle <= MAX_OPEN_SETTLE
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
@@ -754,7 +764,9 @@ class ScreenControl:
         self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
         # Survol d'identification (ID4) : budget d'apprentissage par mission, empreintes déjà tentées, dernier survol,
         # quantités pertinentes pour la sous-mission en cours (``None`` : aucun apprentissage automatique).
-        self.hover_budget = self.hover_left = hover_budget
+        # Budget : ``hover_budget`` explicite, sinon ``screen.identity.max_hover_per_mission`` (12 par défaut).
+        self.hover_budget = self.hover_left = (self.identity_config.max_hover_per_mission if hover_budget is None
+                                               else hover_budget)
         self.hover_attempted = set()
         self.last_hover = None
         self.last_refusal_detail = ""
@@ -1458,8 +1470,9 @@ class ScreenControl:
         return config if isinstance(config, IdentityConfig) else IdentityConfig()
 
     def reset_hover_budget(self):
-        """Réarme le budget de survols d'apprentissage et l'oubli des empreintes tentées : début d'une mission (le
-        moteur n'a pas de crochet de mission ; l'appelant le fait, voir docs/identification-objets.md ID4)."""
+        """Réarme le budget de survols d'apprentissage et l'oubli des empreintes tentées : début d'une mission. Le
+        moteur n'a pas de crochet de mission : ``screen_managed_session`` l'appelle à chaque ``mission_create`` de
+        ``json``/``mcp --screen`` (docs/identification-objets.md ID4)."""
         self.hover_left, self.hover_attempted = self.hover_budget, set()
 
     def want_identification(self, quantities):
@@ -1627,11 +1640,46 @@ class ScreenControl:
             raise InputRefused("hover_slot_changed", "La case n'est plus la pile confirmée après le survol.")
         return result.read, again
 
+    @staticmethod
+    def _chest_open(read):
+        return (read is not None and read.observation.interface.ok
+                and read.observation.interface.value is Interface.CHEST)
+
     def _learning_wanted(self, read):
         return (self.learn_quantities is not None and self.hover_left > 0 and read is not None
-                and self.suspended is None and self.stack_pending is None
-                and read.observation.interface.ok and read.observation.interface.value is Interface.CHEST
+                and self.suspended is None and self.stack_pending is None and self._chest_open(read)
                 and bool(self._unidentified_slots(read, self.learn_quantities)))
+
+    def learn_for_transfer(self, state, item):
+        """Apprentissage **en mission** (ID4, 10.54) après le refus ``item_unidentified`` d'un ``transfer_exact`` de
+        ``item`` : survole les seules piles de ``state`` qui pourraient être cet objet (``anonymous_blockers``, à défaut
+        les piles non identifiées que les gabarits n'excluent pas), au plus ``max_hover_per_read`` par appel et
+        ``hover_left`` par mission. Rend ``None`` quand l'apprentissage est désactivé (mode sans survol,
+        ``max_hover_per_read`` ou ``max_hover_per_mission`` à 0 : comportement inchangé), sinon un ``LearnReport``.
+        Jamais en vue de jeu, ni suspendu, ni avec un clic de case sans preuve ; jamais de clic ; aucun survol hors de
+        ``learn_by_hover`` (même circuit de validation, mêmes gardes)."""
+        config = self.identity_config
+        if config.mode not in LEARNING_MODES or config.max_hover_per_read < 1 or self.hover_budget < 1:
+            return None
+        if self.suspended is not None or self.stack_pending is not None:
+            return LearnReport("refused", "suspended" if self.suspended is not None else "pending",
+                               budget_left=self.hover_left)
+        if not self._chest_open(self.observer.last_read):
+            return LearnReport("refused", "not_chest", budget_left=self.hover_left)
+        try:
+            size = len(inventory_view(state, "chest"))
+            blockers = anonymous_blockers(state, item) or tuple(
+                (group, position, stack) for group in ("chest", "player")
+                for position, stack in enumerate(inventory_view(state, group))
+                if isinstance(stack, UnidentifiedStack) and (stack.candidates is None or item in stack.candidates))
+        except Uncertain:
+            return LearnReport("refused", "menu_unknown", budget_left=self.hover_left)
+        slots = frozenset(position if group == "chest" else size + position for group, position, _ in blockers)
+        if not slots:
+            return LearnReport("refused", "no_blocker", budget_left=self.hover_left)
+        self._journal("decision", "hover", "mission_learning",
+                      f"transfer_exact {item} : {len(slots)} pile(s) bloquante(s) à survoler.")
+        return self.learn_by_hover(slots=slots, reason=f"mission:{item}")
 
     @staticmethod
     def _unidentified_slots(read, quantities):
@@ -1644,14 +1692,17 @@ class ScreenControl:
                      and (quantities is None or slot.count.value in quantities)
                      and read.interface.thumbnails.get(slot.index) is not None)
 
-    def learn_by_hover(self, quantities=None):
+    def learn_by_hover(self, quantities=None, *, slots=None, reason="operator"):
         """Apprentissage paresseux par survol (I5, S3 -> S4) : pour les piles **non identifiées** pertinentes (de l'une
         des ``quantités``, sinon toutes), au plus ``max_hover_per_read`` survols par appel et ``hover_left`` par
         mission ; une seule case par empreinte inconnue et jamais une empreinte déjà tentée. Chaque survol passe par
         ``hover_slot`` (même circuit de validation). L'empreinte avant et après (pointeur garé) doit être identique,
         puis ``learn_from_hover`` associe le nom d'infobulle à un identifiant du fichier de langue : illisible, absent,
         ambigu, instable ou en collision, rien n'est appris. Une empreinte apprise est écrite dans le dossier de
-        calibration hors Git avant d'être adoptée. Jamais pendant une lecture ; jamais de clic."""
+        calibration hors Git avant d'être adoptée. Jamais pendant une lecture ; jamais de clic.
+
+        ``slots`` (indices de cases) restreint le survol à ces cases (apprentissage en mission : piles bloquantes) et
+        exige le menu de coffre lu ouvert ; ``reason`` est le motif de chaque entrée de journal des survols."""
         def refused(reason, attempts=(), learned=()):
             return LearnReport("refused", reason, tuple(attempts), tuple(learned), self.hover_left)
         config = self.identity_config
@@ -1675,7 +1726,10 @@ class ScreenControl:
         read, why = self._parked_read()
         if read is None:
             return refused(why)
-        slots = self._unidentified_slots(read, None if quantities is None else frozenset(quantities))
+        if slots is not None and not self._chest_open(read):
+            return refused("not_chest")
+        found = self._unidentified_slots(read, None if quantities is None else frozenset(quantities))
+        slots = found if slots is None else tuple(index for index in found if index in slots)
         prints = self._slot_prints(read, slots, icons)
         if prints is None:
             return refused("frame_not_parked")
@@ -1697,7 +1751,7 @@ class ScreenControl:
                 return refused("frame_not_parked", attempts, learned)
             calibration, outcome = learn_from_hover(icons.calibration, before, after[index], result.tooltip, names)
             self._journal("verification", "hover", f"learn_{outcome.status.value}", f"case {index}"
-                          + (f" : {outcome.item}" if outcome.item else f" : {outcome.detail}"))
+                          + (f" : {outcome.item}" if outcome.item else f" : {outcome.detail}") + f" (motif : {reason})")
             attempts[-1] = (index, outcome.status.value)
             if calibration is not icons.calibration and outcome.item is not None:
                 try:
@@ -1850,6 +1904,80 @@ class ScreenControl:
         if name == "observer":
             raise AttributeError(name)
         return getattr(self.observer, name)
+
+
+class LearningEngine(Engine):
+    """``Engine`` de ``json``/``mcp --screen`` : identification **paresseuse et bornée par mission** (ID4, 10.54).
+
+    Un ``transfer_exact`` du catalogue refusé ``item_unidentified`` (refus du moteur ou de la validation du backend,
+    donc avant toute entrée et avant l'enregistrement de la proposition) déclenche, **une seule fois par appel**, le
+    survol des piles qui pourraient être l'objet demandé (``ScreenControl.learn_for_transfer``) : menu de coffre lu
+    ouvert, rien en attente ni suspendu, budget de mission et ``max_hover_per_read`` respectés, jamais de clic. Si au
+    moins un survol a été tenté, le moteur décide **une** fois de plus sur une lecture neuve (jamais celle d'avant les
+    survols). Une pile qui reste non identifiée garde le refus ``item_unidentified`` ; le résultat porte alors la clé
+    additive ``learning`` (motifs, survols, empreintes apprises, budget restant) et le motif en fin de ``reason``. Tout
+    autre résultat est rendu tel quel. Le protocole v1 est inchangé : ``learning`` est un champ additif du détail."""
+
+    def propose(self, name, args, observation, *, before_execute=None):
+        outcome = super().propose(name, args, observation, before_execute=before_execute)
+        learner = getattr(type(self.backend), "learn_for_transfer", None)
+        if (learner is None or name != "transfer_exact" or outcome.get("status") != "refused"
+                or not str(outcome.get("reason", "")).startswith("item_unidentified")
+                or self.pending is not None or self.latest is None):
+            return outcome
+        try:
+            report = learner(self.backend, self.latest, args["item"])
+        except Stopped as error:
+            return {**outcome, "reason": f"{outcome['reason']} Apprentissage interrompu : {error}", "code": "stopped",
+                    "learning": {"status": "stopped", "reason": "stopped"}}
+        except (Uncertain, InputRefused) as error:
+            report = LearnReport("refused", type(error).__name__)
+        if report is None:  # apprentissage désactivé : comportement inchangé
+            return outcome
+        note = {**report.to_dict(), "item": args["item"]}
+        if report.attempts:
+            try:
+                fresh = self.observe()  # lecture neuve : l'ancienne est périmée par les survols
+            except Stopped as error:
+                return {**outcome, "reason": f"{outcome['reason']} Apprentissage interrompu : {error}",
+                        "code": "stopped", "learning": note}
+            except Uncertain as error:
+                note["after"] = f"unreadable: {error}"
+            else:
+                second = super().propose(name, args, fresh, before_execute=before_execute)
+                if second.get("status") == "refused" and str(second.get("reason", "")).startswith("item_unidentified"):
+                    return {**second, "reason": second["reason"] + learning_motive(report), "learning": note}
+                return {**second, "learning": note}
+        return {**outcome, "reason": outcome["reason"] + learning_motive(report), "learning": note}
+
+
+def learning_motive(report):
+    """Phrase de motif de l'apprentissage en mission, ajoutée au refus ``item_unidentified`` qui subsiste."""
+    if not report.attempts:
+        return f" Apprentissage par survol : aucun survol ({report.reason}, budget restant {report.budget_left})."
+    states = ", ".join(status for _, status in report.attempts)
+    return (f" Apprentissage par survol : {len(report.attempts)} survol(s) ({states}), "
+            f"{len(report.learned)} apprise(s), budget restant {report.budget_left}.")
+
+
+def screen_managed_session(engine, memory, world, source, agent, control):
+    """``ManagedSession`` dont ``mission_create`` réarme le budget de survols d'apprentissage de ``control`` : une
+    mission enregistrée (réponse sans erreur) repart avec ``max_hover_per_mission`` survols et sans empreinte déjà
+    tentée ; jamais entre deux actions d'une même mission (``mission_advance``, ``mission_plan``)."""
+    from minecraftia.manager import ManagedSession
+
+    class ScreenManagedSession(ManagedSession):
+        def mission_create(self, mission_id, objective, transfer):
+            try:  # une création rejouée (même identifiant, même contenu) ne réarme jamais le budget
+                known = self.memory.get_mission(*self.scope, mission_id) is not None
+            except Uncertain:
+                known = False
+            result = super().mission_create(mission_id, objective, transfer)
+            if not known:
+                control.reset_hover_budget()
+            return result
+
+    return ScreenManagedSession(engine, memory, world, source, agent)
 
 
 def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,

@@ -41,7 +41,7 @@ class Zone:
 SCREEN_KEYS = ("instance_dir", "plugin_titles", "version", "loader", "font_path", "font_member", "lang_path",
                "lang_member", "assets_dir", "assets_index", "client_jar", "resource_sources", "identity")
 SCREEN_TEXT_KEYS = tuple(key for key in SCREEN_KEYS if key not in ("plugin_titles", "resource_sources", "identity"))
-IDENTITY_KEYS = ("mode", "tolerance", "confirm_by_tooltip", "max_hover_per_read")
+IDENTITY_KEYS = ("mode", "tolerance", "confirm_by_tooltip", "max_hover_per_read", "max_hover_per_mission")
 IDENTITY_MODES = ("auto", "templates", "hover", "off")
 CONFIRM_MODES = ("never", "ambiguous", "mutating")
 MAX_RESOURCE_SOURCES = 16
@@ -54,12 +54,14 @@ class IdentityConfig:
     ``client_jar`` ou ``resource_sources`` est configuré ; ``hover`` et ``off`` les désactivent (le lecteur d'icônes
     reste celui de la calibration locale). ``tolerance`` : écart maximal par canal et par pixel (3 par défaut, comme
     ``screen_templates.DEFAULT_TOLERANCE``). ``confirm_by_tooltip`` et ``max_hover_per_read`` sont validés ici mais
-    n'ont d'effet qu'avec le survol (lot ID4)."""
+    n'ont d'effet qu'avec le survol (lot ID4). ``max_hover_per_mission`` (clé additive, 12 par défaut) : survols
+    d'apprentissage au plus par mission ; 0 désactive l'apprentissage automatique en mission."""
 
     mode: str = "auto"
     tolerance: int = 3
     confirm_by_tooltip: str = "mutating"
     max_hover_per_read: int = 4
+    max_hover_per_mission: int = 12
 
     @property
     def templates_enabled(self):
@@ -149,12 +151,13 @@ def parse_identity_config(data):
         raise Uncertain("screen.identity.mode : " + ", ".join(IDENTITY_MODES) + ".")
     if confirm not in CONFIRM_MODES:
         raise Uncertain("screen.identity.confirm_by_tooltip : " + ", ".join(CONFIRM_MODES) + ".")
-    for key, low, high in (("tolerance", 0, 32), ("max_hover_per_read", 0, 16)):
+    for key, low, high in (("tolerance", 0, 32), ("max_hover_per_read", 0, 16), ("max_hover_per_mission", 0, 64)):
         value = data.get(key, getattr(defaults, key))
         if type(value) is not int or not low <= value <= high:
             raise Uncertain(f"screen.identity.{key} doit être un entier de {low} à {high}.")
     return IdentityConfig(mode, data.get("tolerance", defaults.tolerance), confirm,
-                          data.get("max_hover_per_read", defaults.max_hover_per_read))
+                          data.get("max_hover_per_read", defaults.max_hover_per_read),
+                          data.get("max_hover_per_mission", defaults.max_hover_per_mission))
 
 
 def load_screen_config(path):

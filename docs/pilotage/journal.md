@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Identification par survol en mission et noms des mods (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) ; deux agents Sonnet ; vérification Haiku.
+- **Objectif de la session** — Mettre en œuvre la décision du joueur : identifier les objets non reconnus (blocs en 3D, mods, packs) par survol pendant la mission plutôt que par apprentissage préalable ou rendu 3D.
+- **Réalisé** — 10.54 : `LearningEngine` déclenche `learn_for_transfer` sur un `transfer_exact` refusé `item_unidentified`, survol des seules piles bloquantes, une nouvelle décision sur lecture neuve, budget `identity.max_hover_per_mission` (clé additive, 12, 0 désactive) réarmé par mission nouvelle seulement (correctif : une création rejouée ne réarme pas). Noms d’objets lus aussi dans les fichiers de langue des jars de `mods/` (lecture seule, espace `minecraft` protégé, collisions ambiguës). README, `identification-objets.md`.
+- **Vérifications** — Simulation : 1 609 tests, 2 sautés ; ruff, `compileall`, `pip check`, `git diff --check` ; `test_mission_learning` relancé après correctif.
+- **Décisions** — Celle du joueur (etat.md).
+- **Non terminé / blocages** — Qualification en jeu (coffre de pierre taillée) ; modpack réel. Commit local non poussé.
+- **Passation** — Essai en jeu à autoriser par le joueur.
+
 ## 2026-12-14 — Destination sans case vide : défaut corrigé, E6.5 qualifié
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.

@@ -7,7 +7,7 @@ Règles de tenue : [AGENTS.md, section Reprise et passation](../../AGENTS.md#rep
 Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`, `bloqué`, avec le niveau de preuve : simulation, poids locaux réels, Minecraft (version, chargeur, solo/serveur).
 
 Dernière mise à jour : 2026-12-14.
-Dernière vérification automatisée le 2026-12-14 sur `ca52eb0` augmenté du refus d’un transfert exact à reste prédit (10.53), commité avec cette mise à jour : 1 578 tests en simulation, dont deux sautés, sans échec ; ruff, `compileall` et `pip check` ont réussi.
+Dernière vérification automatisée le 2026-12-14 sur `5b603e9` augmenté de l’identification par survol en mission (10.54) et des noms d’objets des mods, commités avec cette mise à jour : 1 609 tests en simulation, dont deux sautés, sans échec (vérification indépendante, avant le correctif du réarmement par création rejouée, `test_mission_learning` relancé) ; ruff, `compileall`, `pip check` et `git diff --check` ont réussi.
 
 Dernier essai en jeu le 2026-12-14 : destination sans case vide (transfert exact impossible refusé avant tout clic, après correctif) et répartition aux échelles 3 et 2 confirmées. [Bilan 10.53](../execution-ecran.md#1053-destination-sans-case-vide-et-répartition-aux-échelles-3-et-2-en-direct) ; précédents : [10.52](../execution-ecran.md#1052-garde-encadrée-du-survol-tailles-de-pile-et-répartition-en-direct), [10.48](../execution-ecran.md#1048-fusion-e65-et-infobulles-colorées-aux-échelles-3-et-2-en-direct)
 
@@ -33,7 +33,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 1. **ID4 qualifié en direct à l’échelle 4** pour le charbon et la pierre : confirmation par l’infobulle en mission `json` et `mcp --screen`, `learn` et réutilisation après redémarrage (10.27, 10.28). Restent les autres objets, les infobulles colorées ou à plusieurs lignes et les échelles 2 et 3.
 2. **Série 1 (I10).** Qualifiée aux échelles 2, 3 et 4, pile animée comprise (10.38 à 10.41). Restent : infobulles colorées ou à plusieurs lignes (le nom de la pomme enchantée en est une), puis série 2 (pack de ressources, moddé, serveur) avec l’accord du joueur. [Identification des objets](../identification-objets.md)
-3. **Suite.** Qualifier d’autres tailles de pile au besoin des missions ; identifier les blocs rendus en 3D (ils bloquent tout transfert du même coffre, règle ID3) ; `request_reconcile` après un clic réel sans preuve, puis la dette ci-dessous. `memory --backend screen` attend un parcours de bout en bout par la manageuse et l’accord du joueur.
+3. **Suite.** Qualifier en jeu l’identification par survol en mission (10.54) sur un coffre de blocs rendus en 3D ; qualifier d’autres tailles de pile au besoin des missions ; noms des mods à qualifier sur un modpack réel ; `request_reconcile` après un clic réel sans preuve, puis la dette ci-dessous. `memory --backend screen` attend un parcours de bout en bout par la manageuse et l’accord du joueur.
 
 La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant chaque essai. À l’échelle 4, `state` prend 0,13 à 0,17 s en vue de jeu, 0,9 à 1,0 s au premier appel et 0,16 à 0,18 s coffre ouvert. Avec preuves, `open` prend 0,75 s et `close` 0,56 s. Le refus de stationnement de la section 10.11 reste inexpliqué et l’option `--trace-dir` est disponible pour en relever les preuves. [Mesures](../observation-ecran.md) · [Qualification](../execution-ecran.md)
 
@@ -61,6 +61,7 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 | 2026-12-14 | E6.5 : taille maximale des piles tirée d’une table vanilla par version, écrite à la main et relue (la valeur est dans le code du jeu, pas dans ses données), versionnée dans le dépôt ; une valeur n’est utilisée qu’après qualification en jeu ; objet ou version non couverts = règle actuelle (plus grande pile vue). | Joueur |
 | 2026-12-14 | Survol : garde assouplie de façon encadrée quand l’infobulle masque le menu (menu établi juste avant, même fenêtre, curseur sur la case, cadre d’infobulle unique lu, menu revérifié après le retour du pointeur). | Joueur |
 | 2026-12-14 | Pas de `ruff format` : seul `ruff check` reste exigé. | Joueur |
+| 2026-12-14 | Identification des objets non reconnus (blocs en 3D, objets de mod, packs de ressources) par **survol en cours de mission**, paresseux et borné par mission (clé de configuration additive), à la place d’un apprentissage préalable de tous les blocs ou d’un rendu 3D ; noms lus aussi dans les fichiers de langue des mods installés. Remplace la réserve du 2026-12-13 (apprentissage réservé à `learn`). Les infobulles avancées (F3+H) sont écartées : réglage du client. | Joueur |
 
 ## Dette et anomalies connues
 

@@ -40,10 +40,12 @@ def structured(args):
         return serve_backend(args, config, backend)
 
 
-def serve_backend(args, config, backend, streams=None):
+def serve_backend(args, config, backend, streams=None, *, engine_factory=None, session_factory=None):
+    """``engine_factory`` et ``session_factory`` (``(engine, memory, world, source, agent)``) remplacent ``Engine`` et
+    ``ManagedSession`` : le backend écran y branche l'apprentissage par survol en mission (ID4, 10.54)."""
     from minecraftia.engine import VERSION, Engine
 
-    engine = Engine(config, backend)
+    engine = (engine_factory or Engine)(config, backend)
     if args.command == "demo":
         from minecraftia.simulation import run_mission
 
@@ -67,8 +69,8 @@ def serve_backend(args, config, backend, streams=None):
     from minecraftia.memory import WorldMemory
 
     source = "screen" if getattr(args, "screen", False) else "forge" if args.telemetry else "simulation"
-    managed = ManagedSession(engine, WorldMemory(args.memory or ROOT / "reports" / "worlds.sqlite3"),
-                             args.world, source, agent)
+    managed = (session_factory or ManagedSession)(
+        engine, WorldMemory(args.memory or ROOT / "reports" / "worlds.sqlite3"), args.world, source, agent)
     serve(engine, inbound, outbound, agent, managed)
 
 
@@ -236,7 +238,7 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
     entrée. F8 ou le fichier d'arrêt mettent fin au service avant la requête suivante, verrou d'entrées unique et
     ``close()`` à la sortie (relâchement), journal dans ``reports/``. ``--world`` est obligatoire : la mémoire des
     missions est celle des autres backends, avec le monde préfixé ``screen.`` (``ManagedSession``)."""
-    from runtime.screen_control import SESSION_QUALIFICATION
+    from runtime.screen_control import SESSION_QUALIFICATION, LearningEngine, screen_managed_session
 
     if args.world is None:
         raise ValueError("--screen exige --world (mémoire des missions préfixée « screen. »).")
@@ -254,7 +256,9 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
         print(f"Backend écran : des entrées Windows réelles seront envoyées. Journal {path}. "
               "Arrêt d'urgence : F8 ou fichier d'arrêt.", file=sys.stderr)
         try:
-            serve_backend(args, config, control, streams=(journal.requests(source), journal))
+            serve_backend(args, config, control, streams=(journal.requests(source), journal),
+                          engine_factory=LearningEngine,  # identification par survol en mission (ID4, 10.54)
+                          session_factory=lambda *parts: screen_managed_session(*parts, control))
         except BaseException as error:
             journal.status, journal.reason = "error", type(error).__name__
             raise
