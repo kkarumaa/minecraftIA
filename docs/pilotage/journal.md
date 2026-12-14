@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Parcours complet MCP et sous-missions déléguées
+
+- **Agent / modèle** — Claude Code (Opus 5.5) ; manageuse jouée par une session Claude distincte via MCP ; agent local Ollama `qwen3.5:9b` (poids sous `reports/ollama-benchmark/`).
+- **Objectif de la session** — Vérifier le parcours complet depuis l’entrée publique MCP (`mcp --screen`).
+- **Réalisé** — Essai en jeu (10.61) : ouverture déléguée confirmée, dépôt refusé sans entrée (lecture périmée, identité du coffre expirée entre deux appels). Sur décision du joueur, `delegate` accepte une sous-mission (`criteria.steps`, une à huit étapes en un appel) : `src/minecraftia/manager.py`, `src/minecraftia/mcp.py`, tests dans `tests/test_manager.py`, `docs/manager.md`, README.
+- **Vérifications** — Simulation : tests du protocole ; sous-mission de quatre étapes confirmée en 2,4 s avec `qwen3.5:9b`. Minecraft : voir 10.61 (Forge 1.20.1, solo, échelle 4) ; monde restauré identique. Suite complète : voir `etat.md`.
+- **Décisions** — Le joueur préfère déléguer des sous-missions à l’agent local plutôt qu’assouplir la fraîcheur des lectures ou la règle d’identité du coffre ouvert (2026-12-14).
+- **Non terminé / blocages** — Refaire le parcours en jeu avec une sous-mission. Fichier d’arrêt créé à la fin du serveur MCP (dette). Serveur MCP retiré de la configuration locale après l’essai.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Dépôt d’un objet de mod
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.

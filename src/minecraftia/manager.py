@@ -414,17 +414,71 @@ class ManagedSession:
         return self.perform(request_id, request, before, action, role=role, stage=stage_index,
                             journal=records, result=result)
 
-    def delegate(self, mission_id, request_id, objective, criteria):
-        self.text_objective(objective)
+    MAX_STEPS = 8  # étapes d'une sous-mission déléguée
+
+    @staticmethod
+    def delegated_choices(criteria):
+        """Actions candidates d'une délégation : une action, ou ``{"any_of": [...]}`` (une à huit)."""
         if isinstance(criteria, dict) and criteria.keys() == {"any_of"}:
             choices = criteria["any_of"]
             if not isinstance(choices, list) or not 1 <= len(choices) <= 8:
                 raise Uncertain("Déléguer entre une et huit actions candidates.")
         else:
             choices = [criteria]
-        choices = [action_spec(choice) for choice in choices]
-        criteria = {"any_of": choices}
-        request = {"op": "delegate", "mission_id": mission_id, "objective": objective, "criteria": criteria}
+        return [action_spec(choice) for choice in choices]
+
+    def delegate(self, mission_id, request_id, objective, criteria):
+        self.text_objective(objective)
+        if isinstance(criteria, dict) and criteria.keys() == {"steps"}:
+            return self.delegate_steps(mission_id, request_id, objective, criteria["steps"])
+        choices = self.delegated_choices(criteria)
+        request = {"op": "delegate", "mission_id": mission_id, "objective": objective,
+                   "criteria": {"any_of": choices}}
+        return self.delegate_one(mission_id, request_id, request,
+                                 {"objective": objective, "permitted_actions": choices}, choices)
+
+    def delegate_steps(self, mission_id, request_id, objective, steps):
+        """Sous-mission déléguée (ajout additif du protocole v1) : jusqu'à ``MAX_STEPS`` étapes enchaînées dans un
+        seul appel, chacune une délégation ordinaire (décision locale, lecture neuve, ``Engine.propose``, preuve
+        d'effet) enregistrée sous ``<request_id>#<n>``. L'enchaînement s'arrête à la première étape non confirmée :
+        aucune étape n'est retentée, un effet incertain reste à réconcilier par ``request_reconcile`` sur l'étape.
+        Rejouer le même appel relit les étapes enregistrées sans rien renvoyer et ne poursuit qu'après une étape
+        confirmée."""
+        if not isinstance(steps, list) or not 1 <= len(steps) <= self.MAX_STEPS:
+            raise Uncertain(f"Une sous-mission compte entre une et {self.MAX_STEPS} étapes.")
+        if not isinstance(request_id, str) or len(request_id) > 124:
+            raise Uncertain("Identifiant de sous-mission trop long (124 caractères au plus).")
+        plans = [self.delegated_choices(step) for step in steps]
+        self.mission(mission_id)
+        if self.memory.get(*self.scope, request_id) is not None:
+            raise Uncertain("Cet identifiant désigne déjà une autre requête.")
+        plan = [{"any_of": choices} for choices in plans]
+        requests = [(f"{request_id}#{index}", {
+            "op": "delegate", "mission_id": mission_id, "objective": objective, "criteria": {"any_of": choices},
+            "sub_mission": {"request_id": request_id, "step": index, "steps": plan},
+        }) for index, choices in enumerate(plans, 1)]
+        for step_id, request in requests:  # identifiant déjà pris par un autre plan : erreur du client, avant tout
+            self.replay(step_id, request)
+        results = []
+        for index, ((step_id, request), choices) in enumerate(zip(requests, plans, strict=True), 1):
+            payload = {"objective": objective, "step": index, "of": len(plans), "permitted_actions": choices}
+            try:
+                record = self.delegate_one(mission_id, step_id, request, payload, choices)
+            except Uncertain as error:  # refus avant toute entrée : rien n'est enregistré pour cette étape
+                results.append({"request_id": step_id, "status": "refused", "reason": str(error)})
+                break
+            result = record.get("result") or {}
+            results.append({"request_id": step_id, "status": result.get("status", record.get("status")),
+                            "reason": result.get("reason"), "action": result.get("action")})
+            if record.get("status") != "finished" or result.get("status") != "confirmed":
+                break
+        statuses = [step["status"] for step in results]
+        status = ("confirmed" if len(results) == len(plans) and all(s == "confirmed" for s in statuses)
+                  else "uncertain" if "uncertain" in statuses else "refused")
+        return {"request_id": request_id, "mission_id": mission_id, "status": status,
+                "completed": statuses.count("confirmed"), "total": len(plans), "steps": results}
+
+    def delegate_one(self, mission_id, request_id, request, payload, choices):
         previous = self.replay(request_id, request)
         if previous is not None:
             return previous
@@ -441,7 +495,7 @@ class ManagedSession:
         if {cap["name"] for cap in capabilities} != allowed:
             raise Uncertain("Une capacité requise n’est pas disponible.")
         state["memory"] = self.memory.query(self.world, before.reading.dimension, kind="place", limit=8)
-        decision = self.agent.decide({"objective": objective, "permitted_actions": choices}, state, capabilities)
+        decision = self.agent.decide(payload, state, capabilities)
         if decision.get("kind") == "no_decision":
             return self.perform(request_id, request, before, None, journal=records,
                                 result={"status": "refused", "reason": decision["reason"]})

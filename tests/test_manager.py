@@ -123,6 +123,78 @@ class ManagedSessionTests(unittest.TestCase):
             self.assertEqual(session.delegate("collecte", "target", "Viser la source", choice), result)
             sender.assert_called_once()
 
+    @staticmethod
+    def follower():
+        """Agent local qui choisit la première action permise de l'étape."""
+        agent = Mock()
+        agent.decide.side_effect = lambda objective, state, caps: {"kind": "action",
+                                                                     **objective["permitted_actions"][0]}
+        return agent
+
+    SUB_MISSION = [{"name": "target", "args": {"target": [102, 65, 100]}}, {"name": "open", "args": {}},
+                   {"name": "transfer_exact", "args": {"direction": "take", "item": ITEM, "quantity": 12}},
+                   {"name": "close", "args": {}}]
+
+    def test_a_delegated_sub_mission_chains_its_steps_in_one_call_and_replays_without_sending(self):
+        agent = self.follower()
+        session = self.session(agent=agent)
+        session.mission_create("collecte", "Prendre les lingots de la source", None)
+        criteria = {"steps": self.SUB_MISSION}
+        with patch.object(self.engine.backend, "execute", wraps=self.engine.backend.execute) as sender:
+            result = session.delegate("collecte", "sous", "Prendre les lingots de la source", criteria)
+            self.assertEqual((result["status"], result["completed"], result["total"]), ("confirmed", 4, 4))
+            self.assertEqual([step["request_id"] for step in result["steps"]], [f"sous#{n}" for n in range(1, 5)])
+            self.assertEqual(sender.call_count, 4)
+            self.assertEqual(agent.decide.call_count, 4)
+            self.assertEqual(agent.decide.call_args_list[2].args[0]["step"], 3)
+            self.assertEqual(session.delegate("collecte", "sous", "Prendre les lingots de la source", criteria),
+                             result)
+            self.assertEqual(sender.call_count, 4)  # rejouée : aucune entrée renvoyée, aucune inférence
+            self.assertEqual(agent.decide.call_count, 4)
+        self.assertEqual(session.request_status("sous#3")["result"]["status"], "confirmed")
+        with self.assertRaises(Uncertain):  # même identifiant, autre plan
+            session.delegate("collecte", "sous", "Prendre les lingots de la source", {"steps": self.SUB_MISSION[:2]})
+        with self.assertRaises(Uncertain):  # l'identifiant d'une étape n'est pas réutilisable comme sous-mission
+            session.delegate("collecte", "sous#1", "Autre", {"steps": self.SUB_MISSION[:1]})
+
+    def test_a_sub_mission_stops_at_the_first_step_that_is_not_confirmed(self):
+        agent = self.follower()
+        session = self.session(agent=agent)
+        session.mission_create("collecte", "Prendre les lingots", None)
+        steps = [self.SUB_MISSION[0], self.SUB_MISSION[2], self.SUB_MISSION[3]]  # transfert sans ouverture
+        with patch.object(self.engine.backend, "execute", wraps=self.engine.backend.execute) as sender:
+            result = session.delegate("collecte", "sans-ouverture", "Prendre les lingots", {"steps": steps})
+            self.assertEqual(result["status"], "refused")
+            self.assertEqual((result["completed"], len(result["steps"])), (1, 2))
+            self.assertEqual(sender.call_count, 1)  # seule la visée a été envoyée
+        agent.decide.side_effect = None
+        agent.decide.return_value = {"kind": "no_decision", "reason": "Rien de sûr."}
+        refused = session.delegate("collecte", "abstention", "Prendre", {"steps": self.SUB_MISSION})
+        self.assertEqual((refused["status"], refused["completed"]), ("refused", 0))
+        self.assertEqual(refused["steps"][0]["reason"], "Rien de sûr.")
+        with self.assertRaises(Uncertain):
+            session.delegate("collecte", "vide", "Prendre", {"steps": []})
+        with self.assertRaises(Uncertain):
+            session.delegate("collecte", "trop", "Prendre", {"steps": [self.SUB_MISSION[3]] * 9})
+
+    def test_an_uncertain_step_ends_the_sub_mission_and_blocks_the_next_one(self):
+        session = self.session("uncertain", agent=self.follower())
+        session.mission_create("collecte", "Prendre", None)
+        result = session.delegate("collecte", "incertaine", "Prendre", {"steps": self.SUB_MISSION})
+        self.assertIn(result["status"], ("uncertain", "refused"))
+        if result["status"] == "uncertain":
+            self.assertEqual(result["steps"][-1]["status"], "uncertain")
+            following = session.delegate("collecte", "suivante", "Prendre", {"steps": self.SUB_MISSION[3:]})
+            self.assertEqual((following["status"], following["completed"]), ("refused", 0))
+            self.assertIn("réconcili", following["steps"][0]["reason"])
+
+    def test_the_mcp_schema_publishes_sub_missions(self):
+        session = self.session(agent=self.follower())
+        tools = tools_for(self.engine, session.agent, session)
+        delegate = next(tool for tool in tools.values() if tool["name"].endswith("delegate"))
+        options = delegate["inputSchema"]["properties"]["criteria"]["anyOf"]
+        self.assertTrue(any("steps" in option.get("properties", {}) for option in options))
+
     def test_json_and_offline_cli_share_memory(self):
         cli = [sys.executable, str(ROOT / "scripts/mc.py")]
         requests = [

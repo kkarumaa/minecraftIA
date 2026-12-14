@@ -19,8 +19,12 @@ TRANSFER_PLAN = {"anyOf": [MISSION, object_schema({
 OBJECTIVE = {"anyOf": [{"type": "object"}, {"type": "string", "minLength": 1}]}
 TEXT = {"type": "string", "minLength": 1}
 ACTION = ACTION_SCHEMA
-CRITERIA = {"anyOf": [ACTION, object_schema({
+CHOICE = {"anyOf": [ACTION, object_schema({
     "any_of": {"type": "array", "items": ACTION, "minItems": 1, "maxItems": 8},
+})]}
+# Ajout additif du protocole v1 : ``steps`` délègue une sous-mission de une à huit étapes enchaînées dans un appel.
+CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
+    "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
 REQUEST = {"request_id": TEXT}
 TRACKED = {"mission_id": TEXT, **REQUEST}
@@ -54,7 +58,8 @@ def tools_for(engine, agent, managed=None):
             "mission_execute": ("Associer une action validée au journal de la mission.", {
                 **TRACKED, "action": ACTION, "observation": REFERENCE,
             }),
-            "delegate": ("Déléguer une action bornée au modèle local avec son critère de succès.", {
+            "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
+                         "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères.", {
                 **TRACKED, "objective": TEXT, "criteria": CRITERIA,
             }),
             "execute": ("Exécuter une action validée avec une référence d’observation.", {

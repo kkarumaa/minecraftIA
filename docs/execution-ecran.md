@@ -1021,3 +1021,19 @@ Essais du 2026-12-14, autorisés par le joueur : instance Forge 1.20.1 du joueur
 Le dépôt d’un objet de mod est donc qualifié sur ce client quand l’arrivée se prouve sans taille de pile : case vide, ou pile identique dont le total ne dépasse pas une pile déjà lue du même objet ; sinon il est refusé sans entrée, comme prévu.
 
 Notes d’opérateur : (1) au premier passage, le jeu n’avait pas fini de charger quand le script a cliqué l’écran titre ; les missions ont été refusées sans entrée (« Écran non pris en charge », puis perte du premier plan) et les commandes de préparation tapées sur l’écran titre sont restées sans effet. (2) Après le refus du cas B, le coffre est resté ouvert (la manageuse d’essai s’arrête au premier refus) ; la préparation du cas C, tapée dans le menu, est restée sans effet et `open` a été refusé (« Capacité indisponible ») ; coffre fermé par Échap, cas C refait.
+
+### 10.61 Parcours complet par une manageuse MCP, en direct
+
+Essai du 2026-12-14, autorisé par le joueur : premier parcours depuis l’entrée publique MCP. Serveur `mc.py mcp --screen --world MinecraftIA-Qualification-Mods` enregistré dans la configuration MCP **locale** de Claude Code (`claude mcp add -s local`, hors Git) le temps de l’essai, puis retiré ; agent local Ollama 0.40.21 `qwen3.5:9b` (profil `gpu-standard`) ; une session Claude distincte joue l’IA manageuse et ne pilote que par les outils MCP. Client Forge 1.20.1 du joueur, solo, échelle 4, monde moddé restauré ; vue préparée par l’opérateur (F3, coffre visé). Demande du joueur : « Range mes 16 lingots de fer dans le coffre devant moi. »
+
+| Étape | Résultat |
+| --- | --- |
+| `context`, `state`, `mission_create`, `mission_define` | Mission et cinq critères vérifiables enregistrés (coffre ouvert, effets d’`open` et de `transfer_exact`, plus de fer côté joueur, au moins 16 au coffre). |
+| `delegate` (ouverture, agent local) | L’agent local choisit `open` ; **confirmé** sur le bon coffre. |
+| `mission_execute` (dépôt), premier essai | **Refusé avant toute entrée** : « Une lecture récente de la session est nécessaire » ; la manageuse met plus de 1,5 s entre `state` et l’action. |
+| `mission_execute` (dépôt), révision 2 | **Refusé avant toute entrée** : `transfer_exact` retiré du catalogue (`masked`, `menu.open_chest` manquant). |
+| `mission_verify`, `mission_status` | Ouverture confirmée, dépôt non fait, mission `in_progress`, aucune attente. |
+
+Cause : le moteur suppose une observation presque continue. L’identité du coffre ouvert est portée de lecture en lecture tant que deux lectures se suivent à moins de `max_open_gap` (5 s) ; entre deux appels de la manageuse (2 à 10 s de réflexion), elle expire, et le bloc visé lu dans F3 derrière le menu ne sert qu’à l’invalider. Décision du joueur : ne pas assouplir ces gardes, mais **déléguer une sous-mission à l’agent local**, comme le prévoit la finalité du produit. `delegate` accepte désormais `criteria.steps` (une à huit étapes enchaînées dans un seul appel, [sous-mission déléguée](manager.md#sous-mission-déléguée-delegate-avec-criteriasteps)) ; en simulation avec `qwen3.5:9b`, quatre étapes (visée, ouverture, prise, fermeture) sont confirmées en 2,4 s. Le parcours en jeu avec sous-mission reste à refaire.
+
+Constat annexe : à la fin de la session manageuse, l’arrêt de son serveur MCP (`input_closed`) a créé le fichier d’arrêt d’urgence à la même seconde (garde-fou du moniteur d’entrées quand le processus se termine sans relâchement confirmé). Les tests du protocole sont alors refusés (`stopped`) jusqu’à `mc.py reset-stop`, levé ici après avoir attribué l’origine.
