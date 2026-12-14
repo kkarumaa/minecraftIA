@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : potion et infobulles en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.
+- **Objectif de la session** — Qualifier `00814c4`.
+- **Réalisé** — Monde restauré, instance relancée ; survols et lecture seule des quatre objets. Section 10.47.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla solo, échelle 4 : potion non identifiée (plus `glass_bottle`), « Golden Apple » lu, pointeur regaré après les refus, `close` confirmé. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Échelles 3 et 2 de ces cas ; infobulle masquant le menu (décision du joueur). Commits locaux non poussés.
+- **Passation** — Suite de la dette d’`etat.md`.
+
 ## 2026-12-14 — Reprise autonome : potion et infobulles (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome ; deux agents Sonnet ; vérification Haiku.

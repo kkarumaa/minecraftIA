@@ -858,3 +858,14 @@ Constats de la même capture : nom aqua « Golden Apple » illisible (« couleur
 - **Plusieurs lignes.** `_tooltip_frame_rows` reconnaît le cadre entier (zone de texte de `(L + 1) · n + 1` lignes GUI pour n ≥ 2 lignes, L = 9), liserés revérifiés sur toute la hauteur ; seule la première ligne est lue, l’interligne sous le titre doit être du fond ; hauteur inattendue, cadre incomplet ou ambigu refusés.
 - **Retour du pointeur.** Le déplacement de retour (`ClickSequencer.leave`) reste permis quand le menu n’est plus établi sur la trame de garde, si la fenêtre est la même, le curseur visible encore sur la case survolée, l’interface lue comme le menu attendu ou `UNKNOWN` (cas d’une infobulle qui masque le menu ; monde, pause ou autre menu reconnus refusent le retour) et un cadre d’infobulle visible près du curseur (`has_tooltip_frame`) ; un seul déplacement, ni bouton ni touche, stationnement prouvé comme avant. Le survol lui-même exige toujours le menu établi : une infobulle qui masque le menu reste refusée.
 - **Rejeu.** « Golden Apple » et « Arrow of Swiftness » lus sur les trames locales ; trames de 10.26 et 10.37 inchangées. Simulation et rejeu seulement.
+
+### 10.47 Potion, pomme dorée et flèche, en direct
+
+Essai du 2026-12-14 sur `00814c4` (10.45, 10.46), reprise autonome autorisée par le joueur : Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde restauré, échelle 4, `en_us`. Cases 27 à 30 : pomme dorée ×4, flèche de rapidité ×4, potion de rapidité ×1, lingot de fer ×16.
+
+| Étape | Résultat |
+| --- | --- |
+| Lecture seule, coffre ouvert | potion : « aucun gabarit ne correspond » (plus `glass_bottle`) ; pomme dorée : `identity_ambiguous` (pomme dorée ou enchantée) ; flèche : non identifiée ; lingot : « gabarit unique ». |
+| Survols 27, 28, 29, 30, 27 | « Golden Apple » lu (nom aqua), deux fois ; flèche et potion : `hover_menu_changed` (grande infobulle qui masque le menu), **pointeur regaré** : les survols suivants réussissent (« Iron Ingot ») et `close` est confirmé dans la même session. |
+
+Conclusion : la fausse identification de la potion ne se reproduit pas, un nom coloré se lit, et un survol refusé ne bloque plus la session. Une infobulle qui masque le menu fait toujours refuser le survol (garde inchangée).
