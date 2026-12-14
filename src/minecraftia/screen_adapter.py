@@ -84,6 +84,19 @@ class ScreenAdapter:
                 limits["removed"] = removal.to_dict()
         if name == "transfer_exact":
             limits["stack"] = "Cases lues curseur garé ; clic de case précédé d'une relecture garée (section 5)."
+            limits["destination"] = (
+                "Une case vide lue ou des piles identiques à remplir dans l'autre inventaire ; toutes les cases de "
+                "destination lues avant l'arrivée prédite.")
+            limits["fill_rule"] = (
+                "Règle de Minecraft modélisée : fusion dans les piles identiques non pleines (ordre des cases, inversé "
+                "vers l'inventaire du joueur), puis tout le reste dans la première case vide ; sans case vide, le "
+                "reste demeure dans la source.")
+            limits["stack_size"] = (
+                "Taille maximale de pile jamais supposée : sans valeur fiable, une pile identique n'est acceptée que "
+                "si la pile entière y tient avec certitude ; sinon refus avant entrée (stack_precondition).")
+            limits["proof"] = (
+                "Arrivée comparée à la prédiction : somme exacte, seules les cases prédites changent, source vidée ou "
+                "réduite du reste prédit ; toute autre différence suspend (other_state).")
             limits["unidentified"] = (
                 "Une pile non identifiée (objet inconnu, quantité lue) n'est jamais une source ni une destination ; "
                 "elle est tolérée seulement si elle ne peut pas être l'objet demandé, sinon refus item_unidentified "

@@ -1379,10 +1379,15 @@ class TestTransfer(StackCase):
         self.assertEqual(self.source.slots[0], ("minecraft:iron_ingot", 12))
         self.build()
         self.source.slots[40], self.source.slots[41] = ("minecraft:cobblestone", 50), ("minecraft:cobblestone", 20)
+        done = self.control.transfer_slot(1)  # taille maximale de pile inconnue : la répartition n'est pas prouvable
+        self.assertEqual((done.status, done.reason), ("refused", "stack_precondition"), done)
+        self.assertEqual(self.left_presses(), [])
+        self.source.slots[40], self.source.slots[41] = ("minecraft:cobblestone", 20), None
+        self.source.slots[1] = ("minecraft:cobblestone", 10)  # 20 + 10 tient avec certitude (pile de 64 vue ailleurs)
+        self.source.slots[5] = ("minecraft:cobblestone", 64)
         done = self.control.transfer_slot(1)
         self.assertEqual((done.status, done.reason), ("done", "transfer_done"), done)
-        self.assertEqual(sum(slot[1] for slot in self.source.slots[27:] if slot and slot[0].endswith("cobblestone")),
-                         134)
+        self.assertEqual(self.source.slots[40], ("minecraft:cobblestone", 30))
         self.assertEqual(len(self.left_presses()), 1)
 
     def test_an_anonymous_stack_is_proven_by_quantity_and_matching_picture(self):

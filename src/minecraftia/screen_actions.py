@@ -49,7 +49,14 @@ from .screen_input import (
 )
 from .screen_layout import pixels_of
 from .screen_menus import carried_zone, region_thumbnail, same_stack_rendering
-from .screen_observation import ANIMATED_PREFIX, BLOCKING_PROBLEMS, PLAYER_SLOTS, Interface, animated_token
+from .screen_observation import (
+    ANIMATED_PREFIX,
+    BLOCKING_PROBLEMS,
+    PLAYER_SLOTS,
+    Interface,
+    animated_token,
+    unidentified_reason,
+)
 from .screen_policy import ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile, ProfileReason
 from .screen_reader import ScreenRead
@@ -491,6 +498,9 @@ class TransferExpectation(StackExpectation):
     du conteneur de destination (l'autre inventaire), seules autorisées à changer avec la case source."""
 
     targets: tuple = ()
+    predicted: tuple = ()  # ((case, (objet, quantité après)), ...) : arrivées prédites (objet identifié)
+    remainder: int = 0  # quantité qui reste dans la source (0 : source vidée)
+    limit: int | None = None  # taille maximale de pile utilisée par la prédiction (``None`` : inconnue)
 
 
 def _content(slot, thumbnail):
@@ -573,25 +583,100 @@ def _anonymous_context(read):
             and not any(problem.code in BLOCKING_PROBLEMS for problem in observation.problems))
 
 
-def prepare_transfer(read, index):
+def fill_order(size, source):
+    """Cases de destination d'un Maj + clic de la case ``source`` dans l'ordre où Minecraft les parcourt
+    (``quickMoveStack`` du coffre) : l'inventaire du joueur en ordre **inversé** (dernière case de la barre d'abord)
+    pour une source du conteneur, le conteneur en ordre croissant pour une source du joueur."""
+    container = size - PLAYER_SLOTS
+    return tuple(range(size - 1, container - 1, -1)) if source < container else tuple(range(container))
+
+
+def _may_receive(menu, source, item, slot):
+    """Vrai si la pile non identifiée ``slot`` du menu pourrait être ``item`` (règle ID3 de
+    ``engine.anonymous_blockers``) : écartée seulement si le gabarit de l'objet est confirmé par la source et si les
+    candidats complets de la pile l'excluent."""
+    proven = menu.slots[source].item.candidates is not None and item in menu.slots[source].item.candidates
+    candidates = menu.slots[slot].item.candidates
+    return not (proven and candidates is not None and item not in candidates)
+
+
+def _predict_transfer(menu, before, source, item, count, order, limit):
+    """Effet prédit d'un Maj + clic de la pile identifiée ``(item, count)`` : ``({case: (objet, quantité)}, reste)``.
+    Règle vanilla : la pile remplit d'abord, dans l'ordre ``order``, les piles identiques non pleines (jusqu'à la taille
+    maximale), puis va **tout entière** dans la première case vide ; sans case vide le reste demeure dans la source.
+
+    La taille maximale n'est jamais devinée : sans ``limit``, une pile identique n'est prédite que si la pile entière y
+    tient avec certitude (quantité vue d'une pile du même objet, qui minore la taille maximale). Refus sans entrée
+    (``InputRefused``) quand la prédiction n'est pas sûre : case non lue ou pile non identifiée qui pourrait recevoir
+    l'objet avant que la pile soit absorbée, capacité inconnue, rien ne peut arriver."""
+    seen = max((c[1] for c in before if isinstance(c, tuple) and c[0] == item and type(c[1]) is int), default=count)
+    if limit is not None and seen > limit:
+        raise InputRefused("stack_precondition", "Taille de pile fournie inférieure à une pile lue du même objet.")
+    changes, remaining = {}, count
+    for target in order:  # première passe : piles identiques de toute la destination
+        if remaining == 0:
+            break
+        content = before[target]
+        if content is False:
+            raise InputRefused("stack_precondition",
+                               "Case de destination non lue : l'arrivée ne peut pas être prédite, aucun clic.")
+        if content is None:
+            continue
+        if content[0] is None:  # pile non identifiée (ou animée) : peut-être l'objet, donc une pile à remplir
+            if _may_receive(menu, source, item, target):
+                blocker = UnidentifiedStack(content[1], unidentified_reason(menu.slots[target].item),
+                                            menu.slots[target].item.candidates)
+                raise InputRefused("item_unidentified", unidentified_message(item, ((None, target, blocker),)))
+            continue
+        if content[0] != item:
+            continue
+        held = content[1]
+        if limit is not None:
+            take = min(remaining, limit - held)
+        elif held + remaining <= seen:  # la pile entière tient avec certitude (``seen`` minore la taille maximale)
+            take = remaining
+        else:
+            raise InputRefused("stack_precondition",
+                               "Pile identique dans la destination et taille maximale de pile inconnue : "
+                               "la répartition n'est pas prouvable, aucun clic.")
+        if take > 0:
+            changes[target] = (item, held + take)
+            remaining -= take
+    if remaining:  # deuxième passe : la première case vide reçoit tout le reste
+        empty = next((target for target in order if before[target] is None), None)
+        if empty is not None:
+            changes[empty] = (item, remaining)
+            remaining = 0
+    if not changes:
+        raise InputRefused("destination_full", "Aucune case vide lue ni pile identique à remplir dans l'inventaire "
+                                               "de destination : aucun clic.")
+    return changes, remaining
+
+
+def prepare_transfer(read, index, *, stack_limit=None):
     """Préconditions d'un transfert Maj + clic de la pile entière de la case ``index`` (lecture complète curseur
     garé). Rend la ``TransferExpectation`` **non armée** (``arm_stack``). Refus sans entrée (``InputRefused``) :
 
     - ``stack_precondition`` : menu de coffre non lu, case hors du menu, case source vide ou non lue, curseur non
       prouvé vide (une pile portée, ou un état inconnu, interdit tout Maj + clic), quantités non lues au-delà de
-      ``MAX_UNREAD_SLOTS``, contexte d'une pile anonyme non confirmé ;
-    - ``destination_full`` : aucune case **lue vide** dans l'autre inventaire.
+      ``MAX_UNREAD_SLOTS``, contexte d'une pile anonyme non confirmé, case de destination non lue ou taille maximale
+      de pile inconnue quand elle décide de la répartition ;
+    - ``destination_full`` : aucune case vide lue ni pile identique à remplir dans l'autre inventaire ;
+    - ``item_unidentified`` : une pile non identifiée de la destination pourrait être l'objet déplacé (règle ID3).
 
-    Règle de remplissage retenue (vanilla ``quickMoveStack`` : fusion dans les piles identiques de la destination,
-    puis première case vide dans l'ordre du conteneur cible, ordre inversé vers l'inventaire du joueur). L'outil n'en
-    déduit ni l'ordre ni la capacité des piles (inconnue sans table d'objets) : il exige une case vide lue, où la
-    pile entière tient dans tous les cas, et accepte à la preuve toute arrivée exacte dans une case vide ou une pile
-    identique de la destination (``verify_transfer``)."""
+    Pile source identifiée : l'effet est **prédit** (``_predict_transfer``, règle vanilla de ``quickMoveStack``) et
+    prouvé tel quel par ``verify_transfer`` : arrivées exactes dans les cases prédites, source vidée ou réduite du reste
+    prédit. ``stack_limit`` : taille maximale de pile de l'objet, à ne fournir que si elle est connue de façon fiable
+    (aucune table d'objets dans ce code : sans elle, seules les arrivées indépendantes de cette taille sont acceptées).
+    Pile source anonyme (sans identifiant) : une case vide lue est exigée, l'arrivée exacte dans une case vide est
+    prouvée visuellement, toute fusion reste non prouvable."""
     observation = read.observation
     menu = observation.menu
     if (_interface(observation) is not Interface.CHEST or menu is None or type(index) is not int
             or not 0 <= index < len(menu.slots)):
         raise InputRefused("stack_precondition", "Aucun menu de coffre lu, ou case hors du menu.")
+    if stack_limit is not None and (type(stack_limit) is not int or stack_limit < 1):
+        raise InputRefused("stack_precondition", "Taille maximale de pile invalide.")
     before = slot_contents(menu, read.interface.thumbnails)
     if before[index] is False or not menu.cursor_empty.ok or before.count(False) > MAX_UNREAD_SLOTS:
         raise InputRefused("stack_precondition", "Case, quantités ou curseur non lus avec certitude : aucun clic.")
@@ -599,19 +684,27 @@ def prepare_transfer(read, index):
         raise InputRefused("stack_precondition", "Transfert : case source occupée et curseur vide exigés.")
     container = len(menu.slots) - PLAYER_SLOTS
     targets = tuple(range(container, len(menu.slots))) if index < container else tuple(range(container))
-    if not any(before[target] is None for target in targets):
+    item = before[index][0]
+    if item is None and not any(before[target] is None for target in targets):
         raise InputRefused("destination_full", "Aucune case vide lue dans l'inventaire de destination : aucun clic.")
     if is_animated_content(before[index]):
         raise InputRefused("stack_precondition", "Pile à reflet animé : jamais source d'un transfert, sa vignette "
                                                  "n'est pas une preuve.")
-    item, count = before[index][:2]
+    count = before[index][1]
     if type(count) is not int or count <= 0:
         raise InputRefused("stack_precondition", "La quantité de la pile n'est pas connue.")
     if item is None and not _anonymous_context(read):
         raise InputRefused("stack_precondition", "Pile anonyme : confirmer le contexte et lire la trame garée.")
+    predicted, remainder = (), 0
+    if item is not None:
+        if stack_limit is not None and count > stack_limit:
+            raise InputRefused("stack_precondition", "La pile source dépasse la taille maximale fournie.")
+        changes, remainder = _predict_transfer(menu, before, index, item, count,
+                                               fill_order(len(menu.slots), index), stack_limit)
+        predicted = tuple(sorted(changes.items()))
     return TransferExpectation("transfer_exact", -1, 0.0, fingerprint=menu.fingerprint, slot=index, item=item,
                                count=count, before=before, visual_before=read if item is None else None,
-                               targets=targets)
+                               targets=targets, predicted=predicted, remainder=remainder, limit=stack_limit)
 
 
 def resolve_transfer_source(observation, action):
@@ -958,12 +1051,14 @@ def _arrival(expectation, after):
 def verify_transfer(expectation, report):
     """Transfert Maj + clic d'une pile entière, sur une lecture distincte curseur garé.
 
-    Attendu : case source vidée, curseur vide, la quantité de la pile arrivée **exactement** dans la destination (une
-    case vide, ou les piles identiques de l'autre inventaire : l'ordre et la capacité ne sont pas devinés), toutes les
-    autres cases lues inchangées (au plus ``MAX_UNREAD_SLOTS`` non lues, résiduel borné). Sans identifiant d'objet, la
-    vignette et la quantité de la case remplie doivent égaler celles de la source avant le clic ; une fusion dans une
-    pile anonyme ne se prouve pas (suspendre). Absent : rien n'a changé (ne pas renvoyer, relire). Partiel ou autre
-    état : ambigu, suspension, jamais de renvoi."""
+    Objet identifié : attendu = exactement l'effet prédit à la préparation (``_predict_transfer``) : source vidée ou
+    réduite du reste prédit, curseur vide, la quantité arrivée égale à la pile moins ce reste, **seules** les cases
+    prédites changent (pile identique remplie jusqu'à sa taille, puis première case vide), toutes les autres cases
+    lues inchangées (au plus ``MAX_UNREAD_SLOTS`` non lues, résiduel borné). Somme différente : ``transfer_mismatch`` ;
+    somme exacte mais autre répartition, autre objet ou case étrangère : ``other_state``, suspension.
+    Sans identifiant d'objet, la vignette et la quantité de la case remplie doivent égaler celles de la source avant le
+    clic ; une fusion dans une pile anonyme ne se prouve pas (suspendre). Absent : rien n'a changé (ne pas renvoyer,
+    relire). Partiel ou autre état : ambigu, suspension, jamais de renvoi."""
     if not isinstance(expectation, TransferExpectation) or expectation.action != "transfer_exact":
         return EffectCheck(Effect.AMBIGUOUS, "invalid", "Preuve de transfert invalide.", Next.SUSPEND)
     context = _stack_context(expectation, report)
@@ -991,21 +1086,29 @@ def verify_transfer(expectation, report):
                                Next.REREAD)
         return EffectCheck(Effect.AMBIGUOUS, "other_state",
                            "La destination a changé sans que la source change : suspendre.", Next.SUSPEND)
-    if after[source] is not None:
-        return EffectCheck(Effect.AMBIGUOUS, "transfer_partial",
-                           "La source n'est que partiellement vidée : transfert partiel, suspendre, aucun renvoi.",
-                           Next.SUSPEND)
+    expected_source = (expectation.item, expectation.remainder) if expectation.remainder else None
+    if after[source] != expected_source:
+        if after[source] is not None:
+            return EffectCheck(Effect.AMBIGUOUS, "transfer_partial",
+                               "La source n'est que partiellement vidée : transfert partiel, suspendre, aucun renvoi.",
+                               Next.SUSPEND)
     verdict, fills, merges, gained = _arrival(expectation, after)
     if verdict is not None:
         return verdict
-    if gained != count or len(fills) > 1:
+    if gained != count - expectation.remainder or (expectation.item is None and len(fills) > 1):
         if any(i in targets for i in unread):
             return EffectCheck(Effect.AMBIGUOUS, "destination_unread",
                                "La source est vidée mais l'arrivée n'est pas lue dans la destination : relire.",
                                Next.REREAD)
         return EffectCheck(Effect.AMBIGUOUS, "transfer_mismatch",
-                           f"Quantité arrivée {gained} pour une pile de {count} : suspendre, aucun renvoi.",
-                           Next.SUSPEND)
+                           f"Quantité arrivée {gained} pour {count - expectation.remainder} prédits : suspendre, "
+                           "aucun renvoi.", Next.SUSPEND)
+    if expectation.item is not None:
+        arrivals = {t: after[t] for t in changed}
+        if after[source] != expected_source or arrivals != dict(expectation.predicted):
+            return EffectCheck(Effect.AMBIGUOUS, "other_state",
+                               "L'arrivée ne suit pas la répartition prédite (piles identiques puis première case "
+                               "vide, dans l'ordre du conteneur) : suspendre, aucun second clic.", Next.SUSPEND)
     if expectation.item is None:
         if merges:
             return EffectCheck(Effect.AMBIGUOUS, "merge_unproven",
@@ -1021,8 +1124,10 @@ def verify_transfer(expectation, report):
                 (report.reference, before_read.reference, layout.slots[fills[0]]), layout.scale):
             return EffectCheck(Effect.AMBIGUOUS, "stack_visual_mismatch",
                                "Vignette différente entre la source et la destination : suspendre.", Next.SUSPEND)
-    detail = ("Source vidée, curseur vide, pile arrivée exactement dans la destination ("
-              + ("case vide" if fills else "pile identique") + "), autres cases inchangées.")
+    where = " et ".join(part for part in (("case vide" if fills else ""), ("pile identique" if merges else "")) if part)
+    detail = (("Source vidée" if not expectation.remainder else f"Source réduite à {expectation.remainder}")
+              + f", curseur vide, arrivée exactement celle prédite dans la destination ({where}), autres cases "
+              "inchangées.")
     if unread:
         detail += f" {len(unread)} case(s) non lue(s) avant ou après (résiduel)."
     return EffectCheck(Effect.EXPECTED, "transfer_done", detail, Next.CONTINUE)
@@ -1125,21 +1230,31 @@ SHEETS = {sheet.name: sheet for sheet in (
            scope=PlanScope.MENU),
     _sheet("transfer_exact", "catalogue", 8,
            ("Jour (sauf `require_day: false`), coffre autorisé identifié, curseur vide prouvé, quantités lisibles.",
-            "Pile source entière présente dans la case choisie ; au moins une case vide lue dans l'autre inventaire.",
+            "Pile source entière présente dans la case choisie ; dans l'autre inventaire, une case vide lue ou "
+            "une pile identique à remplir, toutes les cases lues avant l'arrivée prédite, aucune pile non identifiée "
+            "qui pourrait être l'objet.",
             "Garde du clic favorable."),
            "Maj (touche fixe) tenue, clic gauche de menu, relâchement du clic puis de Maj ; aucune touche numérique.",
            ("clic ≤ 80 ms", "Maj ≤ 300 ms, entourant le clic", "capture → appui ≤ 250 ms", "2 trames"),
            "La pile source entière passe dans l'autre inventaire.",
-           "Lecture garée distincte : source vidée, curseur vide, quantité exacte de la pile arrivée dans la "
-           "destination (case vide ou pile identique), autres cases inchangées ; sans identifiant, vignette et "
-           "quantité recoupées.",
+           "Lecture garée distincte : source vidée (ou réduite du reste prédit), curseur vide, arrivée exactement "
+           "celle prédite (somme exacte, seules les cases prédites changent), autres cases inchangées ; sans "
+           "identifiant, vignette et quantité recoupées.",
            "Variation partielle ou autre état : suspension ; rien de changé : absent, relire ; aucun renvoi.",
            scope=PlanScope.MENU,
            limits={"stack": "pile source entière (quantité = taille de la pile)",
-                   "destination": "au moins une case vide lue dans l'autre inventaire",
-                   "fill_rule": ("fusion dans les piles identiques puis première case vide du conteneur cible "
-                                 "(ordre inversé vers l'inventaire du joueur) : ni l'ordre ni la capacité ne sont "
-                                 "devinés, l'arrivée exacte est vérifiée"),
+                   "destination": ("une case vide lue, ou des piles identiques à remplir ; toutes les cases de "
+                                   "destination lues avant l'arrivée ; une pile non identifiée qui pourrait être "
+                                   "l'objet refuse l'action (item_unidentified)"),
+                   "fill_rule": ("règle de Minecraft modélisée : fusion dans les piles identiques non pleines, dans "
+                                 "l'ordre des cases (inversé vers l'inventaire du joueur), puis tout le reste dans la "
+                                 "première case vide ; sans case vide le reste demeure dans la source"),
+                   "stack_size": ("la taille maximale de pile n'est jamais supposée : sans valeur fiable, une pile "
+                                  "identique n'est acceptée que si la pile entière y tient avec certitude (quantité "
+                                  "vue d'une pile du même objet) ; sinon refus avant entrée (stack_precondition)"),
+                   "proof": ("arrivée comparée à la prédiction : somme exacte, seules les cases prédites changent, "
+                             "source vidée ou réduite du reste prédit ; toute autre différence : contradiction "
+                             "(other_state), suspension, aucun renvoi"),
                    "container": "coffre standard accepté (titre et géométrie)",
                    "numeric_keys": "refusées (Q8)"}),
 )}

@@ -557,14 +557,14 @@ class ConfirmationTests(HoverCase):
         parked_read = self.control._parked_read
 
         def replace_before_read():
-            self.source.slots[1] = (IRON, 64)
+            self.source.slots[1] = (COBBLE, 32)
             return parked_read()
 
         with patch.object(self.control, "_parked_read", side_effect=replace_before_read):
             outcome = self.engine.propose("transfer_exact", TAKE, state)
         self.assertEqual((outcome["status"], outcome["code"]), ("refused", "precondition"), outcome)
         self.assertIn("transfer_source_changed", outcome["reason"])
-        self.assertEqual(self.source.slots[1], (IRON, 64))
+        self.assertEqual(self.source.slots[1], (COBBLE, 32))
         self.assertEqual(self.clicks(), [])
         self.assertEqual(self.hover_entries(), [])
         self.assertIsNone(self.engine.pending)

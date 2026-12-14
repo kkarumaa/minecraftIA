@@ -3,6 +3,7 @@ import json
 import sys
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -766,6 +767,7 @@ class AnimatedIcons:
     def __init__(self, base, center, scale):
         self.base, self.center, self.scale = base, center, scale
         self.animated, self.signature = True, "0123456789ab"
+        self.candidates, self.confirm = ("minecraft:golden_apple",), True  # gabarit des piles identifiées confirmé
         self.geometry = base.geometry
         self.calibration = getattr(base, "calibration", None)
 
@@ -778,8 +780,11 @@ class AnimatedIcons:
     def identify(self, frame, rect, *, captured_at):
         if self.animated and (rect.x + rect.width // 2, rect.y + rect.height // 2) == self.center:
             return Field.unknown(Quality.UNREADABLE, captured_at, f"animated:{self.signature} reflet probable",
-                                    candidates=("minecraft:golden_apple",))
-        return self.base.identify(frame, rect, captured_at=captured_at)
+                                    candidates=self.candidates)
+        field = self.base.identify(frame, rect, captured_at=captured_at)
+        if self.confirm and field.ok and field.value is not None:  # gabarit concordant : confirmé (ID3)
+            field = dataclasses.replace(field, candidates=(field.value,))
+        return field
 
 
 class TestAnimatedStackProof(Bench):
@@ -826,7 +831,7 @@ class TestAnimatedStackProof(Bench):
     def test_another_item_is_transferred_next_to_an_animated_pile_whose_thumbnail_changes(self):
         read = self.read(slots_with(s40=self.PILE))
         expectation = self.armed(read, 1)
-        done = verify_transfer(expectation, self.read(slots_with(s1=None, s28=COBBLE, s40=self.PILE), wiggle=2))
+        done = verify_transfer(expectation, self.read(slots_with(s1=None, s62=COBBLE, s40=self.PILE), wiggle=2))
         self.assertEqual((done.effect, done.code, done.next), (Effect.EXPECTED, "transfer_done", Next.CONTINUE))
         absent = verify_transfer(expectation, self.read(slots_with(s40=self.PILE), wiggle=3))
         self.assertEqual((absent.effect, absent.code), (Effect.ABSENT, "transfer_absent"))
@@ -836,21 +841,36 @@ class TestAnimatedStackProof(Bench):
         for name, slots in (("quantité", {"s40": ("minecraft:coal", 4)}), ("disparition", {"s40": None})):
             with self.subTest(name):
                 check = verify_transfer(expectation,
-                                        self.read(slots_with(s1=None, s28=COBBLE, **slots), wiggle=2))
+                                        self.read(slots_with(s1=None, s62=COBBLE, **slots), wiggle=2))
                 self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "other_state",
                                                                           Next.SUSPEND))
         self.icons.signature = "ba9876543210"  # autre silhouette
-        check = verify_transfer(expectation, self.read(slots_with(s1=None, s28=COBBLE, s40=self.PILE), wiggle=2))
+        check = verify_transfer(expectation, self.read(slots_with(s1=None, s62=COBBLE, s40=self.PILE), wiggle=2))
         self.assertEqual((check.code, check.next), ("other_state", Next.SUSPEND))
         self.icons.signature = "0123456789ab"
         self.icons.animated = False  # passage animé -> non animé
-        check = verify_transfer(expectation, self.read(slots_with(s1=None, s28=COBBLE, s40=self.PILE), wiggle=2))
+        check = verify_transfer(expectation, self.read(slots_with(s1=None, s62=COBBLE, s40=self.PILE), wiggle=2))
         self.assertEqual((check.code, check.next), ("other_state", Next.SUSPEND))
 
     def test_an_arrival_in_the_animated_pile_is_never_a_proof(self):
         expectation = self.armed(self.read(slots_with(s40=self.PILE)), 1)
         merged = slots_with(s1=None, s40=("minecraft:cobblestone", 64))
         self.assertEqual(verify_transfer(expectation, self.read(merged, wiggle=2)).code, "other_state")
+
+    def test_an_animated_pile_that_could_be_the_object_refuses_the_transfer_before_any_input(self):
+        for candidates, confirm in ((("minecraft:cobblestone", "minecraft:golden_apple"), True),  # peut être l'objet
+                                    (None, True),  # aucun avis des gabarits
+                                    (("minecraft:golden_apple",), False)):  # exclue, source non prouvée
+            with self.subTest(candidates=candidates, confirm=confirm):
+                self.icons.candidates, self.icons.confirm = candidates, confirm
+                refused(self, "item_unidentified", prepare_transfer, self.read(slots_with(s40=self.PILE)), 1)
+
+    def test_an_animated_pile_beyond_the_absorbing_pile_is_never_reached(self):
+        self.icons.candidates = None  # pourrait être l'objet, mais la pile entière est absorbée avant (ordre inversé)
+        read = self.read(slots_with(s40=self.PILE, s45=("minecraft:cobblestone", 20)))
+        prepared = prepare_transfer(read, 1, stack_limit=128)
+        self.assertEqual((prepared.predicted, prepared.remainder), (((45, ("minecraft:cobblestone", 84)),), 0))
+        refused(self, "item_unidentified", prepare_transfer, read, 1, stack_limit=64)  # 20 + 64 déborde vers la pile
 
     def test_an_animated_pile_is_never_a_source_and_refuses_before_any_input(self):
         read = self.read(slots_with(s40=self.PILE))
@@ -880,8 +900,8 @@ class TestTransferProof(Bench):
         bench = self.bench(scene, cursor)
         return bench, self.read(bench, slots, anonymous, carried)
 
-    def armed(self, bench, read, index):
-        prepared = prepare_transfer(read, index)
+    def armed(self, bench, read, index, **options):
+        prepared = prepare_transfer(read, index, **options)
         return arm_stack(prepared, Expectation("transfer_exact", read.observation.seq, bench.clock()))
 
     # -- préconditions (aucune entrée) ---------------------------------------------------------------------
@@ -930,12 +950,15 @@ class TestTransferProof(Bench):
 
     # -- preuve : arrivée exacte --------------------------------------------------------------------------
 
-    def test_an_exact_arrival_in_an_empty_destination_slot_is_the_expected_effect(self):
+    def test_an_exact_arrival_in_the_first_empty_slot_in_fill_order_is_the_expected_effect(self):
         bench, read = self.before()
         expectation = self.armed(bench, read, 1)
-        for target in (28, 62, 40):  # l'ordre du remplissage n'est pas deviné : toute case vide de la destination
+        self.assertEqual((expectation.predicted, expectation.remainder), (((62, COBBLE),), 0))  # ordre inversé
+        done = verify_transfer(expectation, self.read(bench, slots_with(s1=None, s62=COBBLE)))
+        self.assertEqual((done.effect, done.code, done.next), (Effect.EXPECTED, "transfer_done", Next.CONTINUE))
+        for target in (28, 61, 40):  # une autre case vide que celle de Minecraft : l'arrivée contredit la prédiction
             check = verify_transfer(expectation, self.read(bench, slots_with(s1=None, **{f"s{target}": COBBLE})))
-            self.assertEqual((check.effect, check.code, check.next), (Effect.EXPECTED, "transfer_done", Next.CONTINUE),
+            self.assertEqual((check.effect, check.code, check.next), (Effect.AMBIGUOUS, "other_state", Next.SUSPEND),
                              target)
 
     def test_a_deposit_goes_the_other_way(self):
@@ -944,20 +967,80 @@ class TestTransferProof(Bench):
         done = verify_transfer(expectation, self.read(bench, slots_with(s27=None, s0=("minecraft:iron_ingot", 12))))
         self.assertEqual((done.effect, done.code), (Effect.EXPECTED, "transfer_done"))
 
-    def test_an_exact_merge_into_identical_destination_stacks_is_the_expected_effect(self):
+    def test_the_whole_stack_merges_into_a_partial_identical_pile(self):
+        start = slots_with(s1=("minecraft:cobblestone", 10), s30=("minecraft:cobblestone", 20))
+        bench, read = self.before(start)
+        expectation = self.armed(bench, read, 1, stack_limit=64)
+        self.assertEqual((expectation.predicted, expectation.remainder), (((30, ("minecraft:cobblestone", 30)),), 0))
+        done = verify_transfer(expectation, self.read(bench, slots_with(s1=None, s30=("minecraft:cobblestone", 30))))
+        self.assertEqual((done.effect, done.code), (Effect.EXPECTED, "transfer_done"))
+        self.assertIn("pile identique", done.detail)
+        wrong = verify_transfer(expectation, self.read(bench, slots_with(s1=None, s30=("minecraft:cobblestone", 20),
+                                                                         s62=("minecraft:cobblestone", 10))))
+        self.assertEqual((wrong.code, wrong.next), ("other_state", Next.SUSPEND))  # somme exacte, autres cases
+        less = verify_transfer(expectation, self.read(bench, slots_with(s1=None, s30=("minecraft:cobblestone", 29))))
+        self.assertEqual(less.code, "transfer_mismatch")
+
+    def test_a_merge_without_a_reliable_stack_size_is_proven_only_when_the_whole_stack_surely_fits(self):
+        # sans taille maximale : une pile de 64 vue dans le menu minore la taille, 20 + 10 tient avec certitude
+        fits = slots_with(s1=("minecraft:cobblestone", 10), s5=COBBLE, s30=("minecraft:cobblestone", 20))
+        bench, read = self.before(fits)
+        expectation = self.armed(bench, read, 1)
+        self.assertEqual((expectation.predicted, expectation.limit), (((30, ("minecraft:cobblestone", 30)),), None))
+        # 20 + 64 pourrait déborder : la répartition dépend de la taille maximale, inconnue : refus avant entrée
+        overflow = slots_with(s30=("minecraft:cobblestone", 20))
+        refused(self, "stack_precondition", prepare_transfer, self.before(overflow)[1], 1)
+        refused(self, "stack_precondition", prepare_transfer, self.before(overflow)[1], 1, stack_limit=0)
+        refused(self, "stack_precondition", prepare_transfer, self.before(overflow)[1], 1, stack_limit=32)
+        refused(self, "stack_precondition", prepare_transfer, self.before(overflow)[1], 1, stack_limit="64")
+
+    def test_the_stack_is_spread_over_identical_piles_then_the_first_empty_slot(self):
         start = slots_with(s30=("minecraft:cobblestone", 40), s31=("minecraft:cobblestone", 50))
         bench, read = self.before(start)
-        expectation = self.armed(bench, read, 1)
-        merged = slots_with(s1=None, s30=("minecraft:cobblestone", 64), s31=("minecraft:cobblestone", 50),
-                            s32=("minecraft:cobblestone", 40))  # 24 dans la première, 40 dans une case vide
-        check = verify_transfer(expectation, self.read(bench, merged))
-        self.assertEqual((check.effect, check.code), (Effect.EXPECTED, "transfer_done"))
-        less = slots_with(s1=None, s30=("minecraft:cobblestone", 64), s31=("minecraft:cobblestone", 50),
-                          s32=("minecraft:cobblestone", 39))  # 24 + 39 = 63 : un de moins que la pile
-        self.assertEqual(verify_transfer(expectation, self.read(bench, less)).code, "transfer_mismatch")
-        more = slots_with(s1=None, s30=("minecraft:cobblestone", 64), s31=("minecraft:cobblestone", 50),
-                          s32=("minecraft:cobblestone", 41))
-        self.assertEqual(verify_transfer(expectation, self.read(bench, more)).code, "transfer_mismatch")
+        expectation = self.armed(bench, read, 1, stack_limit=64)
+        cobble = "minecraft:cobblestone"
+        self.assertEqual((expectation.predicted, expectation.remainder),
+                         (((30, (cobble, 64)), (31, (cobble, 64)), (62, (cobble, 26))), 0))  # 31 avant 30 : inversé
+        expected = slots_with(s1=None, s30=(cobble, 64), s31=(cobble, 64), s62=(cobble, 26))
+        done = verify_transfer(expectation, self.read(bench, expected))
+        self.assertEqual((done.effect, done.code, done.next), (Effect.EXPECTED, "transfer_done", Next.CONTINUE))
+        self.assertIn("case vide et pile identique", done.detail)
+        # l'ancienne répartition (24 dans la première pile, 40 dans une case vide) n'est pas celle de Minecraft
+        old = slots_with(s1=None, s30=(cobble, 64), s31=(cobble, 50), s32=(cobble, 40))
+        self.assertEqual(verify_transfer(expectation, self.read(bench, old)).code, "other_state")
+        wrong_order = slots_with(s1=None, s30=(cobble, 64), s31=(cobble, 64), s61=(cobble, 26))
+        self.assertEqual(verify_transfer(expectation, self.read(bench, wrong_order)).code, "other_state")
+        total = slots_with(s1=None, s30=(cobble, 64), s31=(cobble, 64), s62=(cobble, 25))
+        self.assertEqual(verify_transfer(expectation, self.read(bench, total)).code, "transfer_mismatch")
+        left = slots_with(s1=(cobble, 5), s30=(cobble, 64), s31=(cobble, 64), s62=(cobble, 21))
+        self.assertEqual(verify_transfer(expectation, self.read(bench, left)).code, "transfer_partial")
+
+    def test_a_destination_without_an_empty_slot_leaves_the_predicted_remainder_in_the_source(self):
+        cobble = "minecraft:cobblestone"
+        full = {f"s{i}": ("minecraft:stick", 7) for i in range(27, 63)} | {"s30": (cobble, 40)}
+        bench, read = self.before(slots_with(**full))
+        refused(self, "stack_precondition", prepare_transfer, read, 1)  # taille maximale inconnue : refus
+        expectation = self.armed(bench, read, 1, stack_limit=64)
+        self.assertEqual((expectation.predicted, expectation.remainder), (((30, (cobble, 64)),), 40))
+        kept = slots_with(**full | {"s1": (cobble, 40), "s30": (cobble, 64)})
+        done = verify_transfer(expectation, self.read(bench, kept))
+        self.assertEqual((done.effect, done.code), (Effect.EXPECTED, "transfer_done"))
+        self.assertIn("Source réduite à 40", done.detail)
+        emptied = slots_with(**full | {"s1": None, "s30": (cobble, 64)})
+        self.assertEqual(verify_transfer(expectation, self.read(bench, emptied)).code, "other_state")
+        other = slots_with(**full | {"s1": (cobble, 30), "s30": (cobble, 64)})
+        self.assertEqual(verify_transfer(expectation, self.read(bench, other)).code, "transfer_partial")
+        # tout est plein : rien ne peut arriver
+        packed = dict(full, s30=(cobble, 64))
+        refused(self, "destination_full", prepare_transfer, self.before(slots_with(**packed))[1], 1, stack_limit=64)
+
+    def test_an_unread_destination_slot_before_the_arrival_refuses_the_prediction(self):
+        # une case vide lue existe, mais une case non lue la précède : elle pourrait être une pile identique
+        bench, read = self.before()
+        unread = list(slot_contents(read.observation.menu, read.interface.thumbnails))
+        unread[62] = False
+        with unittest.mock.patch.object(screen_actions, "slot_contents", return_value=tuple(unread)):
+            refused(self, "stack_precondition", prepare_transfer, read, 1)
 
     def test_the_arrival_must_be_the_same_object(self):
         bench, read = self.before()
@@ -997,7 +1080,7 @@ class TestTransferProof(Bench):
         second = verify_transfer(expectation, self.read(bench))
         final = reconcile([first, second])
         self.assertEqual((final.effect, final.next), (Effect.ABSENT, Next.SUSPEND))
-        late = verify_transfer(expectation, self.read(bench, slots_with(s1=None, s40=COBBLE)))
+        late = verify_transfer(expectation, self.read(bench, slots_with(s1=None, s62=COBBLE)))
         self.assertEqual(reconcile([first, late]).effect, Effect.EXPECTED)  # effet tardif
 
     def test_a_destination_change_without_a_source_change_suspends(self):

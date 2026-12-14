@@ -19,8 +19,10 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from runtime.minecraft_control import ControlError
 from runtime.screen_control import ARM_WORD, SESSION_QUALIFIED, screen_session
 
+from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
 from minecraftia.state import Uncertain
 from test_engine_screen import ESCAPE, ExecutionCase
@@ -248,6 +250,124 @@ class TestStopAndPending(SessionCase):
         self.assertEqual([r["status"] for r in results], ["confirmed", "unresolved", "refused", "done", "refused"])
         self.assertEqual(results[3]["reason"], "pickup_done")
         self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)  # relu seulement, jamais recliqué
+
+
+class TestFreshSessionOnAnOpenChest(SessionCase):
+    """Coffre ouvert laissé par un autre processus (10.35) : la session neuve lit comme ``json --screen`` (stationnement
+    borné et prouvé avant la lecture), puis ``close`` passe par le même circuit."""
+
+    def setUp(self):
+        super().setUp()
+        self.source.world = False  # coffre déjà ouvert avant le premier appel de cette session
+
+    def hover_slots(self):
+        self.source.cursor = CursorState(True, self.source.centers[1])  # pointeur sur des cases occupées
+
+    def moves(self):
+        return [event for event in self.log if event[0] == "point"]
+
+    def commands(self):
+        return [event for event in self.journal() if event["event"] == "command"]
+
+    def reasons(self):
+        return [entry["reason"] for c in self.commands() for entry in c["journal"]]
+
+    def test_the_pointer_over_the_slots_is_parked_once_before_the_read_then_close_is_confirmed(self):
+        self.hover_slots()
+        result = self.run_session("close")
+        self.assertEqual(result["status"], "closed")
+        command = self.commands()[0]["result"]
+        self.assertEqual(command["status"], "confirmed", command)
+        self.assertEqual(self.game.effects, ["close"])
+        self.assertIn("auto_park_before_read", self.reasons())
+        self.assertEqual(len(self.moves()), 1)  # un seul déplacement, aucun bouton
+        self.assertEqual(self.presses(LEFT_BUTTON), [])
+        self.assertEqual(self.presses(RIGHT_BUTTON), [])
+        self.assertEqual(len(self.presses(ESCAPE)), 1)
+        self.assertEqual(self.desktop.down, set())
+        self.assertFalse(self.control.auto_park)  # réglage du processus rendu : seuls open/close le lèvent
+
+    def test_a_pointer_already_parked_needs_no_parking(self):
+        self.source.cursor = CursorState(True, self.source.park)
+        self.run_session("close")
+        self.assertEqual(self.commands()[0]["result"]["status"], "confirmed")
+        self.assertNotIn("auto_park_before_read", self.reasons())
+        self.assertEqual(self.moves(), [])
+        self.assertEqual(self.game.effects, ["close"])
+
+    def test_observe_and_status_never_park(self):
+        self.hover_slots()
+        self.run_session("status", "observe")
+        self.assertEqual(self.moves(), [])
+        self.assertEqual(self.inputs(), [])
+
+    def test_a_parking_that_is_not_proven_refuses_close_without_any_other_input(self):
+        self.hover_slots()
+        self.control.maintain_once = lambda *args, **options: None  # stationnement sans effet ni preuve
+        self.run_session("close")
+        result = self.commands()[0]["result"]
+        self.assertEqual(result["status"], "refused", result)
+        self.assertEqual(self.game.effects, [])
+        self.assertEqual(self.inputs(), [])
+        self.assertFalse(self.control.auto_park)
+
+    def test_a_pointer_that_does_not_move_leaves_close_refused_and_sends_no_key(self):
+        self.hover_slots()
+        original = self.desktop.on_input
+
+        def pointer_stuck(event):
+            if event[0] != "point":  # le déplacement n'atteint pas le jeu : la preuve du stationnement manque
+                original(event)
+        self.desktop.on_input = pointer_stuck
+        self.run_session("close")
+        result = self.commands()[0]["result"]
+        self.assertNotEqual(result["status"], "confirmed", result)
+        self.assertEqual(self.game.effects, [])
+        self.assertEqual(self.presses(ESCAPE), [])
+        self.assertEqual(self.presses(LEFT_BUTTON) + self.presses(RIGHT_BUTTON), [])
+        self.assertEqual(self.desktop.down, set())
+
+    def test_the_emergency_stop_during_the_parking_ends_the_session_before_any_input(self):
+        self.hover_slots()
+        real = self.control.maintain_once
+
+        def stop_then_park(*args, **options):
+            self.desktop.stop_file = True
+            return real(*args, **options)
+        self.control.maintain_once = stop_then_park
+        result = self.run_session("close", "status")
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(self.inputs(), [])
+        self.assertEqual(self.game.effects, [])
+        self.assertEqual(self.desktop.down, set())
+        self.assertFalse(self.control.auto_park)
+
+    def test_the_focus_option_gives_the_foreground_once_before_the_parking(self):
+        self.hover_slots()
+        self.desktop.foreground = False
+        self.run_session("close", focus=True)
+        self.assertEqual(self.commands()[0]["result"]["status"], "confirmed")
+        self.assertEqual(self.log.count(("focus",)), 1)
+        self.assertLess(self.log.index(("focus",)), self.log.index(self.moves()[0]))
+
+    def test_a_focus_that_fails_refuses_close_before_any_parking_or_input(self):
+        self.hover_slots()
+        self.desktop.foreground = False
+
+        def failing_focus(target):
+            raise ControlError("focus impossible")
+        self.desktop.focus = failing_focus
+        self.run_session("close", focus=True)
+        result = self.commands()[0]["result"]
+        self.assertNotEqual(result["status"], "confirmed", result)
+        self.assertEqual(self.inputs(), [])
+        self.assertEqual(self.game.effects, [])
+
+    def test_a_non_chest_read_in_the_game_view_never_moves_the_pointer(self):
+        self.source.world = True
+        self.run_session("open")
+        self.assertNotIn("auto_park_before_read", self.reasons())
+        self.assertEqual(self.game.effects, ["open"])
 
 
 class TestCommandLine(unittest.TestCase):

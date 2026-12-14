@@ -1994,7 +1994,16 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                     return {"status": "refused", "reason": "look <lacet°> <tangage°>"}
                 return _plain(control.look_by(_number(rest[0]), _number(rest[1])))
             if name in ("open", "close"):
-                return _plain(engine.propose(name, {}, engine.observe()))
+                # Même lecture que ``json --screen`` : un menu de coffre lu avec des cases sous le curseur déclenche
+                # un stationnement borné et prouvé avant la lecture (``observe_idle``), sinon ``close`` n'est pas
+                # offert. Levé pour cette seule lecture : ``observe``, ``status`` et les autres commandes ne bougent
+                # rien.
+                previous, control.auto_park = control.auto_park, True
+                try:
+                    before = engine.observe()
+                finally:
+                    control.auto_park = previous
+                return _plain(engine.propose(name, {}, before))
             if name == "learn":
                 if any(not item.isdigit() or int(item) < 1 for item in rest):
                     return {"status": "refused", "reason": "learn [<quantité>…] : entiers positifs attendus."}

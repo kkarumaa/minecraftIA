@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : fermeture par `screen-session` et E6.5 (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome ; deux agents Sonnet en parallèle ; vérification Haiku.
+- **Objectif de la session** — Dette d’`etat.md` sans décision du joueur.
+- **Réalisé** — `screen-session` : stationnement avant la lecture d’`open` et `close` (10.42). E6.5 : prédiction du Maj + clic vanilla (piles identiques non pleines puis première case vide) et preuve exacte de l’arrivée, taille maximale jamais devinée (10.43). README. `etat.md` : blocage obsolète retiré (obtention des échelles 2 et 3, réglée par le redimensionnement), section « Questions pour le joueur » (push, ID5, `ruff format`).
+- **Vérifications** — Simulation : 1 504 tests, 2 sautés ; ruff, `compileall`, `pip check`, `git diff --check`. Pas de Minecraft.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Qualification en jeu des deux lots ; source fiable de taille maximale de pile (à discuter). Commits locaux non poussés.
+- **Passation** — Qualifier en jeu : mission habituelle, fusion dans une pile partielle, fermeture par `screen-session` neuve.
+
 ## 2026-12-14 — Reprise autonome : pile animée laissée dans le menu, en direct
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome (`/loop`) demandée par le joueur, absent ; essais en jeu autorisés par lui pour cette période (instance vanilla FTB, monde de qualification restauré).
