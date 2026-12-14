@@ -32,6 +32,7 @@ from minecraftia.engine import Engine, Stopped
 from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_icons import (
     _BLENDED_TOP,
+    TOOLTIP_COLORS,
     TOOLTIP_STYLE,
     TOOLTIP_TOP_BORDER,
     ConfirmStatus,
@@ -40,6 +41,7 @@ from minecraftia.screen_icons import (
     IconGeometry,
     _rgb_in_any,
     confirm_item_name,
+    has_tooltip_frame,
     item_names_from_lang,
     locate_tooltip,
     read_hover_tooltip,
@@ -61,7 +63,7 @@ NAME_OF = {COBBLE: "Cobblestone", IRON: "Iron Ingot", TORCH: "Torch"}
 TAKE = {"direction": "take", "item": COBBLE, "quantity": 64}
 
 
-def draw_tooltip(canvas, name, x, y, scale, *, full_width=False, ink=(252, 252, 252)):
+def draw_tooltip(canvas, name, x, y, scale, *, full_width=False, ink=(252, 252, 252), shadow=(62, 62, 62)):
     """Infobulle fictive à une ligne, au format mesuré (liserés, fond, encre et ombre) ; ``x, y`` : origine du texte."""
     width, height = (len(name) * fx.ADVANCE + 2) * scale, (fx.GLYPH_H + 1) * scale
     canvas.rect(x - 3 * scale, y - 3 * scale, width + 4 * scale, height + 5 * scale, (27, 12, 27))
@@ -78,10 +80,66 @@ def draw_tooltip(canvas, name, x, y, scale, *, full_width=False, ink=(252, 252, 
         canvas.rect(x - 3 * scale, y + height + scale, width + 4 * scale, scale, (29, 6, 62))
         canvas.rect(x - 3 * scale, y, scale, height, (26, 2, 56))
     for advance, char in enumerate(name):
-        canvas.glyph(x + (advance * fx.ADVANCE + 1) * scale, y + scale, char, scale, (62, 62, 62))
+        canvas.glyph(x + (advance * fx.ADVANCE + 1) * scale, y + scale, char, scale, shadow)
     for advance, char in enumerate(name):
         canvas.glyph(x + advance * fx.ADVANCE * scale, y, char, scale, ink)
     return Rect(x, y, width, height)
+
+
+def palette(name):
+    """Encre et ombre rendues d'une couleur de la palette de formatage (mesurées en 1.20.6)."""
+    entry = next(color for color in TOOLTIP_COLORS if color[0] == name)
+    return entry[1][1], entry[2][1]
+
+
+def draw_multiline_tooltip(canvas, lines, x, y, scale, *, colors=None, blended=False, width=None,
+                           full_width=False):
+    """Infobulle fictive à plusieurs lignes au format vanilla : ``(L + 1)`` lignes GUI par ligne de texte, le titre en
+    ajoutant 2 ; zone de texte de ``(L + 1) * n + 1`` lignes (``L`` : glyphe et ombre). ``lines`` : textes ;
+    ``colors`` : ``(encre, ombre)`` par ligne (blanc par défaut). ``blended`` : liseré en dégradé mélangé à la trame.
+    ``x, y`` : origine du texte de la première ligne ; rend son rectangle (toute la largeur du cadre)."""
+    cells = fx.GLYPH_H + 1
+    pitch, count = cells + 1, len(lines)
+    rows = pitch * count + 1
+    width = width or max(len(line) for line in lines) * fx.ADVANCE + 2
+    width, height = width * scale, rows * scale
+    if blended:
+        def mix(px, py, color, alpha):
+            at = (py * canvas.width + px) * 3
+            canvas.pixels[at:at + 3] = bytes(blend_pixel(canvas.pixels[at:at + 3], color, alpha / 255))
+
+        left, top, right, bottom = x - 3 * scale, y - 3 * scale, x + width + scale, y + height + 3 * scale
+        for py in range(top, bottom):
+            for px in range(left, right):
+                mix(px, py, (16, 0, 16), 0xF0)
+        for px in range(left, right):
+            for offset in range(scale):
+                mix(px, top + offset, (80, 0, 255), 0x50)
+                mix(px, y + height + scale + offset, (40, 0, 127), 0x50)
+        for row in range(-2, rows + 1):
+            # Dégradé vanilla : de deux lignes GUI au-dessus du texte à une ligne sous sa dernière ligne.
+            along = (row + 2.5) / (rows + 3)
+            color = tuple(a + (b - a) * along for a, b in zip((80, 0, 255), (40, 0, 127), strict=True))
+            for py in range(y + row * scale, y + (row + 1) * scale):
+                for px in (*range(left, left + scale), *range(x + width, x + width + scale)):
+                    mix(px, py, color, 0x50)
+    else:
+        canvas.rect(x - 3 * scale, y - 3 * scale, width + 4 * scale, height + 5 * scale, (27, 12, 27))
+        canvas.rect(x, y - 3 * scale, width, scale, (44, 8, 99))
+        canvas.rect(x - 3 * scale, y, scale, height, (39, 20, 92))
+        canvas.rect(x + width, y, scale, height, (38, 6, 82))
+        canvas.rect(x, y + height + scale, width, scale, (29, 6, 62))
+        if full_width:  # les liserés haut et bas rejoignent les montants
+            canvas.rect(x - 3 * scale, y - 3 * scale, width + 4 * scale, scale, (46, 10, 101))
+            canvas.rect(x - 3 * scale, y + height + scale, width + 4 * scale, scale, (29, 6, 62))
+    for number, text in enumerate(lines):
+        ink, shadow = (colors or {}).get(number, ((252, 252, 252), (62, 62, 62)))
+        top = y if number == 0 else y + (pitch * number + 2) * scale
+        for advance, char in enumerate(text):
+            canvas.glyph(x + (advance * fx.ADVANCE + 1) * scale, top + scale, char, scale, shadow)
+        for advance, char in enumerate(text):
+            canvas.glyph(x + advance * fx.ADVANCE * scale, top, char, scale, ink)
+    return Rect(x, y, width, (cells) * scale)
 
 
 NOISE_COLORS = ((0, 0, 0), (255, 255, 255), (255, 200, 0), (200, 50, 20), (40, 40, 40), (139, 139, 139),
@@ -196,6 +254,49 @@ class RealFrameReplayTests(unittest.TestCase):
                     self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
 
 
+COLOURED_FRAMES = {"4ac0da6b-1": "Golden Apple", "4ac0da6b-2": "Arrow of Swiftness"}
+
+
+@unittest.skipUnless(REPLAY_CONFIG.is_file() and all((REPLAY / f"{name}-hover_frame.png").is_file()
+                                                     for name in COLOURED_FRAMES),
+                     "trames réelles locales de qualification absentes (ignorées par Git)")
+class RealColouredFrameReplayTests(unittest.TestCase):
+    """Rejeu passif des trames locales d'infobulles colorée (pomme dorée, aqua) et à quatre lignes (flèche de
+    rapidité, qui recouvre une grande partie du menu). Les trames de 10.26 et 10.37 sont rejouées par la classe
+    mère, inchangées."""
+
+    load = staticmethod(RealFrameReplayTests.load)
+    candidate_cursors = staticmethod(RealFrameReplayTests.candidate_cursors)
+
+    @classmethod
+    def setUpClass(cls):
+        RealFrameReplayTests.setUpClass.__func__(cls)
+
+    def test_the_aqua_name_and_the_four_line_tooltip_are_read(self):
+        for name, expected in COLOURED_FRAMES.items():
+            with self.subTest(frame=name):
+                scale = json.loads((REPLAY / f"{name}.json").read_text(encoding="utf-8-sig"))["scale"]
+                reader = TemplateGlyphReader(self.font, scale, style=TOOLTIP_STYLE)
+                frame, pixels = self.load(f"{name}-hover_frame.png")
+                names, framed = set(), False
+                for cursor in self.candidate_cursors(pixels, scale):
+                    result = read_hover_tooltip(frame, cursor, [reader], captured_at=1.0)
+                    framed |= has_tooltip_frame(frame, cursor, scale)
+                    if result.ok:
+                        names.add(result.value)
+                self.assertEqual(names, {expected})
+                self.assertTrue(framed)
+
+    def test_the_return_frame_of_a_coloured_tooltip_gives_no_name(self):
+        scale = 4
+        reader = TemplateGlyphReader(self.font, scale, style=TOOLTIP_STYLE)
+        _, hover_pixels = self.load("4ac0da6b-1-hover_frame.png")
+        frame, _ = self.load("4ac0da6b-1-return_frame.png")
+        for cursor in self.candidate_cursors(hover_pixels, scale):
+            self.assertFalse(read_hover_tooltip(frame, cursor, [reader], captured_at=1.0).ok)
+            self.assertFalse(has_tooltip_frame(frame, cursor, scale))
+
+
 class TooltipSource(fx.LiveHoverSource):
     """``LiveHoverSource`` dont la case survolée affiche une vraie infobulle à 12 px GUI à droite du curseur.
     ``names`` : nom affiché par indice de case (sinon celui de l'objet) ; ``tooltips`` : faux = infobulle masquée."""
@@ -203,6 +304,7 @@ class TooltipSource(fx.LiveHoverSource):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.names, self.tooltips, self._tips = {}, True, {}
+        self.lines = None  # infobulle à plusieurs lignes (textes), au lieu du nom de l'objet
 
     def fixture(self):
         base = super().fixture()
@@ -210,11 +312,15 @@ class TooltipSource(fx.LiveHoverSource):
         if self.world or index is None or not self.tooltips or self.slots[index] is None or self.carried is not None:
             return base
         name = self.names.get(index, NAME_OF.get(self.slots[index][0], "Unknown"))
-        key = (id(base), name, xy)
+        key = (id(base), name, xy, self.lines)
         if key not in self._tips:
             canvas = fx.Canvas(base.frame.width, base.frame.height)
             canvas.pixels = bytearray(base.frame.rgb)
-            draw_tooltip(canvas, name, xy[0] + 12 * self.scale, xy[1] - 12 * self.scale, self.scale)
+            if self.lines is not None:
+                draw_multiline_tooltip(canvas, self.lines, xy[0] + 12 * self.scale, xy[1] - 12 * self.scale,
+                                       self.scale)
+            else:
+                draw_tooltip(canvas, name, xy[0] + 12 * self.scale, xy[1] - 12 * self.scale, self.scale)
             self._tips[key] = dataclasses.replace(base, frame=canvas.freeze())
         return self._tips[key]
 
@@ -293,6 +399,181 @@ class HoverCase(unittest.TestCase):
 
 # ---------------------------------------------------------------------------------------------------
 # Fonctions pures : repérage et lecture de l'infobulle, confirmation par le nom, besoin de confirmer
+class TooltipColourAndLineTests(unittest.TestCase):
+    """Nom coloré (palette de formatage vanilla) et infobulle à plusieurs lignes : seule la première ligne se lit,
+    entièrement, dans une seule couleur de la palette avec son ombre exacte ; dans le doute, illisible."""
+
+    CURSOR = (300, 200)
+    LINES = ("Arrow of Swiftness", "Speed (00:22)", "", "When Applied:", "+20 Speed")
+
+    def reader(self, scale):
+        return TemplateGlyphReader(fx.fictive_font(), scale, style=TOOLTIP_STYLE)
+
+    def origin(self, scale):
+        return self.CURSOR[0] + 12 * scale, self.CURSOR[1] - 12 * scale
+
+    def read(self, canvas, scale):
+        return read_hover_tooltip(canvas.freeze(), self.CURSOR, [self.reader(scale)], captured_at=1.0)
+
+    def single(self, scale, name="Iron Ingot", **options):
+        canvas = fx.Canvas(1280, 720)
+        draw_tooltip(canvas, name, *self.origin(scale), scale, **options)
+        return canvas
+
+    def multi(self, scale, lines=None, canvas=None, **options):
+        canvas = fx.Canvas(1280, 720) if canvas is None else canvas
+        rect = draw_multiline_tooltip(canvas, lines or self.LINES, *self.origin(scale), scale, **options)
+        return canvas, rect
+
+    def test_every_vanilla_formatting_colour_name_is_read_with_its_exact_shadow(self):
+        names = [name for name, _, _ in TOOLTIP_COLORS]
+        self.assertEqual(len(names), 15)  # 16 couleurs de formatage, noir exclu (encre et ombre confondues)
+        for scale in (2, 3, 4):
+            for name in names:
+                ink, shadow = palette(name)
+                for full_width in (False, True):
+                    with self.subTest(colour=name, scale=scale, full_width=full_width):
+                        result = self.read(self.single(scale, ink=ink, shadow=shadow, full_width=full_width), scale)
+                        self.assertEqual((result.ok, result.value), (True, "Iron Ingot"), result)
+
+    def test_the_measured_aqua_yellow_and_light_purple_renderings_are_read(self):
+        for ink, shadow in (((84, 252, 252), (21, 62, 62)), ((252, 252, 84), (62, 62, 21)),
+                            ((252, 84, 252), (62, 21, 62))):
+            with self.subTest(ink=ink):
+                result = self.read(self.single(4, "Golden Apple", ink=ink, shadow=shadow, full_width=True), 4)
+                self.assertEqual((result.ok, result.value), (True, "Golden Apple"), result)
+
+    def test_a_colour_outside_the_palette_or_a_wrong_shadow_is_refused(self):
+        aqua_ink, aqua_shadow = palette("aqua")
+        cases = {
+            "off palette": ((100, 200, 50), (25, 50, 12)),
+            "ink one level off": ((84, 252, 251), aqua_shadow),
+            "ink of the vanilla value, not rendered": ((85, 255, 255), (21, 63, 63)),
+            "shadow one level off": (aqua_ink, (21, 62, 63)),
+            "shadow of white": (aqua_ink, (62, 62, 62)),
+            "shadow of another colour": (aqua_ink, palette("yellow")[1]),
+            "ink without shadow": (aqua_ink, (27, 12, 27)),
+            "black": ((0, 0, 0), (0, 0, 0)),
+        }
+        for label, (ink, shadow) in cases.items():
+            with self.subTest(case=label):
+                self.assertFalse(self.read(self.single(4, ink=ink, shadow=shadow), 4).ok)
+
+    def test_a_name_in_two_colours_or_with_a_hidden_glyph_is_refused(self):
+        scale = 4
+        aqua, yellow = palette("aqua"), palette("yellow")
+        x, y = self.origin(scale)
+        canvas = self.single(scale, ink=aqua[0], shadow=aqua[1])
+        canvas.glyph(x + 9 * fx.ADVANCE * scale, y, "t", scale, yellow[0])  # dernière lettre d'une autre couleur
+        self.assertFalse(self.read(canvas, scale).ok)
+        canvas = self.single(scale, ink=aqua[0], shadow=aqua[1])
+        canvas.rect(x + 3 * fx.ADVANCE * scale, y, fx.ADVANCE * scale, 8 * scale, (27, 12, 27))  # glyphe effacé
+        self.assertFalse(self.read(canvas, scale).ok)
+
+    def test_a_multi_line_tooltip_gives_its_first_line_inside_one_frame(self):
+        for scale in (2, 3, 4):
+            for full_width in (False, True):
+                with self.subTest(scale=scale, full_width=full_width):
+                    colours = {0: palette("white"), 1: palette("blue"), 3: palette("dark_purple"),
+                               4: palette("blue")}
+                    canvas, rect = self.multi(scale, colors=colours, full_width=full_width)
+                    frame = canvas.freeze()
+                    located, _ = locate_tooltip(frame, self.CURSOR, scale, self.reader(scale).line_height)
+                    self.assertEqual(located, rect)
+                    result = read_hover_tooltip(frame, self.CURSOR, [self.reader(scale)], captured_at=1.0)
+                    self.assertEqual((result.ok, result.value), (True, "Arrow of Swiftness"), result)
+
+    def test_a_coloured_first_line_is_read_whatever_the_following_lines_are(self):
+        aqua = palette("aqua")
+        for count in (2, 3, 5, 8):
+            for lines in (("Golden Apple", *["Torch"] * (count - 1)), ("Golden Apple", "W" * 30, *[""] * (count - 2))):
+                with self.subTest(count=count, wide=len(lines[1]) > 10):
+                    canvas, _ = self.multi(4, lines[:count], colors={0: aqua})
+                    result = self.read(canvas, 4)
+                    self.assertEqual((result.ok, result.value), (True, "Golden Apple"), result)
+
+    def test_a_blended_multi_line_frame_over_neighbouring_icons_is_read(self):
+        for scale in (2, 3, 4):
+            for seed in range(3):
+                with self.subTest(scale=scale, seed=seed):
+                    canvas = noisy_canvas(320 * scale, 200 * scale, scale, seed)
+                    cursor = (150 * scale, 60 * scale)
+                    rect = draw_multiline_tooltip(canvas, self.LINES, cursor[0] + 12 * scale,
+                                                  cursor[1] - 12 * scale, scale, blended=True,
+                                                  colors={0: palette("aqua")})
+                    frame = canvas.freeze()
+                    self.assertEqual(locate_tooltip(frame, cursor, scale, self.reader(scale).line_height)[0], rect)
+                    result = read_hover_tooltip(frame, cursor, [self.reader(scale)], captured_at=1.0)
+                    self.assertEqual((result.ok, result.value), (True, "Arrow of Swiftness"), result)
+
+    def test_a_multi_line_frame_missing_a_side_a_border_or_the_right_height_is_refused(self):
+        scale = 4
+        reader = self.reader(scale)
+        for defect in ("bottom", "bottom_pixel", "left_pixel", "right_pixel", "top_pixel", "one_row_short",
+                       "one_row_long", "no_bottom"):
+            with self.subTest(defect=defect):
+                canvas, rect = self.multi(scale)
+                rows = (fx.GLYPH_H + 2) * len(self.LINES) + 1
+                bottom = rect.y + rows * scale + scale
+                middle = rect.y + rows // 2 * scale
+                background = (27, 12, 27)
+                if defect == "bottom":
+                    canvas.rect(rect.x, bottom, rect.width, scale, (200, 40, 40))
+                elif defect == "bottom_pixel":
+                    canvas.rect(rect.x + 7 * scale, bottom, 1, 1, background)
+                elif defect == "left_pixel":
+                    canvas.rect(rect.x - 3 * scale, middle, 1, 1, background)
+                elif defect == "right_pixel":
+                    canvas.rect(rect.right, middle, 1, 1, background)
+                elif defect == "top_pixel":
+                    canvas.rect(rect.x + 9, rect.y - 3 * scale, 1, 1, background)
+                elif defect == "one_row_short":
+                    canvas.rect(rect.x - 3 * scale, bottom, rect.width + 4 * scale, scale, background)
+                    canvas.rect(rect.x, bottom - scale, rect.width, scale, (29, 6, 62))
+                elif defect == "one_row_long":
+                    canvas.rect(rect.x - 3 * scale, bottom, rect.width + 4 * scale, scale, background)
+                    canvas.rect(rect.x, bottom + scale, rect.width, scale, (29, 6, 62))
+                else:
+                    canvas.rect(rect.x - 3 * scale, bottom, rect.width + 4 * scale, scale, background)
+                frame = canvas.freeze()
+                self.assertIsNone(locate_tooltip(frame, self.CURSOR, scale, reader.line_height)[0])
+                self.assertFalse(read_hover_tooltip(frame, self.CURSOR, [reader], captured_at=1.0).ok)
+
+    def test_a_first_line_that_spills_into_the_gap_below_the_title_is_refused(self):
+        scale = 4
+        canvas, rect = self.multi(scale)
+        canvas.rect(rect.x + scale, rect.bottom + scale, scale, scale, (252, 252, 252))
+        self.assertFalse(self.read(canvas, scale).ok)
+
+    def test_two_complete_multi_line_frames_are_ambiguous(self):
+        scale = 4
+        canvas = fx.Canvas(1280, 720)
+        for y in (60, 210):
+            draw_multiline_tooltip(canvas, self.LINES[:3], self.origin(scale)[0], y, scale)
+        frame = canvas.freeze()
+        rect, detail = locate_tooltip(frame, self.CURSOR, scale, self.reader(scale).line_height)
+        self.assertIsNone(rect)
+        self.assertIn("ambigu", detail)
+        self.assertFalse(read_hover_tooltip(frame, self.CURSOR, [self.reader(scale)], captured_at=1.0).ok)
+
+    def test_a_tooltip_frame_is_recognised_whatever_its_height_but_only_near_the_cursor(self):
+        scale = 4
+        for lines in (self.LINES, ("Torch",) * 9):
+            canvas, _ = self.multi(scale, lines)
+            self.assertTrue(has_tooltip_frame(canvas.freeze(), self.CURSOR, scale))
+        canvas = self.single(scale)
+        self.assertTrue(has_tooltip_frame(canvas.freeze(), self.CURSOR, scale))
+        self.assertFalse(has_tooltip_frame(canvas.freeze(), (self.CURSOR[0] + 300, self.CURSOR[1]), scale))
+        self.assertFalse(has_tooltip_frame(fx.Canvas(1280, 720).freeze(), self.CURSOR, scale))
+        canvas = self.single(scale)
+        canvas.rect(*self.origin(scale), 1, 1, (27, 12, 27))  # un pixel de fond n'enlève pas les montants
+        self.assertTrue(has_tooltip_frame(canvas.freeze(), self.CURSOR, scale))
+        canvas = self.single(scale)
+        x, y = self.origin(scale)
+        canvas.rect(x - 3 * scale, y + 2 * scale, scale, 3 * scale, (200, 40, 40))  # montant gauche d'une autre couleur
+        self.assertFalse(has_tooltip_frame(canvas.freeze(), self.CURSOR, scale))
+
+
 # ---------------------------------------------------------------------------------------------------
 
 class TooltipPureTests(unittest.TestCase):
@@ -824,6 +1105,93 @@ class HoverGuardTests(HoverCase):
         result = self.control.hover_slot(1)
         self.assertEqual((result.status, result.reason), ("done", "tooltip_unreadable"), result)
         self.assertEqual(self.points()[-1], ("point", *self.source.park))
+        self.assertEqual(self.clicks(), [])
+
+    BIG = ("Arrow of Swiftness", "W" * 40, "", "When Applied:", "+20 Speed", "x" * 30, "y", "z", "w", "q")
+
+    def test_a_large_tooltip_hiding_the_menu_refuses_the_hover_then_parks_the_pointer(self):
+        self.open_parked()
+        since, mark = len(self.points()), len(self.log)
+        self.source.lines = self.BIG
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_menu_changed"), result)
+        self.assertNotIn("Regarage non confirmé", result.detail)
+        # un déplacement sur la case, un seul retour au point de stationnement, jamais de bouton ni de touche
+        self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual([e for e in self.log[mark:] if e[0] in ("button", "key")], [])
+        self.assertEqual(self.desktop.down, set())
+        # le menu est de nouveau lu ouvert : le survol suivant n'est pas refusé pour cette raison
+        self.source.lines = None
+        again = self.control.hover_slot(1)
+        self.assertEqual((again.status, again.reason, again.tooltip.value), ("done", "tooltip_read", "Cobblestone"))
+
+    def test_without_a_visible_tooltip_frame_the_hidden_menu_does_not_allow_the_return(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+        with patch("minecraftia.screen_click.has_tooltip_frame", return_value=False):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertIn("hover_menu_changed", result.detail)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_large_tooltip_with_a_pointer_off_the_hovered_slot_allows_no_return(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+        moved = (self.center(1)[0], self.center(1)[1] + 3 * self.source.scale * 18 * 2)
+        grab = self.source.grab
+        seen = []
+
+        def drift(not_before=0.0):
+            frame = grab(not_before=not_before)
+            if not not_before and self.source.hovered() == 1:  # trame de garde du retour : hors de la case
+                seen.append(True)
+                return dataclasses.replace(frame, cursor=CursorState(True, moved))
+            return frame
+
+        with patch.object(self.source, "grab", side_effect=drift):
+            result = self.control.hover_slot(1)
+        self.assertTrue(seen)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+
+    def test_focus_loss_with_a_large_tooltip_sends_no_return_input(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+
+        def lose_focus(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.desktop.lost_focus_at = time.monotonic()
+
+        self.desktop.on_input = lose_focus
+        result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertIn("focus_lost", result.detail)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_menu_closed_during_the_hover_forbids_the_return_whatever_the_tooltip_evidence(self):
+        self.open_parked()
+        since = len(self.points())
+        self.source.lines = self.BIG
+
+        def close_menu(event):
+            self.game(event)
+            if event == ("point", *self.center(1)):
+                self.source.world = True  # vue de jeu, curseur capturé : interface lue « monde »
+
+        self.desktop.on_input = close_menu
+        with patch("minecraftia.screen_click.has_tooltip_frame", return_value=True):
+            result = self.control.hover_slot(1)
+        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
         self.assertEqual(self.clicks(), [])
 
     def test_a_carried_pile_forbids_the_hover_without_any_input(self):

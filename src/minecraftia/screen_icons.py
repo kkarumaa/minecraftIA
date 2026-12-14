@@ -53,6 +53,33 @@ ITEM_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 LANG_KEY = re.compile(r"(item|block)\.([a-z0-9_-]+)\.([a-z0-9_/-]+)")  # sans point dans le chemin : ni .desc ni .effect
 TOOLTIP_STYLE = TextStyle(color=(252, 252, 252), shadow=(62, 62, 62))
 
+# Couleurs de formatage vanilla du nom d'une infobulle (rareté, mise en forme), noir excepté : encre et ombre y sont
+# identiques. L'encre vanilla est ``0x00/0x55/0xAA/0xFF`` par canal et l'ombre ``encre >> 2``
+# (``0x00/0x15/0x2A/0x3F``) ; la trame les rend ``0/84/168/252`` et ``0/21/41/62`` (mesuré en 1.20.6 : blanc, aqua,
+# bleu, violet foncé). Toutes les couleurs de la palette n'emploient que ces quatre valeurs par canal. Le blanc garde
+# ses plages mesurées d'origine.
+_INK_RENDERED = {0x00: 0, 0x55: 84, 0xAA: 168, 0xFF: 252}
+_SHADOW_RENDERED = {0x00: 0, 0x55 >> 2: 21, 0xAA >> 2: 41, 0xFF >> 2: 62}
+_FORMAT_COLORS = {
+    "dark_blue": (0x00, 0x00, 0xAA), "dark_green": (0x00, 0xAA, 0x00), "dark_aqua": (0x00, 0xAA, 0xAA),
+    "dark_red": (0xAA, 0x00, 0x00), "dark_purple": (0xAA, 0x00, 0xAA), "gold": (0xFF, 0xAA, 0x00),
+    "gray": (0xAA, 0xAA, 0xAA), "dark_gray": (0x55, 0x55, 0x55), "blue": (0x55, 0x55, 0xFF),
+    "green": (0x55, 0xFF, 0x55), "aqua": (0x55, 0xFF, 0xFF), "red": (0xFF, 0x55, 0x55),
+    "light_purple": (0xFF, 0x55, 0xFF), "yellow": (0xFF, 0xFF, 0x55),
+}
+
+
+def _exact_band(rgb):
+    return rgb, rgb
+
+
+# (nom, plage d'encre, plage d'ombre) : le blanc d'abord, avec ses plages mesurées.
+TOOLTIP_COLORS = (
+    ("white", ((239, 245, 252), TOOLTIP_STYLE.color), ((61, 62, 62), (62, 67, 73))),
+    *((name, _exact_band(tuple(_INK_RENDERED[c] for c in rgb)),
+       _exact_band(tuple(_SHADOW_RENDERED[c >> 2] for c in rgb))) for name, rgb in _FORMAT_COLORS.items()),
+)
+
 
 class CalibrationMismatch(Uncertain):
     """Calibration d'un autre profil client, d'une autre échelle ou d'une autre géométrie : inutilisable."""
@@ -382,13 +409,20 @@ _BLENDED_BOTTOM = _blend_envelope([_BORDER_BOTTOM])
 _BLENDED_BACKGROUND = _blend_envelope([], background=True)
 
 
-def _side_envelope(rows, scale, height):
+def _side_envelope(rows, scale, height, *, multiline=False):
     """Plages ``(bas, haut)`` par ligne de pixels d'un montant : le dégradé du liseré suit la hauteur, avec une
-    marge d'une ligne GUI de part et d'autre pour la position exacte de ses extrémités."""
+    marge d'une ligne GUI de part et d'autre pour la position exacte de ses extrémités.
+
+    ``multiline`` : infobulle à plusieurs lignes. Le dégradé vanilla va d'une ligne GUI et demie au-dessus du texte
+    à autant sous sa dernière ligne, sur toute la hauteur du cadre (``rows + 3`` lignes) : la position de chaque
+    ligne se calcule sur cette hauteur, avec une marge d'une ligne et demie (extrémités du dégradé incertaines)."""
     # Une ligne non couverte par une ligne GUI entière reste hors plage : refusée plutôt qu'indéterminée.
     low, high = np.full((height, 3), 256, int), np.full((height, 3), -1, int)
     for row in range(rows):
-        start, end = max(0, (row - 1) / (rows + 1)), min(1, (row + 2) / (rows + 1))
+        if multiline:
+            start, end = max(0, (row + 2 - 1.5) / (rows + 3)), min(1, (row + 2 + 1.5) / (rows + 2))
+        else:
+            start, end = max(0, (row - 1) / (rows + 1)), min(1, (row + 2) / (rows + 1))
         colors = [tuple(a + (b - a) * at for a, b in zip(_BORDER_TOP, _BORDER_BOTTOM, strict=True))
                   for at in (start, end)]
         band = _blend_envelope(colors)
@@ -403,7 +437,14 @@ def _rgb_in_any(rgb, *bands):
     return result
 
 
-def _tooltip_borders_match(pixels, rect, scale, *, full_width=False):
+_LEFT_SIDE_BANDS = (((26, 2, 56), (41, 8, 91)), ((30, 7, 83), (41, 35, 98)))
+_RIGHT_SIDE_BAND = ((28, 2, 59), (41, 8, 91))
+_BLENDED_SIDE = _blend_envelope([_BORDER_TOP, _BORDER_BOTTOM])  # toute la hauteur du dégradé, sur un dessous quelconque
+
+
+def _tooltip_borders_match(pixels, rect, scale, *, full_width=False, multiline=False):
+    """Les quatre liserés entourent la zone de texte ``rect`` (toutes ses lignes). ``multiline`` : dégradé des
+    montants d'une infobulle de plusieurs lignes."""
     x, y, right, bottom = rect.x, rect.y, rect.right, rect.bottom
     if (x < 3 * scale or y < 3 * scale or right + scale > pixels.shape[1]
             or bottom + 2 * scale > pixels.shape[0]):
@@ -411,21 +452,42 @@ def _tooltip_borders_match(pixels, rect, scale, *, full_width=False):
     # Le liseré horizontal peut joindre les montants ou s'arrêter à la largeur du texte.
     start, end = (x - 3 * scale, right + scale) if full_width else (x, right)
     lower = pixels[bottom + scale:bottom + 2 * scale, start:end]
+    if not _rgb_in_any(lower, ((25, 2, 52), (33, 23, 81)), _BLENDED_BOTTOM).all():
+        return False
     upper = pixels[y - 3 * scale:y - 2 * scale, start:end]
+    if not _rgb_in_any(upper, TOOLTIP_TOP_BORDER, _BLENDED_TOP).all():
+        return False
     left = pixels[y:bottom, x - 3 * scale:x - 2 * scale]
     right_edge = pixels[y:bottom, right:right + scale]
-    side = _side_envelope((bottom - y) // scale, scale, bottom - y)
+    side = _side_envelope((bottom - y) // scale, scale, bottom - y, multiline=multiline)
     # Chaque côté accepte les plages mesurées d'origine ou l'enveloppe du mélange avec ce qui est dessous.
     # Les deux plages mesurées du montant gauche couvrent les teintes sans étendre les autres liserés.
-    return (_rgb_in_any(lower, ((25, 2, 52), (33, 23, 81)), _BLENDED_BOTTOM).all()
-            and _rgb_in_any(upper, TOOLTIP_TOP_BORDER, _BLENDED_TOP).all()
-            and (_rgb_in_any(left, ((26, 2, 56), (41, 8, 91)), ((30, 7, 83), (41, 35, 98)))
-                 | _rgb_in_any(left, side)).all()
-            and (_rgb_band(right_edge, (28, 2, 59), (41, 8, 91)) | _rgb_in_any(right_edge, side)).all())
+    return bool((_rgb_in_any(left, *_LEFT_SIDE_BANDS) | _rgb_in_any(left, side)).all()
+                and (_rgb_band(right_edge, *_RIGHT_SIDE_BAND) | _rgb_in_any(right_edge, side)).all())
+
+
+def _tooltip_frame_rows(pixels, rect, scale, *, full_width=False):
+    """Hauteurs de la zone de texte (en lignes GUI) pour lesquelles le cadre est complet : ``rect`` donne la
+    première ligne, de ``L`` lignes GUI (glyphe et ombre : 9 en vanilla). Une ligne : celle de ``rect`` (liseré bas
+    juste dessous). Plusieurs lignes : ``(L + 1) * n + 1`` lignes pour ``n`` lignes de texte, soit 10 par ligne en
+    vanilla (le titre ajoute 2 et la dernière ligne n'ajoute pas son interligne), au moins deux lignes. Une
+    infobulle plus haute que la trame ou dont aucun liseré bas ne tombe sur ces hauteurs n'a aucune hauteur."""
+    found = []
+    if _tooltip_borders_match(pixels, rect, scale, full_width=full_width):
+        found.append(rect.height // scale)
+    pitch = rect.height // scale + 1
+    rows = 2 * pitch + 1
+    while rect.y + (rows + 2) * scale <= pixels.shape[0]:
+        area = Rect(rect.x, rect.y, rect.width, rows * scale)
+        if _tooltip_borders_match(pixels, area, scale, full_width=full_width, multiline=True):
+            found.append(rows)
+        rows += pitch
+    return found
 
 
 def _read_common_tooltip(frame, rect, reader, captured_at):
-    """Infobulle à une ligne mesurée sur le client vanilla de qualification."""
+    """Nom de la première ligne d'une infobulle vanilla mesurée (une ou plusieurs lignes), d'une couleur de la
+    palette de formatage, avec son ombre exacte. ``rect`` couvre cette première ligne."""
     scale = reader.scale
 
     def unreadable(detail):
@@ -442,32 +504,55 @@ def _read_common_tooltip(frame, rect, reader, captured_at):
 
     pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
     pixels = pixels.reshape(frame.height, frame.width, 3)
-    # Le liseré du bas confirme que d'autres lignes ne sont pas cachées par le recadrage.
-    if not _tooltip_borders_match(pixels, rect, scale):
+    # Le liseré du bas confirme que d'autres lignes ne sont pas cachées par le recadrage ; une infobulle de plusieurs
+    # lignes est reconnue entière (cadre unique), jamais sur sa seule première ligne.
+    rows = _tooltip_frame_rows(pixels, rect, scale)
+    if not rows:
         return unreadable("liserés de l'infobulle à une ligne non vérifiés")
+    if len(rows) > 1:
+        return unreadable("plusieurs hauteurs de cadre compatibles : ambigu")
+    multiline = rows[0] != height
 
     line = pixels[y:bottom, x:right].reshape(height, scale, width, scale, 3)
+    background = _rgb_in_any(line, ((18, 3, 18), (30, 23, 47)), _BLENDED_BACKGROUND)
+    if multiline:
+        # L'interligne du titre est vide : rien ne prolonge la première ligne vers les suivantes.
+        gap = pixels[bottom:bottom + 3 * scale, x:right]
+        if not _rgb_in_any(gap, ((18, 3, 18), (30, 23, 47)), _BLENDED_BACKGROUND).all():
+            return unreadable("interligne de l'infobulle non vide sous la première ligne")
     # La teinte locale mesurée varie au sein d'une cellule. Chacun de ses sous-pixels doit
     # rester dans la même classe, sans vote ni correction de la forme des lettres.
-    ink_pixels = _rgb_band(line, (239, 245, 252), TOOLTIP_STYLE.color)
-    shadow_pixels = _rgb_band(line, (61, 62, 62), (62, 67, 73))
-    background = _rgb_in_any(line, ((18, 3, 18), (30, 23, 47)), _BLENDED_BACKGROUND)
-    if not (ink_pixels | shadow_pixels | background).all():
-        return unreadable("couleur non reconnue dans l'infobulle")
-    ink = ink_pixels.all(axis=(1, 3))
-    shadow = shadow_pixels.all(axis=(1, 3))
-    if (not np.array_equal(ink, ink_pixels.any(axis=(1, 3)))
-            or not np.array_equal(shadow, shadow_pixels.any(axis=(1, 3)))):
-        return unreadable("cellule d'encre ou d'ombre partiellement masquée")
-    expected_shadow = np.zeros_like(ink)
-    expected_shadow[1:, 1:] = ink[:-1, :-1]
-    if ink[-1].any() or not np.array_equal(shadow, expected_shadow & ~ink):
-        return unreadable("l'ombre ne correspond pas à l'encre de l'infobulle")
-
-    text = reader.read_mask(ink[:-1], captured_at=captured_at)
-    if text.ok and sum(reader.font.glyphs[ch].advance for ch in text.value) + 2 != width:
-        return unreadable("avance des glyphes incompatible avec les liserés de l'infobulle")
-    return text
+    inked = [(name, ink, shadow) for name, ink, shadow in TOOLTIP_COLORS if _rgb_band(line, *ink).any()]
+    readings, failures = [], []
+    for _name, ink_band, shadow_band in inked or TOOLTIP_COLORS[:1]:
+        ink_pixels = _rgb_band(line, *ink_band)
+        shadow_pixels = _rgb_band(line, *shadow_band)
+        if not (ink_pixels | shadow_pixels | background).all():
+            failures.append(unreadable("couleur non reconnue dans l'infobulle"))
+            continue
+        ink = ink_pixels.all(axis=(1, 3))
+        shadow = shadow_pixels.all(axis=(1, 3))
+        if (not np.array_equal(ink, ink_pixels.any(axis=(1, 3)))
+                or not np.array_equal(shadow, shadow_pixels.any(axis=(1, 3)))):
+            failures.append(unreadable("cellule d'encre ou d'ombre partiellement masquée"))
+            continue
+        expected_shadow = np.zeros_like(ink)
+        expected_shadow[1:, 1:] = ink[:-1, :-1]
+        if ink[-1].any() or not np.array_equal(shadow, expected_shadow & ~ink):
+            failures.append(unreadable("l'ombre ne correspond pas à l'encre de l'infobulle"))
+            continue
+        text = reader.read_mask(ink[:-1], captured_at=captured_at)
+        if text.ok:
+            advance = sum(reader.font.glyphs[ch].advance for ch in text.value) + 2
+            if advance > width or (advance != width and not multiline):
+                failures.append(unreadable("avance des glyphes incompatible avec les liserés de l'infobulle"))
+                continue
+        (readings if text.ok else failures).append(text)
+    if len(readings) == 1:
+        return readings[0]
+    if readings:
+        return unreadable("plusieurs couleurs d'encre lisent un nom : ambigu")
+    return failures[0]
 
 
 def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
@@ -475,8 +560,10 @@ def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
     de rareté). Au moins un doit lire ; toutes les lectures réussies doivent concorder, sinon illisible. Un nom
     personnalisé (italique) ne correspond pas aux gabarits droits : illisible, donc jamais pris pour un objet.
 
-    Pour ``TOOLTIP_STYLE``, ``rect`` couvre la ligne à partir de l'origine du texte jusqu'au liseré droit exclu.
-    Ce style exige que le cadre de l'infobulle soit visible et qu'il borne une seule ligne.
+    Pour ``TOOLTIP_STYLE``, ``rect`` couvre la première ligne à partir de l'origine du texte jusqu'au liseré droit
+    exclu. Ce style exige que le cadre complet de l'infobulle soit visible, d'une ou plusieurs lignes à la hauteur
+    vanilla (cadre unique), et que la première ligne soit entièrement lue dans une seule couleur de formatage
+    (``TOOLTIP_COLORS``) avec son ombre exacte ; les lignes suivantes ne sont pas lues.
     """
     results = [_read_common_tooltip(frame, rect, reader, captured_at)
                if isinstance(reader, TemplateGlyphReader) and reader.style == TOOLTIP_STYLE
@@ -491,25 +578,15 @@ def read_tooltip_name(frame, rect, readers, *, captured_at) -> Field[str]:
     return unreadable or Field.unknown(Quality.MASKED, captured_at, "nom d'infobulle illisible")
 
 
-def locate_tooltip(frame, cursor_xy, scale, line_height) -> tuple[Rect | None, str]:
-    """Repère un cadre violet complet à une ligne dont l'un des bords est à la distance attendue du curseur.
-
-    Le texte débute normalement à 12 px GUI à droite du curseur. L'infobulle peut passer à gauche ou remonter
-    si elle déborde. Deux cadres à la distance attendue sont ambigus, même s'ils ont la même largeur.
-    """
-    if (not frame_ok(frame) or type(scale) is not int or scale < 1 or type(line_height) is not int
-            or line_height < scale or line_height % scale or not isinstance(cursor_xy, tuple)
-            or len(cursor_xy) != 2 or any(type(coord) is not int for coord in cursor_xy)):
-        return None, "trame, échelle ou curseur invalide"
+def _top_border_candidates(pixels, cursor_xy, scale):
+    """Segments de liseré haut dont un bord est à la distance attendue du curseur : ``(y, x, droite, pleine
+    largeur)`` de la première ligne de texte. Le texte débute normalement à 12 px GUI à droite du curseur ;
+    l'infobulle peut passer à gauche ou remonter si elle déborde."""
     cx, cy = cursor_xy
-    if not (0 <= cx < frame.width and 0 <= cy < frame.height):
-        return None, "curseur hors de la trame"
-    top, bottom = max(0, cy - TOOLTIP_REACH * scale), min(frame.height, cy + TOOLTIP_REACH * scale)
-    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
-    pixels = pixels.reshape(frame.height, frame.width, 3)
+    height, width = pixels.shape[:2]
+    top, bottom = max(0, cy - TOOLTIP_REACH * scale), min(height, cy + TOOLTIP_REACH * scale)
     mask = _rgb_in_any(pixels[top:bottom], TOOLTIP_TOP_BORDER, _BLENDED_TOP)
     minimum, slack = 3 * scale, 2 * scale
-    found = None
     for row in np.flatnonzero(mask.sum(axis=1) >= minimum):
         y = top + int(row) + 3 * scale
         edges = np.flatnonzero(np.diff(np.r_[False, mask[row], False]))
@@ -522,16 +599,60 @@ def locate_tooltip(frame, cursor_xy, scale, line_height) -> tuple[Rect | None, s
                     continue
                 on_right = abs(x - (cx + TOOLTIP_DEFAULT_DX * scale)) <= slack
                 on_left = abs(right - (cx - TOOLTIP_DEFAULT_DX * scale)) <= slack + 3 * scale
-                if not (on_right or on_left):
-                    continue
-                rect = Rect(x, y, right - x, line_height)
-                if _tooltip_borders_match(pixels, rect, scale, full_width=(x != start)):
-                    if found is not None:
-                        return None, "plusieurs cadres d'infobulle candidats : ambigu"
-                    found = rect
+                if on_right or on_left:
+                    yield y, x, right, x != start
+
+
+def locate_tooltip(frame, cursor_xy, scale, line_height) -> tuple[Rect | None, str]:
+    """Repère un cadre violet complet, d'une ou plusieurs lignes, dont l'un des bords est à la distance attendue du
+    curseur, et rend sa **première ligne** de texte.
+
+    Le texte débute normalement à 12 px GUI à droite du curseur. L'infobulle peut passer à gauche ou remonter
+    si elle déborde. Deux cadres à la distance attendue sont ambigus, même s'ils ont la même largeur ; un même
+    cadre compatible avec deux hauteurs l'est aussi. Une infobulle à plusieurs lignes n'est reconnue que si son
+    liseré bas tombe sur la hauteur vanilla de ses lignes (``_tooltip_frame_rows``).
+    """
+    if (not frame_ok(frame) or type(scale) is not int or scale < 1 or type(line_height) is not int
+            or line_height < scale or line_height % scale or not isinstance(cursor_xy, tuple)
+            or len(cursor_xy) != 2 or any(type(coord) is not int for coord in cursor_xy)):
+        return None, "trame, échelle ou curseur invalide"
+    cx, cy = cursor_xy
+    if not (0 <= cx < frame.width and 0 <= cy < frame.height):
+        return None, "curseur hors de la trame"
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    pixels = pixels.reshape(frame.height, frame.width, 3)
+    found = None
+    for y, x, right, full_width in _top_border_candidates(pixels, cursor_xy, scale):
+        rect = Rect(x, y, right - x, line_height)
+        rows = _tooltip_frame_rows(pixels, rect, scale, full_width=full_width)
+        if len(rows) > 1 or (rows and found is not None):
+            return None, "plusieurs cadres d'infobulle candidats : ambigu"
+        if rows:
+            found = rect
     if found is None:
         return None, "aucun cadre d'infobulle complet près du curseur"
     return found, "cadre d'infobulle repéré"
+
+
+def has_tooltip_frame(frame, cursor_xy, scale) -> bool:
+    """Vrai si un cadre d'infobulle (liseré haut près du curseur et montants à gauche et à droite sous lui) est
+    visible, **quelle que soit sa hauteur et la lisibilité de son texte**. Ne lit aucun nom : sert seulement à
+    expliquer qu'une infobulle recouvre le menu, par exemple pour autoriser le retour du pointeur."""
+    if (not frame_ok(frame) or type(scale) is not int or scale < 1 or not isinstance(cursor_xy, tuple)
+            or len(cursor_xy) != 2 or any(type(coord) is not int for coord in cursor_xy)
+            or not (0 <= cursor_xy[0] < frame.width and 0 <= cursor_xy[1] < frame.height)):
+        return False
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    pixels = pixels.reshape(frame.height, frame.width, 3)
+    for y, x, right, _full_width in _top_border_candidates(pixels, cursor_xy, scale):
+        stop = y + 8 * scale
+        if x < 3 * scale or y < 3 * scale or right + scale > frame.width or stop > frame.height:
+            continue
+        left, right_edge = pixels[y:stop, x - 3 * scale:x - 2 * scale], pixels[y:stop, right:right + scale]
+        if (_rgb_in_any(left, *_LEFT_SIDE_BANDS, _BLENDED_SIDE).all()
+                and _rgb_in_any(right_edge, _RIGHT_SIDE_BAND, _BLENDED_SIDE).all()):
+            return True
+    return False
 
 
 def read_hover_tooltip(frame, cursor_xy, readers, *, captured_at) -> Field[str]:

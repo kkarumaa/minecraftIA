@@ -367,11 +367,15 @@ class TemplateMatch:
     detail: str = ""
 
 
-def _neutral_texels(geometry):
+def _zone_mask(zone):
     mask = np.zeros((TEXELS, TEXELS), dtype=bool)
-    for x0, y0, x1, y1 in (geometry.count_zone, geometry.durability_zone):
-        mask[y0:y1, x0:x1] = True
+    x0, y0, x1, y1 = zone
+    mask[y0:y1, x0:x1] = True
     return mask
+
+
+def _neutral_texels(geometry):
+    return _zone_mask(geometry.count_zone) | _zone_mask(geometry.durability_zone)
 
 
 class TemplateIconReader:
@@ -401,6 +405,7 @@ class TemplateIconReader:
         self.tolerance, self.learned = tolerance, learned
         self.min_opaque, self.max_semi = min_opaque, max_semi
         self._neutral = _neutral_texels(geometry)
+        self._count_zone, self._durability_zone = _zone_mask(geometry.count_zone), _zone_mask(geometry.durability_zone)
         texels = templates.texels
         alpha = texels[..., 3]
         self._opaque = alpha == 255
@@ -416,18 +421,50 @@ class TemplateIconReader:
 
     # -- appariement --------------------------------------------------------------------------------
 
-    def _candidates(self, observed, uniform):
-        """Indices des gabarits compatibles avec ``observed`` (16, 16, 3) et ``uniform`` (16, 16)."""
-        keep = ~self._neutral
+    def _overlay(self, colors, in_count, in_durability):
+        """Texels (ou pixels) de ``colors`` (..., 3) que l'interface peut avoir dessinés **par-dessus** l'objet dans
+        les zones de quantité et de durabilité : chiffre blanc et son ombre (63, 63, 63) dans la zone de quantité ;
+        fond noir ou remplissage de couleur pleine (bleu nul, rouge ou vert maximal) dans la zone de durabilité."""
+        c = colors.astype(np.int16)
+        tol = self.tolerance
+        digit = (c >= 255 - tol).all(axis=-1) | (np.abs(c - 63) <= tol).all(axis=-1)
+        bar = (c <= tol).all(axis=-1) | ((c[..., 2] <= tol) & (c[..., :2].max(axis=-1) >= 255 - tol))
+        return (in_count & digit) | (in_durability & bar)
+
+    def _candidates(self, observed, uniform, blocks=None):
+        """Indices des gabarits compatibles avec ``observed`` (16, 16, 3) et ``uniform`` (16, 16).
+
+        **Tous** les texels sont expliqués : dans les zones de quantité et de durabilité, un texel qui s'écarte du
+        gabarit n'est admis que s'il a la couleur d'un chiffre ou d'une barre (``_overlay``) ; sinon la case n'est
+        pas cet objet (une potion n'est pas une bouteille dont on ignorerait le liquide). Les texels non uniformes de
+        ces zones sont jugés pixel par pixel avec ``blocks`` (16, s, 16, s, 3) quand il est fourni."""
+        overlay = self._overlay(observed, self._count_zone, self._durability_zone)
         if self._expected is not None:
             diff = np.abs(self._expected - observed.astype(np.int16)[None]).max(axis=3)
             limit = np.where(self._transparent, 0, self.tolerance)
-            bad = (diff > limit) & keep
-            bad |= ~uniform & keep  # tous les texels hors zones neutralisées doivent être uniformes
+            bad = (diff > limit) & ~overlay[None]
+            bad |= ~uniform & ~self._neutral  # hors zones neutralisées, tous les texels doivent être uniformes
         else:
-            compared = self._opaque & keep
             diff = np.abs(self.templates.texels[..., :3].astype(np.int16) - observed.astype(np.int16)[None]).max(axis=3)
-            bad = compared & ((diff > self.tolerance) | ~uniform)
+            bad = self._opaque & (((diff > self.tolerance) & ~overlay[None]) | (~uniform & ~self._neutral)[None])
+        soft = self._neutral & ~uniform
+        if soft.any():
+            ys, xs = np.nonzero(soft)
+            if blocks is None:
+                bad[:, ys, xs] = True
+            else:
+                pixels = blocks[ys, :, xs].reshape(len(ys), -1, 3)
+                overlay_px = self._overlay(pixels, self._count_zone[ys, xs][:, None],
+                                           self._durability_zone[ys, xs][:, None])
+                if self._expected is not None:
+                    reference = self._expected[:, ys, xs]
+                    limit = np.where(self._transparent[:, ys, xs], 0, self.tolerance)[:, :, None]
+                else:
+                    reference = self.templates.texels[:, ys, xs, :3].astype(np.int16)
+                    limit = self.tolerance
+                gap = np.abs(reference[:, :, None, :] - pixels.astype(np.int16)[None]).max(axis=3)
+                texel_bad = ~((gap <= limit) | overlay_px[None]).all(axis=2)
+                bad[:, ys, xs] = texel_bad if self._expected is not None else texel_bad & self._opaque[:, ys, xs]
         return np.flatnonzero(~bad.any(axis=(1, 2)))
 
     def _observe(self, frame, rect):
@@ -494,7 +531,7 @@ class TemplateIconReader:
                                      detail=f"{ANIMATED_PREFIX}{signature} reflet probable : {len(compatible)} "
                                             "gabarit(s) de silhouette compatible")
             return TemplateMatch(MatchStatus.UNREADABLE, detail="texel non uniforme hors zones neutralisées")
-        found = self._candidates(observed, uniform)
+        found = self._candidates(observed, uniform, blocks)
         if found.size == 0:
             return TemplateMatch(MatchStatus.UNKNOWN, detail="aucun gabarit ne correspond")
         names = tuple(self.templates.items[i] for i in found)

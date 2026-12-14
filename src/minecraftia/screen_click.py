@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from .engine import MAX_AGE, Stopped
 from .screen_actions import PARK_TOLERANCE, Expectation
 from .screen_contracts import CapturedFrame
+from .screen_icons import has_tooltip_frame
 from .screen_input import (
     DEFAULT_FIXED_KEYS,
     DEFAULT_LIMITS,
@@ -241,7 +242,10 @@ class ClickSequencer:
         """Regare le pointeur après un survol de la case ``index`` : **un seul** déplacement vers le point de
         stationnement de ``read``, puis une trame distincte où le curseur est prouvé au point attendu (lot ID4).
         La garde avant déplacement s'appuie sur la géométrie du menu : l'infobulle peut cacher le titre et des cases.
-        Rend la trame."""
+        Si une grande infobulle recouvre assez du menu pour qu'il ne soit plus établi sur cette trame, le retour reste
+        permis tant que la fenêtre est la même, que le curseur est visible sur la case survolée et qu'un cadre
+        d'infobulle explique l'écart (``_tooltip_hides_menu``) : un pointeur laissé sur la case ferait refuser tous
+        les survols suivants. Aucun bouton, aucune touche. Rend la trame."""
         layout = getattr(getattr(read, "interface", None), "layout", None)
         point = getattr(read, "parking_point", None)
         if (layout is None or type(index) is not int or not 0 <= index < len(layout.slots) or point is None
@@ -251,7 +255,7 @@ class ClickSequencer:
         if cell.contains(tuple(point)) or not (0 <= point[0] < size[0] and 0 <= point[1] < size[1]):
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Point de stationnement absent ou sur la case.")
         # Aucun contrôle d'âge de ``read`` ici : le pointeur doit quitter la case même si le survol a pris du temps.
-        move = self._move_in_menu(read, index, point)
+        move = self._move_in_menu(read, index, point, leaving=True)
         frame = self._cursor_frame(cell, parked=True, after_seq=move.frame_seq)
         if any(abs(actual - expected) > PARK_TOLERANCE
                for actual, expected in zip(frame.cursor.client_xy, point, strict=True)):
@@ -357,11 +361,13 @@ class ClickSequencer:
         self.move(plan_move_to(tuple(point), size, label="click_move", limits=self.limits))
         return self._cursor_frame(cell, parked=parked)
 
-    def _move_in_menu(self, read, index, point):
+    def _move_in_menu(self, read, index, point, *, leaving=False):
         plan = plan_move_to(tuple(point), read.observation.window.size, label="click_move", limits=self.limits)
-        return self.move(plan, confirm=lambda frame: self._confirm_hover_menu(frame, read, index))
+        return self.move(plan, confirm=lambda frame: self._confirm_hover_menu(frame, read, index, leaving=leaving))
 
-    def _confirm_hover_menu(self, frame, read, index):
+    def _confirm_hover_menu(self, frame, read, index, *, leaving=False):
+        """Garde d'un déplacement du survol. ``leaving`` : retour au stationnement après un survol déjà émis, où le
+        menu peut être caché par l'infobulle (le survol lui-même exige toujours le menu établi)."""
         check, _ = read_confirmation(frame, self.profile, index, style=self.style, templates=self.templates)
         window, menu = read.observation.window, read.observation.menu
         if (not window.same_window(check.window) or check.window.dpi != window.dpi
@@ -369,7 +375,21 @@ class ClickSequencer:
             raise InputRefused("hover_window_changed", "La fenêtre a changé depuis la lecture garée.")
         if (check.interface is not self.policy.expected_interface or check.menu_fingerprint != menu.fingerprint
                 or check.slot_centers != tuple(slot.center for slot in menu.slots)):
+            if leaving and self._tooltip_hides_menu(frame, read, index, check):
+                return
             raise InputRefused("hover_menu_changed", "Le menu de départ n'est plus établi sur la trame de garde.")
+
+    def _tooltip_hides_menu(self, frame, read, index, check):
+        """Le menu n'est plus établi sur la trame de garde du retour **à cause d'une infobulle** : le curseur visible
+        est encore sur la case survolée, l'interface n'est pas lue comme autre chose (monde, pause, autre écran) et
+        un cadre d'infobulle se voit près du curseur. Sans ces trois preuves : refus, comme avant."""
+        cursor = frame.cursor
+        layout = read.interface.layout
+        if (not cursor.showing or cursor.client_xy is None or layout is None
+                or not layout.slots[index].contains(cursor.client_xy)
+                or check.interface not in (self.policy.expected_interface, Interface.UNKNOWN)):
+            return False
+        return has_tooltip_frame(frame.frame, tuple(cursor.client_xy), layout.scale)
 
     def _cursor_frame(self, cell, *, parked=False, after_seq=None):
         not_before = self.clock() + self.hover_settle

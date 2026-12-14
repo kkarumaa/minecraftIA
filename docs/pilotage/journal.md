@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : potion et infobulles (simulation)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome ; deux agents Sonnet ; vérification Haiku.
+- **Objectif de la session** — Corriger les constats de la capture d’infobulles.
+- **Réalisé** — 10.45 : un texel qui s’écarte du gabarit dans les zones de quantité ou de durabilité n’est admis qu’à la couleur d’un chiffre ou d’une barre (potion plus lue `glass_bottle`, champignons distingués) ; un test qui décrivait l’ancienne règle a été remplacé par deux tests. 10.46 : 15 couleurs de formatage, cadre à plusieurs lignes, retour du pointeur après un survol refusé (interface lue comme le menu ou `UNKNOWN`, cadre d’infobulle visible). README, `identification-objets.md`.
+- **Vérifications** — Simulation : 1 530 tests, 2 sautés ; ruff, `compileall`, `pip check`, `git diff --check`. Rejeu des trames locales : potion inconnue, « Golden Apple » et « Arrow of Swiftness » lus, 10.26 et 10.37 inchangés.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Qualification en jeu. Commits locaux non poussés.
+- **Passation** — Requalifier en jeu potion, pomme dorée, flèche.
+
 ## 2026-12-14 — Reprise autonome : capture d’infobulles colorées et à plusieurs lignes (en cours)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.

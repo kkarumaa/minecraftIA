@@ -391,20 +391,105 @@ class AmbiguityTests(unittest.TestCase):
         reader, _ = reader_for(catalog(models, textures), [TWIN_A, TWIN_B])
         self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.AMBIGUOUS)
 
-    def test_difference_hidden_in_quantity_zone_is_ambiguous(self):
+    def twins_differing_in_zone(self, color):
         twin = coal_texels()
-        twin[12, 8, :3] = (10, 200, 10)  # dans la zone de quantité (4..16, 8..16)
+        twin[12, 8, :3] = color  # dans la zone de quantité (4..16, 8..16)
         textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
         models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
-        reader, _ = reader_for(catalog(models, textures), [TWIN_A, TWIN_B])
-        self.assertEqual(set(reader.indistinguishable()), {TWIN_A, TWIN_B})
-        self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.AMBIGUOUS)
+        return reader_for(catalog(models, textures), [TWIN_A, TWIN_B])[0]
+
+    def test_difference_hidden_under_a_possible_digit_is_ambiguous(self):
+        reader = self.twins_differing_in_zone((255, 255, 255))  # blanc : pourrait être un chiffre de quantité
+        # asymétrique : le jumeau au texel blanc peut passer pour l'autre (chiffre), pas l'inverse
+        self.assertEqual(dict(reader.indistinguishable()), {TWIN_B: (TWIN_A,)})
+        twin = coal_texels()
+        twin[12, 8, :3] = (255, 255, 255)
+        self.assertEqual(explain(reader, twin).status, MatchStatus.AMBIGUOUS)
+        self.assertEqual(explain(reader, coal_texels()).item, TWIN_A)
+
+    def test_difference_in_quantity_zone_that_no_overlay_could_draw_is_distinguished(self):
+        reader = self.twins_differing_in_zone((10, 200, 10))  # ni chiffre ni ombre : le texel est expliqué par l'objet
+        self.assertEqual(dict(reader.indistinguishable()), {})
+        self.assertEqual(explain(reader, coal_texels()).item, TWIN_A)
 
     def test_distinct_items_have_empty_table(self):
         reader, _ = reader_for(catalog(), [COAL, TORCH])
         self.assertEqual(dict(reader.indistinguishable()), {})
         with self.assertRaises(Uncertain):
             reader.held().indistinguishable()
+
+
+def bottle_texels():
+    """Bouteille de verre : contour opaque gris, intérieur transparent (le liquide d'une potion s'y ajoute)."""
+    out = blank()
+    out[2, 7:9] = (200, 210, 215, 255)  # goulot
+    out[3:5, 6:10] = (190, 200, 210, 255)
+    for y in range(8, 14):  # panse, contour seul
+        out[y, 5:11] = (190, 200, 210, 255)
+        out[y, 6:10] = (0, 0, 0, 0)
+    out[14, 5:11] = (190, 200, 210, 255)
+    return out
+
+
+def liquid(texels, rows, color=(124, 175, 198)):
+    """Couche teintée d'une potion : opaque dans l'intérieur de la panse, sur ``rows``."""
+    out = texels.copy()
+    for y in rows:
+        out[y, 6:10] = (*color, 255)
+    return out
+
+
+class TintedLayerTests(unittest.TestCase):
+    """Fausse identification d'une potion lue ``glass_bottle`` : la panse (liquide) tombait dans la zone de quantité,
+    neutralisée, alors que la couche teintée y ajoute des texels que le gabarit n'explique pas."""
+
+    BOTTLE = "minecraft:glass_bottle"
+
+    def setUp(self):
+        textures = {"item/glass_bottle": rgba_png(bottle_texels())}
+        models = {"item/glass_bottle": generated("minecraft:item/glass_bottle")}
+        self.reader, _ = reader_for(catalog(models, textures), [self.BOTTLE, COAL])
+
+    def test_the_empty_bottle_is_identified(self):
+        match = explain(self.reader, bottle_texels())
+        self.assertEqual((match.status, match.item), (MatchStatus.IDENTIFIED, self.BOTTLE))
+
+    def test_the_bottle_with_a_tinted_liquid_in_the_quantity_zone_is_not_the_bottle(self):
+        for scale in (2, 3, 4):
+            with self.subTest(scale=scale):
+                reader = TemplateIconReader(self.reader.templates, IconGeometry(scale))
+                self.assertEqual(explain(reader, bottle_texels(), scale=scale).item, self.BOTTLE)
+                match = explain(reader, liquid(bottle_texels(), range(9, 13)), scale=scale)
+                self.assertEqual(match.status, MatchStatus.UNKNOWN)
+                self.assertIsNone(match.item)
+                field = reader.identify(*slot_frame(liquid(bottle_texels(), range(9, 13)), scale), captured_at=T)
+                self.assertFalse(field.ok)
+                self.assertIsNone(field.value)
+
+    def test_the_bottle_with_a_tinted_liquid_outside_the_zone_is_not_the_bottle(self):
+        match = explain(self.reader, liquid(bottle_texels(), range(5, 8)))
+        self.assertEqual(match.status, MatchStatus.UNKNOWN)
+
+    def test_a_tint_that_looks_like_a_digit_color_is_still_not_identified_as_the_bottle_on_the_whole_layer(self):
+        # liquide blanc : texels compatibles avec un chiffre, mais ceux hors de la zone de quantité ne le sont pas
+        match = explain(self.reader, liquid(bottle_texels(), range(5, 13), color=(255, 255, 255)))
+        self.assertEqual(match.status, MatchStatus.UNKNOWN)
+
+    def test_the_bottle_with_a_count_or_a_durability_bar_is_still_identified(self):
+        self.assertEqual(explain(self.reader, bottle_texels(), count=True).item, self.BOTTLE)
+
+        def bar(pixels, rect):
+            scale = rect.width // 16
+            pixels[rect.y + 13 * scale:rect.y + 15 * scale, rect.x + 2 * scale:rect.x + 14 * scale] = (0, 0, 0)
+            pixels[rect.y + 13 * scale:rect.y + 14 * scale, rect.x + 2 * scale:rect.x + 9 * scale] = (170, 255, 0)
+
+        self.assertEqual(explain(self.reader, bottle_texels(), tweak=bar).item, self.BOTTLE)
+
+    def test_flat_items_are_unchanged(self):
+        reader, _ = reader_for(catalog(), [COAL, TORCH])
+        self.assertEqual(explain(reader, coal_texels()).item, COAL)
+        self.assertEqual(explain(reader, coal_texels(), count=True).item, COAL)
+        self.assertEqual(explain(reader, torch_texels()).item, TORCH)
 
 
 class HeldStackTests(unittest.TestCase):
@@ -816,6 +901,35 @@ class RealGlintReplayTests(unittest.TestCase):
                     self.assertNotIn(11, [position for group, position, _ in blockers if group == "player"])
                     # la pomme reste une pile qui pourrait être une pomme dorée : jamais identifiée ni exclue à tort
                     self.assertEqual(len(anonymous_blockers(state, self.APPLE, ("player", 0))), len(blockers) + 1)
+
+
+POTION_FRAME = REPLAY_FRAMES / "4ac0da6b-1-return_frame.png"
+
+
+@unittest.skipUnless(_replay_jar() is not None and POTION_FRAME.is_file(),
+                     "trame réelle locale, jar du client ou config.local.json absents (ignorés par Git)")
+class RealPotionReplayTests(unittest.TestCase):
+    """Rejeu passif (simulation, aucune entrée) de la trame locale de qualification 10.44 (1.20.6 vanilla, échelle 4,
+    curseur garé) : cases 27 à 30 d'un menu de coffre = pomme dorée x4, flèche de rapidité x4, potion de rapidité x1,
+    lingot de fer x16. La potion était lue ``glass_bottle`` : sa couche de liquide teintée tombait dans la zone de
+    quantité neutralisée."""
+
+    @classmethod
+    def setUpClass(cls):
+        RealGlintReplayTests.setUpClass.__func__(cls)
+
+    read = RealGlintReplayTests.read
+
+    def test_the_speed_potion_is_never_the_glass_bottle_and_the_ingot_is_still_identified(self):
+        _, reading = self.read("4ac0da6b", 4, 1, "return")
+        potion = reading.menu.slots[29].item
+        self.assertNotEqual(potion.value, "minecraft:glass_bottle")
+        self.assertFalse(potion.ok)
+        self.assertNotIn("minecraft:glass_bottle", potion.candidates or ())
+        ingot = reading.menu.slots[30].item
+        self.assertTrue(ingot.ok)
+        self.assertEqual(ingot.value, "minecraft:iron_ingot")
+        self.assertIsNone(reading.menu.slots[28].item.value)  # la flèche à pointe teintée n'est pas non plus un gabarit
 
 
 class ConstructionTests(unittest.TestCase):
