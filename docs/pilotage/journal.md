@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Dépôt d’un objet de mod
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.
+- **Objectif de la session** — Qualifier le dépôt d’un objet de mod, dont la taille de pile n’est pas couverte.
+- **Réalisé** — Section 10.60 ; aucun changement de code.
+- **Vérifications** — Forge 1.20.1, solo, échelle 4, osmium de Mekanism : dépôt vers une case vide et vers une pile prouvable confirmés en mission, dépôt non prouvable refusé avant tout clic ; monde restauré identique.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Aucun sur ce client ; la taille de pile d’un objet de mod reste inconnue par construction.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Client moddé aux échelles 3 et 2
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.

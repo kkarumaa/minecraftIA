@@ -1006,4 +1006,18 @@ Le client moddé Forge 1.20.1 est ainsi qualifié aux échelles 4, 3 et 2 pour l
 
 Notes d’opérateur : (1) au premier passage à l’échelle 3, la relecture a refusé les cases (« curseur absent : objet porté non exclu ») parce que le script d’opérateur plaçait le pointeur hors d’une fenêtre de 900 pixels de haut, refus prudent attendu ; relue après correction du script. (2) Le même passage a réutilisé l’identifiant de mission `q1`, conservé dans la mémoire du monde depuis 10.58 : `mission_create` a été rejoué à l’identique et `mission_execute` refusé (« Cet identifiant désigne déjà une autre requête »), sans aucune entrée ; essai refait avec un identifiant neuf.
 
-Reste à qualifier sur ce client : le dépôt d’un objet de mod, dont la taille de pile n’est jamais couverte par la table.
+Dépôt d’un objet de mod : voir 10.60.
+
+### 10.60 Dépôt d’un objet de mod, taille de pile inconnue, en direct
+
+Essais du 2026-12-14, autorisés par le joueur : instance Forge 1.20.1 du joueur, solo, monde moddé restauré, `en_us`, échelle 4, missions `json --screen` (dépôt de lingots d’osmium de Mekanism, `mekanism:ingot_osmium`, identifiés par leur empreinte apprise en 10.56). La taille maximale de pile d’un objet de mod n’est jamais couverte par la table (`stack_sizes`) : le moteur applique la règle de 10.43, une pile identique de la destination n’est remplie que si la pile entière y tient avec certitude, la plus grande pile lue du même objet minorant la taille maximale.
+
+| Cas | Attendu | Résultat |
+| --- | --- | --- |
+| A : 16 en main, coffre sans osmium (une case vide) | Arrivée dans la case vide | `open`, `transfer_exact`, `close` confirmés, « arrivée exactement celle prédite dans la destination (case vide) », mission vérifiée. |
+| B : 8 en main, pile de 16 au coffre | Refus avant tout clic (16 + 8 non prouvable) | `transfer_exact` refusé avant tout clic (`stack_precondition`, « Pile identique dans la destination et taille maximale de pile inconnue : la répartition n’est pas prouvable, aucun clic ») ; mission restée en cours. |
+| C : 16 et 64 en main, pile de 8 au coffre | Pile de 8 complétée à 24 (la pile de 64 lue prouve qu’une pile en tient au moins 64) | `open`, `transfer_exact`, `close` confirmés, « arrivée exactement celle prédite dans la destination (pile identique) », mission vérifiée. |
+
+Le dépôt d’un objet de mod est donc qualifié sur ce client quand l’arrivée se prouve sans taille de pile : case vide, ou pile identique dont le total ne dépasse pas une pile déjà lue du même objet ; sinon il est refusé sans entrée, comme prévu.
+
+Notes d’opérateur : (1) au premier passage, le jeu n’avait pas fini de charger quand le script a cliqué l’écran titre ; les missions ont été refusées sans entrée (« Écran non pris en charge », puis perte du premier plan) et les commandes de préparation tapées sur l’écran titre sont restées sans effet. (2) Après le refus du cas B, le coffre est resté ouvert (la manageuse d’essai s’arrête au premier refus) ; la préparation du cas C, tapée dans le menu, est restée sans effet et `open` a été refusé (« Capacité indisponible ») ; coffre fermé par Échap, cas C refait.
