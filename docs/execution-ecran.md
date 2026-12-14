@@ -900,3 +900,15 @@ Aucune autre entrée : un déplacement aller et un retour, ni clic ni touche. `l
 ### 10.51 Table vanilla des tailles maximales de pile (E6.5, simulation)
 
 La taille maximale de pile vient d’une table écrite à la main et relue, par version du jeu (`src/minecraftia/stack_sizes.py`, 1.20.6), car cette valeur est dans le code du jeu et non dans ses données (décision du joueur du 2026-12-14). Seuls les identifiants listés sont couverts : tailles 1 et 16 par listes explicites, 64 par liste fermée ; un objet ou une version absents ne sont pas couverts. Une valeur n’est utilisée qu’après qualification en jeu : `stack_limit(item, version)` ne la rend que si elle est dans la table et dans `QUALIFIED` avec la même valeur, sinon `None`, et le transfert garde la règle de 10.43. `ScreenControl` passe à `prepare_transfer(..., version=...)` la version du profil du client ; une limite explicite l’emporte, et une valeur inférieure à une pile lue du même objet refuse avant entrée. Qualification d’une valeur : en monde de qualification, obtenir une pile pleine, vérifier qu’elle ne reçoit rien de plus (un objet de plus va dans une autre case), lire sa quantité, confirmer par `confirms_table`, puis ajouter l’entrée à `QUALIFIED` avec sa provenance (version, échelle, date, preuve).
+
+### 10.52 Garde encadrée du survol, tailles de pile et répartition, en direct
+
+Essais du 2026-12-14 sur `9ea5e18`, autorisés par le joueur : Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde restauré avant chaque essai, `en_us`, échelle automatique.
+
+| Essai | Résultat |
+| --- | --- |
+| Survols 27 à 30 puis 27 (pomme dorée, flèche de rapidité, potion de rapidité, lingot), échelles 4, 3 et 2 | « Golden Apple », « Arrow of Swiftness », « Potion of Swiftness », « Iron Ingot » lus aux trois échelles ; les infobulles de la flèche et de la potion masquent le menu, le nom est rendu après revérification du menu au retour (10.50) ; `close` confirmé. |
+| Tailles de pile, échelle 4 | Piles pleines posées par commande d’opérateur puis un objet de plus donné par `/give` : lingot de fer, charbon, torche 64 ; perle de l’Ender, seau, boule de neige 16 ; seau d’eau 1. Chaque pile pleine est lue à cette quantité et l’objet de plus arrive dans une autre case (barre d’action). Les sept valeurs sont ajoutées à `QUALIFIED` (`stack_sizes.py`). |
+| Répartition E6.5, échelle 4 | Dépôt de 16 lingots vers un coffre contenant une pile de 56 : `open`, `transfer_exact`, `close` confirmés, mission vérifiée ; « arrivée exactement celle prédite dans la destination (case vide et pile identique) », soit 8 sur la pile, 8 dans la première case vide. Sans la taille qualifiée, la règle de 10.43 aurait refusé avant toute entrée. |
+
+Note d’opérateur : une case sélectionnée de la barre d’action qui tient un objet rend `empty_hands` non établi et fait refuser `open` ; l’opérateur a sélectionné une case vide (molette) avant d’ouvrir.

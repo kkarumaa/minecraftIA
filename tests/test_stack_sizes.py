@@ -19,17 +19,19 @@ class TestStackSizes(unittest.TestCase):
         for bad in (None, 1, ""):
             self.assertIsNone(table_value(bad, "1.20.6"))
 
-    def test_nothing_is_qualified_yet_so_no_value_is_used(self):
-        self.assertEqual(QUALIFIED, {"1.20.6": {}})
-        self.assertEqual(table_value("minecraft:iron_ingot", "1.20.6"), 64)
-        self.assertIsNone(stack_limit("minecraft:iron_ingot", "1.20.6"))
+    def test_only_qualified_values_are_used_and_they_agree_with_the_table(self):
+        for item, size in QUALIFIED["1.20.6"].items():
+            self.assertEqual(table_value(item, "1.20.6"), size)
+        self.assertEqual(table_value("minecraft:gold_ingot", "1.20.6"), 64)
+        self.assertNotIn("minecraft:gold_ingot", QUALIFIED["1.20.6"])
+        self.assertIsNone(stack_limit("minecraft:gold_ingot", "1.20.6"))  # dans la table, pas qualifié
 
     def test_a_qualified_value_is_returned_only_when_it_matches_the_table(self):
         with unittest.mock.patch.dict(QUALIFIED["1.20.6"], {"minecraft:iron_ingot": 64, "minecraft:egg": 64}):
             self.assertEqual(stack_limit("minecraft:iron_ingot", "1.20.6"), 64)
             self.assertIsNone(stack_limit("minecraft:egg", "1.20.6"))  # qualifié autrement que la table : écarté
             self.assertIsNone(stack_limit("minecraft:iron_ingot", "1.19.4"))
-            self.assertIsNone(stack_limit("minecraft:coal", "1.20.6"))
+            self.assertIsNone(stack_limit("minecraft:gold_ingot", "1.20.6"))
 
     def test_the_table_values_and_lists_are_consistent(self):
         table = stack_sizes._TABLES["1.20.6"]

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Survol encadré, tailles de pile et répartition en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.
+- **Objectif de la session** — Qualifier `9ea5e18`.
+- **Réalisé** — Survols aux échelles 4, 3, 2 ; sept tailles de pile qualifiées et ajoutées à `QUALIFIED` (tests adaptés : la liste n’est plus vide) ; dépôt réparti sur une pile de 56 et une case vide. Section 10.52. Scripts locaux `prep_piles.py`, `prep_repartition.py`.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla solo : tout confirmé. Simulation : `test_stack_sizes`, `test_screen_actions` OK ; ruff propre.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Destination sans case vide en direct ; répartition aux échelles 3 et 2. Commits locaux non poussés.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Décisions du joueur : ID5, survol, tailles de pile (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) ; trois agents Sonnet ; vérification Haiku.

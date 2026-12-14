@@ -92,7 +92,14 @@ _TABLES: dict[str, dict[str, int]] = {
 # avec un commentaire de provenance (version, échelle, date, preuve). Exemple de forme (non qualifié) :
 #     "minecraft:iron_ingot": 64,  # 1.20.6, échelle 4, 2026-MM-JJ, pile pleine lue dans MinecraftIA-Qualification
 QUALIFIED: dict[str, dict[str, int]] = {
-    "1.20.6": {},
+    # Qualifié le 2026-12-14, Minecraft Java 1.20.6 vanilla solo (FTB), échelle 4, monde de qualification :
+    # pile pleine lue à cette quantité, un objet de plus donné par /give arrivé dans une autre case
+    # (docs/execution-ecran.md, section 10.52).
+    "1.20.6": {
+        "minecraft:iron_ingot": 64, "minecraft:coal": 64, "minecraft:torch": 64,
+        "minecraft:ender_pearl": 16, "minecraft:bucket": 16, "minecraft:snowball": 16,
+        "minecraft:water_bucket": 1,
+    },
 }
 
 
