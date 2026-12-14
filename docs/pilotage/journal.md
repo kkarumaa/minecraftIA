@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : pile animée laissée dans le menu, en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome (`/loop`) demandée par le joueur, absent ; essais en jeu autorisés par lui pour cette période (instance vanilla FTB, monde de qualification restauré).
+- **Objectif de la session** — Qualifier en jeu `15d5dab` (10.40), puis avancer sur la dette.
+- **Réalisé** — Reprise : `etat.md`, journal et `git` concordants. Accès à la fenêtre FTB accordé par le joueur ; FTB et Minecraft lancés par l’opérateur. Pour chaque échelle (4, 3, 2) : monde restauré, survols, `learn`, mission de 16 lingots avec la pomme laissée. Fenêtre remise à 2752 × 1104. Section 10.41.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, `en_us` : missions `confirmed` aux trois échelles ; empreintes apprises la veille réutilisées. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Stationnement supplémentaire après clic avec une pile animée ; infobulles colorées ; dette d’`etat.md`. Commits locaux non poussés (push réservé au joueur).
+- **Passation** — Poursuivre la dette d’`etat.md` en simulation.
+
 ## 2026-12-14 — Piles à reflet animé (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) au pilotage ; un agent Sonnet (deux passes) ; vérification Haiku.

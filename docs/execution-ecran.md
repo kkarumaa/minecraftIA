@@ -812,3 +812,17 @@ L’hypothèse tient : la silhouette est stable, le fond reste net, aucun dépas
 Rejeu local : à chaque échelle, les 21 phases lisibles de la case 38 donnent un seul contenu (`(None, 2, animated:…)`) et plus de dix vignettes différentes. Reprise après redémarrage (`verify_persisted_effect`) : inchangée et fermée. L'observation stockée est publique, donc sans le marqueur interne ; le groupe contenant une pile non identifiée, animée ou non, est inconnu, et `verify_observed` lève `Uncertain` (testé) : l'effet reste non prouvé, jamais conclu, jamais renvoyé.
 
 Reste à qualifier en direct : le transfert de 16 lingots avec la pomme enchantée dans le menu, sans la retirer.
+
+### 10.41 Pile à reflet animé laissée dans le menu, en direct
+
+Essai du 2026-12-14 sur `15d5dab` (10.40), dans le cadre de l’autorisation d’autonomie donnée par le joueur : Minecraft Java 1.20.6 vanilla en solo, instance FTB, `MinecraftIA-Qualification` restauré avant chaque échelle, `en_us`, `config-identification.json`, mêmes douze objets qu’en 10.38, **pomme dorée enchantée laissée en case 38**. Les empreintes apprises la veille (10.38, 10.39) sont réutilisées : `learn` ne trouve plus que la pomme, refusée (`hover_slot_changed`).
+
+| Zone cliente | Échelle | `open` | Dépôt | Reprise | `close` | Mission |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2752 × 1104 | 4 | 0,78 s | 3,13 s | 3,37 s | 0,69 s | `confirmed` |
+| 2752 × 900 | 3 | 0,66 s | 2,96 s | 3,04 s | 0,58 s | `confirmed` |
+| 2752 × 700 | 2 | 0,64 s | 2,70 s | 2,73 s | 0,64 s | `confirmed` |
+
+À chaque échelle : pas de refus `item_unidentified` (la pomme est écartée comme lingot par sa silhouette), transfert précédé de `tooltip_confirmed`, `transfer_done` malgré la vignette changeante de la pomme. Chaque transfert comporte un stationnement supplémentaire après le clic (« cases inconnues sous le curseur »), d’où environ 0,8 s de plus qu’en 10.38 et 10.39.
+
+Conclusion : une pile à reflet animé ne bloque plus le transfert d’un autre objet, aux échelles 2, 3 et 4 ; elle reste non identifiée et n’est jamais source d’un transfert.
