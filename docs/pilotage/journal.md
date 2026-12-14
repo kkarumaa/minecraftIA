@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Reprise autonome : fermeture et fusion E6.5 en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome, opérateur en jeu.
+- **Objectif de la session** — Qualifier `d5db688` en jeu.
+- **Réalisé** — Monde restauré avant chaque essai, instance relancée par l’opérateur. Mission habituelle (série 1, pomme laissée), fermeture par une `screen-session` neuve pointeur sur les cases, fusion de 16 lingots dans une pile de 8 (scripts locaux `prep_fusion.py`, `fusion.py`). Section 10.44.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla en solo, échelle 4 : trois essais `confirmed`. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Répartition et destination pleine (taille maximale de pile fiable à discuter) ; échelles 3 et 2 de ces cas. Commits locaux non poussés.
+- **Passation** — Poursuivre la dette d’`etat.md`.
+
 ## 2026-12-14 — Reprise autonome : fermeture par `screen-session` et E6.5 (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), reprise autonome ; deux agents Sonnet en parallèle ; vérification Haiku.
