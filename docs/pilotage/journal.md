@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-14 — Identification par survol en mission, en direct
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essais autorisés par le joueur.
+- **Objectif de la session** — Qualifier 10.54 sur un coffre de blocs rendus en 3D.
+- **Réalisé** — Quatre essais (échelles 4, 3, 2, puis 4 de nouveau). Section 10.55.
+- **Vérifications** — Minecraft Java 1.20.6 vanilla solo : un survol apprend `minecraft:cobblestone`, refus `destination_full` sans clic, dépôt de 8 confirmé, missions confirmées ; réutilisation sans survol au dernier essai. Aucune modification du code.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Noms des mods sur un modpack réel. Commits locaux non poussés.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Identification par survol en mission et noms des mods (simulation)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) ; deux agents Sonnet ; vérification Haiku.

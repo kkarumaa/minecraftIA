@@ -927,3 +927,16 @@ Conclusion : E6.5 (fusion, répartition, destination sans case vide) est qualifi
 ### 10.54 Identification par survol en cours de mission, paresseuse et bornée (ID4, simulation)
 
 Décision du joueur du 2026-12-14. Avec `json --screen` et `mcp --screen`, un `transfer_exact` du catalogue refusé `item_unidentified` (règle ID3) déclenche, **une fois par appel**, l’apprentissage par survol des seules piles bloquantes : `LearningEngine` enveloppe `Engine.propose`, `ScreenControl.learn_for_transfer` désigne les cases (`anonymous_blockers`, à défaut les piles non identifiées que les gabarits n’excluent pas) puis appelle `learn_by_hover`. Conditions : refus avant toute entrée, aucun effet en attente, ni suspension ni clic sans preuve, menu de coffre lu ouvert, mode d’identité `auto` ou `hover`, `max_hover_per_read` ≥ 1 et budget de mission ≥ 1. Même circuit que tout survol (gardes 10.24 à 10.27, garde encadrée 10.50, arrêt d’urgence, focus), jamais de clic, empreinte adoptée seulement après preuve avant/après identique, chaque survol journalisé (`mission:<objet>`). Si au moins un survol a été tenté, **une** nouvelle décision est prise sur une lecture neuve. Une pile qui reste non identifiée garde le refus, dont la raison se termine par le motif d’apprentissage ; le résultat porte la clé additive `learning` (`status`, `reason`, `attempts`, `learned`, `budget_left`, `item`), protocole v1 inchangé. Une empreinte déjà tentée n’est pas survolée de nouveau pendant la mission. Budget `identity.max_hover_per_mission` (0 à 64, 12 par défaut, 0 désactive), réarmé à chaque `mission_create` réussi d’une mission **nouvelle**, jamais entre deux actions d’une même mission ni par une création rejouée à l’identique (sinon une manageuse pourrait contourner la borne). Précondition : identification par gabarits active (sinon une pile inconnue retire `transfer_exact` du catalogue). Simulation seulement (`tests/test_mission_learning.py`).
+
+### 10.55 Identification par survol en mission, en direct
+
+Essais du 2026-12-14 sur `e227b1b`, autorisés par le joueur : Minecraft Java 1.20.6 vanilla en solo, instance FTB, monde restauré avant chaque essai, `en_us`, mission `json --screen`. Coffre : 26 piles de `cobblestone` (bloc rendu en 3D, sans gabarit ni empreinte apprise au départ) et une pile de 56 lingots ; inventaire : 8 et 16 lingots. Étapes : `open`, dépôt de 16, dépôt de 8, `close`.
+
+| Échelle | Dépôt de 16 | Dépôt de 8 | Mission |
+| --- | --- | --- | --- |
+| 4 | `item_unidentified` levé par **un** survol (`learning` : case 1 apprise `minecraft:cobblestone`, budget restant 11), puis nouvelle décision : `destination_full` (« Seuls 8 sur 16… »), aucun clic | confirmé | confirmée |
+| 3 | idem (un survol, empreinte apprise à cette échelle) | confirmé | confirmée |
+| 2 | idem | confirmé | confirmée |
+| 4, nouvel essai | aucun survol : empreinte apprise réutilisée (décision en 0,9 s contre 2,6 s) ; `destination_full` | confirmé | confirmée |
+
+Conclusion : 10.54 est qualifié aux échelles 4, 3 et 2. Une seule pile survolée suffit pour toutes les piles d’empreinte identique ; l’empreinte apprise est conservée dans le dossier de calibration (hors Git) et réutilisée par les missions suivantes.
