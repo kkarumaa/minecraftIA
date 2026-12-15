@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Lecture de l’établi et du four en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Qualifier en jeu la lecture de l’établi et du four (E8.1), sans fabrication.
+- **Réalisé** — Section 10.67 ; script d’opérateur local (hors Git) ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : cases, quantités et rôles conformes ; planches identifiées ; icône de la bûche non identifiée ; flèche du four illisible. Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Calibrer les objets-blocs ; lecture de la flèche par masque (E8.3).
+- **Passation** — Prochaine étape d’`etat.md`.
+
 ## 2026-12-15 — E8.1 en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.

@@ -1135,3 +1135,22 @@ Mesure du 2026-12-15, autorisée par le joueur, pour dimensionner la fabrication
 | 2 ms | 0,01 s | **1 / 4** : un objet dans la bonne case, deux dans une case voisine, un clic perdu |
 
 Le curseur était vide et le menu ouvert à la fin de chaque série. Conclusions pour E8 : sur une même case, aucun clic n’est perdu jusqu’à 1 ms ; un déplacement exige une attente avant le clic (5 ms fiable ici, 2 ms insuffisant : le clic part à l’ancienne position). Retenir provisoirement **10 ms après chaque déplacement et 5 ms entre clics sur une même case**, avec la vérification complète par lot qui détecte un clic perdu ou déplacé. Une fabrication d’entonnoir (environ 8 clics, 6 déplacements) tient alors en moins de 0,2 s de clics, plus les lectures. Mesure faite en solo à 120 images par seconde seulement : à requalifier avec une fréquence d’images plus basse, sur Forge et sur serveur (latence).
+
+### 10.67 Lecture de l’établi et du four en jeu (E8.1)
+
+Essai du 2026-12-15, autorisé par le joueur, sur `aeffab5`. Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), aucun fichier d’arrêt. Établi puis four posés par commande à la place d’un bloc d’herbe devant le joueur (`/setblock`), objets donnés par commande, interfaces ouvertes par clic droit de l’opérateur, lectures par `mc.py observe` (lecture seule, aucune entrée du moteur), pointeur garé hors du menu. Aucune fabrication ni cuisson : seule une bûche est posée dans la grille (le résultat n’est pas pris), et le fer brut puis le charbon sont placés **séparément** dans le four, puis repris.
+
+| Interface et état | Lecture du moteur | Conforme |
+| --- | --- | --- |
+| Établi vide, inventaire : 3 bûches de chêne, 20 lingots | 46 cases, interface `crafting` ; grille et résultat vides ; lingots `minecraft:iron_ingot` ×20 ; bûches : quantité 3, objet **illisible** | oui, sauf l’icône de la bûche |
+| Établi, 1 bûche au centre de la grille | case 5 (centre, rôle `CRAFTING_GRID`) quantité 1, objet illisible ; case résultat `minecraft:oak_planks` ×4 (empreinte de calibration) | oui, sauf l’icône de la bûche |
+| Four vide, inventaire : bûches, lingots, 8 fer brut, 2 charbons | interface `furnace` ; entrée, combustible et sortie vides ; `raw_iron` ×8, `coal` ×2, lingots ×20 | oui |
+| Four, fer brut en entrée (sans combustible) | case 0 (`FURNACE_INPUT`) `raw_iron` ×8 | oui |
+| Four, charbon en combustible (sans entrée) | case 1 (`FURNACE_FUEL`) `coal` ×2 | oui |
+| Flèche de progression du four, au repos, dans les cinq lectures | **illisible** : « colonne ni vide ni remplie » | non |
+
+Constats :
+
+1. **Flèche du four illisible sur un vrai écran.** `_read_progress` (`screen_menus.py`) exige que chaque colonne de la zone `arrow` soit entièrement de la couleur vide ou pleine ; la vraie flèche est une forme posée sur le fond du menu, donc chaque colonne mêle les deux. La lecture n’a été qualifiée que sur captures synthétiques. À corriger en E8.3, avec un masque de la flèche (pixels de la forme seulement), et à qualifier pendant une vraie cuisson.
+2. **Icône de la bûche de chêne non identifiée** (« texel non uniforme hors zones neutralisées »), dans l’inventaire comme dans la grille : les objets-blocs sont dessinés en perspective et ne se reconnaissent que par une empreinte de calibration (c’est le cas des planches, reconnues). Il faut calibrer les icônes des objets-blocs utiles aux fabrications (bûches, planches de chaque essence, coffre, établi, four…), conformément à la décision D1 : la quantité reste lue, l’objet est inconnu, et le moteur refuse donc prudemment toute action qui en dépendrait.
+3. Rôles des cases (`menu_roles.py`) conformes à l’écran pour la grille, le résultat, l’entrée, le combustible et l’inventaire ; la sortie n’a été vue que vide (aucune cuisson). Le curseur porté n’est pas exposé par `observe` (`cursor_empty` absent de cette sortie).
