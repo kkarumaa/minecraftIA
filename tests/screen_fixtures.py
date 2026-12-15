@@ -1080,8 +1080,9 @@ class HoverSource:
     fait avancer l'horloge simulée à chaque capture ; ``age`` vieillit les trames."""
 
     def __init__(self, clock, spec, *, slots=None, title=None, age=0.0, tick=0.01, log=None, hwnd=None, tooltip=None,
-                 veil=True, carried=None, hide_in_world=False):
+                 veil=True, carried=None, hide_in_world=False, kind="chest27"):
         self.clock, self.spec, self.age, self.tick = clock, spec, age, tick
+        self.kind = kind  # interface simulée (``menu_frame``) : coffre par défaut, ou crafting, inventory, furnace
         self.hide_in_world = hide_in_world  # vue de jeu : curseur système capturé par le jeu (non visible)
         self.carried = carried  # pile portée au pointeur (``draw_carried``) ; ``None`` : curseur vide
         self.matching_stack_sprites = False
@@ -1090,7 +1091,7 @@ class HoverSource:
         self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
         self.log = [] if log is None else log
         self.seq, self.grabs, self._cache = 0, 0, {}
-        base = menu_frame("chest27", slots=slots, title=title)
+        base = menu_frame(kind, slots=slots, title=title)
         self.centers, self.scale, self.park = base.truth["centers"], base.scale, base.truth["park"]
         self.cursor = CursorState(True, self.park)
         if hwnd is not None:
@@ -1125,7 +1126,7 @@ class HoverSource:
                     options = {"hover_slot": hovered, "tooltip": self.tooltip}
                 if self.carried is not None:
                     options.update(carried=self.carried, cursor=self.cursor.client_xy)
-                fixture = menu_frame("chest27", slots=self.slots, title=self.title,
+                fixture = menu_frame(self.kind, slots=self.slots, title=self.title,
                                      matching_stack_sprites=self.matching_stack_sprites, **options)
                 self._cache[key] = menu_scene(fixture, self.spec)
         return self._cache[key]

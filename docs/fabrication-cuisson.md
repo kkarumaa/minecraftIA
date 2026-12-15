@@ -76,3 +76,70 @@ Commande ponctuelle (hors dépôt) appelant `read_recipe_files`. 1.20.6 vanilla 
 - Table de combustibles et durées de cuisson réelles (E8.3).
 - Recettes d'un serveur et recettes de mods dans le monde moddé (E8.2 et suivants, puis Forge 1.20.1).
 - Branchement de `crafting_tables` et `furnaces` : vérification du bloc visé en F3 à l'ouverture (E8.2).
+
+## E8.2 : prise partielle et fabrication rapide (livré en simulation seulement)
+
+Deux actions, exposées **uniquement** comme commandes de la session opérateur (`split` et `craft`, voir le [README](../README.md#session-dopérateur-par-écran-screen-session)) et comme fonctions Python pour l'agent local (`ScreenControl.split_slots`, `ScreenControl.craft_items`, `ScreenControl.reconcile_batch`). Aucune capacité du catalogue de la manageuse, aucun changement du protocole JSON/MCP, de `delegate`, de la mémoire ni de la configuration. Niveau de preuve : **simulation** (menu synthétique lu par le vrai lecteur, bureau et jeu simulés) ; rien n'a été qualifié dans Minecraft.
+
+### Ce qui est livré
+
+| Élément | Où | Contenu |
+| --- | --- | --- |
+| Logique pure | `src/minecraftia/crafting_actions.py` | `plan_split` (D2 bis), `plan_craft` (D2), `resolve_assignment` (objet retenu par ingrédient, tags résolus par le livre), `verify_split`, `verify_fill`, `verify_done`, `crafted_count`, `plan_visit`, `visits`, `apply_clicks` (modèle des règles de pose, qui contrôle chaque plan avant émission), `menu_view`, `BatchResult`. |
+| Exécution | `runtime/screen_batch.py` | `run_split`, `run_craft`, `craft` (lots enchaînés), `reconcile_batch`. Branchés sur `ScreenControl` par `split_slots`, `craft_items`, `reconcile_batch`, `batch_pending`, `last_batch`. |
+| Rôles des cases | `src/minecraftia/menu_roles.py` | Ajout (additif) de l'inventaire du joueur : `INVENTORY_GRID` (cases 1 à 4, grille 2 x 2), `ROLES[Interface.INVENTORY]`, `SLOT_COUNTS[Interface.INVENTORY]`. |
+| Session opérateur | `runtime/screen_control.py`, `scripts/mc.py` | Commandes `split <source> <quantité> <case>…` et `craft <objet> <n>`, paramètre `recipes` de `screen_session` (livre de recettes lu à la première commande `craft`, par `session_recipe_book` : jars du client, lecture seule), `status` rapporte `batch_pending`. `reconcile` et `resume` couvrent aussi le lot en attente. |
+
+### Prise partielle (D2 bis)
+
+`split <source> <K> <destination>…` déplace exactement **K objets par case de destination** (une liste de cases répartit le même nombre dans chacune ; le total ne dépasse pas la pile). Séquence : clic gauche sur la source, K clics droits par case, clic gauche pour reposer le reste dans la source (inutile quand la pile est épuisée : le dernier dépôt est un clic gauche). Pile entière vers une case : saisie et pose. Destination vide, ou même objet avec place prouvée (taille qualifiée de `stack_sizes`, sinon la plus grande pile vue à l'écran : jamais une valeur devinée). Rôles permis : conteneur du coffre, grille, entrée et combustible du four, main secondaire, inventaire et barre du joueur. Refusés : case résultat, sortie du four, armure.
+
+### Fabrication rapide (D2)
+
+`craft <objet> <n>` (ou `craft_items(recette, n)`, `recette` pouvant être une liste de candidates : la première réalisable est retenue) :
+
+1. lecture complète curseur garé ; refus sans clic si l'interface n'est pas confirmée (établi, ou inventaire du joueur pour la grille 2 x 2), curseur non vide, grille ou résultat non vides ou illisibles, ingrédients insuffisants (`ingredients_insufficient`) ou peut-être cachés par des piles non identifiées (`ingredient_unidentified`), recette trop grande pour la grille (`recipe_too_large`), `n` au-dessus de la pile d'un ingrédient (`batch_too_large`, avec la borne), place insuffisante pour les produits (`room_insufficient`) ;
+2. remplissage : chaque case reçoit exactement `n` objets par prises partielles, une prise partielle répartie sur toutes les cases d'un même objet (entonnoir : 5 lingots d'un seul clic de saisie) ; une case peut être complétée par plusieurs piles ;
+3. **lecture complète** : grille, stock et case résultat doivent être ceux prévus, la case résultat portant l'objet **et** la quantité de la recette (D1). Résultat autre, vide ou illisible : refus **avant la prise**, grille vidée par Maj + clic, inventaire d'avant relu (`restored`, motif `result_unexpected` ou `result_unreadable`) ;
+4. prise par Maj + clic gauche sur la case résultat, au plus `n` clics ; après chaque clic, lecture complète : arrêt dès que la grille est vide ;
+5. preuve : grille et résultat vides, curseur vide, cases étrangères inchangées, consommation exacte (`n` x ingrédients) et produits exacts (`n` x quantité du résultat) sur les cases du joueur (les produits peuvent atterrir dans n'importe quelle case).
+
+`n` au-dessus de la pile d'un ingrédient : `craft` enchaîne des lots de la taille de la borne, chacun lu et prouvé ; il s'arrête au premier lot qui n'est pas `done`.
+
+### Garde, preuve et échecs
+
+- **Garde légère** (assouplissement de l'invariant 3 d'AGENTS.md accepté pour D2, étendu à la prise partielle) : avant chaque visite, l'exécuteur prend sa trame et vérifie la fenêtre (même identité, au premier plan, non réduite), l'interface et la géométrie du menu (`read_confirmation`) ; premier plan et arrêt d'urgence sont contrôlés avant **chaque étape** ; tout est relâché après un échec. Pas de survol ni de vignette par clic. Elle compense par une lecture complète avant et après chaque lot (et, pour une fabrication, avant la prise).
+- Aucune entrée n'est jamais renvoyée. Un lot dont la preuve manque reste en attente (`batch_pending`) : seul `reconcile` (lecture, un déplacement du pointeur au plus) ou `resume` le lève.
+- Clic perdu ou mal placé : la lecture le détecte. Nettoyage **borné** seulement après un échec prouvé : pile portée reposée (dans la source, sinon la première case libre du joueur), puis Maj + clic sur chaque case de grille non vide ; relecture. Résultats : `restored` (état d'avant prouvé de nouveau), `done` (`done_after_cleanup` : l'état attendu est prouvé après la repose), `partial` (fabrication plus courte que demandée, cohérente et grille vidée : `data.crafted`), `absent` (état d'avant relu deux fois : rien n'a eu lieu, entretien suspendu), `suspended` (état autre : l'opérateur tranche), `unresolved` (preuve non concluante : `reconcile`).
+- Arrêt d'urgence (F8) ou perte de focus au milieu d'un lot : tout est relâché, l'exception de la session est rapportée comme pour `transfer` (`InputStopped` ou `InputAborted`, `emitted`, `released`), **aucun nettoyage n'est tenté** (les entrées ne sont plus sûres) et le lot reste en attente ; `reconcile` relit sans cliquer et rapporte l'état (`grid_filled`, `cursor_not_empty`, `other_state`, ou `done` si l'effet a eu lieu avant l'interruption).
+
+### Rythme (10.66, à requalifier)
+
+Constantes de `crafting_actions` : `BATCH_MOVE_SETTLE` = 10 ms après chaque déplacement du pointeur, `BATCH_CLICK_GAP` = 5 ms entre deux clics sur une même case, `BATCH_HOLD` = 20 ms d'appui (minimum du contrôleur ; 10.66 avait mesuré des appuis plus courts), `CLICKS_PER_PLAN` = 8 clics au plus par visite. Mesure faite en solo à 120 images par seconde seulement : à requalifier avec une fréquence d'images plus basse, sur Forge et sur serveur.
+
+Mesures en simulation (stock suffisant, une seule passe) : clics émis, visites (plans d'entrées) et lectures complètes ; la durée d'entrées est la somme des attentes des plans, hors captures, gardes et lectures, que seul le jeu peut mesurer.
+
+| Fabrication | `n` | Clics | Visites | Lectures | Durée d'entrées prévue |
+| --- | --- | --- | --- | --- | --- |
+| entonnoir (5 lingots + 1 coffre, établi) | 1 | 11 | 11 | 3 | 0,39 s |
+| entonnoir | 2 | 17 | 11 | 3 | |
+| entonnoir | 4 | 29 | 11 | 3 | 0,84 s |
+| coffre (8 planches, établi) | 1 | 11 | 11 | 3 | |
+| coffre | 4 | 35 | 11 | 3 | |
+| planches (1 bûche, établi ou grille 2 x 2) | 1 | 4 | 4 | 3 | |
+| planches | 3 | 6 | 4 | 3 | |
+
+Les clics comptent le remplissage et la prise (une seule suffit quand le jeu fabrique tout ce que la grille permet). L'objectif de D2 (au plus 1 s pour une fabrication, quasi instantané ensuite) ne se juge qu'en jeu, lectures et captures comprises. Une prise partielle seule (`split 10 5 1`) coûte 7 clics et 2 lectures (une avant, une après).
+
+### Limites
+
+- Les restes de fabrication (seau, bouteille…) ne sont pas modélisés : une grille qui garde un reste après la prise se lit `grid_not_empty`, nettoyage puis `partial` ou suspension.
+- La recette est posée en haut à gauche ; une recette qui exigerait une autre position ou une symétrie particulière n'est pas gérée. Un ingrédient à tag prend **une seule variante** pour toutes les cases (la plus approvisionnée, sinon `prefer`).
+- Places : sans taille de pile qualifiée pour l'objet produit, la place libre est bornée sûrement (une case par objet produit) ; elle refuse donc parfois une fabrication qui tiendrait. La qualification de `stack_sizes.QUALIFIED` pour les objets utiles la lève.
+- Seuls l'établi et la grille 2 x 2 de l'inventaire fabriquent ; la taille de la grille 2 x 2 vient du gabarit `inventory` de `screen_layout`. Le four (cuisson), le tailleur de pierre, l'enclume, etc. restent hors périmètre (E8.3).
+- Les recettes viennent des jars du client (D1) ; l'écran reste la preuve. `craft` choisit la recette avec le stock lu : plusieurs recettes d'un même objet sont essayées dans l'ordre de leur identifiant.
+- Le moteur de décision de l'agent local (lots, choix de recette, essence de bois) n'est pas branché : E8.5.
+
+### Reste à qualifier en jeu
+
+Voir la séquence d'essai proposée dans le compte rendu de la délégation ; en résumé : rythme réel (`BATCH_*`) et durée par fabrication ; garde légère et délai de confirmation avec la lecture de l'établi ; clic droit répété et Maj + clic sur la case résultat dans le vrai client (pose du produit, fabrication multiple d'un seul clic) ; lecture de l'inventaire du joueur (grille 2 x 2) ; nettoyage après un clic perdu (à provoquer par une action extérieure) ; tailles de pile des objets utiles ; Forge 1.20.1 et serveur.

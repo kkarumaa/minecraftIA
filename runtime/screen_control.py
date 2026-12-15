@@ -150,6 +150,8 @@ SESSION_QUALIFICATION = {
     "close": "simulation seulement : à qualifier en direct",
     "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
                 "transfer_exact du catalogue de même)",
+    "split": "simulation seulement (lot E8.2) : à qualifier en direct (prise partielle, clics droits)",
+    "craft": "simulation seulement (lot E8.2) : à qualifier en direct (fabrication rapide, établi et grille 2 x 2)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -761,6 +763,8 @@ class ScreenControl:
         self.stack_pending = None  # ``StackPending`` : clic de case émis dont l'effet n'est pas encore prouvé
         self.carried = None  # ``(objet ou None, quantité)`` de la dernière pile prise et prouvée, jusqu'à sa pose
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
+        self.batch_pending = None  # ``screen_batch.BatchPending`` : lot de clics (E8.2) émis, effet non encore prouvé
+        self.last_batch = None  # ``BatchResult`` du dernier lot (prise partielle ou fabrication)
         self.auto_park = False  # stationnement d'entretien avant la lecture d'un coffre ouvert (observe_idle)
         self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
         # Survol d'identification (ID4) : budget d'apprentissage par mission, empreintes déjà tentées, dernier survol,
@@ -1088,6 +1092,10 @@ class ScreenControl:
             self._journal("resumed", self.stack_pending.expectation.action, "stack_dropped",
                           "Clic de case laissé sans preuve : aucune preuve ne sera plus attendue.")
             self.stack_pending = None
+        if self.batch_pending is not None:
+            self._journal("resumed", self.batch_pending.action, "batch_dropped",
+                          "Lot de clics laissé sans preuve : aucune preuve ne sera plus attendue.")
+            self.batch_pending = None
         self._journal("resumed", "", "resumed", f"Suspension levée ({previous})." if previous else "Aucune suspension.")
 
     def journal_dicts(self):
@@ -1247,6 +1255,29 @@ class ScreenControl:
         tentative ; l'effet partiel ou autre suspend."""
         return self._stack("transfer_exact", index)
 
+    # -- prise partielle et fabrication rapide (E8.2, runtime/screen_batch.py) ---------------------------------
+
+    def split_slots(self, source, quantity, destinations):
+        """Prise partielle (D2 bis) : déplace exactement ``quantity`` objets **par case** de ``destinations`` depuis la
+        case ``source`` d'un menu confirmé (coffre, établi, grille 2 x 2, four) : saisie de la pile, un clic droit par
+        objet, reste reposé dans la source, curseur prouvé vide. Rend un ``BatchResult`` ; simulation seulement."""
+        from runtime import screen_batch
+        return screen_batch.run_split(self, source, quantity, destinations)
+
+    def craft_items(self, recipe, quantity, *, book=None, prefer=(), assignment=None):
+        """Fabrication rapide (D2) de ``quantity`` exemplaires de ``recipe`` (``recipes.Recipe`` façonnée ou sans
+        forme, ou plusieurs candidates : la première réalisable) dans l'établi ou la grille 2 x 2 : grille remplie
+        d'exactement ``quantity`` objets par case, case résultat lue avant la prise, Maj + clic gauche, preuve par
+        lecture complète. Plusieurs lots si ``quantity`` dépasse la taille de pile d'un ingrédient. Rend un
+        ``BatchResult`` ; simulation seulement."""
+        from runtime import screen_batch
+        return screen_batch.craft(self, recipe, quantity, book=book, prefer=prefer, assignment=assignment)
+
+    def reconcile_batch(self):
+        """Relit sans clic l'effet d'un lot resté sans preuve (interruption, preuve non concluante)."""
+        from runtime import screen_batch
+        return screen_batch.reconcile_batch(self)
+
     def reconcile_stack(self):
         """Relit sans rien cliquer l'effet du dernier clic de case resté sans preuve (après une interruption ou une
         preuve non concluante). Un pointeur resté sur une case est d'abord garé (un déplacement, aucun bouton)."""
@@ -1262,7 +1293,7 @@ class ScreenControl:
         self.last_refusal_detail = ""
         if self.suspended is not None:
             return self._stacked(StackResult("suspended", self.suspended, name, index))
-        if self.stack_pending is not None:
+        if self.stack_pending is not None or self.batch_pending is not None:
             return self._stacked(StackResult("refused", "pending", name, index))
         read, why = self._parked_read()
         if read is None:
@@ -2029,13 +2060,17 @@ SESSION_HELP = (
     "place <case> [<objet> <quantité>]    pose de la pile portée dans la case vide, preuve par relecture garée",
     "transfer <case>                      Maj + clic gardé : pile entière de la case vers l'autre inventaire, preuve "
     "par relecture garée",
+    "split <source> <quantité> <case>…    prise partielle : <quantité> objets par case de destination (clics droits), "
+    "preuve par relecture garée",
+    "craft <objet> <n>                    fabrication rapide de <n> exemplaires (établi ou grille 2 x 2 ouvert), "
+    "résultat lu avant la prise",
     "hover <case>                         survole la case (aucun clic), lit l'infobulle, regare le pointeur",
     "learn [<quantité>…]                  apprend par survol les piles non identifiées (budget borné, ID4)",
     "reconcile                            relit sans entrée l'effet resté sans preuve",
     "resume                               lève la suspension (décision de l'opérateur)",
     "observe | status | help | quit       lecture seule, état, aide, fin",
 )
-_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer", "hover", "learn"}
+_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer", "hover", "learn", "split", "craft"}
 
 
 def _plain(value):
@@ -2078,8 +2113,26 @@ def _number(text):
     return value
 
 
+def _craft_command(control, recipes, rest):
+    """``craft <objet> <n>`` : recettes de l'objet dans le livre de la session, première réalisable avec le stock lu."""
+    if len(rest) != 2 or not rest[1].isdigit() or int(rest[1]) < 1:
+        return {"status": "refused", "reason": "craft <objet> <n> : objet (minecraft:hopper ou hopper) et quantité "
+                                               "entière positive."}
+    if recipes is None:
+        return {"status": "refused", "reason": "Aucun livre de recettes branché sur cette session."}
+    try:
+        book = recipes()
+    except (Uncertain, OSError, ValueError) as error:
+        return {"status": "refused", "reason": f"Recettes illisibles : {error}"}
+    item = rest[0] if ":" in rest[0] else f"minecraft:{rest[0]}"
+    candidates = book.recipes_for(item)
+    if not candidates:
+        return {"status": "refused", "reason": f"Aucune recette façonnée ou sans forme pour {item}."}
+    return control.craft_items(candidates, int(rest[1]), book=book).to_dict()
+
+
 def screen_session(control, config, *, reports, hwnd=None, focus=False, read_line=input, write=print,
-                   arm_word=ARM_WORD):
+                   arm_word=ARM_WORD, recipes=None):
     """Session interactive journalisée pour l'opérateur, sur le modèle de ``qualify_game`` : **armée par saisie
     explicite** (aucune lecture ni entrée avant), une commande = une action bornée, arrêt par F8 ou fichier d'arrêt
     (vérifiés avant chaque commande, puis avant chaque étape par l'exécuteur), journal JSON dans ``reports``.
@@ -2088,7 +2141,11 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
     session (zone, coffres) pour ``Engine`` ; ``focus`` : donne le premier plan avant chaque commande (aucune entrée
     de jeu). ``open`` et ``close`` passent par ``Engine.propose`` ; entretien, regard, prise et pose appellent le
     backend directement. Tant qu'un effet reste sans preuve (``Engine.pending``, ``stack_pending``), seules la
-    réconciliation, la levée de suspension, la lecture et l'état sont acceptés : jamais de renvoi."""
+    réconciliation, la levée de suspension, la lecture et l'état sont acceptés : jamais de renvoi.
+
+    ``recipes`` (facultatif) : appelable sans argument qui rend le ``RecipeBook`` de la session (lu une fois, à la
+    première commande ``craft`` ; ``scripts/mc.py`` le branche sur les jars du client). Sans lui, ``craft`` est
+    refusé."""
     write("Session d'opérateur MinecraftIA (essais en jeu, monde de qualification isolé et restauré).")
     write("Qualification : " + "; ".join(f"{name} {text}" for name, text in SESSION_QUALIFICATION.items()))
     write("Vérifiez : monde isolé restauré, F8 à portée de main, aucun autre joueur ni autre fenêtre à saisir.")
@@ -2116,7 +2173,8 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
             if name == "status":
                 return {"status": "info", "capabilities": list(control.capabilities), "suspended": control.suspended,
                         "engine_pending": engine.pending is not None,
-                        "stack_pending": control.stack_pending is not None, "carried": control.carried}
+                        "stack_pending": control.stack_pending is not None,
+                        "batch_pending": control.batch_pending is not None, "carried": control.carried}
             if name == "observe":
                 read = control.observe_report(False)
                 return {"status": "info", "interface": _plain(read.observation.interface),
@@ -2130,10 +2188,12 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                     return _plain(engine.reconcile())
                 if control.stack_pending is not None:
                     return _plain(control.reconcile_stack())
+                if control.batch_pending is not None:
+                    return _plain(control.reconcile_batch().to_dict())
                 return {"status": "refused", "reason": "Aucun effet en attente."}
             if name not in _ACTIONS:
                 return {"status": "refused", "reason": f"Commande inconnue : {name} (help)."}
-            if engine.pending is not None or control.stack_pending is not None:
+            if engine.pending is not None or control.stack_pending is not None or control.batch_pending is not None:
                 return {"status": "refused", "reason": "Un effet reste sans preuve : reconcile d'abord (aucun renvoi)."}
             if name == "maintain":  # donne lui-même le premier plan (``focus``) avant sa lecture
                 return _plain(control.maintain_once(rest[0] if rest else None, focus=focus))
@@ -2160,6 +2220,13 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 if any(not item.isdigit() or int(item) < 1 for item in rest):
                     return {"status": "refused", "reason": "learn [<quantité>…] : entiers positifs attendus."}
                 return control.learn_by_hover(frozenset(int(item) for item in rest) or None).to_dict()
+            if name == "split":
+                if len(rest) < 3 or any(not item.isdigit() for item in rest) or int(rest[1]) < 1:
+                    return {"status": "refused", "reason": "split <source> <quantité> <destination>… : entiers, "
+                                                           "quantité positive, au moins une destination."}
+                return control.split_slots(int(rest[0]), int(rest[1]), tuple(int(item) for item in rest[2:])).to_dict()
+            if name == "craft":
+                return _craft_command(control, recipes, rest)
             if not rest or not rest[0].isdigit():
                 return {"status": "refused", "reason": f"{name} <case> : indice entier attendu."}
             if name == "hover":

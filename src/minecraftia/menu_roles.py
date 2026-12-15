@@ -7,6 +7,8 @@ gabarits de ``screen_layout`` (un test les compare) :
 
 - établi (``Interface.CRAFTING``, 46 cases) : 0 = résultat ; 1 à 9 = grille 3 x 3 en rangées (haut-gauche = 1) ;
   10 à 36 = inventaire principal ; 37 à 45 = barre rapide ;
+- inventaire du joueur (``Interface.INVENTORY``, 46 cases, E8.2) : 0 = résultat ; 1 à 4 = grille 2 x 2 en rangées ;
+  5 à 8 = armure ; 9 = main secondaire ; 10 à 36 = inventaire principal ; 37 à 45 = barre rapide ;
 - four (``Interface.FURNACE``, 39 cases) : 0 = entrée ; 1 = combustible ; 2 = sortie ; 3 à 29 = inventaire principal ;
   30 à 38 = barre rapide ; ``MenuReading.progress`` = flèche de progression (0 à 1).
 
@@ -35,16 +37,25 @@ FURNACE_FUEL = 1
 FURNACE_OUTPUT = 2
 FURNACE_CONTAINER = 3
 
+# Rôles de l'inventaire du joueur (grille de fabrication 2 x 2, E8.2) : même ordre que le gabarit ``inventory``.
+INVENTORY_GRID = (1, 2, 3, 4)
+INVENTORY_CONTAINER = 10
+
 # Table des rôles : interface -> rôle -> indices. ``player_main`` et ``player_hotbar`` suivent le conteneur.
 ROLES = {
     Interface.CRAFTING: {"result": (CRAFTING_RESULT,), "craft": CRAFTING_GRID,
                          "player_main": tuple(range(CRAFTING_CONTAINER, CRAFTING_CONTAINER + 27)),
                          "player_hotbar": tuple(range(CRAFTING_CONTAINER + 27, CRAFTING_CONTAINER + 36))},
+    Interface.INVENTORY: {"result": (CRAFTING_RESULT,), "craft": INVENTORY_GRID, "armor": (5, 6, 7, 8),
+                          "offhand": (9,),
+                          "player_main": tuple(range(INVENTORY_CONTAINER, INVENTORY_CONTAINER + 27)),
+                          "player_hotbar": tuple(range(INVENTORY_CONTAINER + 27, INVENTORY_CONTAINER + 36))},
     Interface.FURNACE: {"input": (FURNACE_INPUT,), "fuel": (FURNACE_FUEL,), "output": (FURNACE_OUTPUT,),
                         "player_main": tuple(range(FURNACE_CONTAINER, FURNACE_CONTAINER + 27)),
                         "player_hotbar": tuple(range(FURNACE_CONTAINER + 27, FURNACE_CONTAINER + 36))},
 }
 SLOT_COUNTS = {Interface.CRAFTING: CRAFTING_CONTAINER + PLAYER_SLOTS,
+               Interface.INVENTORY: INVENTORY_CONTAINER + PLAYER_SLOTS,
                Interface.FURNACE: FURNACE_CONTAINER + PLAYER_SLOTS}
 
 

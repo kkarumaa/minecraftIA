@@ -174,6 +174,19 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     return control, config, hwnd, reports
 
 
+def session_recipe_book(config_path, control):
+    """``RecipeBook`` de la commande ``craft`` de ``screen-session`` (E8.2) : lu à la première utilisation seulement,
+    en lecture seule, depuis le jar du client de ``screen.instance_dir`` et les jars de mods (``recipe_files.cached``),
+    puis gardé pour la session."""
+    from runtime.recipe_files import cached
+
+    from minecraftia.state import load_screen_config
+
+    screen = load_screen_config(config_path)
+    version = control._client_version()
+    return cached(screen.instance_dir, version).book
+
+
 def screen_session_command(args, *, desktop=None, build=None, session=None, make_layout=None, reports=None):
     """Session interactive d'opérateur par écran (E6.4) : lecture et entrées Windows seulement, armée par saisie
     explicite. Les dépendances de plateforme se remplacent pour les tests."""
@@ -184,7 +197,8 @@ def screen_session_command(args, *, desktop=None, build=None, session=None, make
         args, desktop=desktop, build=build, make_layout=make_layout, reports=reports,
         trace_dir=getattr(args, "trace_dir", None))
     with control:  # verrou d'entrées unique de la session et moniteur de relâchement
-        return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus)
+        return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus,
+                       recipes=lambda: session_recipe_book(args.config, control))
 
 
 class ServeJournal:

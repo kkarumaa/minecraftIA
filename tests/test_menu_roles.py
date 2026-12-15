@@ -60,7 +60,17 @@ class RoleTableTests(unittest.TestCase):
         for kind, count in mr.SLOT_COUNTS.items():
             indices = [i for role in mr.ROLES[kind].values() for i in role]
             self.assertEqual(sorted(indices), list(range(count)))
-            self.assertEqual(mr.role_of(kind, 0), "result" if kind is Interface.CRAFTING else "input")
+            self.assertEqual(mr.role_of(kind, 0), "input" if kind is Interface.FURNACE else "result")
+
+    def test_inventory_roles_follow_the_inventory_template(self):
+        template = next(t for t in DEFAULT_TEMPLATES if t.name == "inventory")
+        by_role = {}
+        for index, spec in enumerate(template.slots[:template.container_size]):
+            by_role.setdefault(spec.role, []).append(index)
+        for role in ("result", "craft", "armor", "offhand"):
+            self.assertEqual(list(mr.slot_indices(Interface.INVENTORY, role)), by_role[role], role)
+        self.assertEqual(mr.slot_indices(Interface.INVENTORY, "player_main")[0], template.container_size)
+        self.assertEqual(mr.slot_indices(Interface.INVENTORY, "player_hotbar")[-1], len(template.slots) - 1)
 
     def test_unknown_roles_are_refused(self):
         with self.assertRaises(Uncertain):
