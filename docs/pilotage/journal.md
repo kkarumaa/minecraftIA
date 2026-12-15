@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Requalification avec les réponses résumées (10.65)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur ; manageuse Claude sans fenêtre ; agent local Ollama `qwen3.5:9b`.
+- **Objectif de la session** — Qualifier en jeu les ajouts de `aef7b13` (essai autorisé par le joueur).
+- **Réalisé** — Section 10.65 ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : `mission_id_conflict` lu et exploité, sous-mission de trois étapes confirmée, mission `confirmed` à la première révision, réponses résumées suffisantes ; `context` 18,5 Ko et `mission_status` 13,5 Ko résumés ; monde restauré IDENTIQUE, aucun fichier d’arrêt. Simulation : inchangée depuis `aef7b13`.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Constats mineurs de 10.65 (dette d’`etat.md`).
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Constats de la manageuse (10.64)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.

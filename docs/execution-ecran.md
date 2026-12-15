@@ -1091,3 +1091,19 @@ Essai du 2026-12-15, autorisé par le joueur, sur `06d55cd` : même configuratio
 Tailles mesurées dans le journal du serveur (réponse JSON-RPC complète, texte et `structuredContent`) : `context` 33 447 octets ; `mission_status` 38 999 octets sans `summary`, 32 143 avec (−18 %). Essai de 54 s, sans fichier d’arrêt ; serveur retiré, Ollama arrêté, jeu fermé, monde restauré **IDENTIQUE**.
 
 Les ajouts de `c856d54` sont qualifiés en jeu sur ce client. Constats de la manageuse : `taken_confirmed`/`deposited_confirmed` restent à 0 sans `transfer` alors que `confirmed_transfers` porte le dépôt ; `summary` réduit peu (observations complètes avant et après chaque étape, configuration et étapes répétées) ; `context` volumineux, surtout à cause des mesures détaillées du profil local ; le critère d’état n’indique pas d’âge ; le refus d’un `mission_id` déjà utilisé ne dit pas ce qui diffère.
+
+### 10.65 Requalification du parcours MCP avec les réponses résumées
+
+Essai du 2026-12-15, autorisé par le joueur, sur `9fcff40` (ajouts de `aef7b13`) : même configuration et même demande que 10.63 et 10.64 (Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, monde `MinecraftIA-Qualification` restauré avant et après, agent local `qwen3.5:9b`, manageuse sans fenêtre). Consigne : `context` et `mission_status` avec `summary`, création d’abord avec un identifiant déjà utilisé, critères sur le coffre, le joueur et l’état.
+
+| Étape | Résultat |
+| --- | --- |
+| `context` (`summary: true`, premier appel) | Lecture faite par `context`, capacités et profil résumé suffisants. |
+| `mission_create ranger-fer-16` | **Refusé `mission_id_conflict`** : champ `objective` différent, date de création et objectif existant indiqués ; la manageuse a lu l’ancienne mission (`confirmed`, autre session) puis créé `ranger-fer-16-s2`. |
+| `mission_define`, `delegate` avec `criteria.steps` | Quatre critères ; sous-mission **confirmée, 3 étapes sur 3** (inférence 3,4 s, 0,9 s, 0,7 s). |
+| `mission_verify` | **`confirmed` à la première révision** : coffre `last_container_reading` et joueur `last_player_reading` (tick 42, 2,9 s, `max_age_seconds: 300`), dépôt `action_effect`, coffre fermé `current_reading` (tick 55, 0,17 s). |
+| `mission_status`, `request_status` (`summary: true`) | Suffisants sans réponse complète : comptes du coffre et du joueur avant et après le dépôt, `null` en vue de jeu ; compteurs de transfert `null`, `confirmed_transfers` avec le dépôt de 16. |
+
+Tailles mesurées dans le journal du serveur (réponse JSON-RPC complète, texte et `structuredContent`) : `context` résumé 18 499 octets (33 447 complet en 10.64) ; `mission_status` résumé 13 473 octets (38 999 complet et 32 143 avec l’ancien `summary` en 10.64) ; `request_status` résumé 3 208 octets. Essai de 58 s, sans fichier d’arrêt ; serveur retiré, Ollama arrêté, jeu fermé, monde restauré **IDENTIQUE**.
+
+Les ajouts de `aef7b13` sont qualifiés en jeu sur ce client. Constats : la mémoire du monde (`reports/`) n’est pas restaurée avec le monde, si bien que les missions des essais précédents restent visibles ; le refus `mission_id_conflict` pourrait donner le statut de la mission existante ; aucune `source` « joueur » dans `transfer` ; la différence entre `{}` (lu, vide) et `null` (non lu) gagnerait à figurer dans la description des outils ; `age_seconds` d’un condensé est recalculé à chaque appel depuis l’horodatage de la requête.
