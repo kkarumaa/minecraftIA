@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Corrections des constats de 10.69
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Corriger les quatre constats de l’essai en jeu d’E8.2.
+- **Réalisé** — `624c387` : garde sans capture entre visites, stationnement si curseur illisible, décor exclu de la lecture du curseur, `split` vers une grille, silhouettes de l’inventaire.
+- **Vérifications** — Simulation : 1 880 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Captures de confirmation par lot : 13 → 3 (entonnoir).
+- **Décisions** — Joueur : garde sans capture entre les visites d’un lot, confirmation d’écran au début et à la fin du remplissage.
+- **Non terminé / blocages** — Requalification en jeu.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Essai en jeu de `split` et `craft`
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
