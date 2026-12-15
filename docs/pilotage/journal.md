@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — E8.2 en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Livrer E8.2 (prise partielle et fabrication rapide) en simulation.
+- **Réalisé** — `6273598` : `src/minecraftia/crafting_actions.py`, `runtime/screen_batch.py`, commandes `split` et `craft` de `screen-session`, rôles de la grille 2 × 2 dans `menu_roles.py`, tests, README, `docs/fabrication-cuisson.md`.
+- **Vérifications** — Simulation : 1 835 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Entonnoir simulé : 11 clics, 3 lectures, environ 0,4 s d’entrées hors lectures.
+- **Décisions** — Aucune nouvelle (exposition limitée à la session opérateur, conformément à la consigne).
+- **Non terminé / blocages** — Qualification en jeu de `split` et `craft`.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Apprentissage des icônes des bois
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai et enrichissement de la calibration autorisés par le joueur.
