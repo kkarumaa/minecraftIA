@@ -6,7 +6,7 @@ Il n'établit ni le TPS réel ni l'absence de changement d'heure côté serveur.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -24,8 +24,9 @@ from .screen_observation import (
 )
 
 OVERWORLD = "minecraft:overworld"
-MIN_BED_TIME = 4.5  # s d'observation continue au lit avant un réveil plausible
+MIN_BED_TIME = 3.0  # s d'écran du lit observé avant un réveil plausible (observé en jeu : 4,2 à 5 s, 1.20.6 vanilla)
 MAX_BED_TIME = 20.0  # s : un séjour prolongé au lit ne permet plus d'attribuer l'aurore au sommeil
+WAKE_CONFIRM = 20.0  # s après la sortie du lit pendant lesquelles un ciel de jour peut encore confirmer l'aube
 PLAYING = frozenset({Interface.WORLD, Interface.BED, Interface.CHEST})
 
 
@@ -42,6 +43,8 @@ class PhaseSample:
 class SleepCandidate:
     bed: tuple
     entered_at: float
+    last_bed_at: float | None = None  # dernière trame de l'écran du lit
+    left_at: float | None = None  # première trame hors du lit : date d'ancrage du réveil, en attente de l'aube
 
 
 @dataclass(frozen=True)
@@ -117,22 +120,42 @@ def _near_bed(position, bed, reach):
     return math.dist(position, tuple(coord + 0.5 for coord in bed)) <= reach
 
 
-def _sleep_cycle(memory, first, last, visual):
+def _sleep_cycle(memory, first, last, first_visual, visual):
+    """Suit un coucher puis le réveil : retourne (candidat, date de réveil).
+
+    Le coucher est reconnu depuis une vue de jeu au bord d'un lit identifié, de ciel non diurne (au crépuscule, le ciel
+    n'est pas décidable : seul un ciel de jour contredit une nuit). Au retour en vue de jeu, la sortie du lit date
+    le réveil ; le candidat reste en attente jusqu'à ``WAKE_CONFIRM`` s, y compris sur les trames sombres du fondu
+    ou à l'aube sans ciel décidable, et n'est confirmé que par un ciel de jour. Un ciel de nuit, un autre lit ou une
+    autre position, ou un séjour trop court l'abandonnent."""
     sleeping = memory.sleeping
-    previous = memory.last
+
+    def near(candidate):
+        return all(_near_bed(sample.position, candidate.bed, 2.5) for sample in (first, last))
+
     if last.interface is Interface.BED:
-        if previous is not None and previous.interface is Interface.WORLD and memory.visual == "nuit":
-            bed = previous.bed
-            if bed is not None and _near_bed(previous.position, bed, 4.5):
-                sleeping = SleepCandidate(bed, first.capture.captured_at)
-        if (sleeping is not None and all(_near_bed(sample.position, sleeping.bed, 2.5) for sample in (first, last))
-                and last.capture.captured_at - sleeping.entered_at <= MAX_BED_TIME):
-            return sleeping, None
-    if (sleeping is not None and last.interface is Interface.WORLD and visual == "jour"
-            and previous.capture.captured_at - sleeping.entered_at >= MIN_BED_TIME
-            and all(_near_bed(sample.position, sleeping.bed, 2.5) for sample in (first, last))):
-        return None, last.capture.captured_at
-    return None, None
+        before, before_visual = ((first, first_visual) if first.interface is Interface.WORLD
+                                 else (memory.last, memory.visual))
+        if before is not None and before.interface is Interface.WORLD:
+            sleeping = None
+            if before_visual != "jour" and before.bed is not None and _near_bed(before.position, before.bed, 4.5):
+                entered = first.capture.captured_at if first.interface is Interface.BED else last.capture.captured_at
+                sleeping = SleepCandidate(before.bed, entered)
+        if sleeping is not None and near(sleeping) and last.capture.captured_at - sleeping.entered_at <= MAX_BED_TIME:
+            return replace(sleeping, last_bed_at=last.capture.captured_at, left_at=None), None
+        return None, None
+    if sleeping is None or not near(sleeping):
+        return None, None
+    if sleeping.left_at is None:
+        bed_end = first.capture.captured_at if first.interface is Interface.BED else sleeping.last_bed_at
+        if bed_end is None or bed_end - sleeping.entered_at < MIN_BED_TIME:
+            return None, None
+        sleeping = replace(sleeping, left_at=last.capture.captured_at)
+    if visual == "nuit" or last.capture.captured_at - sleeping.left_at > WAKE_CONFIRM:
+        return None, None
+    if last.interface is Interface.WORLD and visual == "jour":
+        return None, sleeping.left_at
+    return sleeping, None
 
 
 def _unknown(at, detail, quality=Quality.MASKED):
@@ -146,7 +169,11 @@ def read_phase(memory, first, last, *, context, valid=True):
     distingue pas un monde solo réellement arrêté d'un serveur qui continue sous le menu.
     """
     at = last.capture.captured_at
-    if not valid or first.interface != last.interface or not _consecutive(first, last):
+    mixed = first.interface != last.interface
+    transition = mixed and (first.interface is Interface.WORLD and last.interface is Interface.BED
+                            or first.interface is Interface.BED and last.interface is Interface.WORLD
+                            and memory.sleeping is not None)  # entrée ou sortie du lit au milieu d'une rafale
+    if not valid or mixed and not transition or not _consecutive(first, last):
         detail = "exécution du jeu ou continuité non établies dans la rafale"
         return _unknown(at, detail), _unknown(at, detail), PhaseMemory()
 
@@ -162,7 +189,7 @@ def read_phase(memory, first, last, *, context, valid=True):
 
     before_sky, after_sky = visual_phase(first), visual_phase(last)
     visual = after_sky if before_sky == after_sky else None
-    sleeping, wake = _sleep_cycle(memory, first, last, visual)
+    sleeping, wake = _sleep_cycle(memory, first, last, before_sky, visual)
     wake_at = memory.wake_at if wake is None else wake
     # Entrer au lit peut remettre l'heure à zéro avant que la vue de jeu permette de vérifier le réveil.
     if last.interface is Interface.BED or memory.sleeping is not None and wake is None:
@@ -173,7 +200,8 @@ def read_phase(memory, first, last, *, context, valid=True):
         last = PhaseSample(last.capture, last.interface, last.dimension, last.position)
     memory = PhaseMemory(context, last, visual, sleeping, wake_at, changed_at)
     if wake_at is None:
-        evidence = "aucun réveil vérifié dans la suite continue"
+        evidence = ("sommeil observé, aube non encore vue" if sleeping is not None and sleeping.left_at is not None
+                    else "aucun réveil vérifié dans la suite continue")
         visual_detail = f"indice visuel {visual}" if visual else "ciel indécidable"
         return _unknown(at, f"{visual_detail} ; {evidence}"), _unknown(at, evidence), memory
     if changed_at < at:

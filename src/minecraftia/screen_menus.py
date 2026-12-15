@@ -118,10 +118,12 @@ class ChatStyle:
     agree: float = 0.8
     min_samples: int = 40
     min_brightness: int = 90  # somme des canaux à l'extérieur, pour que le rapport soit significatif
+    night_brightness: int = 40  # même seuil pour l'écran du lit, vu de nuit (mesuré : extérieur de 60 à 90, 1.20.6)
 
     def __post_init__(self):
         if (any(type(v) is not int or v < 1 for v in (self.left, self.top, self.bottom, self.min_samples,
-                                                      self.min_brightness)) or self.top <= self.bottom
+                                                      self.min_brightness, self.night_brightness))
+                or self.night_brightness > self.min_brightness or self.top <= self.bottom
                 or not 0 < self.min_ratio < self.max_ratio < 1 or not 0 < self.spread < 0.5
                 or not 0.5 < self.agree <= 1):
             raise Uncertain("Style de barre de chat invalide.")
@@ -343,12 +345,17 @@ def _button_rows(buttons, scale):
     return rows
 
 
-def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat):
+def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat, *, dark=False):
     """Rectangle de la barre de saisie du chat, ou ``None``.
 
     Le fond de la barre est translucide : à chaque bord, le rapport entre le pixel intérieur et le pixel extérieur
     voisin vaut l'assombrissement (indépendant du monde). Il doit être dans ``[min_ratio, max_ratio]`` et le même
-    (à ``spread`` près) sur au moins 3 bords sur 4 ; trop peu d'échantillons lumineux ⇒ pas de reconnaissance."""
+    (à ``spread`` près) sur au moins 3 bords sur 4 ; trop peu d'échantillons lumineux ⇒ pas de reconnaissance.
+
+    ``dark`` abaisse le seuil de luminosité extérieure à ``night_brightness`` : la nuit, le monde derrière la barre
+    de l'écran du lit est trop sombre pour le seuil ordinaire. Les autres critères (rapport, accord des bords,
+    nombre d'échantillons) restent inchangés ; seul l'écran du lit l'emploie."""
+    floor = style.night_brightness if dark else style.min_brightness
     height, width = pixels.shape[:2]
     x0, x1 = style.left * scale, width - style.left * scale
     y0, y1 = height - style.top * scale, height - style.bottom * scale
@@ -364,7 +371,7 @@ def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat):
     ratios = []
     for inside, outside in pairs:
         inside_sum, outside_sum = inside.sum(axis=1), outside.sum(axis=1)
-        valid = outside_sum >= style.min_brightness
+        valid = outside_sum >= floor
         ratios.append(inside_sum[valid] / outside_sum[valid])
     everything = np.concatenate(ratios)
     if everything.size < style.min_samples:
@@ -393,7 +400,8 @@ def _read_without_slots(pixels, scale, style, cursor, captured_at):
         return InterfaceReading(Field.valid(interface, Source.SCREEN, SCREEN_CONFIDENCE, captured_at, detail),
                                 _bare_menu(interface, label, captured_at, scale, (width, height)), None, label)
 
-    if bar is not None and len(rows) == 1 and rows[0][3] == 1 and centered and rows[0][0] >= height - 48 * scale:
+    lone_button = len(rows) == 1 and rows[0][3] == 1 and centered and rows[0][0] >= height - 48 * scale
+    if lone_button and (bar is not None or chat_bar(pixels, scale, style.chat, dark=True) is not None):
         return screen(Interface.BED, "bed", "bouton unique en bas et barre de saisie : écran du lit")
     if bar is not None and not buttons:
         return screen(Interface.CHAT, "chat", "barre de saisie du chat (assombrissement constant des bords)")

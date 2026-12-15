@@ -145,7 +145,7 @@ F8_VK = 0x77
 SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que la session exécute (essai opérateur)
 # Session d'opérateur seulement (E8.4) : ``sleep`` s'y ajoute ; ``json`` et ``mcp --screen`` gardent SESSION_QUALIFIED.
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
-SLEEP_WAIT = 25.0  # s d'attente du réveil après un coucher prouvé, lectures seules (MAX_BED_TIME du lecteur + marge)
+SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 ARM_WORD = "ARMER"
 SESSION_QUALIFICATION = {

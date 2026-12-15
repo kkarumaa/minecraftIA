@@ -20,6 +20,7 @@ from minecraftia.screen_menus import (
     MenuStyle,
     NullIconReader,
     carried_slot_thumbnail,
+    chat_bar,
     click_target,
     find_buttons,
     hovered_slot_thumbnail,
@@ -188,6 +189,43 @@ class TestRecognition(unittest.TestCase):
         self.assertEqual(reading.menu.slots, ())
         self.assertFalse(reading.menu.cursor_empty.ok)  # rien ne le prouve : inconnu, jamais « vide »
         self.assertTrue(reading.menu.fingerprint)
+
+    def night_bed(self, *, bar=True, world=(28, 28, 30), scale=4, width=2752, height=1104):
+        """Écran du lit de nuit : monde très sombre (somme des canaux de 60 à 90 à l'extérieur, comme mesuré)."""
+        canvas = fx.Canvas(width, height, world)
+        rect = Rect((width - 200 * scale) // 2, height - 40 * scale, 200 * scale, 20 * scale)
+        canvas.rect(rect.x, rect.y, rect.width, rect.height, fx.BUTTON)
+        canvas.text(rect.x + 8 * scale, rect.y + 6 * scale, "Leave Bed", scale)
+        if bar:
+            fx._chat_bar(canvas, scale, "")
+        return fx.Fixture("night_bed", canvas.freeze(), scale)
+
+    def test_bed_screen_is_recognised_at_night_by_the_dimmed_bar_and_the_lone_button(self):
+        for world in ((28, 28, 30), (24, 24, 28), (20, 20, 25)):
+            with self.subTest(world=world):
+                fixture = self.night_bed(world=world)
+                self.assertIsNone(chat_bar(np.frombuffer(fixture.frame.rgb, np.uint8).reshape(1104, 2752, 3), 4))
+                reading = read(fixture, cursor=CursorState(True, (640, 360)), prof=profile(4, (2752, 1104)))
+                self.assertEqual((reading.interface.value, reading.label), (Interface.BED, "bed"))
+
+    def test_night_relaxation_never_makes_a_bed_of_other_screens(self):
+        cursor = CursorState(True, (640, 360))
+        prof = profile(4, (2752, 1104))
+        # bouton seul sans barre : écran inconnu ; pas de bouton : jamais un lit ; trop sombre : rien de reconnu
+        self.assertEqual(read(self.night_bed(bar=False), cursor=cursor, prof=prof).interface.value,
+                         Interface.OTHER_SCREEN)
+        self.assertNotEqual(read(self.night_bed(world=(4, 4, 6)), cursor=cursor, prof=prof).interface.value,
+                            Interface.BED)
+        flat = fx.Fixture("night_flat", fx.Canvas(2752, 1104, (30, 30, 38)).freeze(), 4)
+        self.assertNotEqual(read(flat, cursor=HIDDEN, prof=prof).interface.value, Interface.BED)
+        # deux boutons centrés sur le même fond : jamais un lit
+        canvas = fx.Canvas(2752, 1104, (30, 30, 38))
+        canvas.pixels = bytearray(self.night_bed().frame.rgb)
+        canvas.rect((2752 - 800) // 2, 1104 - 220, 800, 80, fx.BUTTON)
+        self.assertNotEqual(read(fx.Fixture("two", canvas.freeze(), 4), cursor=cursor, prof=prof).interface.value,
+                            Interface.BED)
+        with self.assertRaises(Uncertain):
+            ChatStyle(night_brightness=120)
 
     def test_world_requires_a_hidden_system_cursor(self):
         hud = fx.hud_frame(hotbar=[("minecraft:torch", 1)] * 9)
