@@ -6,6 +6,7 @@ Minecraft, aucune entrée envoyée au système."""
 
 import dataclasses
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from runtime.screen_control import (
     SESSION_QUALIFIED,
     ScreenControl,
     ScreenInputs,
+    _time_command,
     await_wake,
 )
 
@@ -32,7 +34,8 @@ from minecraftia.interactions import sleep_blocker
 from minecraftia.screen_adapter import ScreenAdapter
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import RIGHT_BUTTON
-from minecraftia.screen_observation import Field, Source
+from minecraftia.screen_observation import Field, Interface, Source
+from minecraftia.screen_phase import PhaseMemory
 from minecraftia.state import Reading
 from test_engine_screen import SPEC, TARGET, world
 
@@ -288,6 +291,92 @@ class TestAwaitWake(SleepCase):
         self.stage.update(phase="nuit")  # nuit encore établie : pas de réveil
         wake = await_wake(self.control, self.desktop, wait=0.2, poll=0.0)
         self.assertEqual(wake["status"], "unconfirmed")
+
+
+class TestRealPhaseThroughTheSession(SleepCase):
+    """Cycle sommeil -> fondu -> aube par le **vrai** lecteur de phase (``ReaderConfig.phase`` à ``None``) et le chemin
+    de la session : lectures successives de ``ScreenControl`` (``time``, ``await_wake``), mémoire de phase entre les
+    rafales. Caractéristiques mesurées en jeu (1.20.6 vanilla) : au lit, la ligne du bloc visé de F3 est absente, la
+    position est celle du lit (légèrement plus bas), le curseur système est visible ; après le réveil, le joueur est
+    déplacé à côté du lit. Simulation : scènes fictives, bureau simulé, horloge réelle (durée minimale du lit abaissée,
+    la durée réelle est couverte par ``test_screen_phase``)."""
+
+    SCRIPT = ("night", "night", "bed", "bed", "bed", "bed_dim", "bed_dark", "fade", "dawn", "dawn", "day", "day", "day")
+
+    @staticmethod
+    def dark_bed(world_color):
+        """Écran du lit dont le fond (monde de nuit, fondu du sommeil) est très sombre : le seuil de luminosité de la
+        barre de chat ordinaire ne le reconnaît plus."""
+        canvas = fx.Canvas(1280, 720, world_color)
+        rect = fx.Rect((1280 - 400) // 2, 720 - 80, 400, 40)
+        canvas.rect(rect.x, rect.y, rect.width, rect.height, fx.BUTTON)
+        canvas.text(rect.x + 16, rect.y + 12, "Leave Bed", 2)
+        fx._chat_bar(canvas, 2, "")
+        return fx.Fixture("dark_bed", canvas.freeze(), 2)
+
+    def setUp(self):
+        patcher = mock.patch("minecraftia.screen_phase.MIN_BED_TIME", 0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        super().setUp()
+        spec_bed = dataclasses.replace(BED_SPEC, position=(104.0, 64.4375, 103.5), target=None, target_type=None)
+        spec_awake = dataclasses.replace(BED_SPEC, position=(103.5, 65.0, 102.5), target=None, target_type=None)
+        shown = CursorState(True, (640, 360))
+        self.scenes = {
+            "night": (self.night_scene, self.hidden),
+            "bed": (fx.menu_scene(fx.bed_frame(), spec_bed), shown),
+            "bed_dim": (fx.menu_scene(self.dark_bed((16, 16, 20)), spec_bed), shown),
+            "bed_dark": (fx.menu_scene(self.dark_bed((6, 6, 8)), spec_bed), shown),
+            "fade": (world(spec_awake), self.hidden), "dawn": (world(spec_awake), self.hidden),
+            "day": (fx.with_sky(world(spec_awake), "jour"), self.hidden)}
+        adapter = self.control.observer
+        adapter.config = dataclasses.replace(adapter.config, phase=None)
+        adapter.memory = dataclasses.replace(adapter.memory, phase=PhaseMemory())
+        adapter.day_clock.reset("test")
+        adapter.day_clock._generic = True
+
+    def read(self, stage):
+        time.sleep(0.04)  # horloge monotone de Windows : pas de 15,6 ms, deux lectures ne partagent pas la date
+        self.source.show(*self.scenes[stage])
+        return _time_command(self.control, [])
+
+    def test_time_reads_in_a_row_recognise_the_wake_and_never_report_a_broken_burst(self):
+        reasons = []
+        for stage in self.SCRIPT:
+            result = self.read(stage)
+            reasons.append(result["day"].get("reason", ""))
+            read = self.control.observer.last_read
+            self.assertFalse([p for p in read.observation.problems if p.code in ("inconsistent", "stale")], stage)
+            if stage.startswith("bed"):
+                self.assertEqual(read.observation.interface.value, Interface.BED, stage)
+                self.assertEqual(read.observation.world.target_type.value, None)  # ligne du bloc visé absente au lit
+        self.assertFalse(any("continuité non établies" in reason for reason in reasons), reasons)
+        self.assertTrue(result["day"]["known"], result)
+        self.assertGreaterEqual(result["day"]["tick"], 0)
+        self.assertLess(result["day"]["tick"], 200)  # compteur ancré à la sortie du lit
+
+    def test_leaving_the_bed_and_staying_in_the_dark_never_gives_a_wake(self):
+        for stage in ("night", "night", "bed", "bed", "bed", "fade", "dawn", "dawn", "dawn", "dawn"):
+            result = self.read(stage)
+        self.assertFalse(result["day"]["known"])
+
+    def test_await_wake_recognises_the_cycle_after_a_proven_bed_screen(self):
+        for stage in self.SCRIPT[:2]:
+            self.read(stage)
+        self.stage["mode"] = "bed"
+        stages = iter(("bed",) * 3 + ("bed_dim",) * 2 + ("bed_dark",) + ("fade",) + ("dawn",) * 2)
+        counter = []
+
+        def advance(_source):  # une lecture = deux captures ; la scène change entre les lectures
+            counter.append(1)
+            if len(counter) % 2 == 1:
+                time.sleep(0.04)
+                stage = next(stages, "day")
+                self.source.show(*self.scenes[stage])
+        self.source.on_grab = advance
+        wake = await_wake(self.control, self.desktop, wait=10.0, poll=0.0)
+        self.assertEqual(wake["status"], "woke", wake)
+        self.assertLess(wake["day_tick"], 200)
 
 
 if __name__ == "__main__":

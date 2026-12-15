@@ -201,7 +201,7 @@ class TestRecognition(unittest.TestCase):
         return fx.Fixture("night_bed", canvas.freeze(), scale)
 
     def test_bed_screen_is_recognised_at_night_by_the_dimmed_bar_and_the_lone_button(self):
-        for world in ((28, 28, 30), (24, 24, 28), (20, 20, 25)):
+        for world in ((28, 28, 30), (24, 24, 28), (20, 20, 25), (8, 8, 10), (4, 4, 6)):
             with self.subTest(world=world):
                 fixture = self.night_bed(world=world)
                 self.assertIsNone(chat_bar(np.frombuffer(fixture.frame.rgb, np.uint8).reshape(1104, 2752, 3), 4))
@@ -211,10 +211,10 @@ class TestRecognition(unittest.TestCase):
     def test_night_relaxation_never_makes_a_bed_of_other_screens(self):
         cursor = CursorState(True, (640, 360))
         prof = profile(4, (2752, 1104))
-        # bouton seul sans barre : écran inconnu ; pas de bouton : jamais un lit ; trop sombre : rien de reconnu
+        # bouton seul sans barre : écran inconnu ; pas de bouton : jamais un lit ; noir complet : rien de reconnu
         self.assertEqual(read(self.night_bed(bar=False), cursor=cursor, prof=prof).interface.value,
                          Interface.OTHER_SCREEN)
-        self.assertNotEqual(read(self.night_bed(world=(4, 4, 6)), cursor=cursor, prof=prof).interface.value,
+        self.assertNotEqual(read(self.night_bed(world=(0, 0, 0)), cursor=cursor, prof=prof).interface.value,
                             Interface.BED)
         flat = fx.Fixture("night_flat", fx.Canvas(2752, 1104, (30, 30, 38)).freeze(), 4)
         self.assertNotEqual(read(flat, cursor=HIDDEN, prof=prof).interface.value, Interface.BED)

@@ -273,6 +273,7 @@ class SleepReplayTests(unittest.TestCase):
         profile = ClientProfile(resolution=(2752, 1104), version=ok("1.20.6"),
                                 gui_scale=Field.valid(4, Source.DERIVED, 1.0, None, "test"),
                                 key_codes=ok((("key.forward", 0x11),)), reduced_debug_info=ok(False))
+        cls.profile = profile
         window = WindowIdentity(1, 1, "Minecraft", (0, 0, 2752, 1104), 96, True, False)
         hidden, shown = CursorState(False, None), CursorState(True, (1376, 552))
         cls.names = sorted(path.stem for path in REPLAY.glob("*.png"))
@@ -307,6 +308,21 @@ class SleepReplayTests(unittest.TestCase):
             expected = Interface.BED if name != "00.0-avant" and float(name[:4]) <= 4.7 else Interface.WORLD
             with self.subTest(frame=name):
                 self.assertEqual(self.interfaces[name], expected)
+
+    def test_the_bed_screen_stays_recognised_when_the_fade_is_darker_than_captured(self):
+        """Le fondu peut être plus sombre que les captures : le monde est assombri (le bouton ne l'est pas)."""
+        for name in ("00.5", "02.4", "04.7"):
+            for factor in (0.7, 0.5, 0.3):
+                with self.subTest(frame=name, factor=factor):
+                    frame = self.captures[name].frame
+                    pixels = np.frombuffer(frame.rgb, np.uint8).reshape(frame.height, frame.width, 3).copy()
+                    button = pixels[940:1020, 900:1850].copy()
+                    pixels = (pixels * factor).astype(np.uint8)
+                    pixels[940:1020, 900:1850] = button
+                    dark = _Frame(frame.width, frame.height, pixels.tobytes())
+                    reading = read_interface(dark, self.profile, captured_at=1.0, cursor=CursorState(True, (5, 5)),
+                                             contents=False)
+                    self.assertEqual(reading.interface.value, Interface.BED)
 
     def wake_ticks(self, bursts):
         memory, results = PhaseMemory(), []

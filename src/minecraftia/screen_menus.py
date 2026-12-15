@@ -118,7 +118,7 @@ class ChatStyle:
     agree: float = 0.8
     min_samples: int = 40
     min_brightness: int = 90  # somme des canaux à l'extérieur, pour que le rapport soit significatif
-    night_brightness: int = 40  # même seuil pour l'écran du lit, vu de nuit (mesuré : extérieur de 60 à 90, 1.20.6)
+    night_brightness: int = 6  # lit de nuit : somme moyenne des canaux extérieurs par pixel (mesuré : 60 à 90)
 
     def __post_init__(self):
         if (any(type(v) is not int or v < 1 for v in (self.left, self.top, self.bottom, self.min_samples,
@@ -352,10 +352,12 @@ def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat, *, dark=False):
     voisin vaut l'assombrissement (indépendant du monde). Il doit être dans ``[min_ratio, max_ratio]`` et le même
     (à ``spread`` près) sur au moins 3 bords sur 4 ; trop peu d'échantillons lumineux ⇒ pas de reconnaissance.
 
-    ``dark`` abaisse le seuil de luminosité extérieure à ``night_brightness`` : la nuit, le monde derrière la barre
-    de l'écran du lit est trop sombre pour le seuil ordinaire. Les autres critères (rapport, accord des bords,
-    nombre d'échantillons) restent inchangés ; seul l'écran du lit l'emploie."""
-    floor = style.night_brightness if dark else style.min_brightness
+    ``dark`` (écran du lit de nuit) mesure le même assombrissement sans seuil de luminosité par pixel : le fondu du
+    sommeil rend l'extérieur très sombre (somme des canaux de quelques unités), où l'arrondi à l'entier fausse un
+    rapport pixel par pixel. Chaque bord est découpé en ``DARK_BLOCKS`` blocs dont les sommes sont comparées ;
+    un bloc exige une somme extérieure moyenne d'au moins ``night_brightness`` par pixel. Le rapport médian, l'accord
+    (``spread``) d'au moins 60 % des blocs sur 3 bords sur 4 restent exigés ; la barre d'objets, qui recouvre le bas
+    de la barre, n'en fausse qu'une partie. Seul l'écran du lit l'emploie."""
     height, width = pixels.shape[:2]
     x0, x1 = style.left * scale, width - style.left * scale
     y0, y1 = height - style.top * scale, height - style.bottom * scale
@@ -368,10 +370,12 @@ def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat, *, dark=False):
              (wide(slice(y0, y1), x1 - 1), wide(slice(y0, y1), x1)),
              (wide(y0, slice(x0, x1)), wide(y0 - 1, slice(x0, x1))),
              (wide(y1 - 1, slice(x0, x1)), wide(y1, slice(x0, x1))))
+    if dark:
+        return _dark_bar(pairs, Rect(x0, y0, x1 - x0, y1 - y0), style)
     ratios = []
     for inside, outside in pairs:
         inside_sum, outside_sum = inside.sum(axis=1), outside.sum(axis=1)
-        valid = outside_sum >= floor
+        valid = outside_sum >= style.min_brightness
         ratios.append(inside_sum[valid] / outside_sum[valid])
     everything = np.concatenate(ratios)
     if everything.size < style.min_samples:
@@ -382,6 +386,31 @@ def chat_bar(pixels, scale, style=DEFAULT_STYLE.chat, *, dark=False):
     agreeing = sum(1 for r in ratios if r.size >= 5 and float((np.abs(r - median) <= style.spread).mean())
                    >= style.agree)
     return Rect(x0, y0, x1 - x0, y1 - y0) if agreeing >= 3 else None
+
+
+DARK_BLOCKS = 6
+
+
+def _dark_bar(pairs, rect, style):
+    """Mesure de ``chat_bar(dark=True)`` : rapports de sommes par blocs le long de chaque bord."""
+    ratios = []
+    for inside, outside in pairs:
+        blocks = []
+        for block_in, block_out in zip(np.array_split(inside.sum(axis=1), DARK_BLOCKS),
+                                       np.array_split(outside.sum(axis=1), DARK_BLOCKS), strict=True):
+            total = float(block_out.sum())
+            if total >= style.night_brightness * block_out.size:
+                blocks.append(float(block_in.sum()) / total)
+        ratios.append(np.array(blocks))
+    everything = np.concatenate(ratios)
+    if everything.size < 3 * DARK_BLOCKS // 2 + 1:
+        return None
+    median = float(np.median(everything))
+    if not style.min_ratio <= median <= style.max_ratio:
+        return None
+    agreeing = sum(1 for r in ratios if r.size >= DARK_BLOCKS - 2 and float((np.abs(r - median) <= style.spread).mean())
+                   >= 0.6)
+    return rect if agreeing >= 3 else None
 
 
 def _red_ratio(pixels):

@@ -116,6 +116,30 @@ def _consecutive(first, last):
                     for sample in (first, last)))
 
 
+def _burst_defect(first, last, valid, mixed):
+    """Motif précis d'une rafale inutilisable pour la phase, pour le diagnostic en jeu (sans coordonnée)."""
+    if not valid:
+        return "lecture avec problème bloquant (incohérente ou périmée)"
+    if mixed:
+        return f"interface différente entre les deux trames ({first.interface}, {last.interface})"
+    before, after = first.capture, last.capture
+    if after.seq != before.seq + 1 or not 0 < after.captured_at - before.captured_at <= MAX_PHASE_FRAME_GAP:
+        return "trames non successives ou trop espacées"
+    if before.window != after.window:
+        return "fenêtre modifiée entre les deux trames"
+    if first.dimension != last.dimension or first.dimension != OVERWORLD:
+        return "dimension non lue ou autre que l'Overworld"
+    for sample in (first, last):
+        if sample.position is None:
+            return "position non lue par F3"
+        if sample.interface not in PLAYING:
+            name = sample.interface.value if sample.interface is not None else "illisible"
+            return f"interface hors vue de jeu ({name})"
+        if not sample.capture.window.foreground or sample.capture.window.minimized:
+            return "fenêtre sans premier plan ou réduite"
+    return "continuité non établie"
+
+
 def _near_bed(position, bed, reach):
     return math.dist(position, tuple(coord + 0.5 for coord in bed)) <= reach
 
@@ -174,7 +198,8 @@ def read_phase(memory, first, last, *, context, valid=True):
                             or first.interface is Interface.BED and last.interface is Interface.WORLD
                             and memory.sleeping is not None)  # entrée ou sortie du lit au milieu d'une rafale
     if not valid or mixed and not transition or not _consecutive(first, last):
-        detail = "exécution du jeu ou continuité non établies dans la rafale"
+        detail = ("exécution du jeu ou continuité non établies dans la rafale : "
+                  + _burst_defect(first, last, valid, mixed and not transition))
         return _unknown(at, detail), _unknown(at, detail), PhaseMemory()
 
     if memory.context != context or memory.last is None or not _consecutive(memory.last, first):
