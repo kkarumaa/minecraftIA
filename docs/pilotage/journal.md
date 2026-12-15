@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Apprentissage des icônes des bois
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai et enrichissement de la calibration autorisés par le joueur.
+- **Objectif de la session** — Lever le constat 2 de 10.67 (bûches non identifiées).
+- **Réalisé** — Section 10.68 ; calibration locale enrichie par `learn` (hors Git, sauvegarde préalable) ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : 16 empreintes apprises sur 16, toutes reconnues dans l’établi (inventaire, grille, résultat). Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Flèche du four (E8.3).
+- **Passation** — E8.2.
+
 ## 2026-12-15 — Lecture de l’établi et du four en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
