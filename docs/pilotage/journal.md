@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Requalification du parcours MCP (10.64)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur ; manageuse Claude sans fenêtre ; agent local Ollama `qwen3.5:9b`.
+- **Objectif de la session** — Qualifier en jeu les ajouts de `c856d54` (essai autorisé par le joueur).
+- **Réalisé** — Section 10.64 ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : `context` renseigné dès le premier appel, sous-mission de trois étapes confirmée, mission `confirmed` à la première révision (coffre et joueur par preuve différée), `confirmed_transfers` correct ; `mission_status` 38 999 → 32 143 octets avec `summary` ; monde restauré IDENTIQUE, aucun fichier d’arrêt. Simulation : inchangée depuis `c856d54`.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Constats de 10.64 (dette d’`etat.md`). Le processus `prototypes/essai_reel_ab.py`, étranger au dépôt, tournait pendant l’essai sans gêne constatée (le joueur l’avait jugé sans risque).
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Constats de la manageuse (10.63)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.

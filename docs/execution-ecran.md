@@ -1075,3 +1075,19 @@ Essai de 53 s, sans fichier d’arrêt ; serveur retiré, Ollama arrêté, jeu f
 - aucun âge maximal n’est annoncé pour la preuve différée ;
 - `offered: false` sur les capacités exécutables laisse la manageuse incertaine de l’acceptation d’un `delegate` ;
 - `menu_slot_centers` répété dans chaque observation de `mission_status` et `request_status` rend les réponses très volumineuses.
+
+### 10.64 Requalification du parcours MCP avec les ajouts de `c856d54`
+
+Essai du 2026-12-15, autorisé par le joueur, sur `06d55cd` : même configuration et même demande que 10.63 (Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, monde `MinecraftIA-Qualification` restauré avant et après, agent local `qwen3.5:9b`, manageuse sans fenêtre). La manageuse devait commencer par `context` sans `state`, poser un critère sur le coffre et un sur l’inventaire du joueur, puis lire `mission_status` avec et sans `summary`.
+
+| Étape | Résultat |
+| --- | --- |
+| `context` (premier appel) | Lecture faite par `context` : `foreground` `ok: true` (`source: observation`, 0,19 s), `open`, `close`, `transfer_exact` exécutables **et** `offered`, pas d’`observation_error`. |
+| `mission_create`, `mission_define` | Trois critères : coffre avec au moins 16 lingots, joueur avec 0 lingot, aucun coffre ouvert. (Un premier identifiant, déjà utilisé lors de 10.63 avec un autre contenu, a été refusé.) |
+| `delegate` avec `criteria.steps` (ouvrir, déposer 16, fermer) | **Confirmé, 3 étapes sur 3** ; inférence 3,56 s, 0,97 s, 0,74 s. |
+| `mission_verify` | **`confirmed` dès la première révision** : coffre par `last_container_reading`, joueur par `last_player_reading` (lecture de l’étape de dépôt, 2,9 s, `max_age_seconds: 300`), coffre fermé par la lecture courante. |
+| `mission_status` | `confirmed` ; `confirmed_transfers` = un dépôt de 16 `minecraft:iron_ingot` vers [-5,-60,12]. |
+
+Tailles mesurées dans le journal du serveur (réponse JSON-RPC complète, texte et `structuredContent`) : `context` 33 447 octets ; `mission_status` 38 999 octets sans `summary`, 32 143 avec (−18 %). Essai de 54 s, sans fichier d’arrêt ; serveur retiré, Ollama arrêté, jeu fermé, monde restauré **IDENTIQUE**.
+
+Les ajouts de `c856d54` sont qualifiés en jeu sur ce client. Constats de la manageuse : `taken_confirmed`/`deposited_confirmed` restent à 0 sans `transfer` alors que `confirmed_transfers` porte le dépôt ; `summary` réduit peu (observations complètes avant et après chaque étape, configuration et étapes répétées) ; `context` volumineux, surtout à cause des mesures détaillées du profil local ; le critère d’état n’indique pas d’âge ; le refus d’un `mission_id` déjà utilisé ne dit pas ce qui diffère.
