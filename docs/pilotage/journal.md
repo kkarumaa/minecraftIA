@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Flèche du four en cours de cuisson
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; correction Sonnet.
+- **Objectif de la session** — Lever le constat 1 de 10.72.
+- **Réalisé** — `0ff8b5f` : la flèche vide du fond est dessinée une rangée plus bas que le sprite plein ; `read_arrow` accepte la couleur du fond comme texel vide.
+- **Vérifications** — Simulation : suite complète 1 991 tests OK (agent) ; ruff et tests ciblés (jauges, four, menus) relancés par le chef de projet. Captures réelles pleine résolution : 0,73, 1,0 et 0,27 au lieu d’illisible (la troisième est l’objet suivant). Pas de vérification indépendante Haiku pour ce correctif d’une ligne de branchement.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Confirmation en jeu ; four modifié de l’extérieur.
+- **Passation** — Prochaine étape d’`etat.md`.
+
 ## 2026-12-15 — Cuisson au four en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu ; autorisation du joueur de tester et d’avancer sans le solliciter pendant 15 minutes.
