@@ -43,9 +43,9 @@ class PhaseTests(unittest.TestCase):
         return PhaseSample(capture, interface, **{"dimension": OVERWORLD, "position": NEAR_BED, "bed": BED, **changes})
 
     def burst(self, at, interface, sky=None, *, valid=True, context=CONTEXT, first_sky=None, first_interface=None,
-              **changes):
+              last_changes=None, **changes):
         first = self.sample(at, first_interface or interface, sky if first_sky is None else first_sky, **changes)
-        last = self.sample(at + 0.04, interface, sky, **changes)
+        last = self.sample(at + 0.04, interface, sky, **{**changes, **(last_changes or {})})
         phase, tick, self.memory = read_phase(self.memory, first, last, context=context, valid=valid)
         return phase, tick
 
@@ -61,15 +61,19 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual((phase.source, day_tick.source), (Source.DERIVED, Source.DERIVED))
         return phase, day_tick
 
-    def real_sleep(self, *, entry_sky="nuit", bed_seconds=4.2, leave_mixed=True):
+    def real_sleep(self, *, entry_sky="nuit", bed_seconds=4.2, leave_mixed=True, masked=None):
         """Cycle observé en jeu (1.20.6) : rafales toutes les 0,5 s, écran du lit de 4,2 s, trame de fondu sombre
         sans interface, aube sans ciel décidable pendant ~1 s, puis ciel de jour."""
+        hidden = {} if masked is None else {"position": None, **masked}  # F3 recouvert par l'historique du chat
+        # le lecteur déduit le contexte de la dimension lue : inconnue quand F3 est masqué
+        bed_context = CONTEXT[:2] + (None,) if "dimension" in hidden and hidden["dimension"] is None else CONTEXT
         self.burst(100, Interface.WORLD, entry_sky)
         # entrée au lit au milieu d'une rafale
-        self.burst(100.5, Interface.BED, first_interface=Interface.WORLD, first_sky=entry_sky)
+        self.burst(100.5, Interface.BED, first_interface=Interface.WORLD, first_sky=entry_sky, last_changes=hidden,
+                   context=bed_context)
         at = 101.0
         while at + 0.5 <= 100.5 + bed_seconds:
-            self.burst(at, Interface.BED)
+            self.burst(at, Interface.BED, context=bed_context, **hidden)
             at += 0.5
         if leave_mixed:
             self.burst(at, Interface.WORLD, None, first_interface=Interface.BED, position=AWAKE)
@@ -93,6 +97,34 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual((phase.source, tick.source), (Source.DERIVED, Source.DERIVED))
         phase, tick = self.burst(left + 2.0, Interface.WORLD, "jour", position=AWAKE)
         self.assertEqual((phase.value, tick.value), ("jour", 40))
+
+    def test_a_bed_screen_with_f3_masked_by_the_chat_is_still_a_followed_sleep(self):
+        for hidden in ({"dimension": None}, {}):  # dimension masquée avec la position, ou lue seule
+            with self.subTest(hidden=hidden):
+                self.setUp()
+                left = self.real_sleep(masked=hidden)
+                self.assertEqual(self.after(left, "jour")[1].value, 30)
+
+    def test_a_masked_bed_never_weakens_the_refusals(self):
+        for name, kwargs in (("séjour trop long", {"bed_seconds": 25.0}), ("sortie trop courte", {"bed_seconds": 2.0}),
+                             ("autre dimension", {"masked": {"dimension": "minecraft:the_nether"}}),
+                             ("entrée de jour", {"entry_sky": "jour", "masked": {}})):
+            with self.subTest(name):
+                self.setUp()
+                kwargs.setdefault("masked", {})
+                left = self.real_sleep(**kwargs)
+                self.assertIsNone(self.after(left, "jour")[1].value)
+        # sans vue de jeu lue avant le lit (aucune position d'entrée) : pas de coucher suivi
+        self.setUp()
+        self.burst(100, Interface.WORLD, "nuit", position=None)
+        for step in range(1, 12):
+            self.burst(100 + step / 2, Interface.BED, position=None, dimension=None)
+        self.assertIsNone(self.after(106.0, "jour")[1].value)
+        # position illisible à la sortie : la rafale est refusée, rien n'est ancré
+        self.setUp()
+        left = self.real_sleep(masked={})
+        self.burst(left + 0.5, Interface.WORLD, None, position=None)
+        self.assertIsNone(self.burst(left + 1.0, Interface.WORLD, "jour", position=AWAKE)[1].value)
 
     def test_wake_without_a_mixed_burst_or_from_dusk_sky_is_also_verified(self):
         for kwargs in ({"leave_mixed": False}, {"entry_sky": None}):
@@ -258,7 +290,7 @@ class _Frame:
     rgb: bytes
 
 
-@unittest.skipUnless(REPLAY.is_dir() and len(list(REPLAY.glob("*.png"))) >= 30,
+@unittest.skipUnless(REPLAY.is_dir() and len([p for p in REPLAY.glob("*.png") if p.stem[0].isdigit()]) >= 30,
                      "trames réelles locales de sommeil absentes (ignorées par Git)")
 class SleepReplayTests(unittest.TestCase):
     """Rejeu passif des 30 trames réelles d'un sommeil (1.20.6 vanilla, 2752x1104, échelle 4, F3, nuit) : jamais
@@ -276,7 +308,7 @@ class SleepReplayTests(unittest.TestCase):
         cls.profile = profile
         window = WindowIdentity(1, 1, "Minecraft", (0, 0, 2752, 1104), 96, True, False)
         hidden, shown = CursorState(False, None), CursorState(True, (1376, 552))
-        cls.names = sorted(path.stem for path in REPLAY.glob("*.png"))
+        cls.names = sorted(path.stem for path in REPLAY.glob("*.png") if path.stem[0].isdigit())
         cls.frames, cls.interfaces, cls.captures = {}, {}, {}
         for seq, name in enumerate(cls.names):
             sheet = read_png(str(REPLAY / f"{name}.png"))
@@ -323,6 +355,15 @@ class SleepReplayTests(unittest.TestCase):
                     reading = read_interface(dark, self.profile, captured_at=1.0, cursor=CursorState(True, (5, 5)),
                                              contents=False)
                     self.assertEqual(reading.interface.value, Interface.BED)
+
+    @unittest.skipUnless((REPLAY / "chat-plein.png").is_file(), "capture du chat plein absente (ignorée par Git)")
+    def test_full_chat_history_over_f3_is_a_bed_screen_with_an_unreadable_position(self):
+        sheet = read_png(str(REPLAY / "chat-plein.png"))
+        pixels = np.frombuffer(sheet.data, np.uint8).reshape(sheet.height, sheet.width, sheet.channels)[..., :3]
+        frame = _Frame(sheet.width, sheet.height, pixels.tobytes())
+        reading = read_interface(frame, self.profile, captured_at=1.0, cursor=CursorState(True, (5, 5)),
+                                 contents=False)
+        self.assertEqual(reading.interface.value, Interface.BED)
 
     def wake_ticks(self, bursts):
         memory, results = PhaseMemory(), []

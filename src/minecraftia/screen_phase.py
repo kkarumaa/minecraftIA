@@ -107,11 +107,26 @@ def _night_sky(top, bottom):
     return np.count_nonzero(bright & np.roll(bright, 1, axis=1) & np.roll(bright, 2, axis=1)) <= bright.sum() / 4
 
 
+def _masked(sample):
+    """Écran du lit dont F3 (colonne gauche : position, dimension) est recouvert par l'historique du chat."""
+    return sample.interface is Interface.BED and sample.position is None
+
+
+def _readable(sample):
+    """Position et dimension d'une trame : exigées en vue de jeu et en coffre ; au lit, F3 peut être masqué par le
+    chat (position et dimension illisibles), mais une dimension lue doit être l'Overworld."""
+    if sample.interface is Interface.BED:
+        return sample.dimension in (None, OVERWORLD) and (sample.position is None or sample.dimension == OVERWORLD)
+    return sample.position is not None and sample.dimension == OVERWORLD
+
+
 def _consecutive(first, last):
     before, after = first.capture, last.capture
     return (after.seq == before.seq + 1 and 0 < after.captured_at - before.captured_at <= MAX_PHASE_FRAME_GAP
-            and before.window == after.window and first.dimension == last.dimension == OVERWORLD
-            and all(sample.position is not None and sample.interface in PLAYING
+            and before.window == after.window
+            and first.dimension in (None, OVERWORLD) and last.dimension in (None, OVERWORLD)
+            and _readable(first) and _readable(last)
+            and all(sample.interface in PLAYING
                     and sample.capture.window.foreground and not sample.capture.window.minimized
                     for sample in (first, last)))
 
@@ -127,10 +142,10 @@ def _burst_defect(first, last, valid, mixed):
         return "trames non successives ou trop espacées"
     if before.window != after.window:
         return "fenêtre modifiée entre les deux trames"
-    if first.dimension != last.dimension or first.dimension != OVERWORLD:
+    if not (_readable(first) and _readable(last)):
         return "dimension non lue ou autre que l'Overworld"
     for sample in (first, last):
-        if sample.position is None:
+        if sample.position is None and sample.interface is not Interface.BED:
             return "position non lue par F3"
         if sample.interface not in PLAYING:
             name = sample.interface.value if sample.interface is not None else "illisible"
@@ -154,8 +169,9 @@ def _sleep_cycle(memory, first, last, first_visual, visual):
     autre position, ou un séjour trop court l'abandonnent."""
     sleeping = memory.sleeping
 
-    def near(candidate):
-        return all(_near_bed(sample.position, candidate.bed, 2.5) for sample in (first, last))
+    def near(candidate):  # position masquée au lit : sans objet, l'entrée et la sortie la bornent
+        return all(_near_bed(sample.position, candidate.bed, 2.5) for sample in (first, last)
+                   if not _masked(sample))
 
     if last.interface is Interface.BED:
         before, before_visual = ((first, first_visual) if first.interface is Interface.WORLD
@@ -202,6 +218,9 @@ def read_phase(memory, first, last, *, context, valid=True):
                   + _burst_defect(first, last, valid, mixed and not transition))
         return _unknown(at, detail), _unknown(at, detail), PhaseMemory()
 
+    blind = _masked(last) and context[2] is None and memory.context is not None and memory.context[:2] == context[:2]
+    if blind:
+        context = memory.context  # dimension masquée avec F3 : celle lue avant l'entrée au lit reste la référence
     if memory.context != context or memory.last is None or not _consecutive(memory.last, first):
         memory = PhaseMemory()
     changed_at = at

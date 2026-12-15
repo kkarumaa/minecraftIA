@@ -301,7 +301,8 @@ class TestRealPhaseThroughTheSession(SleepCase):
     déplacé à côté du lit. Simulation : scènes fictives, bureau simulé, horloge réelle (durée minimale du lit abaissée,
     la durée réelle est couverte par ``test_screen_phase``)."""
 
-    SCRIPT = ("night", "night", "bed", "bed", "bed", "bed_dim", "bed_dark", "fade", "dawn", "dawn", "day", "day", "day")
+    SCRIPT = ("night", "night", "bed", "bed", "bed", "bed_dim", "bed_dark", "bed_chat", "bed_chat", "fade",
+              "dawn", "dawn", "day", "day", "day")
 
     @staticmethod
     def dark_bed(world_color):
@@ -327,6 +328,7 @@ class TestRealPhaseThroughTheSession(SleepCase):
             "bed": (fx.menu_scene(fx.bed_frame(), spec_bed), shown),
             "bed_dim": (fx.menu_scene(self.dark_bed((16, 16, 20)), spec_bed), shown),
             "bed_dark": (fx.menu_scene(self.dark_bed((6, 6, 8)), spec_bed), shown),
+            "bed_chat": (self.chat_over_f3(fx.menu_scene(self.dark_bed((16, 16, 20)), spec_bed)), shown),
             "fade": (world(spec_awake), self.hidden), "dawn": (world(spec_awake), self.hidden),
             "day": (fx.with_sky(world(spec_awake), "jour"), self.hidden)}
         adapter = self.control.observer
@@ -334,6 +336,16 @@ class TestRealPhaseThroughTheSession(SleepCase):
         adapter.memory = dataclasses.replace(adapter.memory, phase=PhaseMemory())
         adapter.day_clock.reset("test")
         adapter.day_clock._generic = True
+
+    @staticmethod
+    def chat_over_f3(scene):
+        """L'historique du chat, affiché en entier à l'écran du lit, recouvre la colonne gauche de F3 (position et
+        dimension illisibles) ; le serveur ou le joueur le remplit, le moteur n'y touche pas."""
+        canvas = fx.Canvas(scene.frame.width, scene.frame.height)
+        canvas.pixels = bytearray(scene.frame.rgb)
+        canvas.rect(0, 0, scene.frame.width * 45 // 100, scene.frame.height - 90, (8, 8, 10))
+        canvas.text(8, 8, "Respawn point set", 2)
+        return dataclasses.replace(scene, frame=canvas.freeze())
 
     def read(self, stage):
         time.sleep(0.04)  # horloge monotone de Windows : pas de 15,6 ms, deux lectures ne partagent pas la date
@@ -349,6 +361,8 @@ class TestRealPhaseThroughTheSession(SleepCase):
             self.assertFalse([p for p in read.observation.problems if p.code in ("inconsistent", "stale")], stage)
             if stage.startswith("bed"):
                 self.assertEqual(read.observation.interface.value, Interface.BED, stage)
+            if stage == "bed_chat":
+                self.assertIsNone(read.observation.world.position.value)  # F3 masqué par le chat
                 self.assertEqual(read.observation.world.target_type.value, None)  # ligne du bloc visé absente au lit
         self.assertFalse(any("continuité non établies" in reason for reason in reasons), reasons)
         self.assertTrue(result["day"]["known"], result)
@@ -364,7 +378,7 @@ class TestRealPhaseThroughTheSession(SleepCase):
         for stage in self.SCRIPT[:2]:
             self.read(stage)
         self.stage["mode"] = "bed"
-        stages = iter(("bed",) * 3 + ("bed_dim",) * 2 + ("bed_dark",) + ("fade",) + ("dawn",) * 2)
+        stages = iter(("bed",) * 2 + ("bed_dim",) * 2 + ("bed_chat",) * 2 + ("bed_dark",) + ("fade",) + ("dawn",) * 2)
         counter = []
 
         def advance(_source):  # une lecture = deux captures ; la scène change entre les lectures
