@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — E8.3 en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Livrer E8.3 (cuisson au four) en simulation.
+- **Réalisé** — `4025e10` : `src/minecraftia/screen_gauges.py` (flèche et flamme par masque), `src/minecraftia/smelting.py`, `runtime/screen_furnace.py`, commandes `smelt`, `smelt_status`, `collect`, `smelt_forget`, tests, README, `docs/fabrication-cuisson.md`.
+- **Vérifications** — Simulation : 1 988 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Démarrage simulé : 5 clics, réponse immédiate, 80 s annoncées pour 8 fer brut.
+- **Décisions** — Aucune nouvelle ; `delegate` asynchrone reporté à E8.5.
+- **Non terminé / blocages** — Qualification en jeu. Deux processus Python d’un autre projet du joueur (`orchestrateur IA`) observés pendant la vérification : non touchés.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Durée des lots en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
