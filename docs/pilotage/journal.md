@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — E8.1 en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Livrer E8.1 en simulation.
+- **Réalisé** — `bcaf688` : `src/minecraftia/recipes.py`, `runtime/recipe_files.py`, `src/minecraftia/crafting_plan.py`, `src/minecraftia/menu_roles.py`, clés `crafting_tables`/`furnaces` dans `Config`, tests, `docs/fabrication-cuisson.md`, README.
+- **Vérifications** — Simulation : 1 745 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Lecture seule du jar 1.20.6 : 893 recettes retenues, 282 écartées par type, 147 tags, 0,085 s.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Écart signalé au joueur : l’agent a lu en lecture seule les jars de mods d’une autre instance FTB du joueur (« FTB Presents Direwolf20 1.20 ») pour mesurer la lecture des recettes de mods ; rien n’a été modifié ni conservé hors des chiffres agrégés. Lecture de l’établi et du four à qualifier en jeu.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Mesure E8.0 des intervalles de clic
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
