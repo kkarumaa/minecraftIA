@@ -170,12 +170,15 @@ class TestSleepCommand(SleepCase):
                                                                            high=(106.0, 70.0, 106.0)))
         self.assertEqual(sleep_blocker(narrow, self.state())[0], "bed_margin")
 
-    def test_an_unreadable_phase_refuses_the_session_command_before_any_input(self):
+    def test_an_unreadable_phase_never_clicks_the_bed(self):
+        """Phase non confirmée par le compteur : ``sleep`` lève le regard lire le ciel (``test_sleep_sky``) ; ici le
+        regard simulé n'obtient pas la rotation prouvée (aucune caméra simulée) : refus, aucun clic droit."""
         self.control.observer.config = dataclasses.replace(self.control.observer.config, phase=self.unknown_phase)
         self.run_session("sleep")
         (sleep,) = self.results()
-        self.assertEqual((sleep["status"], sleep["code"]), ("refused", "phase_unknown"))
-        self.assertEqual(self.inputs(), [])
+        self.assertEqual((sleep["status"], sleep["code"]), ("refused", "sky_look_failed"))
+        self.assertEqual(self.presses(RIGHT_BUTTON), [])
+        self.assertEqual(self.effects, [])
 
     @staticmethod
     def unknown_phase(first, last):
@@ -371,11 +374,12 @@ class TestRealPhaseThroughTheSession(SleepCase):
         self.assertLess(result["day"]["tick"], 200)  # compteur ancré à la sortie du lit
 
     def test_a_refused_sleep_before_the_manual_bed_changes_nothing_for_the_wake(self):
-        """Essai en jeu : ``sleep`` refusé (phase inconnue, aucune entrée), puis coucher manuel."""
+        """Essai en jeu : ``sleep`` refusé (phase inconnue, aucun clic), puis coucher manuel."""
         self.read("night")
         refused = _sleep_command(self.control, self.engine, self.config, self.desktop, [])
         self.assertEqual(refused["status"], "refused", refused)
-        self.assertEqual(refused["code"], "phase_unknown", refused)
+        self.assertEqual(refused["code"], "sky_look_failed", refused)  # E8.4 : regard levé lit le ciel d'abord
+        self.assertEqual(self.presses(RIGHT_BUTTON), [])
         self.assertEqual(self.effects, [])
         reasons = []
         for stage in self.SCRIPT[1:]:

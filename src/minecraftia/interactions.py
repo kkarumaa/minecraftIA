@@ -10,18 +10,20 @@ def near(reading, block):
     return math.dist(reading.position, tuple(value + 0.5 for value in block)) < 4.5
 
 
-def sleep_blocker(config, state):
+def sleep_blocker(config, state, *, check_phase=True):
     """``(code, motif lisible)`` du premier obstacle au sommeil observé dans ``state`` (``Observation``), ou ``None`` si
     rien ne s'y oppose. Lecture seule : sert à expliquer un refus avant toute entrée, sans remplacer ``plan``. Ce que
-    l'écran ne montre pas (monstres proches, lit occupé) n'y figure pas : ce serait deviner."""
+    l'écran ne montre pas (monstres proches, lit occupé) n'y figure pas : ce serait deviner. ``check_phase=False`` :
+    ignore la seule phase (``phase_unknown``), pour les autres préconditions avant de lever le regard lire le ciel
+    (E8.4) ; une phase « jour » lue reste refusée ``not_night``."""
     reading = state.reading
     if config.bed is None:
         return "no_bed", "Aucun lit autorisé dans la configuration de la session."
     if reading.screen != "jeu":
         return "wrong_screen", f"La vue de jeu est exigée pour dormir (vue lue : {reading.screen})."
-    if reading.phase is None:
+    if reading.phase is None and check_phase:
         return "phase_unknown", "Phase du jour illisible ou non recoupée : la nuit n'est pas établie."
-    if reading.phase != "nuit":
+    if reading.phase is not None and reading.phase != "nuit":
         return "not_night", ("Il ne fait pas nuit selon l'observation : le jeu refuserait (« You can only sleep at "
                              "night »).")
     if reading.empty_hands is not True:

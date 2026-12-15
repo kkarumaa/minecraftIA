@@ -28,6 +28,8 @@ MIN_BED_TIME = 3.0  # s d'écran du lit observé avant un réveil plausible (obs
 MAX_BED_TIME = 20.0  # s : un séjour prolongé au lit ne permet plus d'attribuer l'aurore au sommeil
 WAKE_CONFIRM = 20.0  # s après la sortie du lit pendant lesquelles un ciel de jour peut encore confirmer l'aube
 PLAYING = frozenset({Interface.WORLD, Interface.BED, Interface.CHEST})
+RAISED_PITCH = -15.0  # ° (négatif : vers le haut) : tangage visé pour lire le ciel (E8.4), bandes à ~33-47° d'élévation
+MIN_RAISED_PITCH = -8.0  # ° : la lecture du ciel exige au moins ce regard levé (F3) : bandes à ≥ 25° d'élévation
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,45 @@ def visual_phase(sample):
     if _night_sky(left_top, left_bottom) and _night_sky(right_top, right_bottom):
         return "nuit"
     return None
+
+
+def raised_sky(frame):
+    """Ciel lu **regard levé** (E8.4) : ``"jour"``, ``"nuit"`` ou ``None`` (indécidable). Mêmes bandes que
+    ``visual_phase`` (haut central, hors colonnes F3 et notifications), mais lues quand le regard est levé d'au moins
+    ``MIN_RAISED_PITCH`` : elles ne contiennent alors que du ciel. Constat sur les captures réelles de nuit (tick
+    13000, regard à 27° vers le bas, F3 affiché) : le ciel n'occupe que les ~14 % du haut de l'écran (l'horizon à
+    ~14 %), les bandes de ``visual_phase`` (6 à 27 %) tombent presque entièrement sur le sol, et le ciel de
+    l'horizon est un voile gris-bleu clair (~70, 80, 102) que ni le seuil jour ni le seuil nuit n'acceptent.
+
+    Le jour : ciel bleu sur au moins 90 % de chaque moitié, **sans** exiger le dégradé (au zénith il est faible). La
+    nuit : au moins 94 % de pixels sombres à dominante bleue (aucun canal supérieur au bleu) sur chaque moitié, plus des
+    points clairs épars (étoiles) comme pour ``visual_phase`` : une surface sombre sans étoile (toit, ombre) ne suffit
+    pas. Seuils RGB à qualifier en jeu : hypothèses issues de la simulation, sans capture réelle du ciel levé."""
+    height, width = frame.height, frame.width
+    if min(height, width) < 160:
+        return None
+    band = pixels_of(frame)[height * 6 // 100:height * 27 // 100, width * 36 // 100:width * 64 // 100].astype(np.int16)
+    halves = np.array_split(band, 2, axis=1)
+    if all(_raised_day(half) for half in halves):
+        return "jour"
+    if all(_raised_night(half) for half in halves):
+        return "nuit"
+    return None
+
+
+def _raised_day(band):
+    red, green, blue = np.moveaxis(band, -1, 0)
+    sky = (red >= 75) & (green >= 110) & (blue >= 175) & (green - red >= 14) & (blue - green >= 22)
+    return sky.mean() >= 0.9
+
+
+def _raised_night(band):
+    red, green, blue = np.moveaxis(band, -1, 0)
+    bright = (red >= 110) & (np.ptp(band, axis=-1) <= 35)
+    dark = (np.max(band, axis=-1) <= 64) & (blue >= red) & (blue >= green)
+    if (dark | bright).mean() < 0.94 or not 0.0003 <= bright.mean() <= 0.03:
+        return False
+    return np.count_nonzero(bright & np.roll(bright, 1, axis=1) & np.roll(bright, 2, axis=1)) <= bright.sum() / 4
 
 
 def _day_sky(top, bottom):

@@ -20,13 +20,22 @@ explicitement par ``observe_report(park=True)`` ou ``observe_parked()``.
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from .day_clock import DayClock
 from .engine import MAX_AGE, RULES
 from .screen_contracts import CapturedFrame, FrameSource
-from .screen_observation import Field, Problem, Quality, Source, slot_census
-from .screen_phase import PhaseMemory
+from .screen_observation import (
+    BLOCKING_PROBLEMS,
+    MAX_PHASE_FRAME_GAP,
+    Field,
+    Interface,
+    Problem,
+    Quality,
+    Source,
+    slot_census,
+)
+from .screen_phase import MIN_RAISED_PITCH, OVERWORLD, PhaseMemory, raised_sky
 from .screen_policy import capability_mask, observation_context
 from .screen_profile import ClientProfile
 from .screen_reader import Memory, ReaderConfig, ScreenRead, read_screen
@@ -34,6 +43,19 @@ from .state import Uncertain
 
 DEFAULT_BURST_GAP = 0.03  # s entre les deux trames d'une rafale (quelques dizaines de ms, Q7)
 DEFAULT_PARK_SETTLE = 0.05  # s entre la fin du déplacement du curseur et la première trame de relecture
+SKY_VALIDITY = 20.0  # s : durée de validité d'une nuit lue dans le ciel pour le clic qui suit (E8.4)
+
+
+@dataclass(frozen=True)
+class SkyRead:
+    """Lecture du ciel regard levé (``ScreenAdapter.read_sky``) : ``sky`` vaut ``"jour"``, ``"nuit"`` ou ``None`` avec
+    le motif ; ``session_id`` et ``captured_at`` datent la rafale dont les deux trames s'accordent."""
+
+    sky: str | None
+    reason: str
+    session_id: str | None = None
+    captured_at: float | None = None
+    pitch: float | None = None
 
 
 class ScreenAdapter:
@@ -67,6 +89,8 @@ class ScreenAdapter:
         # ``True`` monde solo, ``False`` serveur, ``None`` inconnu (la pause élargit seulement l'incertitude).
         self.day_clock = DayClock(pause_stops_time=pause_stops_time)
         self.last_read: ScreenRead | None = None
+        self.last_burst: tuple | None = None  # (première, seconde) trame de la dernière lecture
+        self.sky_night: SkyRead | None = None  # nuit lue dans le ciel levé, valide ``SKY_VALIDITY`` s (E8.4)
         self._removals = ()
 
     # -- contrat de backend de ``Engine`` ------------------------------------------------------------
@@ -125,12 +149,14 @@ class ScreenAdapter:
     def observe(self, *, not_before=0.0):
         """``Observation`` du moteur, ou ``Uncertain`` (``ScreenUncertain`` avec un code) : jamais de valeur devinée."""
         read = self.observe_report(not_before=not_before)
-        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE, thumbnails=self._thumbnails(read))
+        return self._with_sky(read.observation.to_engine(now=self.clock(), max_age=MAX_AGE,
+                                                         thumbnails=self._thumbnails(read)))
 
     def observe_parked(self):
         """Comme ``observe``, mais gare d'abord le curseur (via ``parker``) si des cases en dépendent."""
         read = self.observe_report(park=True)
-        return read.observation.to_engine(now=self.clock(), max_age=MAX_AGE, thumbnails=self._thumbnails(read))
+        return self._with_sky(read.observation.to_engine(now=self.clock(), max_age=MAX_AGE,
+                                                         thumbnails=self._thumbnails(read)))
 
     def execute(self, action, before):
         raise Uncertain("Le backend d'observation par écran n'exécute aucune entrée (lecture seule : "
@@ -159,6 +185,65 @@ class ScreenAdapter:
         self._publish(read)
         self.day_clock.update(read)
         return read
+
+    def read_sky(self, *, not_before=0.0):
+        """Ciel lu sur une **rafale neuve** quand le regard est levé (E8.4) : ``SkyRead`` ; ``sky`` ``None`` avec le
+        motif si la rafale ne le permet pas (lecture bloquante, vue autre que le jeu, dimension autre que l'Overworld,
+        regard pas assez levé selon F3, fenêtre sans premier plan, trames non successives ou différentes) ou si les
+        deux trames ne s'accordent pas. Lecture seule : aucune entrée."""
+        read = self.observe_report(False, not_before=not_before)
+        observation, burst = read.observation, self.last_burst
+        if burst is None:
+            return SkyRead(None, "aucune rafale lue")
+        first, last = burst
+        pitch = observation.world.pitch.value if observation.world.pitch.ok else None
+        info = dict(session_id=observation.session_id, captured_at=last.captured_at, pitch=pitch)
+        blocking = [problem for problem in observation.problems if problem.code in BLOCKING_PROBLEMS]
+        if blocking:
+            return SkyRead(None, f"lecture bloquante ({blocking[0].code})", **info)
+        if not observation.interface.ok or observation.interface.value is not Interface.WORLD:
+            return SkyRead(None, "la vue de jeu n'est pas lue", **info)
+        if not observation.world.dimension.ok or observation.world.dimension.value != OVERWORLD:
+            return SkyRead(None, "dimension non lue ou autre que l'Overworld", **info)
+        if pitch is None or type(pitch) not in (int, float) or pitch > MIN_RAISED_PITCH:
+            return SkyRead(None, "regard pas assez levé (tangage non lu par F3 ou trop bas)", **info)
+        window = observation.window
+        if not window.foreground or window.minimized or first.window != last.window:
+            return SkyRead(None, "fenêtre sans premier plan, réduite ou modifiée", **info)
+        if last.seq != first.seq + 1 or not 0 < last.captured_at - first.captured_at <= MAX_PHASE_FRAME_GAP:
+            return SkyRead(None, "trames non successives ou trop espacées", **info)
+        skies = {raised_sky(first.frame), raised_sky(last.frame)}
+        if len(skies) != 1 or None in skies:
+            return SkyRead(None, "ciel indécidable (ni jour ni nuit sur les deux trames)", **info)
+        return SkyRead(skies.pop(), "ciel lu sur une rafale valide", **info)
+
+    def attest_sky(self, sky):
+        """Retient une nuit lue dans le ciel (``SkyRead`` de nuit) pour le clic de sommeil qui suit : la phase
+        « nuit » et la capacité ``sleep`` ne sont alors levées que pour la même session d'observation, en vue de
+        jeu, tant que ``SKY_VALIDITY`` s ne sont pas écoulées et qu'aucune phase du compteur ne dit autre chose."""
+        if not isinstance(sky, SkyRead) or sky.sky != "nuit" or sky.session_id is None or sky.captured_at is None:
+            raise Uncertain("Une nuit lue dans le ciel est exigée.")
+        self.sky_night = sky
+
+    def clear_sky(self):
+        self.sky_night = None
+
+    def _sky_valid(self, session_id, screen):
+        sky = self.sky_night
+        if sky is None:
+            return False
+        if self.clock() - sky.captured_at > SKY_VALIDITY or session_id != sky.session_id:
+            self.sky_night = None
+            return False
+        return screen == "jeu"
+
+    def _with_sky(self, observation):
+        """Phase « nuit » tirée du ciel levé, seulement quand la phase confirmée par le compteur manque."""
+        reading = observation.reading
+        if reading.phase is None and self._sky_valid(observation.session_id, reading.screen):
+            if reading.dimension == OVERWORLD:
+                return replace(observation, reading=replace(reading, phase="nuit"))
+        return observation
 
     def day_estimate(self):
         """Heure du jeu estimée maintenant (``day_clock.DayEstimate``) ; inconnue sans base fiable. Lecture seule."""
@@ -224,6 +309,7 @@ class ScreenAdapter:
 
     def _read(self, not_before=0.0, *, post_place_slot=None) -> ScreenRead:
         first, last = self._grab_burst(not_before)
+        self.last_burst = (first, last)
         self._refresh_profile(last)
         read = read_screen(self.config, self.profile, first, last, session_prefix=self._prefix(last),
                            memory=self.memory, post_place_slot=post_place_slot)
@@ -242,6 +328,7 @@ class ScreenAdapter:
     def _break_phase_continuity(self):
         self.memory = replace(self.memory, phase=PhaseMemory())
         self.last_read = None
+        self.sky_night = None  # une lecture ratée ou une garde refusée abandonne la nuit lue dans le ciel
         self._removals = ()
 
     def clear_menu_memory(self):
@@ -259,8 +346,15 @@ class ScreenAdapter:
 
     def _publish(self, read):
         self.last_read = read
-        self._removals = capability_mask(read.observation, self.profile, self.names, self.require_day,
-                                         self._thumbnails(read))
+        removals = capability_mask(read.observation, self.profile, self.names, self.require_day,
+                                   self._thumbnails(read))
+        observation = read.observation
+        world_view = observation.interface.ok and observation.interface.value is Interface.WORLD
+        if world_view and self._sky_valid(observation.session_id, "jeu"):
+            # Nuit lue dans le ciel levé : seule la phase (et le compteur qui la recoupe) manque à ``sleep``.
+            removals = tuple(removal for removal in removals
+                             if removal.name != "sleep" or not set(removal.missing) <= {"phase", "day_tick"})
+        self._removals = removals
 
     def identification_active(self):
         """Vrai si l'identification par gabarits (S1) est active : seul cas où une pile non identifiée reste une case
@@ -272,4 +366,4 @@ class ScreenAdapter:
         return read.interface.thumbnails if self.identification_active() else None
 
 
-__all__ = ["DEFAULT_BURST_GAP", "DEFAULT_PARK_SETTLE", "ScreenAdapter"]
+__all__ = ["DEFAULT_BURST_GAP", "DEFAULT_PARK_SETTLE", "SKY_VALIDITY", "ScreenAdapter", "SkyRead"]

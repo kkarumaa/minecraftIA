@@ -119,6 +119,7 @@ from minecraftia.screen_input import (
     validate_plan,
 )
 from minecraftia.screen_observation import Interface, jsonable
+from minecraftia.screen_phase import RAISED_PITCH
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.state import IdentityConfig, Uncertain
 
@@ -147,6 +148,9 @@ SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
+SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
+SKY_READ_BEFORE = 8.0  # s : au-delà, le ciel n'est plus lu (retour immédiat) ; durée trop exposée au danger
+SKY_LOOK_COUNTS = 48  # counts de souris par impulsion du regard levé (≈ 7° à 0,15 °/count), contre 12 d'ordinaire
 ARM_WORD = "ARMER"
 SESSION_QUALIFICATION = {
     "maintain": "qualifiée en direct (pause, F3, stationnement : sections 10 et 10.1 de docs/execution-ecran.md)",
@@ -155,7 +159,8 @@ SESSION_QUALIFICATION = {
     "place": "clic gardé qualifié en direct (10.3) ; preuve d'effet par relecture : simulation seulement",
     "open": "simulation seulement : à qualifier en direct",
     "close": "simulation seulement : à qualifier en direct",
-    "sleep": "simulation seulement (lot E8.4) : à qualifier en direct (clic droit sur le lit, écran du lit, réveil)",
+    "sleep": "simulation seulement (lot E8.4) : à qualifier en direct (regard levé pour lire le ciel, retour sur le "
+             "lit, clic droit sur le lit, écran du lit, réveil)",
     "time": "simulation seulement (lot E8.4) : lecture, aucune entrée (heure du jeu estimée, temps avant la nuit)",
     "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
                 "transfer_exact du catalogue de même)",
@@ -1904,13 +1909,19 @@ class ScreenControl:
         self.aim = usable_calibration(self.observer.profile, stored)
         return self.aim
 
-    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None):
+    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None):
         """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés, par impulsions de souris
         relatives bornées, **chacune vérifiée** par la lecture de l'orientation de F3 (une lecture par impulsion). Le
         gain estimé est remplacé par le gain mesuré à chaque impulsion prouvée. Sans F3 lisible, aucune entrée. Une
         rotation déjà dans la tolérance n'émet rien. Jamais de renvoi après une impulsion non prouvée : ``unverified``.
-        Une entrée interrompue (F8, focus) lève ``InputAborted`` après relâchement ; ``last_look`` en garde l'état."""
+        Une entrée interrompue (F8, focus) lève ``InputAborted`` après relâchement ; ``last_look`` en garde l'état.
+
+        ``input_limits`` (facultatif) : bornes d'entrée de l'impulsion (``InputLimits``) à la place de celles de la
+        session, pour un grand mouvement borné par l'appelant (le regard levé de ``sleep``, E8.4). Le plan est toujours
+        validé et exécuté par le même circuit (``validate_plan`` et ``ScreenInputs.run`` avec les bornes de session :
+        durée, maintien, focus, arrêt)."""
         limits = self.aim_limits if limits is None else limits
+        input_limits = self.limits if input_limits is None else input_limits
         if (any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in (dyaw, dpitch))):
             raise Uncertain("Regard : degrés finis attendus.")
         profile = self.observer.profile
@@ -1957,7 +1968,7 @@ class ScreenControl:
             if target is None:
                 target = (wrap_yaw(orientation[0] + dyaw), orientation[1] + dpitch)
             decision = decide_look(read, profile, calibration, target, now=self.observer.clock(), limits=limits,
-                                   input_limits=self.limits)
+                                   input_limits=input_limits)
             self._journal("decision", "look", decision.reason, decision.detail, act=decision.act,
                           read_seq=read.observation.seq)
             seen = orientation[:2]
@@ -2311,16 +2322,138 @@ def await_wake(control, desktop, *, wait=SLEEP_WAIT, poll=SLEEP_POLL):
         control._pause(poll)
 
 
+@dataclass(frozen=True)
+class SkyLook:
+    """Issue de ``look_for_sky`` : ``night`` ou ``day`` (ciel lu regard levé, rafale valide), ``undecided`` (ciel
+    indécidable), ``failed`` (regard levé non obtenu ou lecture impossible), ``too_slow`` (durée au-delà de
+    ``budget``). ``restored`` : le retour sur l'orientation d'origine est aligné (la preuve du lit reste à faire)."""
+
+    status: str
+    reason: str
+    seconds: float
+    restored: bool
+    budget: float = SKY_BUDGET
+    read: object = field(default=None, repr=False, compare=False)  # ``SkyRead`` de la rafale du ciel
+
+    def to_dict(self):
+        return {"status": self.status, "reason": self.reason, "seconds": round(self.seconds, 2),
+                "restored": self.restored, "budget": self.budget}
+
+
+def look_for_sky(control, desktop, origin, *, pitch=RAISED_PITCH, budget=None, read_before=None):
+    """Lève le regard, lit le ciel sur une rafale neuve, puis revient à ``origin = (lacet, tangage)`` : **trois**
+    étapes bornées, chaque mouvement par ``ScreenControl.look_by`` (impulsions vérifiées par F3, même circuit
+    d'entrées : garde, focus, F8, relâchement), chaque lecture distincte après le mouvement. Durée totale mesurée et
+    bornée : au-delà de ``read_before`` s le ciel n'est plus lu (retour immédiat), au-delà de ``budget`` s le verdict
+    est ``too_slow`` (aucun clic ensuite). F8 et perte de focus (``InputAborted``, ``Stopped``) remontent après le
+    relâchement : le regard n'est alors pas rendu, l'opérateur reprend la main."""
+    budget = SKY_BUDGET if budget is None else budget
+    read_before = SKY_READ_BEFORE if read_before is None else read_before
+    clock = control.inputs.clock
+    started = clock()
+    limits = replace(control.limits, look_max_counts=SKY_LOOK_COUNTS,
+                     look_max_seconds=control.limits.look_step_seconds * SKY_LOOK_COUNTS)
+    desktop.check_stop()
+    control.guard()
+    status, reason, sky, read = "failed", "", None, None
+    raised = control.look_by(0.0, min(0.0, pitch - origin[1]), input_limits=limits)
+    if raised.status != "aligned":
+        reason = f"regard levé non obtenu ({raised.status} : {raised.reason})"
+    elif clock() - started > read_before:
+        status, reason = "too_slow", f"regard levé trop lent ({clock() - started:.1f} s) : ciel non lu"
+    else:
+        try:
+            read = control.read_sky()
+        except Stopped:
+            raise
+        except Uncertain as error:
+            reason = f"lecture du ciel impossible : {error}"
+        else:
+            sky, reason = read.sky, read.reason
+            status = {"nuit": "night", "jour": "day"}.get(sky, "undecided")
+    restored = _look_back(control, origin, limits)
+    seconds = clock() - started
+    if seconds > budget and status == "night":
+        status, reason = "too_slow", f"durée du regard levé {seconds:.1f} s au-delà de {budget:g} s"
+    return SkyLook(status, reason, seconds, restored, budget, read)
+
+
+def _look_back(control, origin, limits):
+    """Retour sur l'orientation d'origine depuis l'orientation relue par F3 ; vrai si le regard est aligné. Jamais
+    de renvoi sur un échec : le moteur refusera ensuite faute de lit visé relu."""
+    try:
+        read = control.observe_report(False)
+    except Stopped:
+        raise
+    except Uncertain:
+        return False
+    orientation, _ = f3_orientation(read)
+    if orientation is None:
+        return False
+    back = control.look_by(angle_difference(origin[0], orientation[0]), origin[1] - orientation[1],
+                           input_limits=limits)
+    return back.status == "aligned"
+
+
 def _sleep_command(control, engine, config, desktop, rest):
     """``sleep`` : une seule action bornée (clic droit sur le lit) par ``Engine.propose`` ; refus lisible avant toute
-    entrée ; preuve par l'écran du lit lu sur une observation distincte, puis réveil attendu par lectures seules."""
+    entrée ; preuve par l'écran du lit lu sur une observation distincte, puis réveil attendu par lectures seules.
+
+    Phase (E8.4) : confirmée par le compteur (réveil observé), elle suffit. Sinon, l'estimation de l'heure tranche
+    d'abord (jour certain : ``not_night`` sans bouger) ; puis le regard est levé pour lire le ciel (``look_for_sky``,
+    bornée) et revient sur le lit : le clic n'est proposé que si le ciel levé est « nuit » **et** si le lit autorisé
+    est de nouveau le bloc visé relu par F3 (``sleep_blocker`` complet sur une lecture neuve). Un ciel « jour » refuse
+    ``not_night`` ; un ciel indécidable, un retour manqué ou une durée dépassée refusent sans clic. La nuit lue
+    n'est retenue que pour ce clic (``SKY_VALIDITY`` s, même session) puis oubliée."""
     if rest:
         return {"status": "refused", "reason": "sleep : aucun argument."}
     before = engine.observe()
+    sky_reading = None
+    if before.reading.phase is None:
+        blocker = sleep_blocker(config, before, check_phase=False)
+        if blocker is not None:
+            return {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
+        estimate = getattr(control, "day_estimate", None)
+        if estimate is not None and estimate().night() is False:
+            return {"status": "refused", "code": "not_night", "day": _day(control),
+                    "reason": "L'heure estimée dit certainement « jour » : le jeu refuserait (« You can only sleep at "
+                              "night »). Aucun regard levé."}
+        origin = (before.reading.yaw, before.reading.pitch)
+        look = look_for_sky(control, desktop, origin)
+        sky_reading = look.to_dict()
+        if look.status != "night":
+            code = {"day": "not_night", "undecided": "sky_undecided", "too_slow": "sky_too_slow"}.get(
+                look.status, "sky_look_failed")
+            reason = ("Le ciel lu regard levé est « jour » : le jeu refuserait (« You can only sleep at night »)."
+                      if look.status == "day" else look.reason)
+            return {"status": "refused", "code": code, "reason": reason, "sky": sky_reading, "day": _day(control)}
+        sky = look.read
+        if sky is None or sky.sky != "nuit":
+            return {"status": "refused", "code": "sky_look_failed", "sky": sky_reading,
+                    "reason": "Lecture du ciel absente.", "day": _day(control)}
+        control.observer.attest_sky(sky)
+    try:
+        return _sleep_click(control, engine, config, desktop, sky_reading)
+    finally:
+        clear = getattr(control.observer, "clear_sky", None)
+        if clear is not None:
+            clear()
+
+
+def _sleep_click(control, engine, config, desktop, sky_reading):
+    """Dernière lecture, blocage complet puis le clic unique : le lit autorisé doit être visé sur une lecture neuve."""
+    before = engine.observe()
     blocker = sleep_blocker(config, before)
     if blocker is not None:
-        return {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
+        refused = {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
+        if sky_reading is not None:
+            refused["sky"] = sky_reading
+            if blocker[0] in ("bed_not_targeted", "bed_not_authorized"):
+                refused["reason"] += " Le retour sur le lit n'est pas confirmé : aucun clic."
+        return refused
     result = _plain(engine.propose("sleep", {}, before))
+    if sky_reading is not None:
+        result["sky"] = sky_reading
     if result.get("status") == "confirmed":
         result["wake"] = await_wake(control, desktop, wait=SLEEP_WAIT, poll=SLEEP_POLL)
         result["day"] = _day(control)
