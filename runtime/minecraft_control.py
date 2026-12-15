@@ -16,12 +16,14 @@ if __name__ == '__main__':
 
 from runtime.win_capture import ScreenCapture
 
+from minecraftia.precise_wait import PreciseWait
 from minecraftia.screen_profile import MOUSE_CODE_BASE, split_key_code
 from minecraftia.window_selection import WindowCriteria, WindowSelectionError, classify, select_window
 
 ROOT = Path(__file__).resolve().parent
 STOP_FILE = ROOT / '.minecraft-control-stop'
 MAX_SECONDS = 5.0
+POINTER_SETTLE = 0.05  # s, stabilisation du pointeur de menu après SetCursorPos (défaut de toutes les actions)
 # Physical PC scan codes; extended keys are marked separately.
 KEYS = {
     'w': (0x11, 0x57, False), 'a': (0x1e, 0x41, False),
@@ -105,6 +107,8 @@ def motion_steps(dx, dy, count):
 
 
 class Windows:
+    pointer_wait = PreciseWait()  # attente précise partagée : marge adaptative, aucune minuterie système modifiée
+
     def __init__(self):
         if os.name != 'nt':
             raise ControlError('This adapter requires Windows.')
@@ -322,9 +326,16 @@ class Windows:
         """Modificateurs physiquement enfoncés (Maj, Ctrl, Alt, Windows) : ils feraient d'une touche un raccourci."""
         return [vk for vk in (0x10, 0x11, 0x12, 0x5b, 0x5c) if self.down(vk)]
 
-    def point(self, target, x, y):
-        """Position a menu cursor using native game-client screenshot coordinates."""
-        self.guard(target)
+    def point(self, target, x, y, settle=POINTER_SETTLE, *, guard_before=True, guard_after=True, wait=None):
+        """Position a menu cursor using native game-client screenshot coordinates.
+
+        ``settle`` : seconds waited after the move (default 50 ms, unchanged for every existing action). Batches pass
+        their own shorter value. The wait is precise (perf_counter, bounded busy wait), never a bare ``time.sleep``
+        rounded to the timer tick. ``guard_before`` / ``guard_after`` : a caller that guards immediately before
+        (``ScreenInputs`` guards before every step) or after the move, with no input in between, drops the duplicate;
+        the conversion and the move follow the check by microseconds, so no second guard sits between them."""
+        if guard_before:
+            self.guard(target)
         rect, point = W.RECT(), W.POINT(x, y)
         if not self.u.GetClientRect(target['hwnd'], C.byref(rect)):
             raise ControlError('Unable to locate the game client rectangle.')
@@ -332,11 +343,11 @@ class Windows:
             raise ValueError('Menu cursor point is outside the game client area.')
         if not self.u.ClientToScreen(target['hwnd'], C.byref(point)):
             raise ControlError('Unable to convert the menu cursor point.')
-        self.guard(target)
         if not self.u.SetCursorPos(point.x, point.y):
             raise ControlError('Unable to position the menu cursor.')
-        time.sleep(0.05)
-        self.guard(target)
+        (wait or self.pointer_wait)(settle)
+        if guard_after:
+            self.guard(target)
         return point.x, point.y
 
     def release(self, keys, buttons, on_released=None):

@@ -362,10 +362,11 @@ class TestVisitPlans(unittest.TestCase):
     def test_a_right_click_visit_moves_waits_then_clicks_with_the_named_delays(self):
         plan = ca.plan_visit((100, 120), (1280, 720), RIGHT, 3)
         kinds = [step.kind for step in plan.steps]
-        self.assertEqual(kinds[:2], [StepKind.MOVE_TO, StepKind.WAIT])
-        self.assertEqual(plan.steps[1].seconds, ca.BATCH_MOVE_SETTLE)
+        # la stabilisation du pointeur est portée par le déplacement, sans étape d'attente séparée
+        self.assertEqual(kinds[:2], [StepKind.MOVE_TO, StepKind.BUTTON_DOWN])
+        self.assertEqual(plan.steps[0].seconds, ca.BATCH_MOVE_SETTLE)
         self.assertEqual(kinds.count(StepKind.BUTTON_DOWN), 3)
-        waits = [s.seconds for s in plan.steps if s.kind is StepKind.WAIT][1:]
+        waits = [s.seconds for s in plan.steps if s.kind is StepKind.WAIT]
         self.assertEqual(waits, [ca.BATCH_HOLD, ca.BATCH_CLICK_GAP, ca.BATCH_HOLD, ca.BATCH_CLICK_GAP, ca.BATCH_HOLD])
         self.assertEqual({s.code for s in plan.steps if s.code is not None}, {RIGHT_BUTTON})
 

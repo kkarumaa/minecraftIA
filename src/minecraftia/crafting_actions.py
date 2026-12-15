@@ -30,7 +30,6 @@ from .screen_actions import Effect, EffectCheck, Next
 from .screen_input import (
     DEFAULT_LIMITS,
     LEFT_BUTTON,
-    MIN_HOLD,
     RIGHT_BUTTON,
     InputPlan,
     InputRefused,
@@ -49,7 +48,9 @@ from .stack_sizes import stack_limit
 
 BATCH_MOVE_SETTLE = 0.010  # s, attente après le déplacement du pointeur avant le premier appui (10.66 : 5 ms fiable)
 BATCH_CLICK_GAP = 0.005  # s, entre deux clics sur une même case (10.66 : aucun clic perdu jusqu'à 1 ms)
-BATCH_HOLD = MIN_HOLD  # s, appui court : minimum du contrôleur (10.66 a mesuré des appuis plus courts, à requalifier)
+# s, appui court propre aux lots (``MIN_HOLD`` global inchangé : 20 ms). 10.66 : appuis fiables jusqu'à 0,5 ms sur une
+# même case ; 10 ms est à requalifier en jeu pour les clics qui suivent un déplacement.
+BATCH_HOLD = 0.010
 BATCH_MAX_BLIND = 0.6  # s au plus entre deux confirmations d'écran d'un lot : au-delà, la visite suivante en exige une
 CLICKS_PER_PLAN = 8  # clics au plus par visite : une garde de menu entre deux visites, Maj tenue moins de 0,3 s
 MAX_PLAN_CLICKS = 700  # clics au plus pour un lot (borne dure : jamais un lot sans fin)
@@ -645,10 +646,12 @@ def visits(clicks, per_plan=CLICKS_PER_PLAN):
 
 def plan_visit(point, size, button, count, *, shift_code=None, limits=DEFAULT_LIMITS, label="batch_click",
                park=None):
-    """Une visite : déplacement du pointeur au centre de la case (``point``, pixels client), ``BATCH_MOVE_SETTLE``,
-    puis ``count`` clics (appui ``BATCH_HOLD``, ``BATCH_CLICK_GAP`` entre deux). Avec ``shift_code``, Maj entoure les
-    clics. ``park`` (pixels client, facultatif) : dernier déplacement du plan, **après** le relâchement de tous les
-    boutons et de Maj, qui gare le pointeur sur le fond du menu pour la lecture complète qui suit (aucun plan ni
+    """Une visite : déplacement du pointeur au centre de la case (``point``, pixels client) avec stabilisation
+    ``BATCH_MOVE_SETTLE`` (``seconds`` de l'étape ``MOVE_TO``), puis ``count`` clics (appui ``BATCH_HOLD``,
+    ``BATCH_CLICK_GAP`` entre deux). Avec ``shift_code``, Maj entoure les clics. ``park`` (pixels
+    client, facultatif) : dernier déplacement du plan (stabilisation par défaut du contrôleur, 50 ms), **après** le
+    relâchement de tous les boutons et de Maj, qui gare le pointeur sur le fond du menu pour la lecture complète qui
+    suit (aucun plan ni
     capture de stationnement en plus). Portée ``MENU`` : l'exécuteur exige 2 trames concordantes (la lecture complète
     et la trame qui précède la visite, vérifiée par ``confirm``) ; sans capture (``capture=False``), seule sa garde
     joue."""
@@ -663,7 +666,9 @@ def plan_visit(point, size, button, count, *, shift_code=None, limits=DEFAULT_LI
                              or not (0 <= park[0] < size[0] and 0 <= park[1] < size[1])):
         raise refuse("invalid_visit", "Point de stationnement invalide ou hors de la zone cliente.")
     code = LEFT_BUTTON if button == LEFT else RIGHT_BUTTON
-    steps = [InputStep(StepKind.MOVE_TO, point=(point[0], point[1])), wait(BATCH_MOVE_SETTLE)]
+    # La stabilisation du pointeur est portée par le déplacement lui-même (attente précise dans le contrôleur, une seule
+    # garde avant la suivante) : 10 ms ici, 50 ms (défaut du contrôleur) pour toute autre action.
+    steps = [InputStep(StepKind.MOVE_TO, point=(point[0], point[1]), seconds=BATCH_MOVE_SETTLE)]
     seconds = BATCH_MOVE_SETTLE
     if shift_code is not None:
         steps += [key_down(shift_code), wait(limits.modifier_settle)]

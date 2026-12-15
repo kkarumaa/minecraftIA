@@ -89,7 +89,7 @@ class InputStep:
     dx: int = 0
     dy: int = 0
     point: tuple[int, int] | None = None
-    seconds: float = 0.0  # WAIT : attente ; MOVE_REL : durée du déplacement
+    seconds: float = 0.0  # WAIT : attente ; MOVE_REL : durée ; MOVE_TO : stabilisation (0 : défaut)
 
     def __post_init__(self):
         kind = self.kind
@@ -99,7 +99,7 @@ class InputStep:
                   "point": self.point is not None, "seconds": bool(self.seconds)}
         allowed = {StepKind.KEY_DOWN: {"code"}, StepKind.KEY_UP: {"code"}, StepKind.BUTTON_DOWN: {"code"},
                    StepKind.BUTTON_UP: {"code"}, StepKind.MOVE_REL: {"move", "seconds"},
-                   StepKind.MOVE_TO: {"point"}, StepKind.WAIT: {"seconds"}}[kind]
+                   StepKind.MOVE_TO: {"point", "seconds"}, StepKind.WAIT: {"seconds"}}[kind]
         if any(used and name not in allowed for name, used in extras.items()):
             raise InputRefused("invalid_step", f"Étape {kind.value} : champ étranger renseigné.")
         if kind in (StepKind.KEY_DOWN, StepKind.KEY_UP):
@@ -116,12 +116,16 @@ class InputStep:
             point = self.point
             if (not isinstance(point, tuple) or len(point) != 2 or not all(_int(v) and v >= 0 for v in point)):
                 raise InputRefused("invalid_step", "Déplacement absolu : point client entier positif attendu.")
+            if self.seconds and not _seconds(self.seconds):
+                raise InputRefused("invalid_step", "Déplacement absolu : stabilisation positive attendue.")
         elif not _seconds(self.seconds):
             raise InputRefused("invalid_step", "Attente : durée positive attendue.")
 
     @property
     def duration(self):
-        return float(self.seconds) if self.kind in (StepKind.WAIT, StepKind.MOVE_REL) else 0.0
+        """Durée **propre** de l'étape : attente, déplacement relatif, ou stabilisation d'un déplacement absolu
+        (la stabilisation par défaut de 50 ms du contrôleur n'est pas comptée : elle n'est pas déclarée par le plan)."""
+        return float(self.seconds) if self.kind in (StepKind.WAIT, StepKind.MOVE_REL, StepKind.MOVE_TO) else 0.0
 
 
 def key_down(code):

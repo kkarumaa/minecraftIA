@@ -57,6 +57,7 @@ from minecraftia.engine import (
     same_evidence,
 )
 from minecraftia.navigation import angle_difference
+from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.screen_actions import (
     Decision,
     Effect,
@@ -568,11 +569,18 @@ class ScreenInputs:
     sur le ``finally`` du processus."""
 
     def __init__(self, desktop, target, source, *, monitor=None, limits=DEFAULT_LIMITS, clock=time.monotonic,
-                 sleep=time.sleep, wall=time.time, trip_stop=STOP_FILE.touch):
+                 sleep=time.sleep, wall=time.time, trip_stop=STOP_FILE.touch, precise=None):
         if not hasattr(source, "grab") or not isinstance(target, dict) or "hwnd" not in target:
             raise Uncertain("Entrées par écran : source de trames et fenêtre cible requises.")
         self.desktop, self.target, self.source, self.monitor, self.limits = desktop, target, source, monitor, limits
         self.clock, self.sleep, self.wall, self.trip_stop = clock, sleep, wall, trip_stop
+        # Attentes du plan sur une horloge fine : ``time.monotonic`` a un pas de 15,6 ms sous Windows, qui rallongeait
+        # chaque attente de 10 ou 20 ms (``precise_wait``). Horloge et sommeil injectés (simulation) : horloge du plan
+        # et sommeil seul, sans attente active.
+        real = clock is time.monotonic and sleep is time.sleep
+        self.precise = precise if precise is not None else PreciseWait(
+            time.perf_counter if real else clock, sleep, active=real)
+        self._fine = time.perf_counter if real else clock
         self._local = Holds()
         self._busy = threading.Lock()
 
@@ -623,6 +631,7 @@ class ScreenInputs:
                     confirm(frame)
             holds.arm(self.wall() + plan.max_seconds + DEADLINE_MARGIN)
             state.started_at = self.clock()
+            last = len(plan.steps) - 1
             for index, step in enumerate(plan.steps):
                 self._guard(state, target)
                 if index == 0:
@@ -631,7 +640,7 @@ class ScreenInputs:
                         require_fresh(plan.scope, state.frame_age, self.limits, frames=frames)
                 elif self.clock() - state.started_at > plan.max_seconds + OVERRUN:
                     raise InputRefused("plan_timeout", "Le plan d'entrées a dépassé sa durée déclarée.")
-                self._step(step, target, state, holds)
+                self._step(step, target, state, holds, last=index == last)
                 state.completed, state.attempted = index + 1, None
         except BaseException as exc:  # tout est relâché avant de relever l'erreur
             failure = exc
@@ -669,19 +678,36 @@ class ScreenInputs:
         state.phase = "guard"
         self.desktop.guard(target)
 
-    def _wait(self, seconds, state, target):
-        deadline = self.clock() + seconds
+    def _wait(self, seconds, state, target, *, guarded=False, final=True):
+        """Attend ``seconds`` en gardant la fenêtre. ``guarded`` : l'appelant vient de garder, sans entrée depuis (la
+        première garde serait un doublon). ``final`` faux : l'étape suivante garde aussitôt (pas de garde de fin en
+        double). Une attente d'au plus ``SHORT_WAIT`` (appui, attente entre deux clics) se fait d'un bloc, précise ;
+        l'arrêt d'urgence et le premier plan sont contrôlés avant et après (au plus ``SHORT_WAIT`` s sans garde).
+        Une attente plus longue garde tous les ``WAIT_STEP`` s."""
+        if seconds <= SHORT_WAIT:
+            if not guarded:
+                self._guard(state, target)
+            self.precise(seconds)
+            if final:
+                self._guard(state, target)
+            return
+        deadline = self._fine() + seconds
+        first = True
         while True:
-            self._guard(state, target)
-            remaining = deadline - self.clock()
+            if not (first and guarded):
+                self._guard(state, target)
+            first = False
+            remaining = deadline - self._fine()
             if remaining <= 0:
                 return
             self.sleep(min(WAIT_STEP, remaining))
+            if not final and self._fine() >= deadline:
+                return
 
-    def _step(self, step, target, state, holds):
+    def _step(self, step, target, state, holds, last=True):
         kind = step.kind
         if kind is StepKind.WAIT:
-            self._wait(step.seconds, state, target)
+            self._wait(step.seconds, state, target, guarded=True, final=last)
             return
         state.phase = "send"
         if kind in _DOWNS:
@@ -698,7 +724,11 @@ class ScreenInputs:
             self._wait(step.seconds, state, target)
         else:  # MOVE_TO
             state.emitted = True
-            self.desktop.point(target, *step.point)
+            # La garde de la boucle précède ce déplacement et celle de l'étape suivante le suit : pas de doublon.
+            options = {"guard_before": False, "guard_after": last}
+            if step.seconds:  # stabilisation propre au plan (lots E8.2) ; sinon celle par défaut du contrôleur (50 ms)
+                options["settle"] = step.seconds
+            self.desktop.point(target, *step.point, **options)
 
     def _send(self, step, pressed):
         if step.kind in (StepKind.BUTTON_DOWN, StepKind.BUTTON_UP):

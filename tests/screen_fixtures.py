@@ -1039,6 +1039,7 @@ class FakeDesktop:
         self.down, self.calls, self.guards, self.failed = set(), 0, 0, False
         self.fail_on, self.fail_mode, self.release_fail = None, "before", set()
         self.stop_at, self.stop_file, self.lost_focus_at = None, False, None
+        self.settles = []  # stabilisation demandée à chaque déplacement absolu (None : défaut du contrôleur)
         self.modifiers, self.focus_error, self.locks = [], None, []
         self.box = (0, 0, 1280, 720)
         self.on_input = None  # rappel(événement) après chaque entrée appliquée : fait réagir la scène simulée
@@ -1107,9 +1108,14 @@ class FakeDesktop:
     def move(self, dx, dy):
         self._input(("move", dx, dy))
 
-    def point(self, target, x, y):
-        self.guard(target)
+    def point(self, target, x, y, settle=None, *, guard_before=True, guard_after=True):
+        """Comme ``Windows.point`` : ``settle`` None = stabilisation par défaut du contrôleur (50 ms, non simulée)."""
+        if guard_before:
+            self.guard(target)
+        self.settles.append(settle)
         self._input(("point", x, y))
+        if guard_after:
+            self.guard(target)
         return x, y
 
     def lock(self):

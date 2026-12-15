@@ -113,9 +113,37 @@ Deux actions, exposées **uniquement** comme commandes de la session opérateur 
 - Clic perdu ou mal placé : la lecture le détecte. Nettoyage **borné** seulement après un échec prouvé : pile portée reposée (dans la source, sinon la première case libre du joueur), puis Maj + clic sur chaque case de grille non vide ; relecture. Résultats : `restored` (état d'avant prouvé de nouveau), `done` (`done_after_cleanup` : l'état attendu est prouvé après la repose), `partial` (fabrication plus courte que demandée, cohérente et grille vidée : `data.crafted`), `absent` (état d'avant relu deux fois : rien n'a eu lieu, entretien suspendu), `suspended` (état autre : l'opérateur tranche), `unresolved` (preuve non concluante : `reconcile`).
 - Arrêt d'urgence (F8) ou perte de focus au milieu d'un lot : tout est relâché, l'exception de la session est rapportée comme pour `transfer` (`InputStopped` ou `InputAborted`, `emitted`, `released`), **aucun nettoyage n'est tenté** (les entrées ne sont plus sûres) et le lot reste en attente ; `reconcile` relit sans cliquer et rapporte l'état (`grid_filled`, `cursor_not_empty`, `other_state`, ou `done` si l'effet a eu lieu avant l'interruption).
 
-### Rythme (10.66, à requalifier)
+### Rythme (10.66 ; attentes des lots ramenées au plan en simulation, à requalifier en jeu)
 
-Constantes de `crafting_actions` : `BATCH_MOVE_SETTLE` = 10 ms après chaque déplacement du pointeur, `BATCH_CLICK_GAP` = 5 ms entre deux clics sur une même case, `BATCH_HOLD` = 20 ms d'appui (minimum du contrôleur ; 10.66 avait mesuré des appuis plus courts), `CLICKS_PER_PLAN` = 8 clics au plus par visite. Mesure faite en solo à 120 images par seconde seulement : à requalifier avec une fréquence d'images plus basse, sur Forge et sur serveur.
+Constantes de `crafting_actions` : `BATCH_MOVE_SETTLE` = 10 ms de stabilisation après chaque déplacement du pointeur, `BATCH_CLICK_GAP` = 5 ms entre deux clics sur une même case, `BATCH_HOLD` = **10 ms** d'appui (constante propre aux lots, **à requalifier en jeu** : 10.66 a mesuré des appuis fiables jusqu'à 0,5 ms sur une même case, mais pas encore de 10 ms après un déplacement ; `MIN_HOLD` global reste à 20 ms pour les autres actions), `CLICKS_PER_PLAN` = 8 clics au plus par visite. Mesure faite en solo à 120 images par seconde seulement : à requalifier avec une fréquence d'images plus basse, sur Forge et sur serveur.
+
+**Coût d'une visite (simulation à horloge réelle, après 10.70).** L'essai 10.70 montrait des visites « sans capture » de 95 à 250 ms pour un plan de 30 à 80 ms. La mesure par composant (bureau simulé, vrais `Windows.point` et `Windows.guard` sur un `user32` simulé, vraies attentes) l'explique, et les gardes Win32 n'y sont pour rien (une garde complète coûte quelques microsecondes) :
+
+| Composant d'une visite d'un clic | Avant | Après |
+| --- | --- | --- |
+| attente fixe après `SetCursorPos` (`time.sleep(0.05)` du contrôleur) | 50,3 ms | 10,0 ms (`BATCH_MOVE_SETTLE`, transmis par l'étape de déplacement) |
+| attentes du plan (appui, écarts) | 43,4 ms pour 20 ms prévues | 10,0 ms pour 10 ms prévues |
+| gardes (appels `guard`) | 15,7 par visite | 4,0 (une par étape) |
+| **total** | **93,9 ms** | **20,3 ms** |
+
+Visite de trois clics : 187,5 ms avant, **50,5 ms** après (plan : 10 + 3 x 10 + 2 x 5 = 50 ms).
+
+Causes et corrections :
+
+- **Attente de stabilisation fixe.** `Windows.point` attendait toujours 50 ms. Elle est paramétrable (`settle`, 50 ms par défaut, inchangé pour `pickup`, `place`, `transfer_exact`, `hover`, `learn` et le stationnement, dont le dernier déplacement d'une visite) ; l'étape `MOVE_TO` d'un plan porte sa propre stabilisation (`InputStep.seconds`) et `plan_visit` y met `BATCH_MOVE_SETTLE`.
+- **Horloge à pas de 15,6 ms.** `ScreenInputs` mesurait ses attentes avec `time.monotonic`, dont le pas est de 15,6 ms en Python 3.12 sous Windows : une attente de 10 ou 20 ms se terminait au pas suivant, jusqu'à 15,6 ms trop tard, à chaque appui et à chaque écart. C'est la cause principale du surcoût (43 ms au lieu de 20 ms). Les attentes de 25 ms au plus sont maintenant faites d'un bloc par `minecraftia.precise_wait.PreciseWait` : horloge `perf_counter`, sommeil grossier jusqu'à 2 ms avant l'échéance, puis attente active bornée par cette marge. Sur une minuterie grossière (un sommeil qui dépasse son but), la marge passe à 16 ms, ce qui borne encore l'attente active. Aucune dépendance, aucun `timeBeginPeriod`. Mesure sur ce poste : `time.sleep` (Python 3.12, minuterie haute résolution) dure 5,3 ms pour 5 ms demandées, donc l'arrondi à 15,6 ms du sommeil n'y est pas observé ; la protection reste utile ailleurs (Windows plus ancien, Python plus ancien). Les attentes plus longues (Maj 30 ms, plans de survol) gardent leur garde tous les 10 ms.
+- **Gardes redondantes.** Une visite faisait jusqu'à quatre gardes de suite sans entrée entre elles (boucle, début du déplacement, avant `SetCursorPos`, après l'attente) puis encore deux par attente. Une seule garde précède maintenant chaque étape : `Windows.point` ne garde plus avant ni juste avant `SetCursorPos` quand `ScreenInputs` vient de le faire (`guard_before=False`), et la garde de fin de déplacement ou d'attente n'est faite que pour la dernière étape du plan (`guard_after`), l'étape suivante gardant sinon aussitôt. Ce qui est vérifié entre deux entrées ne change pas : arrêt d'urgence F8, fenêtre cible, premier plan, rectangle client, délai du plan. Une attente courte n'est plus gardée en son milieu : F8 ou la perte de focus sont vus au plus 25 ms plus tard, avant la prochaine entrée.
+
+Durée d'entrées d'un lot (somme des visites rejouées par le vrai exécuteur, captures et lectures exclues) :
+
+| Lot | Visites | Avant | Après |
+| --- | --- | --- | --- |
+| entonnoir n=1 | 11 | 1 187 ms | 383 ms |
+| entonnoir n=3 | 11 | 1 751 ms | 564 ms |
+| coffre n=2 | 11 | 1 566 ms | 504 ms |
+| planches n=2 | 4 | 580 ms | 257 ms |
+
+La visite de prise (Maj + clic, avec stationnement) reste la plus longue (131 ms) : deux attentes de Maj de 30 ms (`modifier_settle`, borne de session non modifiée) et la stabilisation par défaut de 50 ms du stationnement, laissées telles quelles faute de qualification. Ce gain ne ramène pas à lui seul un lot à 1 s : il retire environ 0,8 à 1,2 s du remplissage, mais les confirmations (trois captures de 125 à 250 ms en jeu), les lectures complètes et leurs pauses restent à mesurer dans le jeu.
 
 Mesures en simulation (stock suffisant, une seule passe) : clics émis, visites (plans d'entrées), lectures complètes, **captures de confirmation** (trames prises, hors les deux trames de chaque lecture complète) et durée d'entrées (somme des attentes des plans, hors captures, gardes et lectures, que seul le jeu mesure). Avant 10.69, chaque visite confirmait l'écran ; la durée d'entrées ne change pas, c'est le coût des captures (125 à 250 ms chacune en jeu) qui disparaît.
 
