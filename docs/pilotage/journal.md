@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Constats de la manageuse (10.63)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Traiter les constats de la manageuse de 10.63 après explication détaillée au joueur (performances et risques par point).
+- **Réalisé** — `c856d54` : `context` lit l’écran par le chemin de `state` (`ensure_reading`, `observation_error`) ; `last_player_reading` ; `confirmed_transfers` ; `DEFERRED_PROOF_MAX_AGE` (300 s) et `last_known` ; paramètre `summary` ; sens d’`offered` dans `docs/manager.md` et les descriptions MCP. Tests `tests/test_manager_followup.py`.
+- **Vérifications** — Simulation : 1 660 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Aucun essai en jeu.
+- **Décisions** — Joueur : `context` appelle `state` au besoin ; l’inventaire du joueur relu en mémoire ; garder le dernier contenu connu d’un coffre quel que soit son âge sans l’affirmer s’il est vieux (seuil de 300 s choisi par le chef de projet) ; `confirmed_transfers`, `summary` et documentation d’`offered` approuvés.
+- **Non terminé / blocages** — Qualification en jeu de ces ajouts. Un processus `prototypes/essai_reel_ab.py` étranger à ce dépôt tournait pendant la vérification : non touché.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Retours de la manageuse et parcours MCP en vanilla
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement délégué à Sonnet, vérification indépendante à Haiku ; manageuse Claude sans fenêtre (`claude -p`) ; agent local Ollama `qwen3.5:9b`.
