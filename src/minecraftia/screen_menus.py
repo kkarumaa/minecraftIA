@@ -496,7 +496,7 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
             slots.append(_unreadable_slot(index, rect, captured_at, "curseur absent : objet porté non exclu"))
         else:
             slots.append(_read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured_at,
-                                    index in hot))
+                                    index in hot, _silhouette_key(template, index)))
     if unverified:
         problems.append(Problem("unreadable", "menu.slots", f"{len(unverified)} case(s) non vérifiée(s)"))
     cursor_empty, held = _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at, cursor_ok,
@@ -581,7 +581,16 @@ def _all_in(block, colors, tolerance=0):
     return bool(covered.all())
 
 
-def _read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured_at, hot):
+def _silhouette_key(template, index):
+    """``(rôle, rang)`` d'une case d'armure ou de seconde main du gabarit (le rang compte les cases de même rôle qui
+    précèdent), ``None`` pour toute autre case : seule la case du bon rôle peut être lue vide par sa silhouette."""
+    role = template.slots[index].role
+    if role not in ("armor", "offhand"):
+        return None
+    return role, sum(1 for spec in template.slots[:index] if spec.role == role)
+
+
+def _read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured_at, hot, silhouette=None):
     """Case dont le cadre est vérifié et que le curseur ne touche pas (ou qui est vide)."""
     inner = Rect(rect.x + scale, rect.y + scale, 16 * scale, 16 * scale)
     block = pixels[inner.y:inner.bottom, inner.x:inner.right]
@@ -592,6 +601,12 @@ def _read_slot(frame, pixels, index, rect, scale, style, reader, icons, captured
                            Field.valid(None, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at,
                                        "intérieur uniforme : case vide"),
                            Field.valid(None, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, "case vide"))
+    matcher = getattr(icons, "empty_silhouette", None) if silhouette is not None else None
+    if matcher is not None:  # silhouette d'une case d'armure ou de seconde main vide (texture du client, exacte)
+        empty = matcher(frame, inner, silhouette, captured_at=captured_at)
+        if empty is not None:
+            return SlotReading(index, rect.center, empty, Field.valid(None, Source.SCREEN, empty.confidence,
+                                                                      captured_at, "case vide (silhouette)"))
     if hot:
         return _unreadable_slot(index, rect, captured_at,
                                 "case sous le curseur : contenu, survol et objet porté non distinguables")
@@ -665,6 +680,25 @@ def _off_gui_grid(block, rect, anchor, scale):
                 or (block[1:][between_rows] != block[:-1][between_rows]).any())
 
 
+def _decor_mask(layout, float_rect):
+    """Pixels de ``float_rect`` qui appartiennent au décor du fond : rectangles du gabarit (``MenuTemplate.decor``) et
+    liseré du fond (``PANEL_BORDER`` px GUI)."""
+    mask = np.zeros((float_rect.height, float_rect.width), dtype=bool)
+    rects = list(layout.decor)
+    border = layout.border
+    if border is not None:
+        gui, width = border
+        rects += [Rect(gui.x, gui.y, gui.width, width), Rect(gui.x, gui.bottom - width, gui.width, width),
+                  Rect(gui.x, gui.y, width, gui.height), Rect(gui.right - width, gui.y, width, gui.height)]
+    for rect in rects:
+        if _intersects(rect, float_rect):
+            x0, y0 = max(rect.x, float_rect.x) - float_rect.x, max(rect.y, float_rect.y) - float_rect.y
+            x1 = min(rect.right, float_rect.right) - float_rect.x
+            y1 = min(rect.bottom, float_rect.bottom) - float_rect.y
+            mask[y0:y1, x0:x1] = True
+    return mask
+
+
 def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at, cursor_ok, float_rect):
     """``cursor_empty`` et, si un objet est porté, ce qu'on en lit (meilleur effort)."""
     if not cursor_ok:
@@ -692,7 +726,8 @@ def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at
             x1 = min(inner.right, float_rect.right) - float_rect.x
             y1 = min(inner.bottom, float_rect.bottom) - float_rect.y
             inside_slot[y0:y1, x0:x1] = True
-    if (~clean & ~inside_slot).any():
+    foreign_mask = ~clean & ~inside_slot
+    if foreign_mask.any():
         held_item = icons.identify(frame, float_rect, captured_at=captured_at)
         frame_rect = Rect(float_rect.x - scale, float_rect.y - scale, 18 * scale, 18 * scale)
         held_count = _read_count(pixels, frame_rect, scale, reader, style, captured_at, bevel=False)
@@ -701,7 +736,9 @@ def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at
         # cadre) ; toucher le haut ou le bord d'une case voisine ne l'exclut pas.
         count_of_slot = any(_intersects(count_area, Rect(slot.x, slot.y + style.count_top * scale, 18 * scale,
                                                          reader.line_height)) for slot in layout.slots)
-        foreign = int((~clean & ~inside_slot).sum())
+        # Le décor que le jeu dessine sur le fond (silhouette du joueur, bouton du livre, liseré) n'est pas un objet :
+        # ses pixels n'entrent pas dans la masse qui tient lieu de preuve (E8.2, 10.69).
+        foreign = int((foreign_mask & ~_decor_mask(layout, float_rect)).sum())
         icon_proves_stack = held_item.ok and held_item.value is not None
         count_proves_stack = held_count.ok and held_count.source is Source.SCREEN and not count_of_slot
         # Sans quantité lisible (pile d'un seul objet, icône inconnue) : une masse de pixels étrangers alignés sur la

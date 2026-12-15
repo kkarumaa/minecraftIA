@@ -45,7 +45,7 @@ from minecraftia.screen_identity import CompositeIconReader, identity_key
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_policy import ScreenPolicy, policy_from_language
 from minecraftia.screen_reader import ReaderConfig
-from minecraftia.screen_templates import build_templates, items_from_model_paths
+from minecraftia.screen_templates import build_silhouettes, build_templates, items_from_model_paths
 from minecraftia.screen_text import font_from_glyph_sheet
 from minecraftia.state import IdentityConfig, ScreenConfig, Uncertain
 
@@ -209,7 +209,7 @@ class IdentitySources:
             self.cache_dir = None
             self._notes = (Problem("inconsistent", "identity.cache", "dossier de cache dans l'instance ou une source "
                                    "de ressources : aucun cache sur disque"),)
-        self._memo = {}
+        self._memo, self._silhouette_memo = {}, {}
         self.status = {"mode": self.config.mode, "active": False, "templates": 0, "skipped": 0, "cache": "none"}
 
     def compose(self, profile, learned):
@@ -236,14 +236,37 @@ class IdentitySources:
         if unlisted and not self.resource_sources:
             problems.append(Problem("inconsistent", "identity.packs", f"{len(unlisted)} pack(s) de ressources actif(s) "
                                     "sans resource_sources : les objets qu'ils redessinent resteront inconnus"))
+        silhouettes = self._silhouettes(profile)
         try:
             reader = CompositeIconReader(geometry, learned=learned, templates=templates,
-                                         tolerance=self.config.tolerance)
+                                         tolerance=self.config.tolerance, silhouettes=silhouettes)
         except Uncertain as error:
             problems.append(Problem("inconsistent", "identity.templates", str(error)))
             return learned, tuple(problems)
         self.status["active"] = True
         return reader, tuple(problems)
+
+    def _silhouettes(self, profile):
+        """Silhouettes des cases d'armure et de seconde main vides, lues dans les mêmes ressources (lecture seule) ;
+        ``None`` si elles sont indisponibles : ces cases restent alors illisibles (comportement d'avant). Aucun
+        ``Problem`` ni champ de statut n'est ajouté : le contexte public ne change pas."""
+        try:
+            signature = resource_stack_signature(self.client_jar, self.resource_sources)
+        except Uncertain:
+            return None
+        key = cache_key(signature, identity_key(profile))
+        if key in self._silhouette_memo:
+            return self._silhouette_memo[key]
+        stack, _ = open_resource_stack(self.client_jar, self.resource_sources)
+        if stack is None:
+            return None
+        try:
+            with stack:
+                found = build_silhouettes(stack.read, decode_png)
+        except Uncertain:
+            return None
+        self._silhouette_memo[key] = found if len(found) else None
+        return self._silhouette_memo[key]
 
     def _templates(self, profile):
         try:

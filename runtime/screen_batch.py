@@ -2,14 +2,19 @@
 
 Couche de plateforme de ``minecraftia.crafting_actions`` (qui décide et prouve, sans entrée). Chaque lot :
 
-1. lit le menu **curseur garé** (un déplacement du pointeur, aucun bouton, si des cases sont sous lui) ;
+1. lit le menu **curseur garé** (un déplacement du pointeur, aucun bouton, si des cases sont sous lui, ou si le
+   pointeur n'est pas au point de stationnement et que le curseur n'est pas prouvé vide : un « curseur hors du fond »
+   est illisible, jamais « non vide » ; seule une lecture faite au point de stationnement prouve un curseur non vide) ;
 2. décide et prépare la liste de clics (refus sans entrée au moindre doute) ;
 3. rejoue les clics par **visites** (``crafting_actions.plan_visit`` : déplacement, ``BATCH_MOVE_SETTLE``, puis un
    ou plusieurs clics de la même sorte) sous la garde de l'exécuteur (premier plan, arrêt d'urgence avant chaque étape,
-   relâchement après tout échec) et sous une **garde légère** de menu avant chaque visite (fenêtre au premier plan,
-   même interface, même géométrie : ``read_confirmation``). Cette garde est volontairement moins stricte que celle de
-   ``ClickSequencer`` (pas de survol ni de vignette par clic) : c'est l'assouplissement de l'invariant 3 d'AGENTS.md
-   accepté par le joueur pour D2, compensé par la lecture complète qui suit chaque lot ;
+   relâchement après tout échec). **Confirmation d'écran** (capture, même interface, même géométrie :
+   ``read_confirmation``) seulement avant la **première** et la **dernière** visite d'un remplissage (et avant la
+   prise par Maj + clic, qui est une visite seule), ou quand ``BATCH_MAX_BLIND`` s se sont écoulées depuis la
+   précédente ; **entre** deux, aucune capture : la garde de l'exécuteur (fenêtre cible la même et au premier plan,
+   rectangle client, arrêt d'urgence, délai du plan) joue avant chaque étape. C'est l'assouplissement de l'invariant 3
+   d'AGENTS.md accepté par le joueur pour D2 (2026-12-15), compensé par la lecture complète qui suit chaque lot. La
+   dernière visite gare le pointeur dans son dernier déplacement (aucun plan de stationnement en plus) ;
 4. prouve l'effet par des lectures complètes distinctes, curseur garé (``verify_split``, ``verify_fill``,
    ``verify_done``) et ne renvoie **jamais** un clic déjà émis. Seul un échec prouvé déclenche un nettoyage borné
    (pile portée reposée, grille vidée par Maj + clic), puis une nouvelle lecture ; un état ambigu suspend.
@@ -23,6 +28,7 @@ from __future__ import annotations
 from runtime.screen_control import NOT_BEFORE_MARGIN
 
 from minecraftia.crafting_actions import (
+    BATCH_MAX_BLIND,
     LEFT,
     BatchResult,
     Click,
@@ -42,7 +48,7 @@ from minecraftia.crafting_actions import (
 )
 from minecraftia.engine import Stopped
 from minecraftia.screen_actions import Effect, EffectCheck, Next, reconcile
-from minecraftia.screen_input import InputRefused, plan_move_to
+from minecraftia.screen_input import InputRefused, StepKind, plan_move_to
 from minecraftia.screen_menus import read_confirmation
 from minecraftia.screen_reader import needs_parking
 
@@ -55,9 +61,9 @@ class BatchPending:
         self.action, self.plan, self.stage, self.clicks = action, plan, "fill", 0
 
 
-def same_state(target, actual, cursor_empty, code):
-    """``EffectCheck`` : ``actual`` égale ``target`` case par case et le curseur est vide."""
-    diffs, unread = compare(target, actual)
+def same_state(target, actual, cursor_empty, code, ignored=()):
+    """``EffectCheck`` : ``actual`` égale ``target`` case par case (sauf ``ignored``) et le curseur est vide."""
+    diffs, unread = compare(target, actual, ignored)
     if unread and len(unread) > 4:
         return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", "Trop de cases non lues : relire.", Next.REREAD)
     if cursor_empty is None:
@@ -75,6 +81,8 @@ class Batch:
         self.clicks = self.plans = self.reads = 0
         self.emitted = False
         self.hint = None  # dernière lecture garée de ce lot (point de stationnement des lectures suivantes)
+        self.parked = False  # le pointeur est au point de stationnement (dernier déplacement du dernier plan)
+        self.confirmed_at = None  # instant de la dernière confirmation d'écran
 
     # -- résultats ---------------------------------------------------------------------------------------
 
@@ -105,18 +113,41 @@ class Batch:
         if point is None:
             raise InputRefused("not_parked", "Pas de point de stationnement : aucun clic.")
         plan = plan_move_to(tuple(point), read.observation.window.size, label="batch_park", limits=control.limits)
+        self.parked = False
         report = control.inputs.run(plan, confirm=self._confirm(read, 0))
+        self.parked = True
         control.last_input = report
         control._journal("input", "park", "batch_parked", "Pointeur garé avant la lecture du lot.", at=report.ended_at)
         until = report.ended_at + NOT_BEFORE_MARGIN
         control._pause(until - control.inputs.clock())
         return until
 
+    @staticmethod
+    def _at_park(read, scale):
+        """Vrai si le curseur système lu est au point de stationnement (à un pixel d'interface près)."""
+        cursor, point = read.cursor, read.parking_point
+        xy = getattr(cursor, "client_xy", None)
+        return (point is not None and cursor is not None and getattr(cursor, "showing", False) and xy is not None
+                and abs(xy[0] - point[0]) <= scale and abs(xy[1] - point[1]) <= scale)
+
+    def _must_park(self, read, layout):
+        """Faut-il garer le pointeur et relire ? Oui si des cases sont cachées par le pointeur (``needs_parking``) ou si
+        le curseur n'est pas **prouvé vide** alors que le pointeur n'est pas au point de stationnement : hors du fond
+        du menu il est illisible, et sur le décor du fond (silhouette, bouton du livre) un « non vide » ne prouverait
+        aucun objet. Seule une lecture au point de stationnement décide."""
+        if needs_parking(read.interface, read.cursor, layout.scale):
+            return True
+        menu = read.observation.menu
+        proven = menu is not None and menu.cursor_empty.ok and menu.cursor_empty.value is True
+        return not proven and read.parking_point is not None and not self._at_park(read, layout.scale)
+
     def read_parked(self, *, not_before=0.0, park_with=None):
         """Lecture complète curseur garé et sa ``MenuView`` ; ``InputRefused`` sinon. ``park_with`` : lecture précédente
         du même menu dont le point de stationnement sert à garer le pointeur **avant** de lire (une lecture de moins,
-        un seul déplacement, aucun bouton). Sans elle, la lecture décide : un déplacement et une relecture si des cases
-        sont cachées par le pointeur."""
+        un seul déplacement, aucun bouton). Sans elle, la lecture décide (``_must_park``) : un déplacement et une
+        relecture si le pointeur cache des cases ou si le curseur n'est pas prouvé vide ailleurs qu'au point de
+        stationnement. Un curseur encore illisible après le stationnement n'est pas une erreur de lecture : la
+        ``MenuView`` le dit (``cursor_empty`` ``None``) et le plan refuse."""
         control = self.control
         parked = park_with is not None
         if parked:
@@ -125,13 +156,14 @@ class Batch:
         if read is None:
             raise InputRefused("read_failed", "Lecture impossible : aucun clic.")
         layout = read.interface.layout
-        if layout is not None and needs_parking(read.interface, read.cursor, layout.scale):
-            if parked:
-                raise InputRefused("not_parked", "Le pointeur n'est pas garé : aucun clic.")
-            read = self._read(self._park(read))
-            if read is None:
-                raise InputRefused("read_failed", "Lecture impossible après le stationnement.")
-            layout = read.interface.layout
+        if layout is not None and self._must_park(read, layout):
+            if not parked:
+                if read.parking_point is None:
+                    raise InputRefused("not_parked", "Pas de point de stationnement : aucun clic.")
+                read = self._read(self._park(read))
+                if read is None:
+                    raise InputRefused("read_failed", "Lecture impossible après le stationnement.")
+                layout = read.interface.layout
             if layout is None or needs_parking(read.interface, read.cursor, layout.scale):
                 raise InputRefused("not_parked", "Le pointeur n'est pas garé : aucun clic.")
         self.hint = read
@@ -163,15 +195,29 @@ class Batch:
         """Rejoue ``clicks`` par visites. Rend ``None`` si tout est émis, sinon l'``InputRefused`` d'une visite refusée
         **avant toute entrée** après des visites déjà émises (le lot est alors à prouver). Une interruption en cours de
         visite (arrêt d'urgence, perte de focus, échec d'envoi) relâche tout puis se propage ; si aucune entrée n'a été
-        émise du tout, le refus se propage aussi (``InputRefused``)."""
+        émise du tout, le refus se propage aussi (``InputRefused``).
+
+        Seules la première et la dernière visite (et toute visite qui suit une confirmation vieille de plus de
+        ``BATCH_MAX_BLIND`` s) prennent une capture et confirment l'écran ; les autres n'ont que la garde de
+        l'exécuteur. La dernière visite gare le pointeur dans son dernier déplacement."""
         control = self.control
         layout, size = read.interface.layout, read.observation.window.size
         shift_code = control.fixed.code("shift")
-        for slot, button, shift, count in visits(clicks):
+        steps = visits(clicks)
+        for position, (slot, button, shift, count) in enumerate(steps):
+            last = position == len(steps) - 1
+            confirm_now = (position == 0 or last or self.confirmed_at is None
+                           or control.inputs.clock() - self.confirmed_at > BATCH_MAX_BLIND)
             plan = plan_visit(layout.slots[slot].center, size, button, count,
-                              shift_code=shift_code if shift else None, limits=control.limits)
+                              shift_code=shift_code if shift else None, limits=control.limits,
+                              park=tuple(read.parking_point) if last and read.parking_point is not None else None)
+            self.parked = False
             try:
-                report = control.inputs.run(plan, frames=2, confirm=self._confirm(read, slot))
+                if confirm_now:
+                    report = control.inputs.run(plan, frames=2, confirm=self._confirm(read, slot))
+                    self.confirmed_at = report.started_at
+                else:
+                    report = control.inputs.run(plan, frames=2, capture=False)
             except InputRefused as error:
                 if getattr(error, "emitted", False) or isinstance(error, Stopped):
                     control._journal("aborted", self.action, error.code, f"entrée émise : "
@@ -184,11 +230,13 @@ class Batch:
                 control._journal("aborted", self.action, error.code, f"visite refusée avant toute entrée ; {error}")
                 return error
             self.emitted = True
+            self.parked = plan.steps[-1].kind is StepKind.MOVE_TO and last
             self.clicks += count
             self.plans += 1
             control.last_input = report
             control._journal("input", self.action, "batch_visit",
-                             f"case {slot} {button}{' + Maj' if shift else ''} x{count}", at=report.ended_at)
+                             f"case {slot} {button}{' + Maj' if shift else ''} x{count}"
+                             f"{'' if confirm_now else ' (sans capture)'}", at=report.ended_at)
             control._settle()
         return None
 
@@ -206,7 +254,7 @@ class Batch:
         for count in range(1, control.max_rereads + 1):
             control._pause((control.reread_delay if count > 1 else 0.0) or 0.0)
             try:
-                read, view = self.read_parked(not_before=floor, park_with=self.hint)
+                read, view = self.read_parked(not_before=floor, park_with=None if self.parked else self.hint)
             except Stopped:
                 raise
             except InputRefused as error:
@@ -289,7 +337,7 @@ def probe_split(plan):
     def probe(view):
         check = None
         for name, target in (("restored", plan.before), ("done", plan.expected)):
-            check = same_state(target, view.contents, view.cursor_empty, name)
+            check = same_state(target, view.contents, view.cursor_empty, name, plan.ignored)
             if check.effect is Effect.EXPECTED:
                 return name, check
         return None, check

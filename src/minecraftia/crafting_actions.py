@@ -50,6 +50,7 @@ from .stack_sizes import stack_limit
 BATCH_MOVE_SETTLE = 0.010  # s, attente après le déplacement du pointeur avant le premier appui (10.66 : 5 ms fiable)
 BATCH_CLICK_GAP = 0.005  # s, entre deux clics sur une même case (10.66 : aucun clic perdu jusqu'à 1 ms)
 BATCH_HOLD = MIN_HOLD  # s, appui court : minimum du contrôleur (10.66 a mesuré des appuis plus courts, à requalifier)
+BATCH_MAX_BLIND = 0.6  # s au plus entre deux confirmations d'écran d'un lot : au-delà, la visite suivante en exige une
 CLICKS_PER_PLAN = 8  # clics au plus par visite : une garde de menu entre deux visites, Maj tenue moins de 0,3 s
 MAX_PLAN_CLICKS = 700  # clics au plus pour un lot (borne dure : jamais un lot sans fin)
 MAX_UNREAD_SLOTS = 4  # cases non lues tolérées (les mêmes avant et après) : jamais utilisées par une action
@@ -237,6 +238,7 @@ class SplitPlan:
     expected: tuple
     item: str
     total: int
+    ignored: tuple = ()  # cases que le plan ne contrôle pas : le résultat, quand une case de grille est touchée
 
 
 def plan_split(view_or_contents, source, quantity, destinations, *, kind=None, version=None):
@@ -305,18 +307,23 @@ def plan_split(view_or_contents, source, quantity, destinations, *, kind=None, v
     model, left = apply_clicks(contents, clicks, lambda it: stack_cap(it, contents, version) or 64)
     if left is not None or model != tuple(expected):
         raise refuse("plan_inconsistent", "Le plan de clics ne produit pas l'état attendu : refusé.")
-    return SplitPlan(kind, source, quantity, dests, tuple(clicks), contents, tuple(expected), item, total)
+    # La case résultat d'une grille de fabrication change avec le contenu de la grille : elle n'est jamais cliquée ni
+    # comparée quand la source ou une destination est une case de grille (aucune autre case n'est exemptée).
+    touched = kind in CRAFT_INTERFACES and any(slot_role(kind, size, i) == "craft" for i in (source, *dests))
+    ignored = (ROLES[kind]["result"][0],) if touched else ()
+    return SplitPlan(kind, source, quantity, dests, tuple(clicks), contents, tuple(expected), item, total, ignored)
 
 
 def _unread(a, b):
     return [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x is False or y is False]
 
 
-def compare(expected, actual):
-    """``(différences, non lues)`` entre deux contenus : cases lues des deux côtés et différentes ; cases illisibles."""
-    unread = _unread(expected, actual)
+def compare(expected, actual, ignored=()):
+    """``(différences, non lues)`` entre deux contenus : cases lues des deux côtés et différentes ; cases illisibles.
+    ``ignored`` : cases exclues des deux listes (la case résultat d'une grille que la prise partielle a modifiée)."""
+    unread = [i for i in _unread(expected, actual) if i not in ignored]
     diffs = [i for i, (x, y) in enumerate(zip(expected, actual, strict=True))
-             if x is not False and y is not False and x != y]
+             if i not in ignored and x is not False and y is not False and x != y]
     return diffs, unread
 
 
@@ -326,7 +333,7 @@ def verify_split(plan, actual, cursor_empty):
     Plus de ``MAX_UNREAD_SLOTS`` cases non lues : relire."""
     if len(actual) != len(plan.before):
         return EffectCheck(Effect.AMBIGUOUS, "invalid", "Lecture de taille inattendue.", Next.SUSPEND)
-    diffs, unread = compare(plan.expected, actual)
+    diffs, unread = compare(plan.expected, actual, plan.ignored)
     if len(unread) > MAX_UNREAD_SLOTS:
         return EffectCheck(Effect.AMBIGUOUS, "unreadable_slot", f"{len(unread)} cases non lues : relire.", Next.REREAD)
     if cursor_empty is None:
@@ -334,7 +341,7 @@ def verify_split(plan, actual, cursor_empty):
     if not diffs and cursor_empty is True:
         return EffectCheck(Effect.EXPECTED, "split_done", f"{plan.total} x {plan.item} déplacés comme prévu.",
                            Next.CONTINUE)
-    before_diffs, _ = compare(plan.before, actual)
+    before_diffs, _ = compare(plan.before, actual, plan.ignored)
     if not before_diffs and cursor_empty is True:
         return EffectCheck(Effect.ABSENT, "split_absent", "L'état d'avant le lot est relu : rien n'a été déplacé.",
                            Next.REREAD)
@@ -636,17 +643,25 @@ def visits(clicks, per_plan=CLICKS_PER_PLAN):
     return tuple(result)
 
 
-def plan_visit(point, size, button, count, *, shift_code=None, limits=DEFAULT_LIMITS, label="batch_click"):
+def plan_visit(point, size, button, count, *, shift_code=None, limits=DEFAULT_LIMITS, label="batch_click",
+               park=None):
     """Une visite : déplacement du pointeur au centre de la case (``point``, pixels client), ``BATCH_MOVE_SETTLE``,
     puis ``count`` clics (appui ``BATCH_HOLD``, ``BATCH_CLICK_GAP`` entre deux). Avec ``shift_code``, Maj entoure les
-    clics. Portée ``MENU`` : l'exécuteur exige 2 trames concordantes (la lecture complète et la trame qui précède la
-    visite, vérifiée par ``confirm``)."""
+    clics. ``park`` (pixels client, facultatif) : dernier déplacement du plan, **après** le relâchement de tous les
+    boutons et de Maj, qui gare le pointeur sur le fond du menu pour la lecture complète qui suit (aucun plan ni
+    capture de stationnement en plus). Portée ``MENU`` : l'exécuteur exige 2 trames concordantes (la lecture complète
+    et la trame qui précède la visite, vérifiée par ``confirm``) ; sans capture (``capture=False``), seule sa garde
+    joue."""
     if (not isinstance(point, (tuple, list)) or len(point) != 2 or not all(type(v) is int for v in point)
             or not isinstance(size, (tuple, list)) or len(size) != 2 or button not in (LEFT, RIGHT)
             or type(count) is not int or not 1 <= count <= CLICKS_PER_PLAN):
         raise refuse("invalid_visit", "Visite : point, taille, bouton ou nombre de clics invalides.")
     if not (0 <= point[0] < size[0] and 0 <= point[1] < size[1]):
         raise refuse("point_outside", "Le point visé est hors de la zone cliente.")
+    if park is not None and (not isinstance(park, (tuple, list)) or len(park) != 2
+                             or not all(type(v) is int for v in park)
+                             or not (0 <= park[0] < size[0] and 0 <= park[1] < size[1])):
+        raise refuse("invalid_visit", "Point de stationnement invalide ou hors de la zone cliente.")
     code = LEFT_BUTTON if button == LEFT else RIGHT_BUTTON
     steps = [InputStep(StepKind.MOVE_TO, point=(point[0], point[1])), wait(BATCH_MOVE_SETTLE)]
     seconds = BATCH_MOVE_SETTLE
@@ -662,13 +677,16 @@ def plan_visit(point, size, button, count, *, shift_code=None, limits=DEFAULT_LI
     if shift_code is not None:
         steps += [wait(limits.modifier_settle), key_up(shift_code)]
         seconds += limits.modifier_settle
+    if park is not None:
+        steps.append(InputStep(StepKind.MOVE_TO, point=(park[0], park[1])))
     plan = InputPlan(tuple(steps), min(limits.max_plan_seconds, math.ceil((2 * seconds + 0.2) * 100) / 100), label,
                      PlanScope.MENU, modifiers=frozenset({shift_code}) if shift_code is not None else frozenset())
     return validate_plan(plan, limits)
 
 
 __all__ = [
-    "BATCH_CLICK_GAP", "BATCH_HOLD", "BATCH_MOVE_SETTLE", "CLICKS_PER_PLAN", "LEFT", "MAX_PLAN_CLICKS",
+    "BATCH_CLICK_GAP", "BATCH_HOLD", "BATCH_MAX_BLIND", "BATCH_MOVE_SETTLE", "CLICKS_PER_PLAN", "LEFT",
+    "MAX_PLAN_CLICKS",
     "MAX_UNREAD_SLOTS", "RIGHT", "BatchResult", "Click", "CraftPlan", "MenuView", "SplitPlan", "apply_clicks",
     "compare", "contents_of", "crafted_count", "menu_view", "placement", "plan_craft", "plan_split", "plan_visit",
     "player_slots", "resolve_assignment", "slot_role", "stack_cap", "stock_of", "verify_done", "verify_fill",

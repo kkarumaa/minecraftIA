@@ -191,9 +191,11 @@ class MenuGame:
                                             self.width)
 
 
-def build_bench(kind="crafting", *, inventory=None, items=(), **game_options):
+def build_bench(kind="crafting", *, inventory=None, items=(), silhouettes=None, decor=False, **game_options):
     """Banc complet : ``(control, source, game, desktop, log)``. ``inventory`` : ``{indice: (objet, quantité)}`` ;
-    ``items`` : icônes supplémentaires connues du lecteur."""
+    ``items`` : icônes supplémentaires connues du lecteur ; ``silhouettes`` : ``"drawn"`` (silhouettes des cases vides
+    d'armure et de seconde main dessinées, lecteur d'icônes qui ne les connaît pas) ou ``"read"`` (dessinées et
+    reconnues) ; ``decor`` : décor et liseré du fond du client vanilla dessinés."""
     from runtime.screen_control import ScreenControl, ScreenInputs
 
     from minecraftia.screen_adapter import ScreenAdapter
@@ -206,6 +208,11 @@ def build_bench(kind="crafting", *, inventory=None, items=(), **game_options):
     for index, stack in (inventory or {}).items():
         source.slots[index] = stack
     icons = fx.fictive_icon_reader(QWERTY, items=(*fx.FICTIVE_ITEMS, *EXTRA_ITEMS, *items))
+    if silhouettes is not None:
+        source.silhouettes = fx.fictive_silhouettes()
+        if silhouettes == "read":
+            icons = fx.with_silhouettes(icons)
+    source.decor = decor
     adapter = ScreenAdapter(source, QWERTY, fx.reader_config(QWERTY, icons=icons), clock=clock,
                             sleep=clock.advance, burst_gap=0.002, session_prefix="scr-batch")
     desktop = fx.FakeDesktop(clock, log=log)

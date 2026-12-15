@@ -351,6 +351,17 @@ class ObserverWiringTests(WiringCase):
         for name, state in before.items():  # instance, options.txt et jar : octets, tailles et dates identiques
             self.assertEqual(after[name], state, msg=name)
 
+    def test_the_silhouettes_of_empty_armor_slots_come_from_the_configured_resources(self):
+        from test_screen_templates import silhouette_files
+
+        jar = write_jar(self.tmp / "with-silhouettes.jar", {**catalog(), **silhouette_files()})
+        icons = self.build(client_jar=str(jar)).config.icons
+        self.assertEqual(icons.silhouettes.keys(), (("armor", 0), ("armor", 1), ("armor", 2), ("armor", 3),
+                                                    ("offhand", 0)))
+        plain = self.build(client_jar=str(self.jar))  # un client sans ces textures : comportement d'avant
+        self.assertIsNone(plain.config.icons.silhouettes)
+        self.assertNotIn("silhouettes", plain.identity.status)  # le contexte public ne change pas
+
     def test_without_a_calibration_directory_the_templates_work_without_any_disk_cache(self):
         before = snapshot(self.tmp)
         observer = self.build(client_jar=str(self.jar))

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import screen_fixtures as fx
+from minecraftia.menu_roles import slot_state
 from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_layout import SlotStyle, chest_template
 from minecraftia.screen_menus import (
@@ -723,6 +724,155 @@ class TestCursor(unittest.TestCase):
             reading = read(fixture, cursor=None)
             self.assertEqual(reading.parking_point, fixture.truth["park"])
             self.assertIs(read(fixture).menu.cursor_empty.value, True, kind)
+
+
+class TestCursorOnPanelDecor(unittest.TestCase):
+    """E8.2 (10.69) : un point du fond proche du bouton du livre de recettes a été lu « curseur non vide » sans objet
+    porté. Cause : la masse de pixels étrangers au fond tenait lieu de preuve d'une pile, alors que le jeu dessine sur
+    le fond des éléments qui n'y figurent pas dans la palette (silhouette du joueur noire, bouton du livre, liseré du
+    fond). Ces pixels n'expliquent jamais un objet : illisible, jamais « non vide » sans objet."""
+
+    SCALE = 4
+
+    def real_inventory(self, kind="inventory", **options):
+        """Interface à l'échelle 4 avec le décor réel de 1.20.6 (``fx.draw_panel_decor``)."""
+        return fx.menu_frame(kind, self.SCALE, 1280, 720, decor=True, **options)
+
+    def at(self, fixture, panel_x, panel_y):
+        gui, s = fixture.rects["gui"], fixture.scale
+        return CursorState(True, (gui.x + panel_x * s, gui.y + panel_y * s))
+
+    def test_the_parking_point_stays_a_clean_spot_with_the_real_decor(self):
+        for kind in ("inventory", "crafting", "furnace"):
+            fixture = self.real_inventory(kind)
+            with self.subTest(kind=kind):
+                reading = read(fixture)
+                self.assertEqual(reading.parking_point, fixture.truth["park"])
+                self.assertIs(reading.menu.cursor_empty.value, True)
+
+    def test_a_cursor_near_the_recipe_book_button_is_never_read_as_a_held_stack(self):
+        fixture = self.real_inventory()
+        for name, point in (("bouton", (114, 70)), ("bord du bouton", (108, 66)), ("silhouette", (50, 40)),
+                            ("sous la main secondaire", (100, 70)), ("liseré haut", (130, 8)),
+                            ("liseré droit", (168, 40))):
+            with self.subTest(point=name):
+                reading = read(fixture, cursor=self.at(fixture, *point))
+                self.assertIsNot(reading.menu.cursor_empty.value, False)
+                self.assertFalse(reading.menu.cursor_empty.ok)
+                self.assertIsNone(reading.held)
+
+    def test_the_decor_of_the_crafting_table_and_the_furnace_is_not_a_held_stack_either(self):
+        for kind, point in (("crafting", (15, 44)), ("furnace", (30, 58)), ("furnace", (63, 43))):
+            fixture = self.real_inventory(kind)
+            with self.subTest(kind=kind, point=point):
+                reading = read(fixture, cursor=self.at(fixture, *point))
+                self.assertFalse(reading.menu.cursor_empty.ok)
+
+    def test_a_recognised_item_over_the_decor_is_still_a_held_stack(self):
+        base = fx.menu_frame("inventory", self.SCALE, 1280, 720)
+        cursor = self.at(base, 114, 70).client_xy
+        fixture = fx.menu_frame("inventory", self.SCALE, 1280, 720, cursor=cursor,
+                                held=("minecraft:iron_ingot", 5))
+        self.assertIs(read(fixture, cursor=CursorState(True, cursor)).menu.cursor_empty.value, False)
+
+
+class SilhouetteIcons(FixtureIcons):
+    """``FixtureIcons`` qui sait aussi reconnaître les silhouettes fictives des cases d'armure et de seconde main."""
+
+    def __init__(self, silhouettes=None, **options):
+        super().__init__(**options)
+        from minecraftia.screen_icons import IconGeometry
+        from minecraftia.screen_identity import CompositeIconReader
+        from minecraftia.screen_templates import SilhouetteSet
+
+        self.composite = CompositeIconReader(IconGeometry(4), silhouettes=SilhouetteSet(
+            silhouettes if silhouettes is not None else fx.fictive_silhouettes()))
+
+    def empty_silhouette(self, frame, rect, key, *, captured_at):
+        return self.composite.empty_silhouette(frame, rect, key, captured_at=captured_at)
+
+
+class TestEmptySlotSilhouettes(unittest.TestCase):
+    """E8.2 (10.69) : les cases d'armure et de seconde main vides de l'inventaire affichent une silhouette, lue
+    illisible (« aucun gabarit ne correspond ») : cinq cases non lues pour une tolérance de quatre, d'où une
+    suspension. Elles sont lues **vides** par leur silhouette exacte, dans la seule case du bon rôle."""
+
+    SCALE = 4
+    SLOTS = (5, 6, 7, 8, 9)
+
+    def inventory(self, **options):
+        return fx.menu_frame("inventory", self.SCALE, 1280, 720, silhouettes=fx.fictive_silhouettes(), **options)
+
+    def test_without_a_silhouette_reader_the_five_slots_stay_unreadable(self):
+        reading = read(self.inventory())
+        unread = [i for i, slot in enumerate(reading.menu.slots) if not slot.item.ok]
+        self.assertEqual(unread, list(self.SLOTS))
+        self.assertTrue(all(reading.menu.slots[i].count.ok and reading.menu.slots[i].count.value == 1
+                            for i in self.SLOTS))  # la quantité 1 (pile non annotée) accompagne un objet illisible
+
+    def test_each_silhouette_reads_an_empty_slot_of_the_right_role(self):
+        reading = read(self.inventory(), icons=SilhouetteIcons())
+        for index in self.SLOTS:
+            with self.subTest(slot=index):
+                slot = reading.menu.slots[index]
+                self.assertTrue(slot.item.ok and slot.item.value is None)
+                self.assertTrue(slot.count.ok and slot.count.value is None)
+                self.assertEqual(slot_state(slot).state, "empty")
+        self.assertEqual([i for i, slot in enumerate(reading.menu.slots) if not slot.item.ok], [])
+
+    def test_a_silhouette_is_never_a_phantom_stack_of_one(self):
+        from minecraftia.crafting_actions import contents_of
+        from minecraftia.menu_roles import slot_state as state_of
+
+        plain = read(self.inventory())
+        states = tuple(state_of(slot) for slot in plain.menu.slots)
+        self.assertTrue(all(states[i].state == "unknown" for i in self.SLOTS))  # jamais une pile (objet, 1)
+        contents = contents_of(states)
+        self.assertTrue(all(contents[i] is False for i in self.SLOTS))
+
+    def test_the_silhouette_only_empties_the_slot_of_its_own_role_and_rank(self):
+        silhouettes = fx.fictive_silhouettes()
+        # le casque dessiné dans la case des jambières : aucune lecture vide
+        fixture = fx.menu_frame("inventory", self.SCALE, 1280, 720,
+                                silhouettes={**silhouettes, ("armor", 2): silhouettes[("armor", 0)]})
+        reading = read(fixture, icons=SilhouetteIcons(silhouettes))
+        self.assertFalse(reading.menu.slots[7].item.ok)
+        self.assertTrue(all(reading.menu.slots[i].item.ok for i in (5, 6, 8, 9)))
+        # la silhouette de la main secondaire dans une case de l'inventaire principal : jamais vide
+        s = self.SCALE
+        origin = fixture.rects["slot_12"]
+        shifted = paint(fixture, Rect(origin.x + s, origin.y + s, 16 * s, 16 * s), fx.SLOT_FILL)
+        canvas = fx.Canvas(shifted.frame.width, shifted.frame.height)
+        canvas.pixels = bytearray(shifted.frame.rgb)
+        for row in range(16):
+            for column in range(16):
+                if silhouettes[("offhand", 0)][row, column, 3]:
+                    canvas.rect(origin.x + (1 + column) * s, origin.y + (1 + row) * s, s, s, fx.SILHOUETTE_GRAY)
+        shifted = dataclasses.replace(shifted, frame=canvas.freeze())
+        reading = read(shifted, icons=SilhouetteIcons(silhouettes))
+        self.assertFalse(reading.menu.slots[12].item.ok)
+
+    def test_one_different_pixel_or_an_item_is_not_an_empty_slot(self):
+        base = self.inventory()
+        origin = base.rects["slot_6"]
+        s = self.SCALE
+        damaged = paint(base, Rect(origin.x + 5 * s, origin.y + 5 * s, s, s), (200, 30, 30))
+        self.assertFalse(read(damaged, icons=SilhouetteIcons()).menu.slots[6].item.ok)
+        stacks_ = [None] * 46
+        stacks_[6] = ("minecraft:iron_ingot", 3)
+        item = fx.menu_frame("inventory", self.SCALE, 1280, 720, slots=stacks_, silhouettes=fx.fictive_silhouettes())
+        slot = read(item, icons=SilhouetteIcons()).menu.slots[6]
+        self.assertEqual((slot.item.value, slot.count.value), ("minecraft:iron_ingot", 3))
+
+    def test_a_silhouette_under_the_cursor_is_not_trusted_through_the_hover_veil(self):
+        fixture = fx.menu_frame("inventory", self.SCALE, 1280, 720, silhouettes=fx.fictive_silhouettes(),
+                                hover_slot=6)
+        reading = read(fixture, cursor=at_slot(fixture, 6), icons=SilhouetteIcons())
+        self.assertFalse(reading.menu.slots[6].item.ok)  # le voile du survol change tous les pixels
+
+    def test_no_silhouette_reader_changes_nothing_for_the_other_interfaces(self):
+        fixture = fx.menu_frame("crafting", 2, 1280, 800)
+        self.assertEqual(stacks(read(fixture, icons=SilhouetteIcons())), stacks(read(fixture)))
 
 
 class TestFurnaceProgress(unittest.TestCase):

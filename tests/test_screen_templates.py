@@ -15,16 +15,20 @@ import numpy as np
 from runtime.client_files import decode_png
 
 import icon_fixtures as ic
+import screen_fixtures as fx
 from minecraftia.screen_contracts import CursorState, Rect
 from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
 from minecraftia.screen_observation import Quality
 from minecraftia.screen_templates import (
+    SILHOUETTE_TEXTURES,
     MatchStatus,
     ModelStatus,
     TemplateIconReader,
     TemplateSet,
+    build_silhouettes,
     build_templates,
     items_from_model_paths,
+    matches_silhouette,
     render_template,
     resolve_item_model,
 )
@@ -1006,6 +1010,66 @@ class ConstructionTests(unittest.TestCase):
         reader = TemplateIconReader(build({}, []), IconGeometry(2))
         self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.UNKNOWN)
         self.assertEqual(dict(reader.indistinguishable()), {})
+
+
+
+# ---------------------------------------------------------------------------------------------------
+# Silhouettes des cases vides d'armure et de seconde main (E8.2, 10.69)
+# ---------------------------------------------------------------------------------------------------
+
+def silhouette_files(**changes):
+    """Ressources FICTIVES : les cinq textures de silhouette (alpha 0 ou 255, gris 85) à leurs chemins du client."""
+    files = {path: rgba_png(fx.fictive_silhouettes()[(role, rank)]) for role, rank, path in SILHOUETTE_TEXTURES}
+    files.update(changes)
+    return files
+
+
+class SilhouetteTests(unittest.TestCase):
+    def test_the_five_textures_are_read_from_the_resources(self):
+        found = build_silhouettes(silhouette_files(), decode_png)
+        self.assertEqual(found.keys(), (("armor", 0), ("armor", 1), ("armor", 2), ("armor", 3), ("offhand", 0)))
+
+    def test_a_missing_invalid_blank_or_animated_texture_is_ignored_never_guessed(self):
+        helmet = "assets/minecraft/textures/item/empty_armor_slot_helmet.png"
+        chest = "assets/minecraft/textures/item/empty_armor_slot_chestplate.png"
+        files = silhouette_files()
+        del files[helmet]
+        files[chest] = rgba_png(blank())
+        files["assets/minecraft/textures/item/empty_armor_slot_boots.png"] = b"pas un png"
+        files["assets/minecraft/textures/item/empty_armor_slot_boots.png.mcmeta"] = b"{}"
+        files["assets/minecraft/textures/item/empty_armor_slot_leggings.png.mcmeta"] = b'{"animation": {}}'
+        found = build_silhouettes(files, decode_png)
+        self.assertEqual(found.keys(), (("offhand", 0),))
+        self.assertEqual(len(build_silhouettes({}, decode_png)), 0)
+
+    def frame_of(self, key, scale=2, tweak=None):
+        return slot_frame(fx.fictive_silhouettes()[key], scale, tweak=tweak)
+
+    def test_the_exact_silhouette_matches_only_its_own_key(self):
+        found = build_silhouettes(silhouette_files(), decode_png)
+        frame, rect = self.frame_of(("armor", 0))
+        geometry = IconGeometry(2)
+        self.assertTrue(matches_silhouette(found, ("armor", 0), frame, rect, geometry))
+        for other in (("armor", 1), ("armor", 3), ("offhand", 0), ("main", 0), None):
+            with self.subTest(other=other):
+                self.assertFalse(matches_silhouette(found, other, frame, rect, geometry))
+
+    def test_one_foreign_pixel_or_a_non_uniform_texel_is_not_the_silhouette(self):
+        found, geometry = build_silhouettes(silhouette_files(), decode_png), IconGeometry(2)
+
+        def one_pixel(pixels, rect):
+            pixels[rect.y + 6, rect.x + 6] = (200, 0, 0)
+
+        def one_texel(pixels, rect):
+            pixels[rect.y + 8:rect.y + 10, rect.x + 8:rect.x + 10] = (200, 0, 0)
+
+        base, rect = self.frame_of(("armor", 0))
+        self.assertTrue(matches_silhouette(found, ("armor", 0), base, rect, geometry))
+        for name, tweak in (("un pixel", one_pixel), ("un texel", one_texel)):
+            frame, _ = self.frame_of(("armor", 0), tweak=tweak)
+            with self.subTest(name=name):
+                self.assertFalse(matches_silhouette(found, ("armor", 0), frame, rect, geometry))
+        self.assertFalse(matches_silhouette(None, ("armor", 0), base, rect, geometry))
 
 
 if __name__ == "__main__":

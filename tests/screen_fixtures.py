@@ -577,9 +577,58 @@ def _tint(canvas, x, y, w, h):
         canvas.pixels[start:end] = bytes((v * 127 + 255 * 128 + 127) // 255 for v in canvas.pixels[start:end])
 
 
+SILHOUETTE_GRAY = (85, 85, 85)  # couleur des silhouettes des cases vides d'armure du client (1.20.6)
+
+
+def fictive_silhouettes():
+    """Silhouettes FICTIVES (16 x 16 RVBA, alpha 0 ou 255) des cases d'armure et de seconde main d'un client, une
+    forme distincte par case : ``{(rôle, rang): texels}``. Les formes ne copient pas les textures du jeu."""
+    import numpy as np
+
+    shapes = {("armor", 0): (3, 3, 13, 9), ("armor", 1): (3, 3, 13, 14), ("armor", 2): (5, 2, 11, 14),
+              ("armor", 3): (2, 8, 14, 13), ("offhand", 0): (4, 2, 12, 14)}
+    found = {}
+    for key, (x0, y0, x1, y1) in shapes.items():
+        texels = np.zeros((16, 16, 4), dtype=np.uint8)
+        texels[y0:y1, x0:x1] = (*SILHOUETTE_GRAY, 255)
+        texels[y0 + 1:y1 - 1, x0 + 1:x1 - 1:2] = (0, 0, 0, 0)  # un motif intérieur : pas un aplat
+        found[key] = texels
+    return found
+
+
+def silhouette_slots(kind="inventory"):
+    """Cases de ``kind`` qui portent une silhouette quand elles sont vides, avec leur clé ``(rôle, rang)``."""
+    if kind != "inventory":
+        return {}
+    return {5: ("armor", 0), 6: ("armor", 1), 7: ("armor", 2), 8: ("armor", 3), 9: ("offhand", 0)}
+
+
+# Décor que le client vanilla 1.20.6 dessine sur le fond (coordonnées du fond, px GUI ; mesuré sur les textures du
+# jar et les sprites du livre de recettes) : silhouette noire du joueur et bouton vert du livre de recettes.
+PANEL_DECOR = {"inventory": (((26, 8, 49, 70), (0, 0, 0)), ((104, 61, 20, 18), (86, 173, 86)),
+                             ((105, 62, 18, 2), (42, 89, 42))),
+               "crafting": (((5, 35, 20, 18), (86, 173, 86)),),
+               "furnace": (((20, 49, 20, 18), (86, 173, 86)), ((56, 36, 14, 14), (255, 140, 0)))}
+
+
+def draw_panel_decor(canvas, kind, left, top, gui_w, gui_h, scale):
+    """Décor du jeu et liseré du fond (noir, puis gris 85 en bas et à droite) comme le client vanilla 1.20.6 les
+    dessine : aucune de ces couleurs n'est dans la palette de lecture du fond."""
+    for (x, y, w, h), color in PANEL_DECOR.get(kind, ()):
+        canvas.rect(left + x * scale, top + y * scale, w * scale, h * scale, color)
+    right, bottom = left + gui_w * scale, top + gui_h * scale
+    for x, y, w, h, color in ((left, top, gui_w * scale, scale, (0, 0, 0)),
+                              (left, top, scale, gui_h * scale, (0, 0, 0)),
+                              (left, bottom - 3 * scale, gui_w * scale, 2 * scale, (85, 85, 85)),
+                              (right - 3 * scale, top, 2 * scale, gui_h * scale, (85, 85, 85)),
+                              (left, bottom - scale, gui_w * scale, scale, (0, 0, 0)),
+                              (right - scale, top, scale, gui_h * scale, (0, 0, 0))):
+        canvas.rect(x, y, w, h, color)
+
+
 def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, cover_slot=None, cursor=None,
                held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None, carried=None,
-               matching_stack_sprites=False):
+               matching_stack_sprites=False, silhouettes=None, decor=False):
     """Interface fictive à cases : ``kind`` ∈ chest27, chest54, inventory, crafting, furnace.
 
     ``slots`` : (item, count) ou None par indice (conteneur d'abord, puis 36 cases du joueur ; inventaire :
@@ -590,6 +639,9 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     de la case survolée ; ``True`` la pose comme le client (bord gauche contre le bord droit de l'intérieur de la
     case, au-dessus du curseur, donc sur le biseau droit seulement) ; ``(dx, dy)`` en px GUI décale cette position.
     ``carried`` : pile portée au curseur (``draw_carried``, coins transparents, dessinée au-dessus du voile).
+    ``silhouettes`` : ``{(rôle, rang): texels}`` (``fictive_silhouettes``) dessinées dans les cases d'armure et de
+    seconde main **vides** de l'inventaire du joueur, comme le client. ``decor`` : dessine le décor et le liseré du
+    fond du client vanilla (``draw_panel_decor``), absents des fixtures d'origine.
     """
     layout = _menu_layout(kind)
     container, player = layout["container"], layout["player"]
@@ -606,6 +658,8 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     top = ((height // scale - gui_h) // 2) * scale
     canvas = Canvas(width, height)
     canvas.rect(left, top, gui_w * scale, gui_h * scale, PANEL)
+    if decor:
+        draw_panel_decor(canvas, kind, left, top, gui_w, gui_h, scale)
     text, text_x = title or layout["title"][0], layout["title"][1]
     if text_x is None:
         text_x = (gui_w - (len(text) * ADVANCE - 1)) // 2
@@ -622,6 +676,13 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
                 draw_carried(canvas, x + scale, y + scale, scale, *stack)
             else:
                 draw_stack(canvas, x, y, scale, *stack)
+        if silhouettes is not None and stack is None and index in silhouette_slots(kind):
+            texels = silhouettes[silhouette_slots(kind)[index]]
+            for row in range(16):
+                for column in range(16):
+                    if texels[row, column, 3]:
+                        canvas.rect(x + (1 + column) * scale, y + (1 + row) * scale, scale, scale,
+                                    tuple(int(v) for v in texels[row, column, :3]))
         centers.append((x + 9 * scale, y + 9 * scale))
     rects = {"gui": Rect(left, top, gui_w * scale, gui_h * scale),
              "title": Rect(left + text_x * scale, top + 6 * scale, text_width(text, scale), GLYPH_H * scale)}
@@ -876,6 +937,16 @@ def fictive_icon_reader(profile, items=FICTIVE_ITEMS):
     return FingerprintIconReader(geometry, calibration, profile=profile)
 
 
+def with_silhouettes(reader, silhouettes=None):
+    """``CompositeIconReader`` de ``reader`` (``FingerprintIconReader``) avec les silhouettes fictives des cases vides
+    d'armure et de seconde main."""
+    from minecraftia.screen_identity import CompositeIconReader
+    from minecraftia.screen_templates import SilhouetteSet
+
+    return CompositeIconReader(reader.geometry, learned=reader,
+                               silhouettes=SilhouetteSet(silhouettes or fictive_silhouettes()))
+
+
 def day_phase(first, last):
     """Source de phase recoupée fictive pour tester les autres composants."""
     from minecraftia.screen_observation import Field, Source
@@ -1086,6 +1157,8 @@ class HoverSource:
         self.hide_in_world = hide_in_world  # vue de jeu : curseur système capturé par le jeu (non visible)
         self.carried = carried  # pile portée au pointeur (``draw_carried``) ; ``None`` : curseur vide
         self.matching_stack_sprites = False
+        self.silhouettes = None  # silhouettes des cases vides d'armure et de seconde main (``fictive_silhouettes``)
+        self.decor = False  # décor et liseré du fond du client vanilla (``draw_panel_decor``)
         self.tooltip, self.veil = tooltip, veil  # info-bulle sous le curseur ; ``veil=False`` : survol non surligné
         self.slots, self.title, self.world, self.on_grab = slots, title, False, None
         self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
@@ -1114,7 +1187,7 @@ class HoverSource:
     def fixture(self):
         key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world,
                self.tooltip, self.veil, self.carried, self.cursor.client_xy if self.carried else None,
-               self.matching_stack_sprites)
+               self.matching_stack_sprites, id(self.silhouettes), self.decor)
         if key not in self._cache:
             if self.world:
                 self._cache[key] = world_scene(self.spec)
@@ -1127,7 +1200,8 @@ class HoverSource:
                 if self.carried is not None:
                     options.update(carried=self.carried, cursor=self.cursor.client_xy)
                 fixture = menu_frame(self.kind, slots=self.slots, title=self.title,
-                                     matching_stack_sprites=self.matching_stack_sprites, **options)
+                                     matching_stack_sprites=self.matching_stack_sprites,
+                                     silhouettes=self.silhouettes, decor=self.decor, **options)
                 self._cache[key] = menu_scene(fixture, self.spec)
         return self._cache[key]
 

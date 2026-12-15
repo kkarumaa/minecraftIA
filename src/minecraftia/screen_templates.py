@@ -347,6 +347,93 @@ def build_templates(read, items: Iterable[str], decode, *, excluded=CODE_TINTED_
     return TemplateSet(kept, texels, skipped)
 
 
+# ---------------------------------------------------------------------------------------------------
+# Silhouettes des cases vides d'armure et de seconde main (E8.2, 10.69)
+# ---------------------------------------------------------------------------------------------------
+
+# ``(rôle de la case, rang parmi les cases de ce rôle, chemin de la texture)`` : l'inventaire du joueur affiche une
+# silhouette (texture du client, dessinée sur le fond de case) dans chaque case d'armure et de seconde main vide. Le
+# rang suit l'ordre du gabarit (casque, plastron, jambières, bottes ; la main secondaire n'a qu'un rang). Ces chemins
+# sont ceux de 1.20.6 ; un autre client peut les changer : un chemin absent des ressources configurées ne rend aucune
+# silhouette (comportement d'avant, la case reste illisible), jamais une devinette.
+SILHOUETTE_TEXTURES = (
+    ("armor", 0, "assets/minecraft/textures/item/empty_armor_slot_helmet.png"),
+    ("armor", 1, "assets/minecraft/textures/item/empty_armor_slot_chestplate.png"),
+    ("armor", 2, "assets/minecraft/textures/item/empty_armor_slot_leggings.png"),
+    ("armor", 3, "assets/minecraft/textures/item/empty_armor_slot_boots.png"),
+    ("offhand", 0, "assets/minecraft/textures/item/empty_armor_slot_shield.png"),
+)
+MIN_SILHOUETTE_TEXELS = 8  # texels non transparents au moins : une texture presque vide ne prouve rien
+
+
+class SilhouetteSet:
+    """Silhouettes de cases vides : ``(rôle, rang) -> gabarit (16, 16, 4)`` RVBA."""
+
+    def __init__(self, texels):
+        self._texels = {key: np.array(value, dtype=np.uint8).reshape(TEXELS, TEXELS, 4)
+                        for key, value in dict(texels).items()}
+        for value in self._texels.values():
+            value.setflags(write=False)
+
+    def __len__(self):
+        return len(self._texels)
+
+    def keys(self):
+        return tuple(sorted(self._texels))
+
+    def texels(self, key):
+        return self._texels.get(key)
+
+
+def build_silhouettes(read, decode, textures=SILHOUETTE_TEXTURES) -> SilhouetteSet:
+    """Silhouettes des ressources (même accès et même décodeur que ``build_templates``). Une texture absente,
+    illisible, de taille inattendue, animée ou presque transparente est ignorée (aucune exception)."""
+    read, found = _accessor(read), {}
+    for role, rank, path in textures:
+        raw = read(path)
+        if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_TEXTURE_BYTES:
+            continue
+        try:
+            texels = _texels_from_sheet(decode(bytes(raw)))
+        except (Uncertain, ValueError):
+            continue
+        meta = read(path + ".mcmeta")
+        if meta is not None:
+            try:
+                if "animation" in json.loads(bytes(meta)):
+                    continue
+            except (ValueError, TypeError, RecursionError):
+                continue
+        if int((texels[:, :, 3] > 0).sum()) >= MIN_SILHOUETTE_TEXELS:
+            found[(role, rank)] = texels
+    return SilhouetteSet(found)
+
+
+def matches_silhouette(silhouettes, key, frame, rect, geometry, *, tolerance=DEFAULT_TOLERANCE, background=None):
+    """Vrai si l'icône ``rect`` de ``frame`` est **exactement** la silhouette ``key`` sur le fond de case : chaque
+    texel est un bloc uniforme de la couleur attendue (mélange alpha sur ``background``, ``tolerance`` par canal ;
+    texel transparent : le fond exact). Une seule différence (objet, survol, recouvrement) : faux."""
+    texels = silhouettes.texels(key) if silhouettes is not None else None
+    if (texels is None or not frame_ok(frame) or not isinstance(rect, Rect)
+            or not rect.within(frame.width, frame.height)):
+        return False
+    size, scale = geometry.icon_px, geometry.scale
+    if geometry.icon_cells != TEXELS or rect.width != size or rect.height != size:
+        return False
+    if background is None:
+        background = geometry.empty_colors[0] if geometry.empty_colors else None
+    if background is None:
+        return False
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right]
+    blocks = region.reshape(TEXELS, scale, TEXELS, scale, 3)
+    if not (blocks == blocks[:, :1, :, :1, :]).all():
+        return False
+    expected = _blend(texels[None], _background(background))[0]
+    limit = np.where(texels[..., 3] == 0, 0, tolerance)
+    return bool((np.abs(expected - blocks[:, 0, :, 0, :].astype(np.int16)).max(axis=2) <= limit).all())
+
+
 def render_template(texels, scale, background):
     """Rendu RVB (16 s, 16 s, 3) uint8 d'un gabarit à l'échelle entière ``scale`` sur ``background`` (RVB) : plus
     proche voisin, mélange alpha arrondi. Sert aux tests et aux contrôles ; la comparaison travaille par texel."""

@@ -108,7 +108,7 @@ Deux actions, exposées **uniquement** comme commandes de la session opérateur 
 
 ### Garde, preuve et échecs
 
-- **Garde légère** (assouplissement de l'invariant 3 d'AGENTS.md accepté pour D2, étendu à la prise partielle) : avant chaque visite, l'exécuteur prend sa trame et vérifie la fenêtre (même identité, au premier plan, non réduite), l'interface et la géométrie du menu (`read_confirmation`) ; premier plan et arrêt d'urgence sont contrôlés avant **chaque étape** ; tout est relâché après un échec. Pas de survol ni de vignette par clic. Elle compense par une lecture complète avant et après chaque lot (et, pour une fabrication, avant la prise).
+- **Garde sans capture entre les visites** (assouplissement de l'invariant 3 d'AGENTS.md accepté par le joueur le 2026-12-15 pour D2, étendu à la prise partielle ; corrige l'essai 10.69 où chaque visite coûtait 125 à 250 ms de capture et de confirmation). La confirmation d'écran (capture, même fenêtre, même interface, même géométrie : `read_confirmation`) n'a lieu qu'**avant la première et avant la dernière visite** d'un remplissage, et avant la prise (Maj + clic, visite seule) ; elle est aussi imposée dès que `BATCH_MAX_BLIND` (0,6 s) s'est écoulée depuis la précédente. **Entre deux**, `ScreenInputs.run(..., capture=False)` ne prend aucune trame : seule la garde de l'exécuteur joue, avant **chaque étape** (arrêt d'urgence F8, fenêtre cible la même, au premier plan et non réduite, rectangle client inchangé, délai du plan) ; tout est relâché après un échec. Elle compense par une lecture complète avant et après chaque lot (et, pour une fabrication, avant la prise). **Risque résiduel** : un menu qui se fermerait au milieu d'un lot n'est vu qu'à la confirmation suivante (au plus la durée de `BATCH_MAX_BLIND` plus une visite) ; les clics émis entre-temps iraient dans le monde. La dernière visite de chaque rejeu gare le pointeur dans son **dernier déplacement** (après le relâchement des boutons et de Maj), sans plan de stationnement ni capture de plus : la lecture suivante est faite curseur garé.
 - Aucune entrée n'est jamais renvoyée. Un lot dont la preuve manque reste en attente (`batch_pending`) : seul `reconcile` (lecture, un déplacement du pointeur au plus) ou `resume` le lève.
 - Clic perdu ou mal placé : la lecture le détecte. Nettoyage **borné** seulement après un échec prouvé : pile portée reposée (dans la source, sinon la première case libre du joueur), puis Maj + clic sur chaque case de grille non vide ; relecture. Résultats : `restored` (état d'avant prouvé de nouveau), `done` (`done_after_cleanup` : l'état attendu est prouvé après la repose), `partial` (fabrication plus courte que demandée, cohérente et grille vidée : `data.crafted`), `absent` (état d'avant relu deux fois : rien n'a eu lieu, entretien suspendu), `suspended` (état autre : l'opérateur tranche), `unresolved` (preuve non concluante : `reconcile`).
 - Arrêt d'urgence (F8) ou perte de focus au milieu d'un lot : tout est relâché, l'exception de la session est rapportée comme pour `transfer` (`InputStopped` ou `InputAborted`, `emitted`, `released`), **aucun nettoyage n'est tenté** (les entrées ne sont plus sûres) et le lot reste en attente ; `reconcile` relit sans cliquer et rapporte l'état (`grid_filled`, `cursor_not_empty`, `other_state`, ou `done` si l'effet a eu lieu avant l'interruption).
@@ -117,19 +117,24 @@ Deux actions, exposées **uniquement** comme commandes de la session opérateur 
 
 Constantes de `crafting_actions` : `BATCH_MOVE_SETTLE` = 10 ms après chaque déplacement du pointeur, `BATCH_CLICK_GAP` = 5 ms entre deux clics sur une même case, `BATCH_HOLD` = 20 ms d'appui (minimum du contrôleur ; 10.66 avait mesuré des appuis plus courts), `CLICKS_PER_PLAN` = 8 clics au plus par visite. Mesure faite en solo à 120 images par seconde seulement : à requalifier avec une fréquence d'images plus basse, sur Forge et sur serveur.
 
-Mesures en simulation (stock suffisant, une seule passe) : clics émis, visites (plans d'entrées) et lectures complètes ; la durée d'entrées est la somme des attentes des plans, hors captures, gardes et lectures, que seul le jeu peut mesurer.
+Mesures en simulation (stock suffisant, une seule passe) : clics émis, visites (plans d'entrées), lectures complètes, **captures de confirmation** (trames prises, hors les deux trames de chaque lecture complète) et durée d'entrées (somme des attentes des plans, hors captures, gardes et lectures, que seul le jeu mesure). Avant 10.69, chaque visite confirmait l'écran ; la durée d'entrées ne change pas, c'est le coût des captures (125 à 250 ms chacune en jeu) qui disparaît.
 
-| Fabrication | `n` | Clics | Visites | Lectures | Durée d'entrées prévue |
-| --- | --- | --- | --- | --- | --- |
-| entonnoir (5 lingots + 1 coffre, établi) | 1 | 11 | 11 | 3 | 0,39 s |
-| entonnoir | 2 | 17 | 11 | 3 | |
-| entonnoir | 4 | 29 | 11 | 3 | 0,84 s |
-| coffre (8 planches, établi) | 1 | 11 | 11 | 3 | |
-| coffre | 4 | 35 | 11 | 3 | |
-| planches (1 bûche, établi ou grille 2 x 2) | 1 | 4 | 4 | 3 | |
-| planches | 3 | 6 | 4 | 3 | |
+| Fabrication | `n` | Clics | Visites | Lectures | Captures de confirmation avant, après | Durée d'entrées |
+| --- | --- | --- | --- | --- | --- | --- |
+| entonnoir (5 lingots + 1 coffre, établi) | 1 | 11 | 11 | 3 | 13 puis 3 | 0,39 s |
+| entonnoir | 3 | 23 | 11 | 3 | 13 puis 3 | 0,69 s |
+| coffre (8 planches, établi) | 2 | 19 | 11 | 3 | 13 puis 3 | 0,59 s |
+| planches (1 bûche, établi ou grille 2 x 2) | 2 | 5 | 4 | 3 | 6 puis 3 | 0,21 s |
+| prise partielle `split 10 5 1` | | 7 | 3 | 2 | 4 puis 2 | |
 
-Les clics comptent le remplissage et la prise (une seule suffit quand le jeu fabrique tout ce que la grille permet). L'objectif de D2 (au plus 1 s pour une fabrication, quasi instantané ensuite) ne se juge qu'en jeu, lectures et captures comprises. Une prise partielle seule (`split 10 5 1`) coûte 7 clics et 2 lectures (une avant, une après).
+Les captures de l'« après » sont la première et la dernière visite du remplissage, plus la prise ; les deux plans de stationnement d'avant (un par lecture garée) disparaissent aussi. Les clics comptent le remplissage et la prise (une seule suffit quand le jeu fabrique tout ce que la grille permet). L'objectif de D2 (au plus 1 s pour une fabrication, quasi instantané ensuite) ne se juge qu'en jeu, lectures et captures comprises.
+
+### Curseur, décor du menu, silhouettes (correctifs de 10.69, simulation seulement)
+
+- **Curseur hors du fond** : un pointeur hors du panneau rend `cursor_empty` illisible. La lecture du lot **gare désormais le pointeur** (un déplacement, aucun bouton, au `parking_point` du gabarit : sur le fond uni du panneau, vérifié sur les textures d'inventaire, d'établi, de four et de coffre 1.20.6) quand des cases sont cachées **ou** que le curseur n'est pas prouvé vide alors que le pointeur n'est pas au point de stationnement, puis relit une fois. Si le curseur reste illisible, `cursor_not_empty` et aucun clic. Portée : circuit des lots seulement ; `pickup`, `place`, `transfer_exact`, `hover` et `learn` ne changent pas.
+- **Faux « curseur non vide »** : la preuve par masse (pixels hors palette alignés sur la grille d'interface) comptait le décor réel du fond (silhouette noire du joueur, bouton vert du livre de recettes, flèche et flamme, liseré du panneau). Ces zones connues et le liseré sont exclus de la masse (`MenuTemplate.decor`, positions vanilla 1.20.6 à qualifier en jeu) : le résultat est illisible, jamais « non vide » sans objet ; un objet reconnu ou compté sur le décor reste une pile portée.
+- **Prise partielle vers une grille de fabrication** : la case résultat (et elle seule) change avec la grille ; `SplitPlan.ignored` l'exclut de `verify_split`, du plan et de la lecture `same_state`, et elle n'est jamais cliquée. Curseur vide et toutes les autres cases exactement comme prévu restent exigés.
+- **Silhouettes de l'inventaire** : les cases vides d'armure et de seconde main (`empty_armor_slot_*`, `empty_armor_slot_shield`) sont reconnues vides par comparaison exacte aux textures du client lues depuis les sources de ressources configurées (aucun chemin de version en dur ; absentes, le comportement est celui d'avant, soit 5 cases non lues et un lot suspendu). Seule la case du bon rôle et du bon rang peut être reconnue vide par sa silhouette. Un objet illisible de quantité 1 reste « inconnu » dans le circuit des lots (aucune pile fantôme).
 
 ### Limites
 

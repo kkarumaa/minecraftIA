@@ -580,22 +580,30 @@ class ScreenInputs:
     def holds(self):
         return self._local if self.monitor is None else self.monitor.holds
 
-    def run(self, plan, *, frames=None, focus_first=False, confirm=None):
+    def run(self, plan, *, frames=None, focus_first=False, confirm=None, capture=True):
         """Exécute ``plan`` ; rend un ``InputReport`` ou lève ``InputAborted`` (``InputStopped`` pour F8) après avoir
         relâché toutes les entrées. ``frames`` : trames concordantes d'un plan de clic de menu (``require_fresh``).
         ``confirm(frame)`` (facultatif) examine la trame de confirmation prise par ce plan, avant la première entrée :
-        s'il lève ``InputRefused``, rien n'est émis (garde du clic, E6.3)."""
+        s'il lève ``InputRefused``, rien n'est émis (garde du clic, E6.3).
+
+        ``capture=False`` (lots E8.2, entre deux visites d'un même lot) : **aucune capture** ni confirmation d'écran ;
+        seule la garde de l'exécuteur joue, avant **chaque** étape (arrêt d'urgence F8, fenêtre cible la même et au
+        premier plan, rectangle client inchangé, délai du plan). La fraîcheur d'une trame n'est alors pas exigée :
+        l'appelant l'a établie à la dernière confirmation et borne le délai écoulé depuis. Incompatible avec
+        ``confirm`` (qui examine une trame)."""
+        if not capture and confirm is not None:
+            raise InputRefused("invalid_plan", "Sans capture, aucune trame de confirmation à examiner.")
         validate_plan(plan, self.limits)
         if confirm is not None and not callable(confirm):
             raise InputRefused("invalid_plan", "Contrôle de la trame de confirmation invalide.")
         if not self._busy.acquire(blocking=False):
             raise InputRefused("busy", "Un plan d'entrées est déjà en cours d'exécution.")
         try:
-            return self._run(plan, frames, focus_first, confirm)
+            return self._run(plan, frames, focus_first, confirm, capture)
         finally:
             self._busy.release()
 
-    def _run(self, plan, frames, focus_first, confirm=None):
+    def _run(self, plan, frames, focus_first, confirm=None, capture=True):
         state, failure = _Run(), None
         try:
             holds = self.holds
@@ -605,19 +613,22 @@ class ScreenInputs:
         try:
             self._preflight(state, focus_first)
             target = dict(self.target, input_box=self.desktop.client_box(self.target))
-            state.phase = "confirm"
-            frame = self.source.grab()
-            state.frame_seq = frame.seq
-            if confirm is not None:
-                state.phase = "confirm_check"
-                confirm(frame)
+            frame = None
+            if capture:
+                state.phase = "confirm"
+                frame = self.source.grab()
+                state.frame_seq = frame.seq
+                if confirm is not None:
+                    state.phase = "confirm_check"
+                    confirm(frame)
             holds.arm(self.wall() + plan.max_seconds + DEADLINE_MARGIN)
             state.started_at = self.clock()
             for index, step in enumerate(plan.steps):
                 self._guard(state, target)
                 if index == 0:
-                    state.frame_age = self.clock() - frame.captured_at
-                    require_fresh(plan.scope, state.frame_age, self.limits, frames=frames)
+                    if frame is not None:
+                        state.frame_age = self.clock() - frame.captured_at
+                        require_fresh(plan.scope, state.frame_age, self.limits, frames=frames)
                 elif self.clock() - state.started_at > plan.max_seconds + OVERRUN:
                     raise InputRefused("plan_timeout", "Le plan d'entrées a dépassé sa durée déclarée.")
                 self._step(step, target, state, holds)

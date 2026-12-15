@@ -20,9 +20,15 @@ import hashlib
 import json
 
 from .screen_contracts import FrameLike, Rect
-from .screen_icons import ICON_CONFIDENCE, IconGeometry, fingerprint_icon
-from .screen_observation import Field, Quality
-from .screen_templates import DEFAULT_TOLERANCE, TemplateIconReader, TemplateSet
+from .screen_icons import EMPTY_CONFIDENCE, ICON_CONFIDENCE, IconGeometry, fingerprint_icon
+from .screen_observation import Field, Quality, Source
+from .screen_templates import (
+    DEFAULT_TOLERANCE,
+    SilhouetteSet,
+    TemplateIconReader,
+    TemplateSet,
+    matches_silhouette,
+)
 from .state import Uncertain
 
 IDENTITY_KEY_VERSION = 1
@@ -73,7 +79,7 @@ class CompositeIconReader:
     (``geometry.icon_px`` de côté), comme pour les deux lecteurs composés.
     """
 
-    def __init__(self, geometry, *, learned=None, templates=None, tolerance=DEFAULT_TOLERANCE):
+    def __init__(self, geometry, *, learned=None, templates=None, tolerance=DEFAULT_TOLERANCE, silhouettes=None):
         if not isinstance(geometry, IconGeometry):
             raise Uncertain("Lecteur composite : géométrie d'icône invalide.")
         if learned is not None and (not hasattr(learned, "identify")
@@ -81,7 +87,10 @@ class CompositeIconReader:
             raise Uncertain("Lecteur composite : lecteur d'empreintes invalide ou d'une autre géométrie.")
         if templates is not None and not isinstance(templates, TemplateSet):
             raise Uncertain("Lecteur composite : gabarits invalides.")
+        if silhouettes is not None and not isinstance(silhouettes, SilhouetteSet):
+            raise Uncertain("Lecteur composite : silhouettes invalides.")
         self.geometry, self.learned, self.templates, self.tolerance = geometry, learned, templates, tolerance
+        self.silhouettes = silhouettes if silhouettes is not None and len(silhouettes) else None
         self._template_reader = (TemplateIconReader(templates, geometry, tolerance=tolerance, learned=learned)
                                  if templates is not None and len(templates) else None)
 
@@ -101,7 +110,7 @@ class CompositeIconReader:
         if self.learned is None or not hasattr(self.learned, "with_calibration"):
             raise Uncertain("Lecteur composite : aucun lecteur d'empreintes à enrichir.")
         return CompositeIconReader(self.geometry, learned=self.learned.with_calibration(calibration),
-                                   templates=self.templates, tolerance=self.tolerance)
+                                   templates=self.templates, tolerance=self.tolerance, silhouettes=self.silhouettes)
 
     def fingerprint(self, frame, rect):
         return fingerprint_icon(frame, rect, self.geometry)
@@ -114,6 +123,16 @@ class CompositeIconReader:
     def explain(self, frame: FrameLike, rect: Rect):
         """Résultat détaillé de S1 seule (``TemplateMatch``), ``None`` sans gabarits."""
         return self._template_reader.explain(frame, rect) if self._template_reader is not None else None
+
+    def empty_silhouette(self, frame: FrameLike, rect: Rect, key, *, captured_at: float) -> Field | None:
+        """Champ « case vide » si l'icône ``rect`` est exactement la silhouette de la case ``key`` (``(rôle, rang)``
+        d'une case d'armure ou de seconde main, voir ``screen_templates.SILHOUETTE_TEXTURES``), sinon ``None`` (aucun
+        avis : la lecture ordinaire décide). Sans silhouettes, toujours ``None``."""
+        if self.silhouettes is None or not matches_silhouette(self.silhouettes, key, frame, rect, self.geometry,
+                                                              tolerance=self.tolerance):
+            return None
+        return Field.valid(None, Source.SCREEN, EMPTY_CONFIDENCE, captured_at,
+                           f"case vide : silhouette de la case {key[0]} {key[1]}")
 
     def identify(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
         if self._template_reader is not None:

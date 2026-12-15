@@ -126,6 +126,55 @@ class TestVerifySplit(unittest.TestCase):
         self.assertEqual(ca.verify_split(self.plan, one, True).effect, Effect.EXPECTED)  # une case non lue : tolérée
 
 
+class TestSplitToACraftingGrid(unittest.TestCase):
+    """E8.2 (10.69) : la case résultat change avec le contenu de la grille ; elle seule est ignorée."""
+
+    def setUp(self):
+        self.plan = ca.plan_split(view(stacks={10: (LOG, 5)}), 10, 1, (1,))
+
+    def after(self, **changes):
+        actual = list(self.plan.expected)
+        for index, value in changes.items():
+            actual[int(index.removeprefix("c"))] = value
+        return tuple(actual)
+
+    def test_only_the_result_cell_is_ignored_and_never_clicked(self):
+        self.assertEqual(self.plan.ignored, (0,))
+        self.assertNotIn(0, [click.slot for click in self.plan.clicks])
+        self.assertEqual(ca.plan_split(view(stacks={10: (LOG, 5)}), 10, 1, (11,)).ignored, ())  # case du joueur
+        self.assertEqual(ca.plan_split(view(stacks={1: (LOG, 5)}), 1, 1, (10,)).ignored, (0,))  # source de la grille
+        self.assertEqual(ca.plan_split(view(Interface.INVENTORY, {10: (LOG, 5)}), 10, 1, (3,)).ignored, (0,))
+        self.assertEqual(ca.plan_split(view(Interface.FURNACE, {3: (LOG, 5)}), 3, 1, (0,)).ignored, ())
+
+    def test_a_changed_result_cell_is_expected_and_the_other_cells_stay_exact(self):
+        done = ca.verify_split(self.plan, self.after(c0=(PLANKS, 4)), True)
+        self.assertEqual((done.effect, done.code), (Effect.EXPECTED, "split_done"))
+        for name, value in (("c1", None), ("c1", (LOG, 2)), ("c10", (LOG, 5)), ("c11", (IRON, 1)), ("c9", (LOG, 1))):
+            with self.subTest(cell=name, value=value):
+                verdict = ca.verify_split(self.plan, self.after(c0=(PLANKS, 4), **{name: value}), True)
+                self.assertNotEqual(verdict.effect, Effect.EXPECTED)
+
+    def test_the_cursor_must_still_be_empty_and_the_before_state_is_absent_whatever_the_result(self):
+        self.assertEqual(ca.verify_split(self.plan, self.after(c0=(PLANKS, 4)), False).code, "cursor_not_empty")
+        self.assertEqual(ca.verify_split(self.plan, self.after(c0=(PLANKS, 4)), None).next, Next.REREAD)
+        before = list(self.plan.before)
+        before[0] = (PLANKS, 4)  # une recette que le jeu fabrique déjà : le résultat n'est pas comparé non plus
+        absent = ca.verify_split(self.plan, tuple(before), True)
+        self.assertEqual((absent.effect, absent.code), (Effect.ABSENT, "split_absent"))
+
+    def test_an_unreadable_result_cell_does_not_count_among_the_tolerated_unread_cells(self):
+        many = list(self.plan.expected)
+        for index in (0, 20, 21, 22, 23):
+            many[index] = False
+        self.assertEqual(ca.verify_split(self.plan, tuple(many), True).effect, Effect.EXPECTED)
+        many[24] = False
+        self.assertEqual(ca.verify_split(self.plan, tuple(many), True).code, "unreadable_slot")
+
+    def test_compare_ignores_the_listed_cells_in_both_lists(self):
+        self.assertEqual(ca.compare((None, (IRON, 1)), (False, (IRON, 2)), (0,)), ([1], []))
+        self.assertEqual(ca.compare((None, (IRON, 1)), (False, (IRON, 2))), ([1], [0]))
+
+
 class TestRecipePlacement(unittest.TestCase):
     def test_a_shaped_recipe_is_placed_top_left_in_row_order(self):
         cells = ca.placement(HOPPER_RECIPE, Interface.CRAFTING)
@@ -319,6 +368,20 @@ class TestVisitPlans(unittest.TestCase):
         waits = [s.seconds for s in plan.steps if s.kind is StepKind.WAIT][1:]
         self.assertEqual(waits, [ca.BATCH_HOLD, ca.BATCH_CLICK_GAP, ca.BATCH_HOLD, ca.BATCH_CLICK_GAP, ca.BATCH_HOLD])
         self.assertEqual({s.code for s in plan.steps if s.code is not None}, {RIGHT_BUTTON})
+
+    def test_the_last_move_of_a_visit_can_park_the_pointer_after_every_release(self):
+        plain = ca.plan_visit((100, 120), (1280, 720), RIGHT, 2)
+        parked = ca.plan_visit((100, 120), (1280, 720), RIGHT, 2, park=(900, 60))
+        self.assertEqual(parked.steps[:-1], plain.steps)
+        last = parked.steps[-1]
+        self.assertEqual((last.kind, last.point), (StepKind.MOVE_TO, (900, 60)))
+        shifted = ca.plan_visit((10, 10), (1280, 720), LEFT, 1, shift_code=0x2A, park=(900, 60))
+        kinds = [step.kind for step in shifted.steps]
+        self.assertEqual((kinds[-1], kinds[-2]), (StepKind.MOVE_TO, StepKind.KEY_UP))  # Maj relâchée avant
+        self.assertEqual(shifted.held_after(len(shifted.steps) - 1), frozenset())
+        for park in ((2000, 10), (10,), (1.5, 2), "ab"):
+            with self.subTest(park=park), self.assertRaises(InputRefused):
+                ca.plan_visit((10, 10), (1280, 720), LEFT, 1, park=park)
 
     def test_shift_encloses_the_clicks(self):
         plan = ca.plan_visit((10, 10), (1280, 720), LEFT, 2, shift_code=0x2A)

@@ -206,8 +206,21 @@ class TestSplitFailures(BatchCase):
         self.build(inventory={10: (IRON, 12)}, on_press=close)
         result = self.control.split_slots(10, 2, (1, 2))
         self.assertEqual(result.status, "unresolved")
-        self.assertEqual(len(self.presses()), 3)  # la garde refuse la visite suivante, aucun clic dans le monde
+        # E8.2 (10.69) : entre deux confirmations d'écran, aucune capture : la visite de la case 2 (deux clics) part
+        # encore ; la confirmation avant la dernière visite refuse, aucun clic de plus dans le monde
+        self.assertEqual(len(self.presses()), 5)
         self.assertIsNotNone(self.control.batch_pending)
+        self.assertReleased()
+
+    def test_a_menu_closed_in_the_middle_is_seen_by_the_next_visit_when_every_visit_confirms(self):
+        def close(game, press, event):
+            if press == 3:
+                game.source.world = True
+        self.build(inventory={10: (IRON, 12)}, on_press=close)
+        with mock.patch("runtime.screen_batch.BATCH_MAX_BLIND", 0.0):  # l'ancienne garde : une confirmation par visite
+            result = self.control.split_slots(10, 2, (1, 2))
+        self.assertEqual(result.status, "unresolved")
+        self.assertEqual(len(self.presses()), 3)
         self.assertReleased()
 
     def test_f8_in_the_middle_releases_everything_and_leaves_the_batch_pending(self):
@@ -252,6 +265,265 @@ class TestSplitFailures(BatchCase):
         result = self.control.split_slots(10, 2, (1,))
         self.assertEqual((result.status, result.reason), ("refused", "pending"))
         self.assertEqual(self.control.pickup_slot(10).reason, "pending")
+        self.assertNoClick()
+
+
+class TestCapturesAndGuard(BatchCase):
+    """E8.2 (10.69) : garde sans capture entre les visites, confirmation au début, à la fin et autour de la prise."""
+
+    # Avant 10.69 : une capture de confirmation par visite (et une de plus pour le stationnement des lectures).
+    BEFORE = {"entonnoir n=1": 19, "entonnoir n=3": 19, "coffre n=2": 19, "planches n=2": 12, "split": 8}
+
+    def captures(self, result):
+        """Captures de confirmation d'un lot : trames prises, moins deux par lecture complète (rafale de deux)."""
+        return self.source.grabs - 2 * result.reads
+
+    def run_fill(self, inventory, recipe, quantity, kind="crafting"):
+        self.build(kind, inventory=inventory)
+        result = self.control.craft_items(recipe, quantity)
+        self.assertEqual(result.status, "done", result)
+        return result
+
+    def test_a_fill_confirms_the_screen_only_at_the_first_and_last_visit_and_at_the_take(self):
+        cases = {"entonnoir n=1": ({10: (IRON, 12), 11: (CHEST, 3)}, HOPPER_RECIPE, 1),
+                 "entonnoir n=3": ({10: (IRON, 30), 11: (CHEST, 5)}, HOPPER_RECIPE, 3),
+                 "coffre n=2": ({10: (PLANKS, 32)}, CHEST_RECIPE, 2),
+                 "planches n=2": ({10: (LOG, 5)}, PLANKS_RECIPE, 2)}
+        for name, (inventory, recipe, quantity) in cases.items():
+            with self.subTest(name=name):
+                result = self.run_fill(inventory, recipe, quantity)
+                self.assertEqual((result.reads, self.captures(result)), (3, 3))  # premier, dernier remplissage ; prise
+                self.assertLess(self.source.grabs, self.BEFORE[name])
+                visits = [e for e in self.control.journal if e.reason == "batch_visit"]
+                blind = [e for e in visits if "(sans capture)" in e.detail]
+                self.assertEqual(len(blind), result.plans - 3)
+                self.assertNotIn("(sans capture)", visits[0].detail)
+                self.assertNotIn("(sans capture)", visits[result.plans - 2].detail)  # dernière visite du remplissage
+                self.assertNotIn("(sans capture)", visits[-1].detail)  # la prise
+
+    def test_the_guard_of_the_executor_still_runs_before_every_step_of_a_blind_visit(self):
+        from minecraftia.crafting_actions import plan_visit
+        self.build(inventory={10: (IRON, 12)})
+        plan = plan_visit((100, 100), (1280, 720), "right", 3)
+        grabs, guards = self.source.grabs, self.desktop.guards
+        report = self.control.inputs.run(plan, frames=2, capture=False)
+        self.assertEqual(self.source.grabs, grabs)  # aucune capture
+        self.assertGreaterEqual(self.desktop.guards - guards, len(plan.steps))  # une garde avant chaque étape
+        self.assertEqual((report.frame_seq, report.completed), (-1, len(plan.steps)))
+        self.assertReleased()
+
+    def test_the_pointer_is_parked_by_the_last_move_of_the_last_visit_without_a_parking_plan(self):
+        self.build(inventory={10: (IRON, 12)})
+        result = self.control.split_slots(10, 5, (1,))
+        self.assertEqual(result.status, "done")
+        self.assertEqual(self.source.cursor.client_xy, self.source.park)
+        self.assertEqual([e for e in self.control.journal if e.reason == "batch_parked"], [])
+        self.assertEqual(self.captures(result), 2)  # première et dernière visites : deux captures au lieu de trois
+        self.assertLess(self.source.grabs, self.BEFORE["split"])
+
+    def test_a_long_blind_stretch_forces_a_confirmation(self):
+        self.build(inventory={10: (IRON, 30), 11: (CHEST, 5)})
+        with mock.patch("runtime.screen_batch.BATCH_MAX_BLIND", 0.0):
+            result = self.control.craft_items(HOPPER_RECIPE, 3)
+        self.assertEqual(result.status, "done")
+        self.assertEqual(self.captures(result), result.plans)  # une capture par visite, comme avant 10.69
+        self.assertEqual(self.source.grabs, self.BEFORE["entonnoir n=3"] - 2)  # moins les 2 plans de stationnement
+
+    def test_f8_between_two_blind_visits_stops_before_any_further_input(self):
+        def stop(game, press, event):
+            if press == 2:  # dernier appui de la visite de la case 1 : la visite suivante ne doit rien émettre
+                self.desktop.stop_file = True
+        self.build(inventory={10: (IRON, 12)}, on_press=stop)
+        with self.assertRaises(InputStopped) as caught:
+            self.control.split_slots(10, 2, (1, 2, 3))
+        self.assertReleased()
+        self.assertEqual(len(self.presses()), 2)
+        self.assertEqual(self.control.batch_pending.action, "split")
+        self.assertFalse(caught.exception.emitted and self.control.inputs.holds.owned())
+
+    def test_loss_of_focus_between_two_blind_visits_stops_the_clicks_and_is_not_resent(self):
+        def lose(game, press, event):
+            if press == 3:  # visite de la case 1 (deux appuis) achevée : la visite de la case 2 est sans capture
+                self.desktop.lost_focus_at = 0.0
+        self.build(inventory={10: (IRON, 12)}, on_press=lose)
+        with self.assertRaises(InputAborted) as caught:
+            self.control.split_slots(10, 2, (1, 2, 3))
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("focus_lost", True))
+        self.assertEqual(len(self.presses()), 3)  # rien de plus : la garde de la visite sans capture refuse
+        self.assertReleased()
+        self.assertIsNotNone(self.control.batch_pending)
+        self.desktop.lost_focus_at = None
+        report = self.control.reconcile_batch()  # la relecture ne clique jamais
+        self.assertEqual(len(self.presses()), 3)
+        self.assertEqual(report.status, "suspended")
+
+    def test_a_window_that_stops_being_the_foreground_between_visits_is_refused_by_the_guard(self):
+        def swap(game, press, event):
+            if press == 3:
+                self.desktop.lost_focus_at = 0.0  # le garde du bureau : plus la même fenêtre ou plus au premier plan
+        self.build(inventory={10: (IRON, 12)}, on_press=swap)
+        with self.assertRaises(InputAborted):
+            self.control.split_slots(10, 2, (1, 2, 3))
+        self.assertEqual(len(self.presses()), 3)
+        self.assertReleased()
+
+    def test_the_executor_refuses_a_blind_plan_with_a_confirmation(self):
+        self.build(inventory={10: (IRON, 12)})
+        from minecraftia.crafting_actions import plan_visit
+        from minecraftia.screen_input import InputRefused
+        plan = plan_visit((100, 100), (1280, 720), "left", 1)
+        with self.assertRaises(InputRefused):
+            self.control.inputs.run(plan, frames=2, capture=False, confirm=lambda frame: None)
+        self.assertNoClick()
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lecture du curseur : stationnement, décor, illisible
+# ---------------------------------------------------------------------------------------------------
+
+class TestCursorParking(BatchCase):
+    def outside(self):
+        self.source.cursor = CursorState(True, (20, 20))
+
+    def decor_point(self):
+        left, top = self.source.park[0] - 156 * self.source.scale, self.source.park[1] - 9 * self.source.scale
+        return CursorState(True, (left + 114 * self.source.scale, top + 70 * self.source.scale))
+
+    def old_rule(self):
+        """Avant 10.69 : le pointeur n'est garé que si des cases sont cachées."""
+        from runtime import screen_batch
+        return mock.patch.object(screen_batch.Batch, "_must_park",
+                                 lambda self, read, layout: screen_batch.needs_parking(read.interface, read.cursor,
+                                                                                       layout.scale))
+
+    def test_a_pointer_outside_the_panel_used_to_refuse_the_lot_and_is_now_parked_then_read(self):
+        self.build(inventory={10: (IRON, 12)})
+        self.outside()
+        with self.old_rule():
+            old = self.control.split_slots(10, 2, (1,))
+        self.assertEqual((old.status, old.reason), ("refused", "cursor_not_empty"))
+        self.assertNoClick()
+        self.outside()
+        result = self.control.split_slots(10, 2, (1,))
+        self.assertEqual((result.status, result.reason), ("done", "split_done"))
+        self.assertEqual([e.reason for e in self.control.journal if e.reason == "batch_parked"], ["batch_parked"])
+        self.assertEqual(self.slots(10, 1), [(IRON, 10), (IRON, 2)])
+
+    def test_the_same_holds_for_a_craft_and_the_two_by_two_grid(self):
+        self.build("inventory", inventory={10: (LOG, 5)})
+        self.outside()
+        result = self.control.craft_items(PLANKS_RECIPE, 2)
+        self.assertEqual((result.status, self.total(PLANKS)), ("done", 8))
+
+    def test_a_cursor_that_stays_unreadable_after_parking_refuses_without_any_click(self):
+        self.build(inventory={10: (IRON, 12)})
+        self.outside()
+        real = self.desktop.on_input
+        self.desktop.on_input = lambda event: None if event[0] == "point" else real(event)  # le pointeur ne bouge pas
+        result = self.control.split_slots(10, 2, (1,))
+        self.assertEqual((result.status, result.reason), ("refused", "cursor_not_empty"))
+        self.assertNoClick()
+        self.assertIsNone(self.control.batch_pending)
+        self.assertEqual(self.source.cursor.client_xy, (20, 20))
+        craft = self.control.craft_items(PLANKS_RECIPE, 1)
+        self.assertEqual(craft.status, "refused")
+        self.assertNoClick()
+
+    def test_a_pointer_on_the_decor_of_the_panel_is_parked_before_any_decision(self):
+        self.build("inventory", inventory={10: (LOG, 5)}, decor=True)
+        self.source.cursor = self.decor_point()
+        self.assertEqual(self.control.craft_items(PLANKS_RECIPE, 1).status, "done")
+        self.assertEqual([e.reason for e in self.control.journal if e.reason == "batch_parked"], ["batch_parked"])
+        self.assertEqual(self.total(PLANKS), 4)
+
+    def test_the_false_not_empty_of_the_decor_is_reproduced_without_both_fixes_and_never_with_them(self):
+        from minecraftia import screen_menus
+        self.build("inventory", inventory={10: (LOG, 5)}, decor=True)
+        self.source.cursor = self.decor_point()
+        with self.old_rule(), mock.patch.object(screen_menus, "_decor_mask",
+                                                lambda layout, rect: __import__("numpy").zeros(
+                                                    (rect.height, rect.width), dtype=bool)):
+            old = self.control.craft_items(PLANKS_RECIPE, 1)
+        self.assertEqual((old.status, old.reason), ("refused", "cursor_not_empty"))  # « non vide » sans objet
+        self.assertNoClick()
+        self.assertIsNone(self.source.carried)
+
+    def test_a_real_carried_stack_found_at_the_start_is_still_not_empty(self):
+        self.build(inventory={10: (IRON, 12)})
+        self.source.carried = (IRON, 3)
+        self.source.cursor = CursorState(True, self.source.park)
+        result = self.control.split_slots(10, 2, (1,))
+        self.assertEqual((result.status, result.reason), ("refused", "cursor_not_empty"))
+        self.assertNoClick()
+
+
+# ---------------------------------------------------------------------------------------------------
+# Prise partielle vers la grille de fabrication
+# ---------------------------------------------------------------------------------------------------
+
+class TestSplitToTheGrid(BatchCase):
+    def test_a_split_to_the_workbench_grid_ignores_the_changing_result_and_never_clicks_it(self):
+        self.build(inventory={10: (LOG, 5)})
+        result = self.control.split_slots(10, 1, (1,))
+        self.assertEqual((result.status, result.reason), ("done", "split_done"))
+        self.assertEqual(self.slots(0, 1, 10), [(PLANKS, 4), (LOG, 1), (LOG, 4)])  # le résultat a bien changé
+        self.assertEqual([e for e in self.game.effects if len(e) > 1 and e[1] == 0], [])  # jamais cliqué
+        self.assertIsNone(self.source.carried)
+        self.assertReleased()
+
+    def test_the_two_by_two_grid_and_the_source_in_the_grid_behave_the_same(self):
+        self.build("inventory", inventory={10: (LOG, 5)})
+        self.assertEqual(self.control.split_slots(10, 2, (1, 2)).status, "done")
+        self.assertEqual(self.slots(0, 1, 2, 10), [None, (LOG, 2), (LOG, 2), (LOG, 1)])  # deux bûches : aucune recette
+        self.build("inventory", inventory={1: (LOG, 1), 10: (LOG, 5)})
+        self.assertEqual(self.control.split_slots(10, 1, (2,)).status, "done")
+
+    def test_the_old_comparison_failed_on_the_result_cell(self):
+        import dataclasses
+
+        from runtime import screen_batch
+        self.build(inventory={10: (LOG, 5)})
+        real = screen_batch.plan_split
+        with mock.patch.object(screen_batch, "plan_split",
+                               lambda *a, **k: dataclasses.replace(real(*a, **k), ignored=())):
+            result = self.control.split_slots(10, 1, (1,))
+        self.assertEqual((result.status, result.reason), ("suspended", "other_state"))  # avant 10.69
+
+    def test_any_other_wrong_cell_is_still_detected(self):
+        self.build(inventory={10: (LOG, 12)}, lost={3})  # un clic droit perdu : 1 bûche au lieu de 2 dans la grille
+        result = self.control.split_slots(10, 2, (1, 2))
+        self.assertEqual((result.status, result.reason), ("suspended", "other_state"))
+        self.assertEqual(len(self.presses()), 6)
+
+    def test_a_split_not_touching_the_grid_still_compares_every_cell(self):
+        self.build(inventory={10: (IRON, 12)})
+        self.assertEqual(self.control.split_slots(10, 2, (11,)).status, "done")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Silhouettes de l'inventaire
+# ---------------------------------------------------------------------------------------------------
+
+class TestInventorySilhouettes(BatchCase):
+    def test_five_unread_silhouette_cells_used_to_suspend_every_action(self):
+        self.build("inventory", inventory={10: (IRON, 12)}, silhouettes="drawn")
+        result = self.control.split_slots(10, 5, (1,))
+        self.assertNotEqual(result.status, "done")
+        self.assertIn("unreadable_slot", [e.reason for e in self.control.journal if e.kind == "verification"])
+
+    def test_with_the_silhouettes_read_as_empty_the_actions_prove_normally(self):
+        self.build("inventory", inventory={10: (IRON, 12)}, silhouettes="read")
+        result = self.control.split_slots(10, 5, (1,))
+        self.assertEqual((result.status, result.reason), ("done", "split_done"))
+        self.assertEqual(self.slots(5, 6, 7, 8, 9), [None] * 5)
+        self.build("inventory", inventory={10: (LOG, 5)}, silhouettes="read")
+        crafted = self.control.craft_items(PLANKS_RECIPE, 2)
+        self.assertEqual((crafted.status, self.total(PLANKS)), ("done", 8))
+
+    def test_a_silhouette_slot_is_never_a_source_or_a_destination(self):
+        self.build("inventory", inventory={10: (IRON, 12)}, silhouettes="read")
+        for source, dests in ((10, (5,)), (10, (8,)), (6, (1,)), (9, (6,))):
+            self.assertEqual(self.control.split_slots(source, 1, dests).reason, "slot_not_allowed")
         self.assertNoClick()
 
 

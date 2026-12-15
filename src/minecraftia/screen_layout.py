@@ -33,6 +33,8 @@ HOTBAR_DY = 58  # de la première ligne de l'inventaire à la barre rapide (3 x 
 MIN_LATTICE_FRAMES = 9  # cadres au pas de 18 pour parler d'un menu à cases (une rangée au moins)
 PANEL_PROBE_COLUMNS = (2, 4, 6)  # colonnes (px GUI du bord gauche du fond) qui servent à mesurer le haut du fond
 PARK_OFFSET = (156, 9)  # point neutre dans le bandeau supérieur du fond, px GUI du coin du fond (hypothèse)
+PANEL_BORDER = 3  # px GUI : liseré du fond (noir, blanc, gris foncé), jamais de la couleur du fond (mesuré en 1.20.6)
+PANEL_ORIGIN = (7, 83)  # px GUI : ancre (cadre de la première case du joueur) depuis le coin du fond des types vanilla
 
 
 def _color_ok(value):
@@ -207,10 +209,18 @@ class MenuTemplate:
     gui: tuple[int, int, int, int]  # dx, dy, largeur, hauteur du fond
     title: tuple[int, int, int]  # dx, dy, largeur de la bande du titre
     arrow: tuple[int, int, int, int] | None = None  # four : flèche de progression (dx, dy, largeur, hauteur)
+    # Décor dessiné **par le jeu** sur le fond (silhouette du joueur, bouton du livre de recettes, flamme) : rectangles
+    # (dx, dy, largeur, hauteur) en px GUI relatifs à l'ancre, hypothèses vanilla 1.20.6 à qualifier. Leurs pixels ne
+    # prouvent jamais un objet porté (``screen_menus._read_cursor``).
+    decor: tuple[tuple[int, int, int, int], ...] = ()
 
     def __post_init__(self):
         if len(self.slots) < 36 + 1 or any(not isinstance(s, SlotSpec) for s in self.slots):
             raise Uncertain("Disposition d'interface invalide.")
+        if (not isinstance(self.decor, tuple)
+                or any(not (isinstance(r, tuple) and len(r) == 4 and all(type(v) is int for v in r)
+                            and r[2] > 0 and r[3] > 0) for r in self.decor)):
+            raise Uncertain("Disposition d'interface : décor invalide.")
 
     @property
     def container_size(self):
@@ -238,27 +248,41 @@ def chest_template(rows, gap=CONTAINER_GAP):
                         gui=(-7, gui_dy, 176, 101 + GUI_PITCH * rows + gap), title=(1, gui_dy + 6, 160))
 
 
+def _panel_rect(x, y, width, height):
+    """Rectangle donné en px GUI depuis le coin du fond, converti en px GUI relatifs à l'ancre."""
+    return x - PANEL_ORIGIN[0], y - PANEL_ORIGIN[1], width, height
+
+
+# Décor vanilla 1.20.6 (coordonnées du fond) : silhouette du joueur (26, 8, 49 x 70) et bouton du livre de recettes
+# (104, 61, 20 x 18) dans l'inventaire ; bouton du livre dans l'établi (5, 35) et le four (20, 49), flamme du four
+# (56, 36, 14 x 14). Le fond baké du jeu y est noir ou un sprite : jamais un objet.
+INVENTORY_DECOR = (_panel_rect(26, 8, 49, 70), _panel_rect(104, 61, 20, 18))
+CRAFTING_DECOR = (_panel_rect(5, 35, 20, 18),)
+FURNACE_DECOR = (_panel_rect(20, 49, 20, 18), _panel_rect(56, 36, 14, 14))
+
+
 def _inventory_template():
     container = ((SlotSpec(146, -56, False, "result"),)
                  + tuple(SlotSpec(90 + 18 * (i % 2), -66 + 18 * (i // 2), True, "craft") for i in range(4))
                  + tuple(SlotSpec(0, -76 + 18 * i, True, "armor") for i in range(4))
                  + (SlotSpec(69, -22, True, "offhand"),))
     return MenuTemplate("inventory", Interface.INVENTORY, container + _player_slots(), (-7, -83, 176, 166),
-                        (90, -77, 72))
+                        (90, -77, 72), decor=INVENTORY_DECOR)
 
 
 def _crafting_template():
     container = (SlotSpec(116, -49, False, "result"),) + tuple(
         SlotSpec(22 + 18 * (i % 3), -67 + 18 * (i // 3), True, "craft") for i in range(9))
     return MenuTemplate("crafting", Interface.CRAFTING, container + _player_slots(), (-7, -83, 176, 166),
-                        (21, -77, 100))
+                        (21, -77, 100), decor=CRAFTING_DECOR)
 
 
 def _furnace_template():
     container = (SlotSpec(48, -67, True, "input"), SlotSpec(48, -31, True, "fuel"),
                  SlotSpec(108, -49, False, "output"))
     return MenuTemplate("furnace", Interface.FURNACE, container + _player_slots(), (-7, -83, 176, 166),
-                        (1, -77, 160), arrow=(72, -49, 24, 17))
+                        (1, -77, 160), arrow=(72, -49, 24, 17),
+                        decor=FURNACE_DECOR)
 
 
 DEFAULT_TEMPLATES = (chest_template(3), chest_template(6), _inventory_template(), _crafting_template(),
@@ -286,6 +310,13 @@ class MeasuredLayout:
     regions: Mapping[str, Rect] = field(default_factory=dict)
     matched: int = 0  # cadres standard retrouvés
     expected: int = 0  # cadres standard attendus
+    decor: tuple[Rect, ...] = ()  # décor du jeu sur le fond (``MenuTemplate.decor``), en pixels client
+
+    @property
+    def border(self):
+        """Liseré du fond (``PANEL_BORDER`` px GUI) : bande extérieure de la région ``gui``, ou ``None``."""
+        gui = self.regions.get("gui")
+        return (gui, PANEL_BORDER * self.scale) if gui is not None else None
 
     def __post_init__(self):
         object.__setattr__(self, "regions", MappingProxyType(dict(self.regions)))
@@ -465,5 +496,7 @@ def _build(template, anchor, scale, size, found, matched):
     if not all(r.within(*size) for r in regions.values()):
         return None
     framed = sum(1 for s in template.slots if s.framed)
+    decor = tuple(Rect(anchor[0] + dx * scale, anchor[1] + dy * scale, w * scale, h * scale)
+                  for dx, dy, w, h in template.decor)
     return MeasuredLayout(template.kind, template, scale, size, anchor, tuple(rects), tuple(verified), regions,
-                          matched, framed)
+                          matched, framed, decor)
