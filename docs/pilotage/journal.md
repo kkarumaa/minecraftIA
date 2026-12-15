@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Heure exposée à la manageuse et clé de pause
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Appliquer les décisions du joueur sur E8.4.
+- **Réalisé** — `22dfc3b` : champ additif `context.observation.day_clock` (protocole v1), clé facultative `pause_stops_time` (validée au chargement, hors `asdict(Config)` comme `screen`), décisions consignées dans `etat.md`.
+- **Vérifications** — Simulation : 2 034 tests sans échec (agent), fichier d’arrêt non recréé ; ruff et 191 tests ciblés relancés par le chef de projet.
+- **Décisions** — Joueur : exposer l’heure à la manageuse, clé de pause, qualification des seuils de nuit en jeu.
+- **Non terminé / blocages** — Essai en jeu de `time` et `sleep` (autorisé par le joueur).
+- **Passation** — Essai en jeu de `time` et `sleep`, séquence de la section E8.4 de `docs/fabrication-cuisson.md`.
+
 ## 2026-12-15 — E8.4 en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification Haiku.
