@@ -225,6 +225,11 @@ class ScreenAdapter:
             raise Uncertain("Une nuit lue dans le ciel est exigée.")
         self.sky_night = sky
 
+    def attest_night(self, session_id, reason):
+        """Retient une nuit établie par l'heure estimée (``DayClock``, intervalle dans la fenêtre de sommeil)
+        pour le clic qui suit, avec les mêmes bornes que ``attest_sky`` (session, vue de jeu, ``SKY_VALIDITY`` s)."""
+        self.attest_sky(SkyRead("nuit", reason, session_id, self.clock()))
+
     def clear_sky(self):
         self.sky_night = None
 

@@ -2400,10 +2400,13 @@ def _sleep_command(control, engine, config, desktop, rest):
     entrée ; preuve par l'écran du lit lu sur une observation distincte, puis réveil attendu par lectures seules.
 
     Phase (E8.4) : confirmée par le compteur (réveil observé), elle suffit. Sinon, l'estimation de l'heure tranche
-    d'abord (jour certain : ``not_night`` sans bouger) ; puis le regard est levé pour lire le ciel (``look_for_sky``,
-    bornée) et revient sur le lit : le clic n'est proposé que si le ciel levé est « nuit » **et** si le lit autorisé
-    est de nouveau le bloc visé relu par F3 (``sleep_blocker`` complet sur une lecture neuve). Un ciel « jour » refuse
-    ``not_night`` ; un ciel indécidable, un retour manqué ou une durée dépassée refusent sans clic. La nuit lue
+    d'abord : jour certain, ``not_night`` sans bouger ; **nuit certaine avec sa marge** (tout l'intervalle dans la
+    fenêtre de sommeil au seuil clair), on s'y fie sans regard levé ni ciel ; heure inconnue, abandonnée ou
+    ambiguë (intervalle à cheval sur le début ou la fin de la nuit) : le regard est levé pour lire le ciel
+    (``look_for_sky``, bornée) et revient sur le lit : le clic n'est proposé que si le ciel levé est « nuit » **et**
+    si le lit autorisé est de nouveau le bloc visé relu par F3 (``sleep_blocker`` complet sur une lecture neuve). Un
+    ciel « jour » refuse ``not_night`` ; un ciel indécidable, un retour manqué ou une durée dépassée refusent sans
+    clic. La nuit retenue (ciel ou heure)
     n'est retenue que pour ce clic (``SKY_VALIDITY`` s, même session) puis oubliée."""
     if rest:
         return {"status": "refused", "reason": "sleep : aucun argument."}
@@ -2414,10 +2417,20 @@ def _sleep_command(control, engine, config, desktop, rest):
         if blocker is not None:
             return {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
         estimate = getattr(control, "day_estimate", None)
-        if estimate is not None and estimate().night() is False:
+        known = estimate().night() if estimate is not None else None
+        if known is False:
             return {"status": "refused", "code": "not_night", "day": _day(control),
                     "reason": "L'heure estimée dit certainement « jour » : le jeu refuserait (« You can only sleep at "
                               "night »). Aucun regard levé."}
+        if known is True:
+            # Heure connue (base d'un réveil observé) qui annonce la nuit avec sa marge : tout l'intervalle est dans la
+            # fenêtre de sommeil, seuil clair (le plus tardif, météo non lue). On s'y fie : ni regard levé ni ciel.
+            control.observer.attest_night(before.session_id, "heure estimée : nuit établie avec sa marge")
+            try:
+                return _sleep_click(control, engine, config, desktop, None,
+                                    clock={"night": True, "source": "day_clock", "day": _day(control)})
+            finally:
+                control.observer.clear_sky()
         origin = (before.reading.yaw, before.reading.pitch)
         look = look_for_sky(control, desktop, origin)
         sky_reading = look.to_dict()
@@ -2440,12 +2453,14 @@ def _sleep_command(control, engine, config, desktop, rest):
             clear()
 
 
-def _sleep_click(control, engine, config, desktop, sky_reading):
+def _sleep_click(control, engine, config, desktop, sky_reading, clock=None):
     """Dernière lecture, blocage complet puis le clic unique : le lit autorisé doit être visé sur une lecture neuve."""
     before = engine.observe()
     blocker = sleep_blocker(config, before)
     if blocker is not None:
         refused = {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
+        if clock is not None:
+            refused["clock"] = clock
         if sky_reading is not None:
             refused["sky"] = sky_reading
             if blocker[0] in ("bed_not_targeted", "bed_not_authorized"):
@@ -2454,6 +2469,8 @@ def _sleep_click(control, engine, config, desktop, sky_reading):
     result = _plain(engine.propose("sleep", {}, before))
     if sky_reading is not None:
         result["sky"] = sky_reading
+    if clock is not None:
+        result["clock"] = clock
     if result.get("status") == "confirmed":
         result["wake"] = await_wake(control, desktop, wait=SLEEP_WAIT, poll=SLEEP_POLL)
         result["day"] = _day(control)

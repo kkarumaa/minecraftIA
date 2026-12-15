@@ -172,8 +172,10 @@ class TestSleepCommand(SleepCase):
 
     def test_an_unreadable_phase_never_clicks_the_bed(self):
         """Phase non confirmée par le compteur : ``sleep`` lève le regard lire le ciel (``test_sleep_sky``) ; ici le
-        regard simulé n'obtient pas la rotation prouvée (aucune caméra simulée) : refus, aucun clic droit."""
+        regard simulé n'obtient pas la rotation prouvée (aucune caméra simulée) : refus, aucun clic droit. Heure
+        inconnue ici : une base connue de nuit suffirait sans regard (``test_sleep_sky``)."""
         self.control.observer.config = dataclasses.replace(self.control.observer.config, phase=self.unknown_phase)
+        self.control.observer.day_clock.reset("test : aucun réveil observé")
         self.run_session("sleep")
         (sleep,) = self.results()
         self.assertEqual((sleep["status"], sleep["code"]), ("refused", "sky_look_failed"))

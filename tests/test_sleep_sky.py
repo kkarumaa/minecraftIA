@@ -147,6 +147,7 @@ class SkyCase(SleepCase):
         super().setUp()
         adapter = self.control.observer
         adapter.config = dataclasses.replace(adapter.config, phase=self.new_session_phase)
+        adapter.day_clock.reset("session neuve : aucun réveil observé")
         self.up = {"nuit": fx.with_sky(world(up()), "nuit"), "jour": fx.with_sky(world(up()), "jour"),
                    None: world(up())}
         self.sky = "nuit"  # ciel que montre la scène levée
@@ -201,18 +202,81 @@ class TestRaisedLookSleep(SkyCase):
         self.assertEqual(order[:2], ["look", "look"])
         self.assertGreater(buttons[0], 1)
 
-    def test_an_estimate_that_says_night_still_reads_the_sky(self):
-        self.go("night")
-        self.stage.update(phase="nuit", tick=13500)
-        self.control.observer.config = dataclasses.replace(self.control.observer.config, phase=self.phase)
-        self.control.observe_report(False)  # base de l'heure : nuit
-        self.assertEqual(self.control.day_estimate().night(), True)
-        self.control.observer.config = dataclasses.replace(self.control.observer.config,
-                                                           phase=self.new_session_phase)
+    def set_clock(self, low, high, *, age=0.0):
+        """Base de l'heure posée à la main : intervalle de ticks ``[low, high]`` lu ``age`` s plus tôt."""
+        clock = self.control.observer.day_clock
+        clock._low, clock._high, clock._state = float(low), float(high), "running"
+        clock._at = self.control.observer.clock() - age
+        clock._reason = "test"
+
+    def test_a_known_night_with_its_margin_is_trusted_without_any_gaze_or_sky(self):
+        self.set_clock(13300, 13400)
+        self.assertIs(self.control.day_estimate().night(), True)
         self.run_session("sleep")
         (sleep,) = self.results()
         self.assertEqual(sleep["status"], "confirmed", sleep)
+        self.assertEqual(self.looks, [])  # aucun mouvement de regard
+        self.assertNotIn("sky", sleep)
+        self.assertEqual((sleep["clock"]["night"], sleep["clock"]["source"]), (True, "day_clock"))
+        self.assertEqual(len(self.clicks()), 1)
+        self.assertEqual(self.effects, ["sleep"])
+        self.assertEqual(sleep["wake"]["status"], "woke", sleep["wake"])
+        self.assertIsNone(self.control.observer.sky_night)
+
+    def test_a_known_night_still_keeps_every_other_refusal(self):
+        self.set_clock(13300, 13400)
+        self.back_scene = world(dataclasses.replace(BED_SPEC, target=None, target_type=None))
+        self.source.show(self.back_scene, self.hidden)
+        self.run_session("sleep")
+        (sleep,) = self.results()
+        self.assertEqual((sleep["status"], sleep["code"]), ("refused", "bed_not_targeted"))
+        self.assertEqual((self.looks, self.clicks()), ([], []))
+        self.assertIsNone(self.control.observer.sky_night)
+
+    def test_the_last_night_ticks_and_the_threshold_use_the_latest_clear_bounds(self):
+        for low, high, trusted in ((12542, 12560, True), (12400, 12560, False), (23400, 23459, True),
+                                   (23400, 23470, False)):
+            with self.subTest(low=low, high=high):
+                self.set_clock(low, high)
+                self.assertIs(self.control.day_estimate().night(), True if trusted else None)
+
+    def test_an_interval_straddling_the_start_or_the_end_of_the_night_reads_the_sky(self):
+        """Choix : regard levé (et non refus ``not_night`` ou attente) : l'heure ne tranche pas, le ciel est la seule
+        preuve indépendante, et il refuse lui-même (indécidable ou jour) sans clic ; refuser d'emblée empêcherait de
+        dormir dans toute la zone d'ambiguïté (± quelques secondes à plusieurs minutes de jeu selon la dérive)."""
+        for low, high in ((12400, 12700), (23300, 23600)):
+            with self.subTest(low=low, high=high):
+                self.looks.clear()
+                self.effects.clear()
+                self.set_clock(low, high)
+                self.assertIsNone(self.control.day_estimate().night())
+                self.run_session("sleep")
+                self.assertEqual(len(self.looks), 2)
+                self.assertEqual(self.results()[-1]["sky"]["status"], "night")
+                self.setUp()
+
+    def test_a_stale_known_time_reads_the_sky(self):
+        self.set_clock(23000, 23050, age=100.0)  # 100 s sans lecture : intervalle élargi de 2000 ticks
+        self.assertIsNone(self.control.day_estimate().night())
+        self.run_session("sleep")
+        (sleep,) = self.results()
         self.assertEqual(len(self.looks), 2)
+        self.assertEqual(sleep["status"], "confirmed", sleep)
+        self.assertNotIn("clock", sleep)
+
+    def test_an_abandoned_base_reads_the_sky(self):
+        self.control.observer.day_clock.reset("test : base abandonnée")
+        self.assertFalse(self.control.day_estimate().known)
+        self.run_session("sleep")
+        self.assertEqual(len(self.looks), 2)
+
+    def test_a_known_night_clock_attestation_expires_like_a_sky_reading(self):
+        self.set_clock(13300, 13400)
+        adapter = self.control.observer
+        adapter.attest_night(self.engine.observe().session_id, "test")
+        self.assertEqual(self.engine.observe().reading.phase, "nuit")
+        adapter.sky_night = dataclasses.replace(adapter.sky_night, captured_at=adapter.clock() - SKY_VALIDITY - 1)
+        self.assertIsNone(self.engine.observe().reading.phase)
 
     def test_a_day_sky_refuses_not_night_without_any_click_and_gives_the_gaze_back(self):
         self.sky = "jour"
