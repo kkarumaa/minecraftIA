@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Retours de la manageuse et parcours MCP en vanilla
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement délégué à Sonnet, vérification indépendante à Haiku ; manageuse Claude sans fenêtre (`claude -p`) ; agent local Ollama `qwen3.5:9b`.
+- **Objectif de la session** — Reprise (état, journal et `git` concordants sur `5fc4d07`) ; sur choix du joueur, corriger les retours de la manageuse (ajouts au protocole v1 approuvés), puis qualifier le parcours MCP en vanilla 1.20.6 (essai autorisé).
+- **Réalisé** — `5a9dc49` : `context.foreground`, codes `focus_lost` et `input_lock_held`, `local_agent` dans les requêtes déléguées et `mission_status`, `transfer_status` nul sans `transfer`, preuve différée d’un coffre refermé (`last_container_reading`), `cursor_empty` nul en vue de jeu, qualification affichée étendue à Forge 1.20.1 ; `docs/manager.md`, README, `tests/test_manager_feedback.py`. Essai 10.63 dans `docs/execution-ecran.md`.
+- **Vérifications** — Simulation : 1 635 tests (deux sautés) sans échec, ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante sur `5a9dc49`). Poids locaux et Minecraft : Minecraft 1.20.6 vanilla, solo, échelle 4 : `delegate` de trois étapes confirmé, critère du coffre vérifié après fermeture, mission `confirmed` ; monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Ajouts additifs au protocole v1 des retours de 10.62 (joueur, 2026-12-15).
+- **Non terminé / blocages** — Constats de la manageuse de 10.63 (dette d’`etat.md`) ; `focus_lost` et `input_lock_held` non provoqués en jeu. Serveur MCP retiré, Ollama arrêté, jeu fermé. Commits locaux non poussés.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Parcours complet MCP confirmé en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5) ; manageuse Claude via MCP, d’abord dans une session de l’application, puis sans fenêtre (`claude -p`) ; agent local Ollama `qwen3.5:9b`.

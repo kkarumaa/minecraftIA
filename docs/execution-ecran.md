@@ -1054,3 +1054,24 @@ Essai du 2026-12-15, autorisé par le joueur : même demande, même configuratio
 | `mission_verify`, `mission_status` | `confirmed`, cinq critères sur cinq, rien en attente. |
 
 Monde restauré **IDENTIQUE** ensuite ; serveur MCP retiré de la configuration locale. Constats de la manageuse, à traiter : un critère `inventory` sur le coffre n’est plus vérifiable une fois le coffre refermé (le dépôt est prouvé par l’effet de l’étape) ; `mission_status` n’expose pas la décision ni la durée d’inférence de l’agent local, et affiche `transfer_status: in_progress` pour une mission sans `transfer` ; `cursor_empty` vaut `false` en vue de jeu ; la qualification affichée par `context` (« solo vanilla ») ne mentionne pas encore Forge 1.20.1.
+
+### 10.63 Parcours complet par une manageuse MCP en vanilla 1.20.6
+
+Essai du 2026-12-15, autorisé par le joueur, sur `5a9dc49` (retours de la manageuse corrigés : `context.foreground`, codes `focus_lost` et `input_lock_held`, `local_agent`, `transfer_status` nul sans `transfer`, preuve différée d’un coffre refermé). Minecraft Java 1.20.6 vanilla, instance FTB, solo, échelle 4, monde `MinecraftIA-Qualification` restauré avant et après ; serveur `mc.py mcp --screen --world MinecraftIA-Qualification` enregistré en configuration MCP locale le temps de l’essai ; agent local Ollama 0.40.21 `qwen3.5:9b` ; manageuse Claude **sans fenêtre** (`claude -p`, outils limités au serveur MCP et à la lecture). Vue préparée par l’opérateur : F3 ouvert, coffre simple [-5,-60,12] visé, 16 lingots de fer dans l’inventaire. Demande du joueur : « Range mes 16 lingots de fer dans le coffre devant moi. »
+
+| Étape | Résultat |
+| --- | --- |
+| `context`, `state` | Vue de jeu, fenêtre au premier plan (`metadata.focused`), coffre visé ; `open`, `close`, `transfer_exact` exécutables. |
+| `mission_create` (`transfer: null`), `mission_define` | Trois critères : coffre avec au moins 16 lingots, joueur sans lingot, aucun coffre ouvert. |
+| `delegate` avec `criteria.steps` (ouvrir, déposer 16, fermer) | **Confirmé, 3 étapes sur 3, en un seul appel** ; `local_agent.inference_seconds` 4,1 s, 0,95 s et 0,67 s. |
+| `mission_verify` (révision 1) | `in_progress` : critère du coffre **confirmé par la dernière lecture confirmée** (`evidence: last_container_reading`, lecture de l’étape de dépôt, 10,9 s) ; critère du joueur `unavailable` (inventaire illisible en vue de jeu). |
+| `mission_define` (révision 2), `mission_verify`, `mission_status` | Critère du joueur remplacé par l’effet de l’étape de dépôt : `confirmed`, `transfer_status: null`. |
+
+Essai de 53 s, sans fichier d’arrêt ; serveur retiré, Ollama arrêté, jeu fermé, monde restauré **IDENTIQUE**. Le parcours complet est donc qualifié en vanilla 1.20.6 comme sur Forge 1.20.1 (10.62). Constats de la manageuse, à traiter :
+
+- `context.foreground` est absent quand `context` est le premier appel (aucune lecture encore faite) : la manageuse ne l’a jamais vu ;
+- la preuve différée ne couvre que le coffre, pas l’inventaire du joueur relu dans la même observation ;
+- `deposited_confirmed` reste à 0 pour une mission sans `transfer`, faute de pouvoir déclarer l’inventaire du joueur comme source ;
+- aucun âge maximal n’est annoncé pour la preuve différée ;
+- `offered: false` sur les capacités exécutables laisse la manageuse incertaine de l’acceptation d’un `delegate` ;
+- `menu_slot_centers` répété dans chaque observation de `mission_status` et `request_status` rend les réponses très volumineuses.
