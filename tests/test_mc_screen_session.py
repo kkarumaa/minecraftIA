@@ -427,7 +427,7 @@ class TestCommandLine(unittest.TestCase):
         hwnd, options = calls["build"]
         self.assertEqual(hwnd, 1001)
         self.assertEqual((options["start"], set(options["qualified"])),
-                         (False, {"open", "close", "transfer_exact"}))
+                         (False, {"open", "close", "transfer_exact", "sleep"}))
         self.assertEqual(options["screen"].instance_dir, str(self.tmp))
         self.assertEqual(Path(options["aim_path"]).parent, self.tmp / "reports" / "screen")  # emplacement ignoré
         self.assertEqual((calls["session"]["focus"], calls["session"]["hwnd"]), (True, 1001))

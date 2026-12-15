@@ -326,13 +326,17 @@ class ScreenObservation:
         return None
 
 
+def tick_margin(tick):
+    """Marge (ticks) autour d'un compteur estimé : deux intervalles de capture aux bornes, arrondi d'un tick et 1 % de
+    dérive nominale. Une hypothèse de simulation en l'absence de TPS observé."""
+    return 2 * MAX_PHASE_FRAME_GAP * TICKS_PER_SECOND + 1 + tick * 0.01
+
+
 def phase_for_tick(tick):
     """Fenêtres prudentes selon le compteur estimé, à recouper avec le ciel."""
     if type(tick) is not int or not 0 <= tick < DAY_LENGTH:
         return None
-    # Deux intervalles de capture aux bornes, arrondi d'un tick et 1 % de dérive nominale.
-    # Une hypothèse de simulation en l'absence de TPS observé.
-    margin = 2 * MAX_PHASE_FRAME_GAP * TICKS_PER_SECOND + 1 + tick * 0.01
+    margin = tick_margin(tick)
     if tick + margin < DAY_END:
         return "jour"
     if SLEEP_START + margin <= tick <= SLEEP_END - margin:

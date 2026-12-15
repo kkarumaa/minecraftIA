@@ -141,12 +141,14 @@ def default_keyboard_layout(hwnd):
         return None
 
 
-def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, reports=None, trace_dir=None):
+def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, reports=None, trace_dir=None,
+                           operator=False):
     """``ScreenControl`` **non démarré** (ni verrou d'entrées ni moniteur : ``with control`` les prend), partagé par
     ``screen-session`` et par ``json``/``mcp --screen``. Tout est vérifié avant la moindre fenêtre ou entrée : clé
     ``screen`` de la configuration, dossier de trace, fenêtre choisie sans ambiguïté (``--hwnd`` ou critères).
-    Rend ``(control, config, hwnd, reports)``. Les dépendances de plateforme se remplacent pour les tests."""
-    from runtime.screen_control import SESSION_QUALIFIED, build_screen_control
+    Rend ``(control, config, hwnd, reports)``. ``operator`` : session d'opérateur, qui exécute aussi ``sleep`` (E8.4).
+    Les dépendances de plateforme se remplacent pour les tests."""
+    from runtime.screen_control import OPERATOR_QUALIFIED, SESSION_QUALIFIED, build_screen_control
 
     from minecraftia.state import load_screen_config
 
@@ -168,7 +170,8 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     hwnd = target["hwnd"]
     control = build(hwnd, desktop=desktop, target=target, screen=screen, layout=make_layout(hwnd),
                     calibration_dir=reports / "screen", aim_path=reports / "screen" / "aim.json",
-                    qualified=SESSION_QUALIFIED, start=False, require_day=config.require_day)
+                    qualified=OPERATOR_QUALIFIED if operator else SESSION_QUALIFIED, start=False,
+                    require_day=config.require_day)
     if trace_dir is not None:
         control.trace_dir = trace_dir
     return control, config, hwnd, reports
@@ -195,7 +198,7 @@ def screen_session_command(args, *, desktop=None, build=None, session=None, make
     session = screen_session if session is None else session
     control, config, hwnd, reports = prepare_screen_control(
         args, desktop=desktop, build=build, make_layout=make_layout, reports=reports,
-        trace_dir=getattr(args, "trace_dir", None))
+        trace_dir=getattr(args, "trace_dir", None), operator=True)
     with control:  # verrou d'entrées unique de la session et moniteur de relâchement
         return session(control, config, reports=reports, hwnd=hwnd, focus=args.focus,
                        recipes=lambda: session_recipe_book(args.config, control))

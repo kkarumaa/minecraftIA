@@ -22,6 +22,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import replace
 
+from .day_clock import DayClock
 from .engine import MAX_AGE, RULES
 from .screen_contracts import CapturedFrame, FrameSource
 from .screen_observation import Field, Problem, Quality, Source, slot_census
@@ -45,7 +46,8 @@ class ScreenAdapter:
                  session_prefix: str | None = None, profile_factory: Callable | None = None,
                  clock: Callable = time.monotonic, sleep: Callable = time.sleep,
                  burst_gap: float = DEFAULT_BURST_GAP, parker: Callable | None = None, auto_park: bool = False,
-                 park_settle: float = DEFAULT_PARK_SETTLE, names: tuple | None = None, require_day: bool = True):
+                 park_settle: float = DEFAULT_PARK_SETTLE, names: tuple | None = None, require_day: bool = True,
+                 pause_stops_time: bool | None = None):
         if (type(require_day) is not bool or not hasattr(source, "grab") or not hasattr(source, "guard")
                 or not isinstance(profile, ClientProfile)
                 or not isinstance(config, ReaderConfig) or type(burst_gap) not in (int, float) or burst_gap < 0
@@ -61,6 +63,9 @@ class ScreenAdapter:
         self.session_prefix = session_prefix
         self.require_day = require_day  # règle de session ``require_day`` : un coffre exige le jour confirmé
         self.memory = Memory()
+        # Heure du jeu estimée (E8.4) : interne, jamais ajoutée à l'observation du protocole. ``pause_stops_time`` :
+        # ``True`` monde solo, ``False`` serveur, ``None`` inconnu (la pause élargit seulement l'incertitude).
+        self.day_clock = DayClock(pause_stops_time=pause_stops_time)
         self.last_read: ScreenRead | None = None
         self._removals = ()
 
@@ -114,6 +119,7 @@ class ScreenAdapter:
             self.source.guard()
         except Uncertain:
             self._break_phase_continuity()
+            self.day_clock.interrupt()
             raise
 
     def observe(self, *, not_before=0.0):
@@ -148,9 +154,15 @@ class ScreenAdapter:
                 read = self._read(not_before=self.clock() + self.park_settle)
         except Uncertain:
             self._break_phase_continuity()
+            self.day_clock.interrupt()
             raise
         self._publish(read)
+        self.day_clock.update(read)
         return read
+
+    def day_estimate(self):
+        """Heure du jeu estimée maintenant (``day_clock.DayEstimate``) ; inconnue sans base fiable. Lecture seule."""
+        return self.day_clock.estimate(self.clock())
 
     def observation_context(self):
         """Crochet lu par ``ManagedSession.context`` : valeur de ``context.observation`` (protocole v1, additif)."""

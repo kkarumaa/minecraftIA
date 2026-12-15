@@ -1205,7 +1205,7 @@ class TestMakePlanner(unittest.TestCase):
 
     def test_other_actions_are_refused_before_any_input(self):
         planner = make_planner(QWERTY)
-        for name in ("transfer_exact", "walk", "sleep"):
+        for name in ("transfer_exact", "walk"):
             with self.subTest(name):
                 refused(self, "unknown_action", planner, plan_observed_action(name), None)
 

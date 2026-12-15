@@ -199,6 +199,11 @@ def plan_open(profile, *, limits=DEFAULT_LIMITS):
     return replace(plan_keytap(profile, "key.use", limits=limits), label="open")
 
 
+def plan_sleep(profile, *, limits=DEFAULT_LIMITS):
+    """Même impulsion que ``open`` : le raccourci « utiliser » (``key.use``) du profil, une fois, sur le lit visé."""
+    return replace(plan_keytap(profile, "key.use", limits=limits), label="sleep")
+
+
 def plan_close(profile=None, fixed=DEFAULT_FIXED_KEYS, *, via="escape", limits=DEFAULT_LIMITS):
     """Fermeture d'une interface : Échap (par défaut, sans dépendance au clavier) ou ``key.inventory`` du profil."""
     if via == "escape":
@@ -233,6 +238,8 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
         return plan_pulse_look(params.get("dx"), params.get("dy"), profile=profile, limits=limits)
     if name == "open":
         return plan_open(profile, limits=limits)
+    if name == "sleep":
+        return plan_sleep(profile, limits=limits)
     if name == "close":
         return plan_close(profile, fixed, via=params.get("via", "escape"), limits=limits)
     if name == "pickup_stack":
@@ -246,17 +253,17 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
 
 def make_planner(profile, *, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, close_via="escape"):
     """Planificateur de ``ScreenControl`` (``(action, observation) -> InputPlan``) pour les actions du moteur dont le
-    plan d'entrées est fixé par le profil du client : ``open`` (``key.use``), ``close`` (Échap par défaut, ou
-    ``key.inventory``) et ``look`` (impulsion). ``profile`` est le profil lui-même ou un appel qui le rend (le profil
-    change si la fenêtre est redimensionnée). Toute autre action est refusée avant toute entrée : prise et pose de
-    piles passent par ``ScreenControl.click_slot`` (garde du clic), jamais par ``Engine.propose`` (N3)."""
+    plan d'entrées est fixé par le profil du client : ``open`` et ``sleep`` (``key.use``), ``close`` (Échap par défaut,
+    ou ``key.inventory``) et ``look`` (impulsion). ``profile`` est le profil lui-même ou un appel qui le rend (le
+    profil change si la fenêtre est redimensionnée). Toute autre action est refusée avant toute entrée : prise et
+    pose de piles passent par ``ScreenControl.click_slot`` (garde du clic), jamais par ``Engine.propose`` (N3)."""
     def planner(action, _before=None):
         name = getattr(action, "label", None)
         current = profile() if callable(profile) else profile
         if name == "look":
             dx, dy = action.delta
             return plan_for("look", profile=current, fixed=fixed, limits=limits, dx=dx, dy=dy)
-        if name in ("open", "close"):
+        if name in ("open", "close", "sleep"):
             return plan_for(name, profile=current, fixed=fixed, limits=limits, via=close_via)
         raise InputRefused("unknown_action", f"Aucun plan d'entrées du planificateur pour {name}.")
     return planner
@@ -1278,6 +1285,7 @@ __all__ = [
     "after_input", "arm_stack",
     "decide_f3_open", "decide_park", "decide_pause_exit", "make_planner", "observe_state", "plan_close",
     "plan_f3_open", "plan_for", "plan_open", "plan_park", "plan_pause_exit", "plan_pickup_stack", "plan_place_stack",
+    "plan_sleep",
     "plan_transfer", "prepare_stack", "prepare_transfer", "reconcile", "resolve_transfer_source", "slot_contents",
     "verify_f3_open", "verify_parked", "verify_pause_exit", "verify_pickup", "verify_place", "verify_transfer",
 ]

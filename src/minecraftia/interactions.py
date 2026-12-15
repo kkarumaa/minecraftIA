@@ -10,6 +10,33 @@ def near(reading, block):
     return math.dist(reading.position, tuple(value + 0.5 for value in block)) < 4.5
 
 
+def sleep_blocker(config, state):
+    """``(code, motif lisible)`` du premier obstacle au sommeil observé dans ``state`` (``Observation``), ou ``None`` si
+    rien ne s'y oppose. Lecture seule : sert à expliquer un refus avant toute entrée, sans remplacer ``plan``. Ce que
+    l'écran ne montre pas (monstres proches, lit occupé) n'y figure pas : ce serait deviner."""
+    reading = state.reading
+    if config.bed is None:
+        return "no_bed", "Aucun lit autorisé dans la configuration de la session."
+    if reading.screen != "jeu":
+        return "wrong_screen", f"La vue de jeu est exigée pour dormir (vue lue : {reading.screen})."
+    if reading.phase is None:
+        return "phase_unknown", "Phase du jour illisible ou non recoupée : la nuit n'est pas établie."
+    if reading.phase != "nuit":
+        return "not_night", ("Il ne fait pas nuit selon l'observation : le jeu refuserait (« You can only sleep at "
+                             "night »).")
+    if reading.empty_hands is not True:
+        return "hands_not_empty", "Les mains vides ne sont pas prouvées."
+    if state.target_type != "bed" or reading.target is None:
+        return "bed_not_targeted", "Aucun lit n'est visé (type du bloc visé non confirmé)."
+    if reading.target != config.bed:
+        return "bed_not_authorized", "Le lit visé n'est pas le lit autorisé de la session."
+    if not near(reading, reading.target):
+        return "bed_too_far", "Le lit est hors de portée."
+    if not config.zone.contains(tuple(v + 0.5 for v in config.bed), 2.5):
+        return "bed_margin", "Marge insuffisante autour du lit pour le coucher et le réveil."
+    return None
+
+
 def plan(config, reading, line, size):
     check_state(config, reading)
     command, *args = line.split() or [""]

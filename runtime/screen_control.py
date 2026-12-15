@@ -46,6 +46,7 @@ from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 
+from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.engine import (
     RULES,
     Engine,
@@ -56,6 +57,7 @@ from minecraftia.engine import (
     inventory_view,
     same_evidence,
 )
+from minecraftia.interactions import sleep_blocker
 from minecraftia.navigation import angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.screen_actions import (
@@ -141,6 +143,10 @@ CONFIRM_REASONS = {ConfirmStatus.MISMATCH: "tooltip_mismatch", ConfirmStatus.TOO
                    ConfirmStatus.NAME_AMBIGUOUS: "tooltip_name_ambiguous"}
 F8_VK = 0x77
 SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que la session exécute (essai opérateur)
+# Session d'opérateur seulement (E8.4) : ``sleep`` s'y ajoute ; ``json`` et ``mcp --screen`` gardent SESSION_QUALIFIED.
+OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
+SLEEP_WAIT = 25.0  # s d'attente du réveil après un coucher prouvé, lectures seules (MAX_BED_TIME du lecteur + marge)
+SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 ARM_WORD = "ARMER"
 SESSION_QUALIFICATION = {
     "maintain": "qualifiée en direct (pause, F3, stationnement : sections 10 et 10.1 de docs/execution-ecran.md)",
@@ -149,6 +155,8 @@ SESSION_QUALIFICATION = {
     "place": "clic gardé qualifié en direct (10.3) ; preuve d'effet par relecture : simulation seulement",
     "open": "simulation seulement : à qualifier en direct",
     "close": "simulation seulement : à qualifier en direct",
+    "sleep": "simulation seulement (lot E8.4) : à qualifier en direct (clic droit sur le lit, écran du lit, réveil)",
+    "time": "simulation seulement (lot E8.4) : lecture, aucune entrée (heure du jeu estimée, temps avant la nuit)",
     "transfer": "simulation seulement : à qualifier en direct (Maj + clic gardé, pile entière ; "
                 "transfer_exact du catalogue de même)",
     "split": "simulation seulement (lot E8.2) : à qualifier en direct (prise partielle, clics droits)",
@@ -802,6 +810,7 @@ class ScreenControl:
         self.aim, self.aim_limits, self.aim_path, self.look_settle = aim, aim_limits, aim_path, look_settle
         self.open_settle = open_settle
         self._open_ended_at = None  # entrée d'ouverture émise, première rafale de preuve encore attendue
+        self._open_label = "open"  # ``open`` ou ``sleep`` : l'action dont la preuve est attendue
         self.last_click = None  # ``ClickRecord`` du dernier clic émis
         self.last_look = None  # ``LookResult`` du dernier regard
         self.stack_pending = None  # ``StackPending`` : clic de case émis dont l'effet n'est pas encore prouvé
@@ -885,7 +894,7 @@ class ScreenControl:
             if read is not None and read is not previous:
                 self._open_ended_at = None
                 first = read.observation.captured_at
-                self._journal("verification", "open", "first_proof_burst",
+                self._journal("verification", self._open_label, "first_proof_burst",
                               f"Délai avant la première trame : {first - ended_at:.3f} s ; "
                               f"stabilisation demandée (à qualifier) : {self.open_settle:.3f} s.",
                               at=first, read_seq=read.observation.seq)
@@ -982,11 +991,11 @@ class ScreenControl:
         try:
             self.last_input = self.inputs.run(plan)
         except InputAborted as error:
-            if action.label == "open" and error.emitted:
-                self._track_open(error.ended_at)
+            if action.label in ("open", "sleep") and error.emitted:
+                self._track_open(error.ended_at, action.label)
             raise
-        if action.label == "open":
-            self._track_open(self.last_input.ended_at)
+        if action.label in ("open", "sleep"):
+            self._track_open(self.last_input.ended_at, action.label)
         self._settle()
 
     def before_reconcile(self):
@@ -1005,9 +1014,12 @@ class ScreenControl:
             self._journal("resumed", "", "reconciled_by_engine",
                           "Effet prouvé par le moteur (deux inventaires) : attente libérée, rien renvoyé.")
 
-    def _track_open(self, ended_at):
-        self._open_ended_at = ended_at
-        self._journal("input", "open", "open_emitted", "Fin de l'entrée d'ouverture.", at=ended_at)
+    def _track_open(self, ended_at, label="open"):
+        """Retient la fin d'une entrée d'ouverture (ou de coucher, ``label="sleep"``) : la rafale de preuve attend
+        ``open_settle`` après elle."""
+        self._open_ended_at, self._open_label = ended_at, label
+        self._journal("input", label, f"{label}_emitted",
+                      "Fin de l'entrée d'ouverture." if label == "open" else "Fin de l'entrée de coucher.", at=ended_at)
 
     def maintain(self, decision):
         """Exécute le plan d'une décision d'entretien (``screen_actions.decide_*``) puis consomme la tentative
@@ -2126,6 +2138,10 @@ SESSION_HELP = (
     "maintain [pause_exit|f3_open|park]   un cycle d'entretien (au plus une entrée), relecture et preuve",
     "look <lacet°> <tangage°>             regard par impulsions bornées, chacune prouvée par F3",
     "open | close                         coffre visé / fermeture, par Engine.propose (même circuit de validation)",
+    "sleep                                coucher dans le lit autorisé visé, de nuit établie (clic droit, par "
+    "Engine.propose) ; attend ensuite le réveil, lectures seules",
+    "time [<secondes>]                    lecture seule : heure du jeu estimée, temps avant la nuit ; avec une durée, "
+    "la tâche finit-elle avant la nuit",
     "pickup <case>                        prise de la pile de la case (clic gardé), preuve par relecture garée",
     "place <case> [<objet> <quantité>]    pose de la pile portée dans la case vide, preuve par relecture garée",
     "transfer <case>                      Maj + clic gardé : pile entière de la case vers l'autre inventaire, preuve "
@@ -2146,7 +2162,8 @@ SESSION_HELP = (
     "resume                               lève la suspension (décision de l'opérateur)",
     "observe | status | help | quit       lecture seule, état, aide, fin",
 )
-_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer", "hover", "learn", "split", "craft",
+_ACTIONS = {"maintain", "look", "open", "close", "sleep", "pickup", "place", "transfer", "hover", "learn", "split",
+            "craft",
             "smelt", "collect"}
 
 
@@ -2225,6 +2242,94 @@ def _smelt_command(control, recipes, rest):
     return control.smelt_items(names[0], int(rest[1]), book=book, fuel=names[1] if len(names) > 1 else None).to_dict()
 
 
+def _day(control, **options):
+    """Heure du jeu estimée par l'observateur (lecture seule), ou ``None`` si le backend ne la fournit pas."""
+    estimate = getattr(control, "day_estimate", None)
+    return None if estimate is None else estimate().to_dict(**options)
+
+
+def _time_command(control, rest):
+    """``time [<secondes>]`` : lecture (aucune entrée) puis heure estimée ; avec une durée, la tâche finit-elle avant la
+    nuit et faut-il dormir. Météo inconnue : la nuit la plus proche est retenue."""
+    if len(rest) > 1:
+        return {"status": "refused", "reason": "time [<secondes>]"}
+    seconds = None
+    if rest:
+        try:
+            seconds = float(rest[0])
+        except ValueError:
+            seconds = None
+        if seconds is None or not seconds >= 0 or seconds == float("inf"):
+            return {"status": "refused", "reason": "time [<secondes>] : durée finie positive ou nulle attendue."}
+    try:
+        control.observe_report(False)
+    except Uncertain as error:  # lecture impossible : l'estimation reste étendue par ce que l'on sait déjà
+        read_error = str(error)
+    else:
+        read_error = None
+    estimate = getattr(control, "day_estimate", None)
+    if estimate is None:
+        return {"status": "refused", "reason": "Ce backend ne fournit pas l'heure du jeu."}
+    estimate = estimate()
+    result = {"status": "info", "day": estimate.to_dict(), "read_error": read_error}
+    if seconds is not None:
+        result["task"] = finishes_before_night(estimate, seconds).to_dict()
+        result["advice"] = sleep_advice(estimate, seconds).to_dict()
+    return result
+
+
+def await_wake(control, desktop, *, wait=SLEEP_WAIT, poll=SLEEP_POLL):
+    """Après un coucher prouvé (écran du lit lu) : **lectures seules**, aucune entrée, jusqu'au réveil reconnu ou à
+    ``wait`` s. Le réveil est établi quand la vue de jeu revient avec la phase « jour » recoupée et le compteur
+    dérivé (le lecteur exige le séjour au lit, le même lit et un ciel de jour). Rend ``woke``, ``asleep`` (encore au
+    lit à l'échéance) ou ``unconfirmed`` (vue de jeu sans réveil recoupé, ou lectures impossibles)."""
+    deadline = control.inputs.clock() + wait
+    reads, last, seen_bed = 0, "aucune lecture", False
+    while True:
+        desktop.check_stop()
+        control.guard()
+        try:
+            read = control.observe_report(False)
+        except Uncertain as error:
+            last = str(error)
+        else:
+            reads += 1
+            observation = read.observation
+            interface = observation.interface.value if observation.interface.ok else None
+            if interface is Interface.BED:
+                seen_bed, last = True, "encore au lit"
+            elif interface is Interface.WORLD:
+                phase = observation.confirmed_phase()
+                if phase == "jour" and observation.world.day_tick.ok:
+                    return {"status": "woke", "reads": reads, "day_tick": observation.world.day_tick.value}
+                last = f"vue de jeu sans réveil recoupé : {observation.world.phase.evidence}"
+                seen_bed = False
+            else:
+                last = f"interface {interface.value if interface is not None else 'illisible'}"
+        if control.inputs.clock() >= deadline:
+            return {"status": "asleep" if seen_bed else "unconfirmed", "reads": reads, "reason": last}
+        control._pause(poll)
+
+
+def _sleep_command(control, engine, config, desktop, rest):
+    """``sleep`` : une seule action bornée (clic droit sur le lit) par ``Engine.propose`` ; refus lisible avant toute
+    entrée ; preuve par l'écran du lit lu sur une observation distincte, puis réveil attendu par lectures seules."""
+    if rest:
+        return {"status": "refused", "reason": "sleep : aucun argument."}
+    before = engine.observe()
+    blocker = sleep_blocker(config, before)
+    if blocker is not None:
+        return {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
+    result = _plain(engine.propose("sleep", {}, before))
+    if result.get("status") == "confirmed":
+        result["wake"] = await_wake(control, desktop, wait=SLEEP_WAIT, poll=SLEEP_POLL)
+        result["day"] = _day(control)
+    elif result.get("code") == "effect_unverified":
+        result["hint"] = ("Écran du lit non lu : causes possibles (message de la barre d'action non lu) : monstres "
+                          "proches, lit occupé ou trop loin, pas la nuit. reconcile relit sans renvoyer le clic.")
+    return result
+
+
 def screen_session(control, config, *, reports, hwnd=None, focus=False, read_line=input, write=print,
                    arm_word=ARM_WORD, recipes=None):
     """Session interactive journalisée pour l'opérateur, sur le modèle de ``qualify_game`` : **armée par saisie
@@ -2270,12 +2375,15 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                         "stack_pending": control.stack_pending is not None,
                         "batch_pending": control.batch_pending is not None, "carried": control.carried,
                         "smelting": (control.smelt_job.to_dict(control.inputs.clock())
-                                     if control.smelt_job is not None else None)}
+                                     if control.smelt_job is not None else None),
+                        "day": _day(control)}
             if name == "observe":
                 read = control.observe_report(False)
                 return {"status": "info", "interface": _plain(read.observation.interface),
                         "needs_parking": read.needs_parking,
                         "problems": [problem.code for problem in read.observation.problems]}
+            if name == "time":
+                return _time_command(control, rest)
             if name == "resume":
                 control.resume_maintenance()
                 return {"status": "info", "suspended": control.suspended}
@@ -2305,6 +2413,8 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 if len(rest) != 2:
                     return {"status": "refused", "reason": "look <lacet°> <tangage°>"}
                 return _plain(control.look_by(_number(rest[0]), _number(rest[1])))
+            if name == "sleep":
+                return _sleep_command(control, engine, config, desktop, rest)
             if name in ("open", "close"):
                 # Même lecture que ``json --screen`` : un menu de coffre lu avec des cases sous le curseur déclenche
                 # un stationnement borné et prouvé avant la lecture (``observe_idle``), sinon ``close`` n'est pas
@@ -2391,8 +2501,10 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
 
 
 __all__ = [
-    "ARM_WORD", "SESSION_QUALIFICATION", "SESSION_QUALIFIED", "ClickRecord", "Holds", "HoverResult", "InputAborted",
+    "ARM_WORD", "OPERATOR_QUALIFIED", "SESSION_QUALIFICATION", "SESSION_QUALIFIED", "ClickRecord", "Holds",
+    "HoverResult", "InputAborted",
     "InputReport", "InputStopped", "LearnReport", "LookResult", "MaintenanceCycle", "MaintenanceEntry",
     "MaintenanceResult", "ScreenControl", "ScreenInputs", "SessionMonitor", "StackPending", "StackResult",
-    "build_screen_control", "load_aim", "monitor_loop", "release_codes", "run_monitor", "save_aim", "screen_session",
+    "await_wake", "build_screen_control", "load_aim", "monitor_loop", "release_codes", "run_monitor", "save_aim",
+    "screen_session",
 ]
