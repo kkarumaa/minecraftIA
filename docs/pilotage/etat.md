@@ -26,7 +26,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 | E5 | Observation sans mod sur tout client Java (vanilla, moddé, solo, serveur) | partiel | Lots 0 à L9 testés en simulation, dont `mc.py observe` en lecture seule et le recoupement de la phase. Première qualification sur Minecraft 1.20.6 vanilla en solo (FTB) : détection de fenêtre, profil client, pause, F3 et barre avec les mains vides (sections 1.13 et 1.14 d’[observation-ecran.md](../observation-ecran.md)). | **Chantier principal** : interfaces et inventaires, qualification du ciel et du réveil, `reducedDebugInfo` et qualification par variante. |
 | E6 | Exécution d’actions sans mod, même circuit de validation pour toutes les origines | partiel | E6.0 à E6.6 vérifiés en simulation. En Minecraft Java 1.20.6 vanilla en solo, la séquence E6.4 `open → pickup → place → close` a été confirmée quatre fois par `screen-session` (10.13 et 10.14). `transfer_exact` par pile entière a été qualifié en direct avant l’ajout de la confirmation par infobulle, y compris par `json --screen` et `mcp --screen` (10.16, 10.19 et 10.20). | Requalifier avec `mutating`, qualifier la fusion et la destination sans case vide, mesurer la stabilisation après `open`. Marche et sommeil restent à faire. |
 | E7 | Catalogue de capacités reflétant backend, qualification et autorisations | partiel | Catalogue simulation ; catalogue Forge vide | Catalogue du backend écran ; retrait motivé des capacités non observables sur serveur. |
-| E8 | Fabrication et cuisson (mission ferme à fer) | à faire | Spécifiées dans [control-windows.md](../control-windows.md#capacités-de-collecte) | Implémenter après l’observation des interfaces. |
+| E8 | Fabrication et cuisson (mission ferme à fer) | à faire, conception validée | [Conception D1–D6 et lots E8.0–E8.5](../fabrication-cuisson.md) | E8.0 : mesurer en jeu l’intervalle minimal entre deux clics. |
 | E9 | Documentation d’installation, de connexion de la manageuse et d’exploitation | partiel | README, docs/ | À compléter au fil des chantiers E5–E8. |
 
 ## Prochaines étapes recommandées
@@ -62,6 +62,7 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 | 2026-12-14 | Survol : garde assouplie de façon encadrée quand l’infobulle masque le menu (menu établi juste avant, même fenêtre, curseur sur la case, cadre d’infobulle unique lu, menu revérifié après le retour du pointeur). | Joueur |
 | 2026-12-14 | Pas de `ruff format` : seul `ruff check` reste exigé. | Joueur |
 | 2026-12-14 | Identification des objets non reconnus (blocs en 3D, objets de mod, packs de ressources) par **survol en cours de mission**, paresseux et borné par mission (clé de configuration additive), à la place d’un apprentissage préalable de tous les blocs ou d’un rendu 3D ; noms lus aussi dans les fichiers de langue des mods installés. Remplace la réserve du 2026-12-13 (apprentissage réservé à `learn`). Les infobulles avancées (F3+H) sont écartées : réglage du client. | Joueur |
+| 2026-12-15 | E8 : recettes lues dans les jars ; fabrication rapide (grille remplie à N, Maj + clic borné, garde légère entre clics, vérification par lot) ; prise partielle par clic droit en rafale ; agent local à sous-missions d’objectif avec outils de calcul internes (invisibles pour la manageuse) ; clés `crafting_tables` et `furnaces` ; sous-missions asynchrones avec délai annoncé, combustible et nuit anticipés, sommeil lancé par l’agent ; établi et four posés par commande. [Conception](../fabrication-cuisson.md) | Joueur |
 
 ## Dette et anomalies connues
 
@@ -106,4 +107,4 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 
 ### Questions pour le joueur
 
-- Suite : E8 (fabrication et cuisson), ou une qualification sur serveur, ou la qualification du parcours résumé sur Forge 1.20.1 ; constats mineurs de 10.65 en dette.
+- E8.0 : autoriser l’essai de mesure de l’intervalle minimal entre deux clics (vanilla 1.20.6, monde de qualification restauré).

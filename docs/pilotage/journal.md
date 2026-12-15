@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Conception d’E8 (fabrication et cuisson)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Cadrer E8 avec le joueur avant toute implémentation.
+- **Réalisé** — `docs/fabrication-cuisson.md` : décisions D1–D6 et lots E8.0–E8.5 ; aucun changement de code.
+- **Vérifications** — Aucune (documentation seulement) ; jar 1.20.6 relu : 1 175 recettes, 147 tags d’objets.
+- **Décisions** — D1–D6 (joueur, 2026-12-15), reportées dans `etat.md`.
+- **Non terminé / blocages** — E8.0 attend l’autorisation de l’essai de mesure.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Requalification avec les réponses résumées (10.65)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur ; manageuse Claude sans fenêtre ; agent local Ollama `qwen3.5:9b`.
