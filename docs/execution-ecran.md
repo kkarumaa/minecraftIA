@@ -1037,3 +1037,20 @@ Essai du 2026-12-14, autorisé par le joueur : premier parcours depuis l’entr�
 Cause : le moteur suppose une observation presque continue. L’identité du coffre ouvert est portée de lecture en lecture tant que deux lectures se suivent à moins de `max_open_gap` (5 s) ; entre deux appels de la manageuse (2 à 10 s de réflexion), elle expire, et le bloc visé lu dans F3 derrière le menu ne sert qu’à l’invalider. Décision du joueur : ne pas assouplir ces gardes, mais **déléguer une sous-mission à l’agent local**, comme le prévoit la finalité du produit. `delegate` accepte désormais `criteria.steps` (une à huit étapes enchaînées dans un seul appel, [sous-mission déléguée](manager.md#sous-mission-déléguée-delegate-avec-criteriasteps)) ; en simulation avec `qwen3.5:9b`, quatre étapes (visée, ouverture, prise, fermeture) sont confirmées en 2,4 s. Le parcours en jeu avec sous-mission reste à refaire.
 
 Constat annexe : à la fin de la session manageuse, l’arrêt de son serveur MCP (`input_closed`) a créé le fichier d’arrêt d’urgence à la même seconde (garde-fou du moniteur d’entrées quand le processus se termine sans relâchement confirmé). Les tests du protocole sont alors refusés (`stopped`) jusqu’à `mc.py reset-stop`, levé ici après avoir attribué l’origine.
+
+### 10.62 Parcours complet par une manageuse MCP, avec sous-mission déléguée
+
+Essai du 2026-12-15, autorisé par le joueur : même demande, même configuration que 10.61 (Forge 1.20.1, solo, échelle 4, monde moddé restauré, serveur `mc.py mcp --screen` enregistré en configuration MCP locale le temps de l’essai, agent local `qwen3.5:9b`).
+
+**Manageuse hébergée dans l’application de bureau : refus sans entrée.** Deux tentatives depuis une session de l’application Claude ont échoué avant toute entrée. Pendant la réflexion de la manageuse, l’application reprend le premier plan, Minecraft se met en pause (réglage du client), et le moteur refuse correctement `state` puis `delegate` (« La fenêtre du client n’est plus au premier plan »). Une mission créée lors de la seconde tentative est restée `in_progress`, sans requête. Le serveur de cette session gardait ensuite le verrou d’entrées : un second serveur refuse de démarrer (« Another adapter action is already running ») tant que la session n’est pas fermée. Sa fermeture (`input_closed`) n’a pas créé de fichier d’arrêt cette fois.
+
+**Manageuse sans fenêtre (`claude -p`, outils limités au serveur MCP et à la lecture) : confirmé.** Minecraft garde le premier plan pendant tout l’essai (48,6 s).
+
+| Étape | Résultat |
+| --- | --- |
+| `context`, `state` | Vue de jeu, fenêtre au premier plan, coffre [4,-60,10] visé. |
+| `mission_create`, `mission_define` | Cinq critères : effets des étapes `#1` (`open`), `#2` (`transfer_exact`, dépôt de 16 `minecraft:iron_ingot`) et `#3` (`close`), vue de jeu, aucun coffre ouvert. |
+| `delegate` avec `criteria.steps` (ouvrir, déposer, fermer) | **Confirmé, 3 étapes sur 3, en un seul appel de 14,7 s** (inférence comprise) : menu du coffre lu, case de 16 lingots ajoutée au coffre et vidée côté joueur, retour à la vue de jeu. |
+| `mission_verify`, `mission_status` | `confirmed`, cinq critères sur cinq, rien en attente. |
+
+Monde restauré **IDENTIQUE** ensuite ; serveur MCP retiré de la configuration locale. Constats de la manageuse, à traiter : un critère `inventory` sur le coffre n’est plus vérifiable une fois le coffre refermé (le dépôt est prouvé par l’effet de l’étape) ; `mission_status` n’expose pas la décision ni la durée d’inférence de l’agent local, et affiche `transfer_status: in_progress` pour une mission sans `transfer` ; `cursor_empty` vaut `false` en vue de jeu ; la qualification affichée par `context` (« solo vanilla ») ne mentionne pas encore Forge 1.20.1.

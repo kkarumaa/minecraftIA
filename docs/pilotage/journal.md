@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Parcours complet MCP confirmé en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5) ; manageuse Claude via MCP, d’abord dans une session de l’application, puis sans fenêtre (`claude -p`) ; agent local Ollama `qwen3.5:9b`.
+- **Objectif de la session** — Refaire en jeu le parcours complet avec une sous-mission déléguée (autorisé par le joueur) ; pousser `7b2ec03` (accord du joueur).
+- **Réalisé** — `7b2ec03` poussé. Parcours confirmé (10.62) : ouvrir, déposer 16 lingots et fermer en un seul `delegate`, mission vérifiée. Deux tentatives depuis l’application de bureau refusées sans entrée (perte du premier plan). E3 qualifié en jeu sur Forge 1.20.1.
+- **Vérifications** — Minecraft : Forge 1.20.1, solo, échelle 4 ; journal du serveur relu (trois étapes confirmées) ; monde restauré IDENTIQUE. Aucun code modifié : la dernière vérification automatisée d’`etat.md` reste valable.
+- **Décisions** — Héberger la manageuse sans fenêtre pour les essais en jeu, faute de mieux sur un seul écran.
+- **Non terminé / blocages** — Dette ajoutée (premier plan, verrou d’un serveur resté ouvert, retours de la manageuse). Serveur MCP retiré, Ollama arrêté, session manageuse de l’application archivée avec l’accord du joueur.
+- **Passation** — Suite d’`etat.md`.
+
 ## 2026-12-14 — Parcours complet MCP et sous-missions déléguées
 
 - **Agent / modèle** — Claude Code (Opus 5.5) ; manageuse jouée par une session Claude distincte via MCP ; agent local Ollama `qwen3.5:9b` (poids sous `reports/ollama-benchmark/`).
