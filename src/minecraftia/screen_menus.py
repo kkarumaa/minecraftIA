@@ -429,7 +429,14 @@ def _read_without_slots(pixels, scale, style, cursor, captured_at):
         return InterfaceReading(Field.valid(interface, Source.SCREEN, SCREEN_CONFIDENCE, captured_at, detail),
                                 _bare_menu(interface, label, captured_at, scale, (width, height)), None, label)
 
-    lone_button = len(rows) == 1 and rows[0][3] == 1 and centered and rows[0][0] >= height - 48 * scale
+    # Les notifications (toasts) s'empilent en haut à droite et peuvent avoir un fond gris de la couleur d'un bouton :
+    # ignorées pour l'écran du lit, dont l'unique bouton est en bas au centre (jamais dans le quart supérieur).
+    low = [rect for rect in buttons if rect.y + rect.height > height // 4]
+    low_rows = _button_rows(low, scale)
+    low_centered = bool(low_rows) and all(abs((left + right) / 2 - width / 2) <= 2 * scale
+                                          for _, left, right, _ in low_rows)
+    lone_button = (len(low_rows) == 1 and low_rows[0][3] == 1 and low_centered
+                   and low_rows[0][0] >= height - 48 * scale)
     if lone_button and (bar is not None or chat_bar(pixels, scale, style.chat, dark=True) is not None):
         return screen(Interface.BED, "bed", "bouton unique en bas et barre de saisie : écran du lit")
     if bar is not None and not buttons:
@@ -439,7 +446,10 @@ def _read_without_slots(pixels, scale, style, cursor, captured_at):
     if bar is None and len(rows) >= 3 and centered:
         return screen(Interface.PAUSE, "pause", "pile de boutons centrés : menu de pause")
     if buttons or bar is not None:
-        return screen(Interface.OTHER_SCREEN, "buttons", "boutons ou barre de saisie non classés : écran inconnu")
+        why = (f"boutons {len(buttons)}, lignes {len(rows)}, centrées {centered}, barre {bar is not None}, "
+               f"barre sombre {bar is None and chat_bar(pixels, scale, style.chat, dark=True) is not None}")
+        return screen(Interface.OTHER_SCREEN, "buttons",
+                      f"boutons ou barre de saisie non classés : écran inconnu ({why})")
     if cursor is not None and not cursor.showing:
         return InterfaceReading(Field.valid(Interface.WORLD, Source.SCREEN, 0.8, captured_at,
                                             "aucun menu, curseur système masqué"), None, None, "world")

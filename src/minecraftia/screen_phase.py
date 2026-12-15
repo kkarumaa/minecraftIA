@@ -37,6 +37,7 @@ class PhaseSample:
     dimension: str | None
     position: tuple | None
     bed: tuple | None = None  # bloc identifié par F3 dans la vue de jeu
+    note: str | None = None  # motif de la lecture d'interface, pour le diagnostic seulement
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,7 @@ def _burst_defect(first, last, valid, mixed):
             return "position non lue par F3"
         if sample.interface not in PLAYING:
             name = sample.interface.value if sample.interface is not None else "illisible"
-            return f"interface hors vue de jeu ({name})"
+            return f"interface hors vue de jeu ({name}" + (f" : {sample.note}" if sample.note else "") + ")"
         if not sample.capture.window.foreground or sample.capture.window.minimized:
             return "fenêtre sans premier plan ou réduite"
     return "continuité non établie"

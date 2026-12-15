@@ -23,6 +23,7 @@ from runtime.screen_control import (
     SESSION_QUALIFIED,
     ScreenControl,
     ScreenInputs,
+    _sleep_command,
     _time_command,
     await_wake,
 )
@@ -368,6 +369,21 @@ class TestRealPhaseThroughTheSession(SleepCase):
         self.assertTrue(result["day"]["known"], result)
         self.assertGreaterEqual(result["day"]["tick"], 0)
         self.assertLess(result["day"]["tick"], 200)  # compteur ancré à la sortie du lit
+
+    def test_a_refused_sleep_before_the_manual_bed_changes_nothing_for_the_wake(self):
+        """Essai en jeu : ``sleep`` refusé (phase inconnue, aucune entrée), puis coucher manuel."""
+        self.read("night")
+        refused = _sleep_command(self.control, self.engine, self.config, self.desktop, [])
+        self.assertEqual(refused["status"], "refused", refused)
+        self.assertEqual(refused["code"], "phase_unknown", refused)
+        self.assertEqual(self.effects, [])
+        reasons = []
+        for stage in self.SCRIPT[1:]:
+            reasons.append(self.read(stage)["day"].get("reason", ""))
+            if stage.startswith("bed"):
+                self.assertEqual(self.control.observer.last_read.observation.interface.value, Interface.BED, stage)
+        self.assertFalse(any("continuité non établies" in reason for reason in reasons), reasons)
+        self.assertTrue(self.read("day")["day"]["known"])
 
     def test_leaving_the_bed_and_staying_in_the_dark_never_gives_a_wake(self):
         for stage in ("night", "night", "bed", "bed", "bed", "fade", "dawn", "dawn", "dawn", "dawn"):

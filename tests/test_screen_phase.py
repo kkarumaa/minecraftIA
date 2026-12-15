@@ -281,6 +281,7 @@ if __name__ == "__main__":
 
 
 REPLAY = ROOT / "captures" / "qualification-e6" / "sommeil"
+REPLAY2 = ROOT / "captures" / "qualification-e6" / "sommeil-2"
 
 
 @dataclass(frozen=True)
@@ -388,3 +389,29 @@ class SleepReplayTests(unittest.TestCase):
                 self.assertTrue(ticks, "aucun réveil reconnu")
                 self.assertTrue(20 <= ticks[0] <= 20 * WAKE_CONFIRM, ticks)  # ancré à la sortie du lit (≈ 5,2 s)
                 self.assertEqual(ticks, sorted(ticks))
+
+
+@unittest.skipUnless(REPLAY2.is_dir() and (REPLAY2 / "02.4.png").is_file(),
+                     "trames réelles locales du second sommeil absentes (ignorées par Git)")
+class SecondSleepReplayTests(unittest.TestCase):
+    """Rejeu passif du second sommeil réel (1.20.6 vanilla, 2752x1104, échelle 4) : l'écran du lit reste reconnu avec
+    le curseur système sur le bouton et avec une notification grise en haut à droite (fond d'un bouton)."""
+
+    def read(self, name, *, toast=False, cursor):
+        sheet = read_png(str(REPLAY2 / f"{name}.png"))
+        pixels = np.frombuffer(sheet.data, np.uint8).reshape(sheet.height, sheet.width, sheet.channels)[..., :3].copy()
+        if toast:
+            pixels[20:100, 2000:2700] = (111, 111, 111)
+        profile = ClientProfile(resolution=(2752, 1104), version=Field.valid("1.20.6", Source.CONFIG, 0.9, None, "t"),
+                                gui_scale=Field.valid(4, Source.DERIVED, 1.0, None, "test"),
+                                key_codes=Field.valid((("key.forward", 0x11),), Source.CONFIG, 0.9, None, "t"),
+                                reduced_debug_info=Field.valid(False, Source.CONFIG, 0.9, None, "t"))
+        frame = _Frame(sheet.width, sheet.height, pixels.tobytes())
+        return read_interface(frame, profile, captured_at=1.0, cursor=cursor, contents=False)
+
+    def test_bed_screen_with_the_cursor_over_the_button_or_a_grey_toast(self):
+        for name in ("00.5", "02.4", "04.7"):
+            for toast in (False, True):
+                for cursor in (CursorState(True, (1376, 552)), CursorState(True, (1376, 950)), CursorState(True, None)):
+                    with self.subTest(frame=name, toast=toast, cursor=cursor.client_xy):
+                        self.assertEqual(self.read(name, toast=toast, cursor=cursor).interface.value, Interface.BED)

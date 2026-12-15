@@ -708,7 +708,8 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     session_id = f"{session_prefix}-{memory.epoch}"
     if config.phase is None:
         phase, day_tick, phase_memory = read_phase(
-            memory.phase, _phase_sample(first, first_kind, f3_first), _phase_sample(last, kind, f3_last),
+            memory.phase, _phase_sample(first, first_kind, f3_first, shallow.interface.evidence),
+            _phase_sample(last, kind, f3_last, interface_field.evidence),
             context=(session_id, profile.fingerprint, dimension),
             valid=not any(problem.code in BLOCKING_PROBLEMS for problem in problems))
         memory = dataclasses.replace(memory, phase=phase_memory)
@@ -752,9 +753,9 @@ def _masked_chest_continues(config, known, slot, first, last, deep, f3_first, f3
             and deep.layout.slots[slot].contains(cursor.client_xy) and _same_chest_title(config, first, last, deep))
 
 
-def _phase_sample(capture, kind, f3):
+def _phase_sample(capture, kind, f3, note=None):
     bed = f3.target_block.value if f3.target_type.ok and f3.target_type.value == "bed" and f3.target_block.ok else None
-    return PhaseSample(capture, kind, f3.dimension.value, f3.position.value, bed)
+    return PhaseSample(capture, kind, f3.dimension.value, f3.position.value, bed, note)
 
 
 def _f3_partner(config, f3, texts):

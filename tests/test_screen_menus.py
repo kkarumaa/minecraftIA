@@ -208,6 +208,20 @@ class TestRecognition(unittest.TestCase):
                 reading = read(fixture, cursor=CursorState(True, (640, 360)), prof=profile(4, (2752, 1104)))
                 self.assertEqual((reading.interface.value, reading.label), (Interface.BED, "bed"))
 
+    def test_a_grey_notification_at_the_top_never_hides_the_bed_screen(self):
+        """Une notification (fond de la couleur d'un bouton) en haut à droite ne change pas l'écran du lit ; le même
+        bloc au bas de l'écran, lui, fait un écran inconnu."""
+        prof, cursor = profile(4, (2752, 1104)), CursorState(True, (640, 360))
+        for world in ((28, 28, 30), (4, 4, 6)):
+            canvas = fx.Canvas(2752, 1104, world)
+            canvas.pixels = bytearray(self.night_bed(world=world).frame.rgb)
+            canvas.rect(2000, 20, 700, 80, fx.BUTTON)
+            self.assertEqual(read(fx.Fixture("toast", canvas.freeze(), 4), cursor=cursor, prof=prof).interface.value,
+                             Interface.BED)
+            canvas.rect(100, 700, 800, 80, fx.BUTTON)
+            self.assertEqual(read(fx.Fixture("low", canvas.freeze(), 4), cursor=cursor, prof=prof).interface.value,
+                             Interface.OTHER_SCREEN)
+
     def test_night_relaxation_never_makes_a_bed_of_other_screens(self):
         cursor = CursorState(True, (640, 360))
         prof = profile(4, (2752, 1104))
