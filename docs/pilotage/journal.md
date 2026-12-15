@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Constats de la manageuse (10.64)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Traiter les cinq constats de 10.64 après explication détaillée au joueur.
+- **Réalisé** — `aef7b13` : compteurs de transfert nuls sans `transfer` (changement de valeur approuvé) ; `summary` condensé (`condensed_observation`, `age_basis`) ; `context(summary)` ; évidence `current_reading`/`action_effect` ; `MissionIdConflict` (`mission_id_conflict`). Tests `tests/test_manager_summary.py`, `docs/manager.md`, README.
+- **Vérifications** — Simulation : 1 679 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Aucun essai en jeu.
+- **Décisions** — Les cinq points (joueur, 2026-12-15).
+- **Non terminé / blocages** — Qualification en jeu de ces ajouts.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Requalification du parcours MCP (10.64)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur ; manageuse Claude sans fenêtre ; agent local Ollama `qwen3.5:9b`.
