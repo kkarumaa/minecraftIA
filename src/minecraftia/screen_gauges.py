@@ -7,10 +7,11 @@ lecture colonne par colonne de la zone entière (``screen_menus._read_progress``
 lit **seulement les pixels de la forme**, à l'échelle de l'interface :
 
 - **flèche** : les texels du sprite de la couleur « pleine » (blanc en vanilla) forment le masque. Chacun est soit
-  de la couleur pleine (déjà rempli), soit de la couleur vide (``progress_empty``, gris 139 en vanilla). Le sprite est
-  dessiné de gauche à droite : colonnes pleines, puis colonnes vides, jamais l'inverse. Fraction = colonnes pleines
-  sur colonnes du masque. Le décalage vertical du sprite dans la zone (0 ou 1 texel : le fond vanilla porte la
-  flèche vide une rangée plus bas que la zone) est celui pour lequel le masque est cohérent ;
+  de la couleur pleine (déjà rempli), soit de la couleur vide (``progress_empty``, gris 139 en vanilla) ou du fond du
+  menu (le fond baké porte la flèche vide une rangée plus bas que le sprite, donc pointe et haut de tige y sont
+  nus). Le sprite est dessiné de gauche à droite : colonnes pleines, puis colonnes vides, jamais l'inverse. Fraction
+  = colonnes pleines sur colonnes du masque. Le décalage vertical du sprite dans la zone (0 ou 1 texel : le fond
+  vanilla porte la flèche vide une rangée plus bas que la zone) est celui pour lequel le masque est cohérent ;
 - **flamme** : les texels du sprite qui ne sont ni de la couleur du fond ni de la couleur vide forment le masque.
   Chacun est soit de sa couleur de sprite (allumé), soit de la couleur du fond ou du gris vide (éteint). Le sprite est
   dessiné de bas en haut : rangées allumées en bas, éteintes en haut. Fraction = rangées allumées sur rangées du
@@ -111,7 +112,7 @@ def _texels(block, scale, columns, rows):
     return first, uniform
 
 
-def _read_arrow_at(pixels, region, scale, sprite, offset, empty, full, tolerance):
+def _read_arrow_at(pixels, region, scale, sprite, offset, empty, full, tolerance, panel=None):
     width, height = ARROW_SIZE
     x0, y0 = region.x, region.y + offset * scale
     if y0 + height * scale > region.bottom or x0 + width * scale > region.right:
@@ -124,6 +125,10 @@ def _read_arrow_at(pixels, region, scale, sprite, offset, empty, full, tolerance
     if not uniform[mask].all():
         return None, "flèche : texel non uniforme (recouverte ?)"
     is_full, is_empty = _near(colors, full, tolerance), _near(colors, empty, tolerance)
+    if panel is not None:
+        # Le fond du menu porte la flèche vide une rangée plus bas que le sprite : les texels du haut de la forme
+        # (pointe, haut de la tige) y voient le fond nu, pas le gris de la flèche vide (E8.3, 10.72).
+        is_empty |= _near(colors, panel, tolerance)
     if not (is_full | is_empty)[mask].all():
         return None, "flèche : pixel de la forme ni vide ni plein (survol, infobulle ?)"
     states = []
@@ -142,13 +147,14 @@ def _read_arrow_at(pixels, region, scale, sprite, offset, empty, full, tolerance
     return sum(states) / len(states), f"flèche du four : {sum(states)}/{len(states)} colonnes de la forme"
 
 
-def read_arrow(pixels, region, scale, gauges, *, empty, full, tolerance=0):
+def read_arrow(pixels, region, scale, gauges, *, empty, full, tolerance=0, panel=None):
     """``(fraction 0..1, détail)`` de la flèche, ou ``(None, motif)`` si illisible. ``pixels`` : (hauteur, largeur, 3)
-    de la trame ; ``region`` : ``Rect`` de la flèche (px client) ; ``empty`` et ``full`` : couleurs RVB."""
+    de la trame ; ``region`` : ``Rect`` de la flèche (px client) ; ``empty`` et ``full`` : couleurs RVB ; ``panel`` :
+    couleur du fond du menu, qu'un texel non encore rempli montre là où la flèche vide du fond ne le couvre pas."""
     sprite = getattr(gauges, "arrow", None)
     if sprite is None:
         return None, "sprite de la flèche indisponible"
-    outcomes = [_read_arrow_at(pixels, region, scale, sprite, offset, empty, full, tolerance)
+    outcomes = [_read_arrow_at(pixels, region, scale, sprite, offset, empty, full, tolerance, panel)
                 for offset in ARROW_OFFSETS]
     valid = [(value, detail) for value, detail in outcomes if value is not None]
     if not valid:

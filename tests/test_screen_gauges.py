@@ -91,9 +91,32 @@ class TestArrowMask(unittest.TestCase):
     def test_an_arrow_drawn_one_row_higher_is_still_read(self):
         for fraction in (0.0, 0.5, 1.0):
             with self.subTest(fraction=fraction):
-                fixture = fx.menu_frame("furnace", 4, gauges=(fraction, 0.0, 0))  # fond et sprite à y = 34
+                fixture = fx.menu_frame("furnace", 4, gauges=(fraction, 0.0, 0, 0))  # fond et sprite à y = 34
                 menu = reading(fixture).menu
                 self.assertAlmostEqual(menu.progress.value, fraction, msg=menu.progress.evidence)
+
+    def test_real_layout_background_arrow_one_row_below_the_sprite(self):
+        """Captures réelles 1.20.6 (10.72) : le sprite est à y = 34 et la flèche vide du fond une rangée plus bas ;
+        la pointe et le haut de la tige du sprite voient donc le fond nu (198), pas le gris 139."""
+        for dy, bg in ((0, 1), (1, 1), (0, 0)):
+            for fraction in (0.0, 0.25, 0.5, 0.75, 1.0):
+                with self.subTest(sprite_dy=dy, bg_dy=bg, fraction=fraction):
+                    fixture = fx.menu_frame("furnace", 4, gauges=(fraction, 0.0, dy, bg))
+                    progress = reading(fixture).menu.progress
+                    self.assertEqual(progress.quality, Quality.OK, progress.evidence)
+                    self.assertAlmostEqual(progress.value, round(fraction * 22) / 22)
+
+    def test_the_bare_background_is_empty_only_where_the_background_arrow_is_missing(self):
+        # un texel rempli plus à droite qu'une colonne vide (fond nu compris) reste incohérent
+        base = furnace(arrow=0.25)
+        marked = paint(base, texel_rect(base, 98, 41, 1, 3), (255, 255, 255))
+        self.assertEqual(reading(marked).menu.progress.quality, Quality.UNREADABLE)
+
+    def test_a_covered_top_of_the_shape_is_unreadable(self):
+        base = furnace(arrow=0.5)
+        covered = paint(base, texel_rect(base, 94, 34, 3, 2), fx.TOOLTIP)  # pointe recouverte
+        progress = reading(covered).menu.progress
+        self.assertEqual((progress.quality, progress.value), (Quality.UNREADABLE, None), progress.evidence)
 
     def test_any_pixel_of_the_shape_in_another_color_is_unreadable(self):
         base = furnace(arrow=0.5)

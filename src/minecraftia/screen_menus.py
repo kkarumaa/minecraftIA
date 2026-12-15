@@ -767,7 +767,7 @@ def _read_progress(pixels, layout, scale, style, captured_at, gauges=None):
     arrow = layout.region("arrow")
     if gauges is not None and getattr(gauges, "arrow", None) is not None:
         value, detail = read_arrow(pixels, arrow, scale, gauges, empty=style.progress_empty, full=style.progress_full,
-                                   tolerance=style.slot.tolerance)
+                                   tolerance=style.slot.tolerance, panel=style.slot.panel)
         if value is None:
             return Field.unknown(Quality.UNREADABLE, captured_at, detail)
         return Field.valid(value, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail)

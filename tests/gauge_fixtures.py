@@ -88,16 +88,16 @@ def flame_rows():
     return [row for row in range(13, -1, -1) if any(char in "royw" for char in FLAME_ART[row])]
 
 
-def draw_gauges(canvas, left, top, scale, arrow=0.0, flame=0.0, arrow_dy=1):
-    """Flèche et flamme du four dessinées comme le client : fond baké (forme vide en gris 139) et sprite sont à la même
-    place, y = 34 + ``arrow_dy`` (1 : mesuré sur le fond du jar 1.20.6 ; 0 : autre position candidate), puis le
-    sprite opaque par-dessus : la flèche sur ses ``n`` premières colonnes de masque (plus la colonne de pointe qui les
-    précède), la flamme sur ses rangées du bas. ``arrow`` et ``flame`` : fractions de 0 à 1 des colonnes et des rangées
-    du masque."""
+def draw_gauges(canvas, left, top, scale, arrow=0.0, flame=0.0, arrow_dy=0, bg_dy=1):
+    """Flèche et flamme du four dessinées comme le client : le sprite est à y = 34 + ``arrow_dy`` et la forme vide
+    baké dans le fond (gris 139) ``bg_dy`` rangées plus bas (1 : mesuré sur les captures réelles de 1.20.6, 10.72 ;
+    0 : même place), puis le sprite opaque par-dessus : la flèche sur ses ``n`` premières colonnes de masque (plus la
+    colonne de pointe qui les précède), la flamme sur ses rangées du bas. ``arrow`` et ``flame`` : fractions de 0 à 1
+    des colonnes et des rangées du masque."""
     for row, text in enumerate(ARROW_ART):
         for column, char in enumerate(text):
             if char == "w":
-                _texel(canvas, left, top, scale, 79 + column, 34 + arrow_dy + row, PALETTE["s"])
+                _texel(canvas, left, top, scale, 79 + column, 34 + arrow_dy + bg_dy + row, PALETTE["s"])
     for row, text in enumerate(FLAME_BG):
         for column, char in enumerate(text):
             if char == "s":
