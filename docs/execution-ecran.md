@@ -1107,3 +1107,31 @@ Essai du 2026-12-15, autorisé par le joueur, sur `9fcff40` (ajouts de `aef7b13`
 Tailles mesurées dans le journal du serveur (réponse JSON-RPC complète, texte et `structuredContent`) : `context` résumé 18 499 octets (33 447 complet en 10.64) ; `mission_status` résumé 13 473 octets (38 999 complet et 32 143 avec l’ancien `summary` en 10.64) ; `request_status` résumé 3 208 octets. Essai de 58 s, sans fichier d’arrêt ; serveur retiré, Ollama arrêté, jeu fermé, monde restauré **IDENTIQUE**.
 
 Les ajouts de `aef7b13` sont qualifiés en jeu sur ce client. Constats : la mémoire du monde (`reports/`) n’est pas restaurée avec le monde, si bien que les missions des essais précédents restent visibles ; le refus `mission_id_conflict` pourrait donner le statut de la mission existante ; aucune `source` « joueur » dans `transfer` ; la différence entre `{}` (lu, vide) et `null` (non lu) gagnerait à figurer dans la description des outils ; `age_seconds` d’un condensé est recalculé à chaque appel depuis l’horodatage de la requête.
+
+### 10.66 Intervalle minimal entre deux clics (E8.0)
+
+Mesure du 2026-12-15, autorisée par le joueur, pour dimensionner la fabrication rapide et la prise partielle ([conception E8](fabrication-cuisson.md)). Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, 120 images par seconde, monde `MinecraftIA-Qualification` restauré avant et après. Coffre ouvert par `screen-session` (`open`), 64 lingots de fer donnés par commande. Script d’opérateur local : saisie de la pile, clics droits par `SendInput` (appui de la moitié de l’intervalle, 30 ms au plus), retour du reste, lecture complète par `mc.py json --screen` après chaque série. Aucun code du moteur modifié.
+
+**Clics répétés sur une même case** (un objet par clic droit) :
+
+| Intervalle | Clics | Durée | Posés |
+| --- | --- | --- | --- |
+| 100 ms | 12 | 1,13 s | 12 |
+| 50 ms | 12 | 0,58 s | 12 |
+| 30 ms | 12 | 0,35 s | 12 |
+| 20 ms | 12 | 0,23 s | 12 |
+| 10 ms | 12 et 16 | 0,12 s et 0,16 s | 12 et 16 |
+| 5 ms | 16 | 0,08 s | 16 |
+| 3 ms | 16 | 0,05 s | 16 |
+| 1 ms | 16 | 0,02 s | 16 |
+
+**Déplacement du pointeur puis clic droit sur des cases différentes** (un objet dans chacune de 4 cases vides) :
+
+| Attente après déplacement | Durée | Cases à 1 objet |
+| --- | --- | --- |
+| 20 ms | 0,12 s | 4 / 4 |
+| 10 ms | 0,06 s | 4 / 4 |
+| 5 ms | 0,03 s | 4 / 4 |
+| 2 ms | 0,01 s | **1 / 4** : un objet dans la bonne case, deux dans une case voisine, un clic perdu |
+
+Le curseur était vide et le menu ouvert à la fin de chaque série. Conclusions pour E8 : sur une même case, aucun clic n’est perdu jusqu’à 1 ms ; un déplacement exige une attente avant le clic (5 ms fiable ici, 2 ms insuffisant : le clic part à l’ancienne position). Retenir provisoirement **10 ms après chaque déplacement et 5 ms entre clics sur une même case**, avec la vérification complète par lot qui détecte un clic perdu ou déplacé. Une fabrication d’entonnoir (environ 8 clics, 6 déplacements) tient alors en moins de 0,2 s de clics, plus les lectures. Mesure faite en solo à 120 images par seconde seulement : à requalifier avec une fréquence d’images plus basse, sur Forge et sur serveur (latence).

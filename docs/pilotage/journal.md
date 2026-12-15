@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Mesure E8.0 des intervalles de clic
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Mesurer l’intervalle minimal fiable entre deux clics (lot E8.0).
+- **Réalisé** — Section 10.66 ; script d’opérateur local (hors Git) ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4, 120 images par seconde : clics sur une même case exacts de 100 ms à 1 ms ; après déplacement, exacts jusqu’à 5 ms, mal placés à 2 ms ; monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Valeurs provisoires : 10 ms après déplacement, 5 ms entre clics sur une même case, vérification par lot.
+- **Non terminé / blocages** — Requalifier à fréquence d’images plus basse, sur Forge et sur serveur.
+- **Passation** — E8.1.
+
 ## 2026-12-15 — Conception d’E8 (fabrication et cuisson)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
