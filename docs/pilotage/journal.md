@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Durée des lots en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Mesurer en jeu le nouveau rythme des lots (`6f25305`).
+- **Réalisé** — Section 10.71 ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : `split` et `craft` exacts, aucun clic perdu ; fabrication en 0,8 à 1,1 s par lot (2,0 s avant). Une perte de focus pendant la préparation de l’opérateur (pause), reprise par `maintain pause_exit`. Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Requalification à fréquence d’images plus basse, Forge, serveur.
+- **Passation** — E8.3.
+
 ## 2026-12-15 — Rythme des lots de fabrication
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.

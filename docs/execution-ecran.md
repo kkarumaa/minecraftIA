@@ -1206,3 +1206,21 @@ Essai du 2026-12-15, autorisé par le joueur, sur `7be968b` (corrections `624c38
 Dans l’inventaire, le point proche du bouton du livre de recettes qui donnait « curseur non vide » sans objet porté rend désormais « illisible » ; un autre point du fond aussi. Les quatre constats de 10.69 sont levés.
 
 **Durée : 2,0 s par lot au lieu de 1 s visée.** Les visites sans capture prennent encore 95 à 250 ms (`craft hopper 3` : remplissage 1,33 s pour huit visites, puis 0,2 s par lecture). Cause identifiée dans le contrôleur : chaque déplacement du pointeur (`runtime/minecraft_control.py`, ligne 338) attend **50 ms fixes** après `SetCursorPos`, encadrées de deux gardes de fenêtre, au lieu des 10 ms mesurées en 10.66 ; s’y ajoute la granularité de `time.sleep` sous Windows (environ 15,6 ms), qui allonge chaque attente de 5 ou 10 ms. Pistes : attente de stabilisation paramétrable pour les lots (10 ms) et attentes courtes à haute résolution, sans dépendance nouvelle ; à requalifier.
+
+### 10.71 Durée des lots après le nouveau rythme
+
+Essai du 2026-12-15, autorisé par le joueur, sur `3e668c9` (rythme `6f25305` : stabilisation du pointeur 10 ms, appui 10 ms, attente précise, une garde par étape). Mêmes conditions que 10.70 : Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, 120 images par seconde, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), aucun fichier d’arrêt, mêmes objets, pointeur laissé hors du panneau avant chaque série. Pendant la préparation, Minecraft a perdu le focus une fois et s’est mis en pause (origine non établie) ; la commande d’opérateur s’est arrêtée sur la garde de fenêtre, `maintain pause_exit` a repris, puis la préparation a été refaite.
+
+Durées mesurées comme en 10.69 et 10.70, du premier au dernier événement du journal de la commande (la toute première lecture, avant la décision, n’y figure que lorsque le moteur gare le pointeur).
+
+| Commande | Résultat | Clics | Lectures | Durée (10.70) |
+| --- | --- | --- | --- | --- |
+| `split 10 5 1` (établi) | `done`, exact | 7 | 3 | 0,66 s (1,02 s) |
+| `split 10 2 2 3` | `done`, exact | 6 | 2 | 0,45 s (0,81 s) |
+| `craft hopper 1` | `done`, exact | 11 | 4 | 1,13 s (1,97 s) |
+| `craft hopper 3` | `done`, exact | 17 | 3 | 1,05 s (1,98 s) |
+| `craft chest 2` | `done`, exact | 17 | 3 | 1,03 s (2,03 s) |
+| `craft oak_planks 2` (établi) | `done`, exact | 5 | 3 | 0,80 s (1,05 s) |
+| `craft oak_planks 1` (grille 2 × 2) | `done`, exact | 4 | 4 | 0,88 s (1,25 s) |
+
+Aucun clic perdu ni mal placé avec l’appui de 10 ms et la stabilisation de 10 ms. Dans `craft hopper 3`, les huit visites de remplissage prennent 0,45 s (contre 1,33 s), les visites sans capture 15 à 60 ms ; le reste est fait de trois lectures d’environ 0,2 s. Un lot de fabrication est donc **autour de 1 s**, quel que soit le nombre d’exemplaires : l’objectif de D2 est atteint pour ce profil (solo, 120 images par seconde). Pistes restantes, non nécessaires : stationnement (50 ms) et attentes autour de Maj (2 × 30 ms), à ne raccourcir qu’après mesure. À requalifier à fréquence d’images plus basse, sur Forge et sur serveur.
