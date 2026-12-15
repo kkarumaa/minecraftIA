@@ -38,56 +38,106 @@ def up(spec=BED_SPEC):
     return dataclasses.replace(spec, pitch=RAISED_PITCH, target=None, target_type=None)
 
 
+SKY_REPLAY = ROOT / "captures" / "qualification-e6" / "ciel"
+
+
+def sky_canvas(color, *, stars=(), clouds=(), size=(640, 480), text=False):
+    """Scène fictive fidèle aux mesures du ciel levé à -15° (2752 x 1104, F3 affiché) : fond uni, étoiles isolées,
+    nuages sombres, texte gris de F3 en bandes semi-transparentes (gauche ~41 %, droite dès ~60 %)."""
+    width, height = size
+    canvas = fx.Canvas(width, height, color)
+    for x, y, shade in stars:
+        canvas.rect(width * 42 // 100 + x, height * 6 // 100 + y, 1, 1, shade)
+    for x, y, w, h, shade in clouds:
+        canvas.rect(width * 42 // 100 + x, height * 6 // 100 + y, w, h, shade)
+    if text:
+        for row in range(2):
+            top = height * (6 + 9 * row) // 100
+            canvas.rect(0, top, width * 41 // 100, 14, (40, 40, 44))
+            canvas.rect(width * 60 // 100, top, width * 40 // 100, 14, (40, 40, 44))
+            canvas.text(4, top + 1, "Chunks W: 961", 1, (221, 221, 221))
+            canvas.text(width * 61 // 100, top + 1, "Display: 2752x1104", 1, (221, 221, 221))
+    return canvas
+
+
+def star_field(count=60, shade=(60, 60, 65)):
+    return [(11 + (index * 37) % 90, 5 + (index * 53) % 90, shade) for index in range(count)]
+
+
 class RaisedSkyTests(unittest.TestCase):
-    def frame(self, phase):
-        return fx.with_sky(fx.Fixture("sky", fx.Canvas(320, 240).freeze(), 1), phase).frame
+    """Mesures relevées sur les captures réelles : jour 1000 (126, 171, 255), crépuscule 13000 (42, 57, 85), minuit
+    18000 (1, 1, 2) avec étoiles jusqu'à ~65 et nuages gris sombres jusqu'à ~16, sol de nuit (24, 31, 23)."""
 
-    def test_a_raised_night_and_day_sky_are_decided(self):
-        self.assertEqual(raised_sky(self.frame("nuit")), "nuit")
-        self.assertEqual(raised_sky(self.frame("jour")), "jour")
+    def test_midnight_with_stars_dark_clouds_and_f3_text_is_a_night(self):
+        clouds = [(10, 8, 40, 12, (16, 16, 18)), (60, 40, 30, 10, (14, 14, 16))]
+        canvas = sky_canvas((1, 1, 2), stars=star_field(), clouds=clouds, text=True)
+        self.assertEqual(raised_sky(canvas.freeze()), "nuit")
 
-    def test_an_empty_or_unlit_region_is_undecided(self):
-        self.assertIsNone(raised_sky(self.frame(None)))  # surface unie claire
-        dark = fx.Canvas(320, 240, (8, 12, 27)).freeze()  # surface sombre sans étoiles : un toit n'est pas une nuit
-        self.assertIsNone(raised_sky(dark))
+    def test_the_dusk_of_tick_13000_is_a_night_by_its_sky_hue_even_without_stars(self):
+        self.assertEqual(raised_sky(sky_canvas((42, 57, 85), text=True).freeze()), "nuit")
+        self.assertEqual(raised_sky(sky_canvas((42, 57, 85), stars=star_field(10, (110, 118, 140))).freeze()), "nuit")
 
-    def test_a_dark_surface_with_no_blue_dominance_is_not_a_night(self):
-        canvas = fx.Canvas(320, 240, (30, 28, 12))  # sol brun sombre
-        for y in range(240 * 7 // 100, 240 * 26 // 100, 8):
-            for x in range(320 * 36 // 100 + (y % 7), 320 * 64 // 100 - 1, 13):
-                canvas.rect(x, y, 1, 1, (170, 172, 181))
-        self.assertIsNone(raised_sky(canvas.freeze()))
+    def test_the_midday_sky_is_a_day(self):
+        self.assertEqual(raised_sky(sky_canvas((126, 171, 255), text=True).freeze()), "jour")
+
+    def test_the_lighter_dusk_before_the_threshold_stays_undecided(self):
+        # ~ 55 % du ciel de jour (tick ~12 600) : au-dessus de ``NIGHT_LEVEL``, sous le seuil du jour
+        self.assertIsNone(raised_sky(sky_canvas((69, 94, 140)).freeze()))
+
+    def test_a_black_surface_without_stars_is_not_a_night(self):
+        self.assertIsNone(raised_sky(sky_canvas((1, 1, 2), text=True).freeze()))  # toit ou grotte
+        self.assertIsNone(raised_sky(sky_canvas((0, 0, 0), stars=star_field(1)).freeze()))  # un point ne suffit pas
+
+    def test_an_overcast_neutral_dark_or_day_sky_is_not_a_night(self):
+        for color in ((42, 44, 46), (80, 82, 84), (30, 30, 30), (110, 112, 115)):
+            with self.subTest(color=color):
+                self.assertIsNone(raised_sky(sky_canvas(color, stars=star_field()).freeze()))
+
+    def test_the_night_ground_seen_from_above_is_never_a_night(self):
+        self.assertIsNone(raised_sky(sky_canvas((24, 31, 23), stars=star_field()).freeze()))
 
     def test_a_sky_covering_one_half_only_is_undecided(self):
-        canvas = fx.Canvas(320, 240, (95, 145, 225))
-        left, right = 320 * 36 // 100, 320 * 64 // 100
-        canvas.rect((left + right) // 2, 240 * 6 // 100, right - (left + right) // 2, 240 * 21 // 100, (10, 60, 20))
+        canvas = sky_canvas((126, 171, 255))
+        left, right = 640 * 42 // 100, 640 * 58 // 100
+        canvas.rect((left + right) // 2, 480 * 6 // 100, right - (left + right) // 2, 480 * 21 // 100, (10, 60, 20))
+        self.assertIsNone(raised_sky(canvas.freeze()))
+        night = sky_canvas((1, 1, 2), stars=star_field())
+        night.rect((left + right) // 2, 480 * 6 // 100, right - (left + right) // 2, 480 * 21 // 100, (24, 31, 23))
+        self.assertIsNone(raised_sky(night.freeze()))
+
+    def test_a_bright_block_in_the_night_sky_is_not_a_night(self):
+        canvas = sky_canvas((1, 1, 2), stars=star_field())
+        canvas.rect(640 * 44 // 100, 480 * 10 // 100, 60, 60, (150, 150, 150))
         self.assertIsNone(raised_sky(canvas.freeze()))
 
-    def test_fused_bright_blocks_are_not_stars(self):
-        canvas = fx.Canvas(320, 240, (8, 12, 27))
-        canvas.rect(320 * 40 // 100, 240 * 10 // 100, 20, 8, (170, 172, 181))
-        canvas.rect(320 * 55 // 100, 240 * 10 // 100, 20, 8, (170, 172, 181))
-        self.assertIsNone(raised_sky(canvas.freeze()))
+    def test_the_synthetic_fixture_skies_of_the_session_tests_are_still_decided(self):
+        fixture = fx.Fixture("sky", fx.Canvas(320, 240).freeze(), 1)
+        self.assertEqual(raised_sky(fx.with_sky(fixture, "nuit").frame), "nuit")
+        self.assertEqual(raised_sky(fx.with_sky(fixture, "jour").frame), "jour")
+        self.assertIsNone(raised_sky(fx.with_sky(fixture, None).frame))
 
-    @unittest.skipUnless((REPLAY / "00.0-avant.png").exists(), "capture réelle absente (dossier ignoré)")
-    def test_the_real_dusk_capture_looking_down_shows_why_the_normal_reading_cannot_decide(self):
-        """Capture réelle (tick 13000, F3, regard à 27° vers le bas, 2752 x 1104) : le ciel n'occupe que le haut de
-        l'écran, la lecture levée ne décide pas ; la lecture levée exige de toute façon le tangage."""
+    @staticmethod
+    def real(name, folder=SKY_REPLAY):
+        import numpy as np
         from runtime.client_files import read_png
+        sheet = read_png(str(folder / f"{name}.png"))
+        rgb = np.frombuffer(sheet.data, np.uint8).reshape(sheet.height, sheet.width, sheet.channels)[..., :3]
+        return fx.FakeFrame(sheet.width, sheet.height, rgb.tobytes())
 
-        class Frame:
-            def __init__(self, sheet):
-                self.width, self.height = sheet.width, sheet.height
-                import numpy as np
-                self.rgb = np.frombuffer(sheet.data, np.uint8).reshape(
-                    sheet.height, sheet.width, sheet.channels)[..., :3].tobytes()
-                self.pixel_format = "rgb"
-        frame = Frame(read_png(str(REPLAY / "00.0-avant.png")))
-        try:
-            self.assertIsNone(raised_sky(frame))
-        except Uncertain:  # forme de trame du dépôt non reproduite ici : le constat se lit dans la documentation
-            self.skipTest("trame de test incompatible avec le lecteur de pixels")
+    @unittest.skipUnless((SKY_REPLAY / "nuit18000-leve.png").exists(), "captures réelles absentes (dossier ignoré)")
+    def test_real_raised_captures_midnight_is_night_dusk_is_night_and_day_is_day(self):
+        self.assertEqual(raised_sky(self.real("nuit18000-leve")), "nuit")
+        self.assertEqual(raised_sky(self.real("nuit13000-leve")), "nuit")
+        self.assertEqual(raised_sky(self.real("jour1000-leve")), "jour")
+
+    @unittest.skipUnless((SKY_REPLAY / "nuit18000-lit.png").exists(), "captures réelles absentes (dossier ignoré)")
+    def test_real_captures_looking_down_at_the_bed_are_never_decided(self):
+        for name in ("nuit18000-lit", "nuit13000-lit"):
+            if (SKY_REPLAY / f"{name}.png").exists():
+                with self.subTest(name=name):
+                    self.assertIsNone(raised_sky(self.real(name)))
+        if (REPLAY / "00.0-avant.png").exists():
+            self.assertIsNone(raised_sky(self.real("00.0-avant", REPLAY)))
 
 
 class SkyCase(SleepCase):

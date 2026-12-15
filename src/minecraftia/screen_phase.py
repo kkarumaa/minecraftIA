@@ -86,27 +86,40 @@ def visual_phase(sample):
 
 
 def raised_sky(frame):
-    """Ciel lu **regard levé** (E8.4) : ``"jour"``, ``"nuit"`` ou ``None`` (indécidable). Mêmes bandes que
-    ``visual_phase`` (haut central, hors colonnes F3 et notifications), mais lues quand le regard est levé d'au moins
-    ``MIN_RAISED_PITCH`` : elles ne contiennent alors que du ciel. Constat sur les captures réelles de nuit (tick
-    13000, regard à 27° vers le bas, F3 affiché) : le ciel n'occupe que les ~14 % du haut de l'écran (l'horizon à
-    ~14 %), les bandes de ``visual_phase`` (6 à 27 %) tombent presque entièrement sur le sol, et le ciel de
-    l'horizon est un voile gris-bleu clair (~70, 80, 102) que ni le seuil jour ni le seuil nuit n'acceptent.
+    """Ciel lu **regard levé** (E8.4) : ``"jour"``, ``"nuit"`` ou ``None`` (indécidable).
 
-    Le jour : ciel bleu sur au moins 90 % de chaque moitié, **sans** exiger le dégradé (au zénith il est faible). La
-    nuit : au moins 94 % de pixels sombres à dominante bleue (aucun canal supérieur au bleu) sur chaque moitié, plus des
-    points clairs épars (étoiles) comme pour ``visual_phase`` : une surface sombre sans étoile (toit, ombre) ne suffit
-    pas. Seuils RGB à qualifier en jeu : hypothèses issues de la simulation, sans capture réelle du ciel levé."""
+    Géométrie : lignes 6 à 27 % de la hauteur (comme ``visual_phase``) mais **colonnes 42 à 58 %** seulement : les
+    colonnes de F3 recouvrent le centre au-delà de 36 % sur les lignes du haut (texte jusqu'à ~41 % à gauche, dès ~58 %
+    à droite sur 1.20.6 vanilla, échelle 4) et le texte gris de F3 serait pris pour des étoiles ou rendrait le ciel
+    « non bleu ». Chaque moitié de cette bande doit satisfaire le seuil.
+
+    Mesures sur les captures réelles du ciel levé à -15° (1.20.6 vanilla, 2752 x 1104, F3 affiché) :
+
+    - jour (tick 1000) : médiane (126, 171, 255) ;
+    - crépuscule (tick 13000) : médiane (42, 57, 85), soit ~33 % du ciel de jour à teinte égale (g/b 0,67 ; r/b 0,49) ;
+    - nuit (tick 18000) : médiane (1, 1, 2), nuages gris sombres jusqu'à ~16, étoiles isolées jusqu'à ~65 ;
+    - sol de nuit vu à 27° vers le bas : (24, 31, 23), le vert domine : jamais « nuit ».
+
+    Le jour : au moins 90 % de pixels de ciel bleu clair. La nuit : au moins 97 % de pixels où le bleu domine, canal
+    maximal médian d'au plus ``NIGHT_LEVEL`` (≈ 40 % du ciel de jour, soit à partir du tick ~12 900 ; un crépuscule plus
+    clair reste indécidable), fond uni (nuages sombres et étoiles seulement), et teinte du ciel dès que la médiane
+    dépasse 24 (bleu au-dessus du rouge d'au moins 30 % : un ciel couvert gris ou une surface neutre ne passe pas). Un
+    ciel presque noir exige en plus des points isolés plus clairs que le fond (étoiles) : un toit ou une grotte sans
+    étoile ne suffit pas. Seuils à qualifier sur d'autres ciels (pluie, orage, lune, biomes)."""
     height, width = frame.height, frame.width
     if min(height, width) < 160:
         return None
-    band = pixels_of(frame)[height * 6 // 100:height * 27 // 100, width * 36 // 100:width * 64 // 100].astype(np.int16)
+    band = pixels_of(frame)[height * 6 // 100:height * 27 // 100, width * 42 // 100:width * 58 // 100].astype(np.int16)
     halves = np.array_split(band, 2, axis=1)
     if all(_raised_day(half) for half in halves):
         return "jour"
-    if all(_raised_night(half) for half in halves):
+    if all(_raised_night(half) for half in halves) and _stars_if_black(band):
         return "nuit"
     return None
+
+
+NIGHT_LEVEL = 100  # canal maximal médian d'un ciel de nuit (jour : 255 ; crépuscule 13000 : 85 ; minuit : 2)
+STAR_RISE = 20  # écart au fond qui fait d'un pixel une étoile (nuages sombres de nuit : ~14)
 
 
 def _raised_day(band):
@@ -117,11 +130,30 @@ def _raised_day(band):
 
 def _raised_night(band):
     red, green, blue = np.moveaxis(band, -1, 0)
-    bright = (red >= 110) & (np.ptp(band, axis=-1) <= 35)
-    dark = (np.max(band, axis=-1) <= 64) & (blue >= red) & (blue >= green)
-    if (dark | bright).mean() < 0.94 or not 0.0003 <= bright.mean() <= 0.03:
+    if ((blue >= red) & (blue >= green)).mean() < 0.97:
         return False
-    return np.count_nonzero(bright & np.roll(bright, 1, axis=1) & np.roll(bright, 2, axis=1)) <= bright.sum() / 4
+    peak = band.max(axis=-1)
+    level = float(np.median(peak))
+    if level > NIGHT_LEVEL:
+        return False
+    if level > 24:
+        med_red, med_green, med_blue = (float(np.median(channel)) for channel in (red, green, blue))
+        if med_blue - med_red < 0.3 * med_blue or med_blue <= med_green:
+            return False
+    return float(np.percentile(peak, 90)) <= level + 25  # fond uni : nuages sombres et étoiles seulement
+
+
+def _stars_if_black(band):
+    """Un ciel presque noir (médiane ≤ 24) ne se distingue pas d'un toit ou d'une grotte sans étoiles isolées sur la
+    bande (une moitié peut en être dépourvue). Un ciel bleu plus clair (crépuscule) est reconnu à sa teinte seule."""
+    peak = band.max(axis=-1)
+    level = float(np.median(peak))
+    if level > 24:
+        return True
+    stars = peak >= level + STAR_RISE
+    if not 0.0001 <= stars.mean() <= 0.03:
+        return False
+    return np.count_nonzero(stars & np.roll(stars, 1, axis=1) & np.roll(stars, 2, axis=1)) <= stars.sum() / 2
 
 
 def _day_sky(top, bottom):
