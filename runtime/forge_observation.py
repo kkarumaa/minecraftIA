@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 from minecraftia.engine import Observation
-from minecraftia.state import Reading, Uncertain, vector
+from minecraftia.state import FocusLost, Reading, Uncertain, vector
 
 _RESOURCE_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9/_.-]+")
 _MAX_BYTES = 64 * 1024
@@ -93,7 +93,7 @@ class ForgeObserver:
 
     def guard(self):
         if not self.observe().metadata["focused"]:
-            raise Uncertain("La fenêtre Forge n’est plus au premier plan.")
+            raise FocusLost("La fenêtre Forge n’est plus au premier plan.")
 
     def observe(self):
         try:

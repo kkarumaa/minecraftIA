@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 
 from .interactions import near, plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, Action, bed_distance, check_state, verify_motion
-from .state import Reading, Uncertain, vector
+from .state import FocusLost, Reading, Uncertain, vector
 from .transaction import transact
 
 VERSION = 1
@@ -124,6 +124,11 @@ class Observation:
     def public(self):
         state = asdict(replace(self, unidentified=None))
         del state["captured_at"], state["unidentified"]
+        if self.reading.screen == "jeu":
+            # En vue de jeu, il n'y a pas de curseur d'inventaire : inconnu / non applicable (ajout v1, 2026-12-15).
+            # La valeur interne reste fausse (le sens sûr) : aucune garde ne change, ``close`` et ``open`` exigent
+            # toujours un curseur prouvé vide dans un menu.
+            state["cursor_empty"] = None
         if self.known_stocks is not None:
             state["known_stocks"] = [
                 {"chest": block, "items": items} for block, items in self.known_stocks.items()
@@ -255,7 +260,7 @@ def plan_observed(config, state, name, args):
     reading = state.reading
     check_state(config, reading)
     if (state.metadata or {}).get("focused") is False:
-        raise Uncertain("La fenêtre de jeu a perdu le focus.")
+        raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name in {"navigate", "target"}:
         target = tuple(args["target"])
         if (reading.screen != "jeu" or target not in (*config.chests, config.bed)
@@ -489,12 +494,17 @@ class Engine:
             return {"status": "confirmed", "observation": outcome.value}
         if isinstance(outcome.error, KeyboardInterrupt):
             raise outcome.error
+        # ``focus_lost`` (ajout v1, 2026-12-15) : refus avant toute entrée dû à la perte du premier plan. Un effet
+        # possiblement produit reste ``effect_unverified`` (jamais requalifié en simple refus).
+        focus_lost = getattr(outcome.error, "code", None) == "focus_lost"
         if outcome.status == "uncertain" and any(outcome.error is error for error in refusals):
             return {"status": "refused", "reason": str(outcome.error),
-                    "code": "stopped" if isinstance(outcome.error, Stopped) else "precondition"}
+                    "code": "stopped" if isinstance(outcome.error, Stopped) else
+                    "focus_lost" if focus_lost else "precondition"}
         return {"status": outcome.status, "reason": str(outcome.error),
                 "code": "stopped" if isinstance(outcome.error, Stopped) else
-                "effect_unverified" if outcome.status == "uncertain" else "precondition"}
+                "effect_unverified" if outcome.status == "uncertain" else
+                "focus_lost" if focus_lost else "precondition"}
 
     def reconcile(self):
         if self.pending is None:

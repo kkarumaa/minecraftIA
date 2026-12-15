@@ -46,6 +46,21 @@ class ControlError(RuntimeError):
     pass
 
 
+INPUT_LOCK_HELD_MESSAGE = (
+    "Le verrou d’entrées est déjà détenu par un autre processus MinecraftIA (code input_lock_held). Cause probable : "
+    "une autre session cliente garde ouvert son serveur « mc.py mcp --screen » ou « json --screen » (ou une "
+    "commande d’opérateur est en cours). Fermez cette session ou arrêtez ce serveur, puis relancez. "
+    "Aucune entrée n’a été envoyée."
+)
+
+
+class InputLockHeld(ControlError):
+    """Le verrou d'entrées unique est détenu par un autre processus (ajout additif v1, 2026-12-15) ; ``code`` est le
+    motif stable ``input_lock_held`` publié par le protocole."""
+
+    code = "input_lock_held"
+
+
 class MOUSEINPUT(C.Structure):
     _fields_ = [('dx', W.LONG), ('dy', W.LONG), ('mouseData', W.DWORD),
                 ('dwFlags', W.DWORD), ('time', W.DWORD), ('dwExtraInfo', C.c_size_t)]
@@ -348,7 +363,7 @@ class Windows:
             raise ControlError('Unable to create adapter mutex.')
         if self.k.WaitForSingleObject(handle, 0) not in (0, 0x80):
             self.k.CloseHandle(handle)
-            raise ControlError('Another adapter action is already running.')
+            raise InputLockHeld(INPUT_LOCK_HELD_MESSAGE)
         return handle
 
     def unlock(self, handle):

@@ -13,6 +13,13 @@ class Uncertain(ValueError):
     """The evidence is insufficient to authorize another input."""
 
 
+class FocusLost(Uncertain):
+    """La fenêtre du client n'est plus au premier plan (ou a perdu le focus) : refus avant toute entrée. ``code`` est
+    le motif stable ``focus_lost`` publié par le protocole (ajout additif v1, 2026-12-15)."""
+
+    code = "focus_lost"
+
+
 def vector(values, size):
     if isinstance(values, (list, tuple)) and len(values) == size:
         try:

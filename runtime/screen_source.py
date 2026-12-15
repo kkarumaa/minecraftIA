@@ -17,7 +17,7 @@ from runtime.win_capture import ScreenCapture
 
 from minecraftia.engine import Stopped
 from minecraftia.screen_contracts import CapturedFrame, CursorState, WindowIdentity, frame_ok
-from minecraftia.state import Uncertain
+from minecraftia.state import FocusLost, Uncertain
 
 CURSOR_SHOWING = 0x1
 CURSOR_SUPPRESSED = 0x2
@@ -117,7 +117,7 @@ class Win32FrameSource:
         if not current.same_window(self.reference):
             raise Uncertain("La fenêtre du client a changé (identifiant, processus ou rectangle client).")
         if not current.foreground:
-            raise Uncertain("La fenêtre du client n'est plus au premier plan.")
+            raise FocusLost("La fenêtre du client n'est plus au premier plan.")
         return current
 
     def guard(self):

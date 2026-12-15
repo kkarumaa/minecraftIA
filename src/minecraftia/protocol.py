@@ -86,6 +86,16 @@ def unique_object(pairs):
     return result
 
 
+def error_body(exc):
+    """Corps d'erreur du protocole : ``message`` et, si l'erreur porte un motif stable (``focus_lost``…), ``code``
+    (ajout additif v1, 2026-12-15 ; absent sinon, comme avant)."""
+    body = {"message": str(exc)}
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code:
+        body["code"] = code
+    return body
+
+
 def serve(engine, source, destination, agent=None, managed=None):
     for line in source:
         response = {"version": VERSION}
@@ -97,5 +107,5 @@ def serve(engine, source, destination, agent=None, managed=None):
                 response["id"] = request["id"]
             response["result"] = dispatch(engine, request, agent, managed)
         except (ValueError, RuntimeError, OSError, RecursionError) as exc:
-            response["error"] = {"message": str(exc)}
+            response["error"] = error_body(exc)
         print(json.dumps(response, ensure_ascii=True, allow_nan=False), file=destination, flush=True)

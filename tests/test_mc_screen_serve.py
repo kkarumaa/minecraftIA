@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from runtime.minecraft_control import INPUT_LOCK_HELD_MESSAGE, InputLockHeld, Windows
 from runtime.screen_control import EXECUTION_QUALIFICATION
 
 from minecraftia.screen_contracts import CursorState
@@ -539,6 +540,57 @@ class TestCommandLine(unittest.TestCase):
                          memory=None, agent_config=None, profile=None)
         with self.assertRaises(ValueError):
             self.cli.serve_screen(args, desktop=SimpleNamespace(choose=lambda *a: self.fail("fenêtre touchée")))
+
+
+class TestInputLockHeld(ServeCase):
+    """Un autre processus garde le verrou d'entrées (ajout additif v1, 2026-12-15) : message lisible, erreur de
+    protocole au code stable ``input_lock_held``, sortie non nulle, aucune entrée ni journal."""
+
+    def refuse(self, command):
+        self.control.inputs.desktop.lock = mock.Mock(side_effect=InputLockHeld(INPUT_LOCK_HELD_MESSAGE))
+        args = Namespace(command=command, config=self.config_path, hwnd=None, screen=True, world="w",
+                         memory=self.tmp / "worlds.sqlite3", agent_config=None, profile=None, telemetry=None,
+                         session_id=None, qualified_trial=None)
+        with contextlib.redirect_stderr(io.StringIO()) as banner, self.assertRaises(SystemExit) as raised:
+            self.cli.serve_screen(args, desktop=SimpleNamespace(choose=lambda hwnd, criteria: TARGET),
+                                  build=lambda hwnd, **options: self.control, make_layout=lambda hwnd: None,
+                                  reports=self.tmp / "reports", source=iter(["{}\n"]), destination=self.out)
+        return raised.exception.code, banner.getvalue()
+
+    def test_json_says_it_in_french_with_a_stable_code_and_exits_non_zero(self):
+        code, stderr = self.refuse("json")
+        self.assertEqual(code, 1)
+        self.assertIn("verrou d’entrées", stderr)
+        self.assertIn("une autre session cliente garde ouvert son serveur", stderr)
+        self.assertNotIn("Another adapter", stderr)
+        (reply,) = self.responses()
+        self.assertEqual(reply["version"], 1)
+        self.assertEqual(reply["error"]["code"], "input_lock_held")
+        self.assertEqual(reply["error"]["message"], INPUT_LOCK_HELD_MESSAGE)
+
+    def test_mcp_answers_with_a_json_rpc_error_carrying_the_code(self):
+        code, _ = self.refuse("mcp")
+        self.assertEqual(code, 1)
+        (reply,) = self.responses()
+        self.assertEqual((reply["jsonrpc"], reply["id"]), ("2.0", None))
+        self.assertEqual(reply["error"]["data"], {"code": "input_lock_held"})
+
+    def test_nothing_is_sent_nor_journalled(self):
+        self.refuse("json")
+        self.assertEqual(self.inputs(), [])
+        reports = self.tmp / "reports"
+        self.assertEqual(list(reports.glob("screen-*.jsonl")) if reports.exists() else [], [])
+
+    def test_the_windows_mutex_raises_the_dedicated_error(self):
+        windows = Windows.__new__(Windows)
+        windows.k = mock.Mock()
+        windows.k.CreateMutexW.return_value = 7
+        windows.k.WaitForSingleObject.return_value = 0x102  # WAIT_TIMEOUT : détenu ailleurs
+        with self.assertRaises(InputLockHeld) as raised:
+            windows.lock()
+        self.assertEqual(raised.exception.code, "input_lock_held")
+        self.assertIsInstance(raised.exception, RuntimeError)  # ControlError : le CLI le traite comme avant
+        windows.k.CloseHandle.assert_called_once_with(7)
 
 
 if __name__ == "__main__":

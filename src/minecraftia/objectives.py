@@ -91,7 +91,8 @@ def validate_criteria(criteria):
     return criteria
 
 
-def evaluate(criterion, observation, journal, observation_error):
+def evaluate(criterion, observation, journal, observation_error, chest_reading=None):
+    """``chest_reading`` (facultatif) : ``chest -> lecture`` ou ``Uncertain`` ; preuve différée d'un coffre refermé."""
     kind = criterion["kind"]
     try:
         if kind == "action_effect":
@@ -103,6 +104,7 @@ def evaluate(criterion, observation, journal, observation_error):
             evidence = {"request_id": record["request_id"], "result_status": result["status"],
                         "action": result["action"]}
         else:
+            deferred = None
             if observation is None:
                 raise Uncertain(observation_error)
             if kind == "state":
@@ -123,16 +125,29 @@ def evaluate(criterion, observation, journal, observation_error):
                 evidence = {"position": position, "distance": distance}
             else:
                 if criterion["owner"] == "chest":
-                    if observation.open_chest != tuple(criterion["chest"]):
+                    if observation.open_chest == tuple(criterion["chest"]):
+                        slots = observation.chest_slots
+                    elif chest_reading is None:
                         raise Uncertain("Le coffre demandé doit être effectivement ouvert et identifié.")
-                    slots = observation.chest_slots
+                    else:
+                        try:
+                            deferred = chest_reading(criterion["chest"])
+                        except Uncertain as exc:
+                            raise Uncertain("Le coffre demandé n’est pas ouvert et aucune lecture antérieure ne "
+                                            f"peut servir de preuve : {exc}") from exc
+                        slots = deferred["slots"]
                 else:
                     slots = observation.player_slots
                 actual = counts(slots).get(criterion["item"], 0)
                 maximum = criterion["max"]
                 confirmed = actual >= criterion["min"] and (maximum is None or actual <= maximum)
                 evidence = {"count": actual}
-            evidence.update({"session_id": observation.session_id, "tick": observation.tick})
+                if deferred is not None:  # lecture de la session, pas de l'observation courante
+                    evidence.update({"evidence": "last_container_reading", "request_id": deferred["request_id"],
+                                     "session_id": deferred["session_id"], "tick": deferred["tick"],
+                                     "read_at": deferred["read_at"], "age_seconds": deferred["age_seconds"]})
+            if deferred is None:
+                evidence.update({"session_id": observation.session_id, "tick": observation.tick})
     except Uncertain as exc:
         return {"id": criterion["id"], "status": "unavailable", "reason": str(exc)}
     return {"id": criterion["id"], "status": "confirmed" if confirmed else "unmet", "evidence": evidence}

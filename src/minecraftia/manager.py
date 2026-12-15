@@ -8,7 +8,7 @@ from .engine import MAX_AGE, Observation, counts, same_evidence, verify_observed
 from .navigation import Action
 from .objectives import CRITERIA_SCHEMA, action_spec, evaluate, validate_criteria
 from .simulation import Simulation, approach, validate_mission
-from .state import Reading, Uncertain
+from .state import FocusLost, Reading, Uncertain
 
 MANAGED_OPERATIONS = {
     "context": (),
@@ -55,6 +55,7 @@ class ManagedSession:
         self.dimension = engine.config.dimension
         self.source = source
         self.agent = agent
+        self.focus_lost_at = None  # monotonic du dernier refus ``focus_lost`` (ajout v1, 2026-12-15)
 
     @property
     def scope(self):
@@ -70,12 +71,35 @@ class ManagedSession:
         return self.remember()
 
     def state(self):
-        state = self.engine.state()
+        try:
+            state = self.engine.state()
+        except FocusLost:
+            self.note_focus_lost()
+            raise
         self.remember()
         pending = self.memory.pending(*self.scope)
         state["suspended"] = state["suspended"] or pending is not None
         state["pending_request_id"] = pending["request_id"] if pending else None
         return state
+
+    def note_focus_lost(self):
+        self.focus_lost_at = monotonic()
+
+    def foreground(self):
+        """Premier plan de la fenêtre du client, ou ``None`` si le backend ne le dit pas (simulation).
+
+        Source : la dernière observation (``metadata.focused``), sauf si un refus ``focus_lost`` est plus récent
+        qu'elle (la perte de premier plan empêche justement toute nouvelle observation). Jamais une entrée."""
+        latest = self.engine.latest
+        now = monotonic()
+        lost = self.focus_lost_at
+        if lost is not None and (latest is None or latest.captured_at <= lost):
+            return {"ok": False, "source": "refusal", "age_seconds": round(max(0.0, now - lost), 3)}
+        focused = (latest.metadata or {}).get("focused") if latest is not None else None
+        if type(focused) is not bool:
+            return None
+        return {"ok": focused, "source": "observation", "session_id": latest.session_id, "tick": latest.tick,
+                "age_seconds": round(max(0.0, now - latest.captured_at), 3)}
 
     def context(self):
         profile_report = getattr(self.agent, "profile_report", None)
@@ -92,6 +116,10 @@ class ManagedSession:
         describe = getattr(self.engine.backend, "observation_context", None)
         if callable(describe):
             context["observation"] = describe()
+        # Ajout additif du protocole v1 (2026-12-15) : état du premier plan, absent si le backend ne le dit pas.
+        foreground = self.foreground()
+        if foreground is not None:
+            context["foreground"] = foreground
         return context
 
     def mission(self, mission_id):
@@ -164,8 +192,14 @@ class ManagedSession:
             status = verification["status"] if verification else "awaiting_verification"
             if verification and records and verification["checked_through"] != records[-1]["request_id"]:
                 status = "awaiting_verification"
-        return {**plan, **progress, "status": status, "transfer_status": progress["status"],
-                "goals": criteria, "requests": records}
+        # ``transfer_status`` vaut ``null`` sans ``transfer`` (la clé reste présente : forme stable, ajout v1) ;
+        # ``local_agent`` par requête : décision et durée d'inférence de l'agent local, ``null`` sinon (anciennes
+        # requêtes comprises).
+        has_transfer = plan["mission"]["transfer"] is not None
+        requests = [{**record, "local_agent": (record["result"] or {}).get("local_agent")} for record in records]
+        return {**plan, **progress, "status": status,
+                "transfer_status": progress["status"] if has_transfer else None,
+                "goals": criteria, "requests": requests}
 
     def mission_define(self, mission_id, revision, criteria):
         return self.memory.define_criteria(*self.scope, mission_id, revision, validate_criteria(criteria))
@@ -191,7 +225,9 @@ class ManagedSession:
                     observation = None
                     observation_error = str(exc)
             journal = {row["request_id"]: row for row in self.memory.list_requests(*self.scope, mission_id)}
-            checks = [evaluate(criterion, observation, journal, observation_error) for criterion in plan["criteria"]]
+            checks = [evaluate(criterion, observation, journal, observation_error,
+                               lambda chest: self.last_chest_reading(observation, chest))
+                      for criterion in plan["criteria"]]
             remaining = [row["id"] for row in checks if row["status"] != "confirmed"]
             verification = {
                 "status": "in_progress" if remaining else "confirmed",
@@ -201,13 +237,62 @@ class ManagedSession:
             }
             return self.memory.verify_criteria(*self.scope, mission_id, revision, verification)
 
+    # Actions qui ne peuvent pas modifier le contenu d'un coffre (ajout v1, 2026-12-15) : elles ne remettent pas en
+    # cause une lecture antérieure ; tout autre nom d'action, une attente ou un effet inconnu la rendent inutilisable.
+    CHEST_SAFE_ACTIONS = frozenset({"open", "close", "target", "navigate", "look"})
+
+    @classmethod
+    def leaves_chests_unchanged(cls, record):
+        result = record["result"]
+        if record["status"] != "finished" or not isinstance(result, dict):
+            return False
+        if result.get("status") == "refused":
+            return True  # refus avant toute entrée
+        if result.get("status") in {"confirmed", "paused"}:
+            action = result.get("action")
+            return action is None or action.get("name") in cls.CHEST_SAFE_ACTIONS
+        return False
+
+    def last_chest_reading(self, observation, chest):
+        """Dernière lecture **confirmée** du contenu d'un coffre refermé : preuve différée d'un critère ``inventory``.
+
+        Retient le résultat confirmé le plus récent de ce monde et de cette dimension, de la session courante, dont
+        l'observation montrait ce coffre ouvert et identifié avec son contenu lisible. Aucune entrée, jamais. La
+        lecture ne sert que si rien n'a pu modifier le coffre depuis : aucune attente, et chaque requête postérieure
+        (toute mission) est un refus avant entrée ou une action de ``CHEST_SAFE_ACTIONS``. Limite : une modification
+        extérieure aux requêtes (autre joueur, mécanisme, le joueur lui-même) n'est pas visible ; la configuration ne
+        connaît pas le mode serveur, la preuve n'y est donc pas refusée automatiquement (voir ``docs/manager.md``)."""
+        chest = tuple(chest)
+        if observation.reading.screen == "coffre" and observation.open_chest is None:
+            raise Uncertain("Un coffre est ouvert mais non identifié : il pourrait être celui demandé.")
+        if self.memory.pending(*self.scope) is not None:
+            raise Uncertain("Une requête en attente a pu modifier le coffre.")
+        for record in self.memory.progress(*self.scope, limit=1000):  # de la plus récente à la plus ancienne
+            result = record["result"]
+            seen = result.get("observation") if isinstance(result, dict) else None
+            if (record["status"] == "finished" and isinstance(result, dict) and result.get("status") == "confirmed"
+                    and isinstance(seen, dict)
+                    and seen.get("session_id") == observation.session_id
+                    and seen["reading"]["dimension"] == self.dimension
+                    and seen.get("open_chest") is not None and tuple(seen["open_chest"]) == chest
+                    and seen.get("chest_slots") is not None):
+                at = record["updated_at"]
+                return {"slots": seen["chest_slots"], "request_id": record["request_id"],
+                        "session_id": seen["session_id"], "tick": seen["tick"], "read_at": at,
+                        "age_seconds": round(max(0.0, self.memory.wall_clock() - at), 3)}
+            if not self.leaves_chests_unchanged(record):
+                raise Uncertain(f"La requête {record['request_id']} a pu modifier le coffre depuis sa dernière "
+                                "lecture.")
+        raise Uncertain("Aucune lecture confirmée de ce coffre dans cette session.")
+
     def replay(self, request_id, request):
         previous = self.memory.get(*self.scope, request_id)
         if previous is not None and previous["request"] != request:
             raise Uncertain("Cet identifiant désigne déjà une autre requête.")
         return previous
 
-    def perform(self, request_id, request, before, action, *, role=None, stage=0, journal=None, result=None):
+    def perform(self, request_id, request, before, action, *, role=None, stage=0, journal=None, result=None,
+                extra=None):
         if before.reading.dimension != self.dimension:
             raise Uncertain("La dimension observée ne correspond pas à celle de la session.")
         expectation = {} if journal is None else {
@@ -227,10 +312,12 @@ class ManagedSession:
                 return record
             if action is not None:
                 result = self.engine.propose(action["name"], action["args"], before, before_execute=persist_evidence)
-            return self.finish(request_id, result, action, role, stage)
+            return self.finish(request_id, result, action, role, stage, extra=extra)
 
-    def finish(self, request_id, result, action, role, stage=0, *, reconcile=False):
-        result = {**result, "action": action, "role": role, "stage": stage}
+    def finish(self, request_id, result, action, role, stage=0, *, reconcile=False, extra=None):
+        result = {**result, "action": action, "role": role, "stage": stage, **(extra or {})}
+        if result.get("code") == "focus_lost":
+            self.note_focus_lost()
         status = "uncertain" if result["status"] == "uncertain" else "finished"
         record = self.memory.finish(*self.scope, request_id, result, status=status, reconcile=reconcile)
         if "observation" in result:
@@ -282,8 +369,9 @@ class ManagedSession:
                     return record
             else:
                 result = self.verify_persisted_effect(proof)
+            kept = (record["result"] or {}).get("local_agent")  # la décision locale reste attachée à la requête
             return self.finish(request_id, result, proof["action"], proof["role"], proof.get("stage", 0),
-                               reconcile=True)
+                               reconcile=True, extra={"local_agent": kept} if kept is not None else None)
 
     def verify_persisted_effect(self, proof):
         """Relit l'effet d'une requête dont la session d'émission n'est plus là, sans aucune entrée.
@@ -324,7 +412,7 @@ class ManagedSession:
             size=tuple(stored["size"]), target_type=stored["target_type"],
             open_chest=tuple(stored["open_chest"]) if stored["open_chest"] is not None else None,
             chest_slots=stored["chest_slots"], player_slots=stored["player_slots"],
-            cursor_empty=stored["cursor_empty"], metadata=metadata,
+            cursor_empty=bool(stored["cursor_empty"]), metadata=metadata,
         )
         action = dict(proof["planned"])
         for field in ("keys", "buttons", "delta", "point", "target"):
@@ -465,11 +553,20 @@ class ManagedSession:
             try:
                 record = self.delegate_one(mission_id, step_id, request, payload, choices)
             except Uncertain as error:  # refus avant toute entrée : rien n'est enregistré pour cette étape
-                results.append({"request_id": step_id, "status": "refused", "reason": str(error)})
+                refusal = {"request_id": step_id, "status": "refused", "reason": str(error)}
+                if getattr(error, "code", None) is not None:
+                    refusal["code"] = error.code
+                    if error.code == "focus_lost":
+                        self.note_focus_lost()
+                results.append(refusal)
                 break
             result = record.get("result") or {}
-            results.append({"request_id": step_id, "status": result.get("status", record.get("status")),
-                            "reason": result.get("reason"), "action": result.get("action")})
+            step = {"request_id": step_id, "status": result.get("status", record.get("status")),
+                    "reason": result.get("reason"), "action": result.get("action")}
+            for key in ("code", "local_agent"):  # ajouts v1, 2026-12-15 : présents seulement s'ils existent
+                if result.get(key) is not None:
+                    step[key] = result[key]
+            results.append(step)
             if record.get("status") != "finished" or result.get("status") != "confirmed":
                 break
         statuses = [step["status"] for step in results]
@@ -495,17 +592,23 @@ class ManagedSession:
         if {cap["name"] for cap in capabilities} != allowed:
             raise Uncertain("Une capacité requise n’est pas disponible.")
         state["memory"] = self.memory.query(self.world, before.reading.dimension, kind="place", limit=8)
+        started = monotonic()
         decision = self.agent.decide(payload, state, capabilities)
+        # Décision de l'agent local et durée d'inférence mesurée, conservées dans le résultat de la requête (ajout
+        # v1, 2026-12-15 ; aucun changement de schéma, les anciennes requêtes n'ont simplement pas cette clé).
+        local_agent = {"decision": decision, "inference_seconds": round(monotonic() - started, 3)}
         if decision.get("kind") == "no_decision":
             return self.perform(request_id, request, before, None, journal=records,
-                                result={"status": "refused", "reason": decision["reason"]})
+                                result={"status": "refused", "reason": decision["reason"]},
+                                extra={"local_agent": local_agent})
         selected = next((choice for choice in choices if decision == {"kind": "action", **choice}), None)
         if selected is None:
             raise Uncertain("La décision locale ne correspond pas au critère de réussite.")
         live = self.observe()
         if not same_evidence(before, live):
             raise Uncertain("L’état a changé pendant l’inférence.")
-        return self.perform(request_id, request, live, selected, journal=records)
+        return self.perform(request_id, request, live, selected, journal=records,
+                            extra={"local_agent": local_agent})
 
     def dispatch(self, operation, args):
         if operation == "memory":
@@ -513,4 +616,8 @@ class ManagedSession:
             if not isinstance(filters, dict) or filters.keys() - {"kind", "session_id", "max_age", "limit", "history"}:
                 raise Uncertain("Filtres de mémoire inconnus.")
             return {"facts": self.memory.query(self.world, args["dimension"], **filters)}
-        return getattr(self, operation)(**args)
+        try:
+            return getattr(self, operation)(**args)
+        except FocusLost:
+            self.note_focus_lost()
+            raise

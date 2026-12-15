@@ -88,9 +88,52 @@ Quand les ressources du client sont configurées (`screen.client_jar`, `resource
 | `action_effect` | `request_id`, `action` avec `name` et `args` | Effet exact vérifié dans le journal de la mission. Fonctionne hors jeu. |
 | `state` | `field`, `equals` | Égalité avec l’observation récente. Champs disponibles `screen`, `phase`, `target` et `open_chest`. |
 | `position` | `center` avec trois coordonnées et `radius` | Distance 3D calculée depuis la position observée. |
-| `inventory` | `owner`, `chest`, `item`, `min`, `max` | Compte des emplacements observés du joueur ou du coffre ouvert et identifié. `chest` vaut `null` pour `player`. `max: null` omet le maximum. |
+| `inventory` | `owner`, `chest`, `item`, `min`, `max` | Compte des emplacements observés du joueur ou du coffre ouvert et identifié. `chest` vaut `null` pour `player`. `max: null` omet le maximum. Coffre **refermé** : dernière lecture confirmée du coffre, sous conditions (voir [preuve différée](#coffre-refermé--preuve-différée-ajout-additif-v1-2026-12-15)). |
 
 Une sous-mission locale comporte une action attendue ou `{"any_of":[...]}` avec plusieurs actions candidates. Chaque option porte `name` et `args`. Le moteur recueille les observations nécessaires à la validation, fournit au modèle des lieux mémorisés avec leur provenance, puis confirme ou refuse l’action sélectionnée. L’abstention et une précondition manquante figurent dans les résultats. Utilisez le budget du profil local pour calibrer les décisions. [Profil du modèle](local-model.md)
+
+### Coffre refermé : preuve différée (ajout additif v1, 2026-12-15)
+
+Un critère `inventory` avec `owner: "chest"` se vérifie sur le coffre **ouvert** et identifié (lecture courante, évidence inchangée). Quand le coffre est refermé, `mission_verify` s'appuie sur la **dernière lecture confirmée de ce coffre** : le résultat confirmé le plus récent, dans le même monde, la même dimension et la **même session d'observation**, dont l'observation montrait ce coffre (mêmes coordonnées) ouvert avec un contenu lisible (typiquement l'`open` ou le `transfer_exact` d'une étape). Aucune entrée n'est jamais émise pour vérifier.
+
+La lecture ne sert que si rien n'a pu modifier le coffre depuis : aucune requête en attente, et chaque requête postérieure (de n'importe quelle mission du monde) est un refus avant entrée ou une action sans effet sur un contenu (`open`, `close`, `target`, `navigate`, `look`). Une action postérieure d'un autre type (`transfer_exact`, par exemple, même sur un autre coffre : choix prudent), un effet inconnu ou incertain, une autre session ou un coffre ouvert mais non identifié rendent le critère `unavailable` avec le motif. Un contenu non lisible (pile non identifiée) reste `unavailable`.
+
+La preuve porte sa provenance dans `evidence` : `evidence: "last_container_reading"`, `request_id` de la requête source, `session_id`, `tick`, `read_at` (heure Unix de l'enregistrement du résultat) et `age_seconds` ; `count` est le compte relevé à cette lecture. Le comptage d'un coffre ouvert garde la forme d'avant (sans `evidence`, avec `session_id` et `tick` de l'observation courante).
+
+**Limites.** La preuve décrit l'état **à la dernière lecture**, pas l'état actuel : une modification extérieure aux requêtes du moteur (le joueur, un mécanisme du jeu, un entonnoir) n'est pas visible, et `age_seconds` permet d'en juger. La configuration ne dit pas si la session est en solo ou sur un serveur : **aucun refus automatique en mode serveur** n'est possible aujourd'hui. Sur un serveur, d'autres joueurs peuvent modifier le coffre ; la manageuse ne doit pas y tenir cette preuve pour définitive. Aucune clé de configuration n'est ajoutée ; refuser cette preuve sur un serveur supposerait que le mode soit connu (décision à prendre avec le joueur).
+
+### Décision et durée d'inférence de l'agent local (ajout additif v1, 2026-12-15)
+
+Pour une requête déléguée (`delegate`, y compris chaque étape `<request_id>#<n>`), le résultat enregistré porte la clé `local_agent` : `{"decision": <décision de l'agent>, "inference_seconds": <secondes mesurées autour de l'appel à l'agent>}`. `decision` est ce que l'agent a proposé (`{"kind": "action", "name", "args"}`) ou son refus (`{"kind": "no_decision", "reason"}`). La clé est conservée par `request_status`, par `request_reconcile` et dans l'entrée `steps` de la sous-mission (avec `code` quand le résultat en porte un). `mission_status` répète la valeur sur chaque élément de `requests` sous `local_agent` ; elle vaut `null` pour une requête non déléguée et pour celles enregistrées avant cet ajout (aucune migration : le JSON déjà stocké est lu tel quel).
+
+### `mission_status` sans transfert (ajout additif v1, 2026-12-15)
+
+Pour une mission sans `transfer` (clé absente ou `null` à la création), `transfer_status` vaut **`null`** au lieu de `in_progress`. La clé reste présente pour ne pas casser les lecteurs qui l'attendent ; `status` (critères, vérification) est inchangé. Les autres champs de progression (`taken_confirmed`, `deposited_confirmed`, `objectives`) ne concernent que les missions avec `transfer`.
+
+### Premier plan : `context.foreground` (ajout additif v1, 2026-12-15)
+
+`context` porte la clé `foreground` quand le backend dit si la fenêtre du client est au premier plan (backend écran et Forge) ; elle est **absente** avec la simulation. Forme : `{"ok": bool, "source": "observation" | "refusal", "age_seconds": nombre, "session_id", "tick"}` (`session_id` et `tick` seulement pour `observation`). `observation` : valeur de la dernière lecture (`ok: false` = le client n'est pas au premier plan). `refusal` : un refus `focus_lost` est plus récent que la dernière lecture, donc `ok` vaut `false` jusqu'à une nouvelle lecture réussie. L'état décrit la dernière lecture : relisez `state` pour le rafraîchir. Une manageuse hébergée dans une application qui reprend le premier plan fait mettre Minecraft en pause (réglage du client) : le moteur refuse alors toute opération qui touche la fenêtre, sans entrée (essai [10.62](execution-ecran.md#1062-parcours-complet-par-une-manageuse-mcp-avec-sous-mission-déléguée)).
+
+### Codes d'erreur stables (ajout additif v1, 2026-12-15)
+
+Les motifs suivants portent un `code` stable, jamais remplacé par un changement de message :
+
+| Code | Où | Sens |
+| --- | --- | --- |
+| `focus_lost` | Réponse de `execute`, `mission_execute`, `delegate` (`result.code`, étapes comprises) quand l'action est refusée avant entrée ; erreur de `state`, `delegate`… (JSON : `error.code` ; MCP : `isError` avec `structuredContent.error.code`) | La fenêtre du client n'est plus au premier plan. Rien n'a été envoyé. Rendre le premier plan au jeu, relire `state`, puis réessayer sous un nouvel identifiant. Un effet qui a pu se produire reste `effect_unverified`, jamais `focus_lost`. |
+| `input_lock_held` | Sortie du serveur `json --screen` / `mcp --screen` qui ne peut pas démarrer | Un autre processus garde le verrou d'entrées (le plus souvent une autre session cliente qui garde son serveur ouvert). |
+
+Les codes déjà publiés (`stopped`, `precondition`, `effect_unverified`) ne changent pas. Une erreur de protocole sans motif stable reste `{"message": ...}`.
+
+**`input_lock_held`.** Le serveur écrit le message en français sur l'erreur standard, une seule ligne d'erreur sur la sortie standard, puis quitte avec le code 1, sans rien envoyer ni journaliser. `json` : `{"version": 1, "error": {"code": "input_lock_held", "message": "…"}}`. `mcp` : réponse JSON-RPC sans requête en cours, `{"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": "…", "data": {"code": "input_lock_held"}}}`. Fermez la session qui garde son serveur (ou la commande d'opérateur en cours), puis relancez.
+
+### `cursor_empty` en vue de jeu (ajout additif v1, 2026-12-15)
+
+Dans `state.observation`, `cursor_empty` vaut `null` (non applicable) quand `reading.screen` est `jeu` : il n'y a pas de curseur d'inventaire en vue de jeu. Dans un menu (`coffre`, `autre`…), il vaut `true` (curseur prouvé vide) ou `false` (non vide ou non prouvé). Aucune garde ne change : le moteur continue d'exiger un curseur prouvé vide dans le menu pour `transfer_exact` et `close`. Les observations déjà stockées avec `false` en vue de jeu restent lisibles.
+
+### Qualification affichée
+
+`context.observation.execution.capabilities.<nom>.detail` indique ce qui a été qualifié en direct : Minecraft Java 1.20.6 vanilla en solo et Forge 1.20.1 en solo, monde de qualification isolé ; aucun serveur multijoueur ni autre client n'est qualifié. Voir [10.56 à 10.62](execution-ecran.md#1056-client-moddé-forge-1201-en-direct).
 
 ### Vérification depuis l’entrée publique
 

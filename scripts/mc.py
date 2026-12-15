@@ -6,14 +6,14 @@ import multiprocessing
 import os
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from runtime.minecraft_control import STOP_FILE, ControlError, Windows, run_action
+from runtime.minecraft_control import STOP_FILE, ControlError, InputLockHeld, Windows, run_action
 
 from minecraftia.session import session
 from minecraftia.state import Config
@@ -249,7 +249,13 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
     path = reports / f"screen-{args.command}-{uuid4().hex}.jsonl"
     source = sys.stdin if source is None else source
     destination = sys.stdout if destination is None else destination
-    with control, path.open("x", encoding="utf-8") as log:
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(control)  # prend le verrou d'entrées unique et démarre le moniteur
+        except InputLockHeld as error:
+            refuse_input_lock(args, error, destination)
+            raise SystemExit(1) from error
+        log = stack.enter_context(path.open("x", encoding="utf-8"))
         journal = ServeJournal(log, control, destination)
         journal.event(event="start", version=1, command=args.command, hwnd=hwnd, qualified=sorted(control.qualified),
                       qualification=SESSION_QUALIFICATION)
@@ -264,6 +270,21 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
             raise
         finally:
             journal.close()
+
+
+def refuse_input_lock(args, error, destination):
+    """Un autre processus garde le verrou d'entrées : message lisible en français sur stderr et erreur de protocole
+    au code stable ``input_lock_held`` sur la sortie du serveur (une ligne, sans attendre de requête). Aucune entrée
+    ni journal ; l'appelant sort avec un code non nul. Ajout additif v1, 2026-12-15."""
+    from minecraftia.engine import VERSION
+
+    code, message = error.code, str(error)
+    print(message, file=sys.stderr, flush=True)
+    if args.command == "mcp":  # JSON-RPC : erreur sans requête en cours (id nul), motif stable dans ``data``
+        reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": message, "data": {"code": code}}}
+    else:
+        reply = {"version": VERSION, "error": {"code": code, "message": message}}
+    print(json.dumps(reply, ensure_ascii=True, allow_nan=False), file=destination, flush=True)
 
 
 def memory_query(args):

@@ -157,17 +157,18 @@ SESSION_QUALIFICATION = {
 # execution``) : « direct » = qualifié dans Minecraft par le chemin du catalogue (Engine.propose) ; « simulation » = en
 # simulation seulement, ou un composant qualifié en direct mais pas le chemin complet ; « none » = non exécutable.
 # Aucune coordonnée ni aucun chemin : seulement des références de section de docs/execution-ecran.md.
+QUALIFIED_CLIENTS = ("Minecraft Java 1.20.6 vanilla solo et Forge 1.20.1 solo, monde de qualification isolé ; "
+                     "aucun serveur multijoueur ni autre client qualifié")
 EXECUTION_QUALIFICATION = {
     "open": ("direct", "docs/execution-ecran.md 10.13, 10.14",
-             "Ouverture du coffre visé, par Engine.propose ; qualifiée en direct (solo vanilla, monde de qualification "
-             "isolé)."),
+             "Ouverture du coffre visé, par Engine.propose ; qualifiée en direct (" + QUALIFIED_CLIENTS + ")."),
     "close": ("direct", "docs/execution-ecran.md 10.13, 10.14",
-              "Fermeture du coffre, par Engine.propose ; qualifiée en direct (solo vanilla, monde de qualification "
-              "isolé)."),
+              "Fermeture du coffre, par Engine.propose ; qualifiée en direct (" + QUALIFIED_CLIENTS + ")."),
     "transfer_exact": ("direct", "docs/execution-ecran.md 10.16, 10.19, 10.20",
                        "Maj + clic gardé d'une pile entière d'un objet identifié, par Engine.propose ; dépôt et "
-                       "reprise qualifiés en direct par json et mcp (solo vanilla, monde de qualification isolé, "
-                       "objet plat identifié par gabarit, échelle 4). Pile entière uniquement : une quantité "
+                       "reprise qualifiés en direct par json et mcp (" + QUALIFIED_CLIENTS + " ; "
+                       "objet plat identifié par gabarit, échelle 4 ; objet de mod identifié par empreinte apprise "
+                       "sur Forge 1.20.1). Pile entière uniquement : une quantité "
                        "différente de la pile est refusée avant toute entrée. Piles non identifiées "
                        "voisines (lot ID3) : "
                        "tolérées seulement si elles ne peuvent pas être l'objet demandé, sinon refus item_unidentified "

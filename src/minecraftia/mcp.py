@@ -5,7 +5,7 @@ import json
 from .engine import BLOCK, ITEM, VERSION, integer
 from .objectives import ACTION_SCHEMA, CRITERIA_SCHEMA
 from .objectives import schema_object as object_schema
-from .protocol import dispatch, reject_constant, unique_object
+from .protocol import dispatch, error_body, reject_constant, unique_object
 
 MCP_VERSION = "2025-11-25"
 
@@ -104,7 +104,11 @@ def tool_result(engine, agent, tools, params, managed=None):
         return {"result": {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
                            "structuredContent": result}}
     except (ValueError, RuntimeError, OSError, RecursionError) as exc:
-        return {"result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]}}
+        failure = {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
+        body = error_body(exc)
+        if "code" in body:  # ajout additif v1, 2026-12-15 : motif stable (``focus_lost``, ``input_lock_held``…)
+            failure["structuredContent"] = {"error": body}
+        return {"result": failure}
 
 
 def serve(engine, source, destination, agent=None, managed=None):

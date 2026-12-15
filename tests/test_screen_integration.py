@@ -344,7 +344,10 @@ class TestContextObservation(TempCase):
         self.assertEqual((observation["observed"], observation["mode"]), (True, "actions"))
         self.assertIn("open", observation["available"])
         self.assertEqual({entry["name"] for entry in observation["removed"]}, {"sleep"})
-        self.assertEqual(set(after) - {"observation", "capabilities"}, V1_CONTEXT_KEYS - {"capabilities"})
+        # ``foreground`` : ajout additif du 2026-12-15, présent dès qu'une lecture dit le premier plan.
+        self.assertEqual(set(after) - {"observation", "capabilities", "foreground"}, V1_CONTEXT_KEYS - {"capabilities"})
+        self.assertTrue(after["foreground"]["ok"])
+        self.assertNotIn("foreground", before)
         # Les autres clés ont la forme de la simulation.
         reference = self.simulation_session().context()
         for key in V1_CONTEXT_KEYS - {"capabilities", "world", "backend", "pending"}:
@@ -377,7 +380,8 @@ class TestContextObservation(TempCase):
             self.assertTrue(all("error" not in r for r in responses), responses)
             first, state, second, capabilities = (r["result"] for r in responses)
             self.assertEqual(set(first), V1_CONTEXT_KEYS | ({"observation"} if expect_observation else set()))
-            self.assertEqual(set(second), set(first))
+            # Après la lecture, le backend écran ajoute ``foreground`` (additif, 2026-12-15) ; pas la simulation.
+            self.assertEqual(set(second), set(first) | ({"foreground"} if expect_observation else set()))
             self.assertEqual(set(state), {"observation", "suspended", "pending_request_id"})
             self.assertEqual(set(capabilities), {"capabilities"})
             if expect_observation:
