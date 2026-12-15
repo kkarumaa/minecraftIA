@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -332,7 +332,10 @@ class TestContextObservation(TempCase):
 
     def test_screen_backend_adds_only_the_observation_key(self):
         session = self.screen_session()
-        before = session.context()
+        # Depuis le 2026-12-15, ``context`` lit l'écran quand le moteur n'a rien vu : l'état « avant toute lecture »
+        # s'observe en désactivant cette lecture (les tests de ``test_manager_followup`` couvrent le nouveau sens).
+        with patch.object(ManagedSession, "ensure_reading", return_value=None):
+            before = session.context()
         self.assertEqual(set(before), V1_CONTEXT_KEYS | {"observation"})
         # Avant toute lecture : aucune capacité n'est annoncée (jamais « actions » sans observation).
         self.assertEqual((before["observation"]["observed"], before["observation"]["mode"],
@@ -379,9 +382,11 @@ class TestContextObservation(TempCase):
             self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
             self.assertTrue(all("error" not in r for r in responses), responses)
             first, state, second, capabilities = (r["result"] for r in responses)
-            self.assertEqual(set(first), V1_CONTEXT_KEYS | ({"observation"} if expect_observation else set()))
-            # Après la lecture, le backend écran ajoute ``foreground`` (additif, 2026-12-15) ; pas la simulation.
-            self.assertEqual(set(second), set(first) | ({"foreground"} if expect_observation else set()))
+            # Le premier ``context`` lit l'écran (2026-12-15) : le backend écran publie déjà ``foreground`` ; pas la
+            # simulation.
+            self.assertEqual(set(first), V1_CONTEXT_KEYS | ({"observation", "foreground"} if expect_observation
+                                                            else set()))
+            self.assertEqual(set(second), set(first))
             self.assertEqual(set(state), {"observation", "suspended", "pending_request_id"})
             self.assertEqual(set(capabilities), {"capabilities"})
             if expect_observation:

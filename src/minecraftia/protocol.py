@@ -3,7 +3,7 @@
 import json
 
 from .engine import VERSION, same_evidence
-from .manager import MANAGED_OPERATIONS
+from .manager import MANAGED_OPERATIONS, OPTIONAL_ARGUMENTS
 from .state import Uncertain
 
 OPERATIONS = {
@@ -25,13 +25,14 @@ def dispatch(engine, request, agent=None, managed=None):
     if not isinstance(operation, str) or operation not in OPERATIONS:
         raise Uncertain("Opération inconnue.")
     required = {"version", "op", *OPERATIONS[operation]}
-    if not required <= request.keys() <= required | {"id"}:
+    if not required <= request.keys() <= required | {"id", *OPTIONAL_ARGUMENTS.get(operation, ())}:
         raise Uncertain("Champs obligatoires ou clés inattendues.")
 
     if operation in MANAGED_OPERATIONS:
         if managed is None:
             raise Uncertain("Cette opération exige une mémoire et un monde configurés.")
-        return managed.dispatch(operation, {name: request[name] for name in OPERATIONS[operation]})
+        names = [*OPERATIONS[operation], *(n for n in OPTIONAL_ARGUMENTS.get(operation, ()) if n in request)]
+        return managed.dispatch(operation, {name: request[name] for name in names})
     if managed is not None:
         if operation == "state":
             return managed.state()

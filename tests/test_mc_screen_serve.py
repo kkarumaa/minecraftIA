@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from runtime.minecraft_control import INPUT_LOCK_HELD_MESSAGE, InputLockHeld, Windows
 from runtime.screen_control import EXECUTION_QUALIFICATION
 
+from minecraftia.manager import ManagedSession
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
 from test_engine_screen import TARGET, EngineCase, ExecutionCase
@@ -161,7 +162,10 @@ class TestJsonJourney(ServeCase):
         self.assertIn("F8", self.banner)  # l'avertissement va sur l'erreur standard : stdout reste le protocole
 
     def test_the_context_is_additive_and_describes_each_capability_execution(self):
-        self.serve([lambda: {"version": 1, "op": "context"}, self.state, lambda: {"version": 1, "op": "context"}])
+        # État « avant toute lecture » : la lecture automatique de ``context`` (2026-12-15) est désactivée ici.
+        with mock.patch.object(ManagedSession, "ensure_reading", return_value=None):
+            self.serve([lambda: {"version": 1, "op": "context"}, self.state,
+                        lambda: {"version": 1, "op": "context"}])
         before, _, after = self.results()
         context = before["observation"]
         for key in ("world", "dimension", "backend", "permissions", "capabilities", "criteria_schema",

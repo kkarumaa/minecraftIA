@@ -3,6 +3,7 @@
 import json
 
 from .engine import BLOCK, ITEM, VERSION, integer
+from .manager import OPTIONAL_ARGUMENTS
 from .objectives import ACTION_SCHEMA, CRITERIA_SCHEMA
 from .objectives import schema_object as object_schema
 from .protocol import dispatch, error_body, reject_constant, unique_object
@@ -26,6 +27,9 @@ CHOICE = {"anyOf": [ACTION, object_schema({
 CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
     "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
+# Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``mission_status`` et ``request_status`` (sans la
+# géométrie d'écran des observations).
+SUMMARY = {"type": "boolean"}
 REQUEST = {"request_id": TEXT}
 TRACKED = {"mission_id": TEXT, **REQUEST}
 
@@ -35,7 +39,10 @@ def tools_for(engine, agent, managed=None):
     capabilities = engine.capabilities()
     if managed is not None:
         tools.update({
-            "context": ("Lire les permissions, le catalogue et le profil local.", {}),
+            "context": ("Lire les permissions, le catalogue et le profil local. Lit l’écran (sans aucune entrée) si "
+                        "le moteur n’a pas de lecture récente ; un échec de lecture est décrit dans observation_error. "
+                        "offered (context.observation.execution) reflète la dernière lecture de l’écran et vaut "
+                        "faux tant qu’aucune lecture n’existe.", {}),
             "memory": ("Consulter les faits persistants du monde.", {
                 "dimension": TEXT, "filters": {"type": "object"},
             }),
@@ -53,19 +60,24 @@ def tools_for(engine, agent, managed=None):
             "mission_verify": ("Contrôler la révision actuelle contre les effets et observations du moteur.", {
                 "mission_id": TEXT, "revision": {"type": "integer", "minimum": 1},
             }),
-            "mission_status": ("Lire l’objectif, les preuves et les résultats enregistrés.", {"mission_id": TEXT}),
+            "mission_status": ("Lire l’objectif, les preuves et les résultats enregistrés (confirmed_transfers : "
+                               "transferts confirmés). summary: true retire la géométrie d’écran des observations.",
+                               {"mission_id": TEXT, "summary": SUMMARY}),
             "mission_advance": ("Avancer d’au plus une action vers l’objectif enregistré.", TRACKED),
             "mission_execute": ("Associer une action validée au journal de la mission.", {
                 **TRACKED, "action": ACTION, "observation": REFERENCE,
             }),
             "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
-                         "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères.", {
+                         "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères. offered dépend "
+                         "de la dernière lecture de l’écran : delegate revérifie préconditions, fraîcheur et capacités "
+                         "avant toute entrée.", {
                 **TRACKED, "objective": TEXT, "criteria": CRITERIA,
             }),
             "execute": ("Exécuter une action validée avec une référence d’observation.", {
                 **REQUEST, "action": ACTION, "observation": REFERENCE,
             }),
-            "request_status": ("Lire le résultat d’une requête durable.", REQUEST),
+            "request_status": ("Lire le résultat d’une requête durable. summary: true retire la géométrie d’écran "
+                               "des observations.", {**REQUEST, "summary": SUMMARY}),
             "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
         })
     elif capabilities:
@@ -82,9 +94,18 @@ def tools_for(engine, agent, managed=None):
             })
     return {
         f"minecraftia_{name}": {"name": f"minecraftia_{name}", "description": description,
-                               "inputSchema": object_schema(properties)}
+                               "inputSchema": input_schema(name, properties)}
         for name, (description, properties) in tools.items()
     }
+
+
+def input_schema(name, properties):
+    """Schéma d'entrée d'un outil : toutes les propriétés sont obligatoires, sauf les arguments facultatifs du
+    protocole (``OPTIONAL_ARGUMENTS``, ajout additif v1)."""
+    schema = object_schema(properties)
+    optional = OPTIONAL_ARGUMENTS.get(name, ())
+    schema["required"] = [key for key in properties if key not in optional]
+    return schema
 
 
 def tool_result(engine, agent, tools, params, managed=None):
@@ -93,7 +114,9 @@ def tool_result(engine, agent, tools, params, managed=None):
         return {"error": {"code": -32602, "message": "Outil MCP inconnu."}}
     args = params.get("arguments", {})
     try:
-        if not isinstance(args, dict) or args.keys() != tools[name]["inputSchema"]["properties"].keys():
+        schema = tools[name]["inputSchema"]
+        if (not isinstance(args, dict) or not set(schema["required"]) <= args.keys()
+                or not args.keys() <= schema["properties"].keys()):
             raise ValueError("Arguments MCP invalides.")
         name = name.removeprefix("minecraftia_")
         if managed is None and "observation" in args:

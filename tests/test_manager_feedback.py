@@ -109,7 +109,8 @@ class FocusLostTests(Base):
         backend = make_simulation(self.config, "normal")
         self.with_focus(backend, focused)
         session = self.session(backend=backend)
-        self.assertNotIn("foreground", session.context())  # aucune lecture encore
+        # Depuis 2026-12-15 (suivi 10.63), ``context`` lit l'écran s'il n'a rien vu : présent dès le premier appel.
+        self.assertTrue(session.context()["foreground"]["ok"])
         session.state()
         self.assertEqual({k: session.context()["foreground"][k] for k in ("ok", "source")},
                          {"ok": True, "source": "observation"})

@@ -47,7 +47,7 @@ Une mission interrompue avec des effets partiels ou incertains conserve son avan
 
 ## Interface JSON v1
 
-Ajoutez `--world <nom>` à `json` ou `mcp` pour ouvrir une session persistante. Les opérations `context`, `mission_create`, `mission_define`, `mission_status` et `mission_verify` y structurent les missions. Le mode historique ci-dessous reste disponible quand `--world` est omis. [Protocole des missions](docs/manager.md)
+Ajoutez `--world <nom>` à `json` ou `mcp` pour ouvrir une session persistante. Les opérations `context`, `mission_create`, `mission_define`, `mission_status` et `mission_verify` y structurent les missions (`context` lit l’écran, sans aucune entrée, quand il n’a pas de lecture récente ; `mission_status` et `request_status` acceptent `summary: true` pour omettre la géométrie d’écran). Le mode historique ci-dessous reste disponible quand `--world` est omis. [Protocole des missions](docs/manager.md)
 
 ```powershell
 @(

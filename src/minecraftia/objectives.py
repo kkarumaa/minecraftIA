@@ -5,6 +5,30 @@ import math
 from .engine import BLOCK, ITEM, RULES, counts, parameters
 from .state import Uncertain, vector
 
+# Ajout additif v1, 2026-12-15 : âge maximal (secondes) d'une lecture différée (coffre refermé, inventaire du joueur)
+# pour être affirmée comme preuve. Au-delà, le critère reste ``unavailable`` et ``last_known`` rend le contenu
+# remémoré sans l'affirmer. Le contenu est gardé quelle que soit son ancienneté ; seule son affirmation est bornée.
+DEFERRED_PROOF_MAX_AGE = 300
+
+
+class DeferredUnavailable(Uncertain):
+    """Preuve différée inutilisable ; ``last_known`` (facultatif) porte le dernier contenu connu, non affirmé."""
+
+    def __init__(self, message, last_known=None):
+        super().__init__(message)
+        self.last_known = last_known
+
+
+def last_known(reading, *, possibly_modified):
+    """Contenu remémoré d'une lecture différée, pour planifier sans l'affirmer (ajout additif v1, 2026-12-15)."""
+    try:
+        content = counts(reading["slots"])
+    except Uncertain:
+        content = None
+    return {"counts": content, "request_id": reading["request_id"], "session_id": reading["session_id"],
+            "tick": reading["tick"], "read_at": reading["read_at"], "age_seconds": reading["age_seconds"],
+            "possibly_modified": possibly_modified}
+
 
 def action_spec(action):
     if not isinstance(action, dict) or set(action) != {"name", "args"}:
@@ -91,8 +115,11 @@ def validate_criteria(criteria):
     return criteria
 
 
-def evaluate(criterion, observation, journal, observation_error, chest_reading=None):
-    """``chest_reading`` (facultatif) : ``chest -> lecture`` ou ``Uncertain`` ; preuve différée d'un coffre refermé."""
+def evaluate(criterion, observation, journal, observation_error, chest_reading=None, player_reading=None):
+    """``chest_reading`` (facultatif) : ``chest -> lecture`` ou ``Uncertain`` ; preuve différée d'un coffre refermé.
+    ``player_reading`` (facultatif) : ``() -> lecture`` ou ``Uncertain`` ; preuve différée de l'inventaire du joueur
+    quand il est illisible en vue de jeu. Une lecture plus vieille que ``DEFERRED_PROOF_MAX_AGE`` n'est jamais
+    affirmée : le critère reste ``unavailable`` et porte ``last_known``."""
     kind = criterion["kind"]
     try:
         if kind == "action_effect":
@@ -133,21 +160,44 @@ def evaluate(criterion, observation, journal, observation_error, chest_reading=N
                         try:
                             deferred = chest_reading(criterion["chest"])
                         except Uncertain as exc:
-                            raise Uncertain("Le coffre demandé n’est pas ouvert et aucune lecture antérieure ne "
-                                            f"peut servir de preuve : {exc}") from exc
+                            raise DeferredUnavailable(
+                                "Le coffre demandé n’est pas ouvert et aucune lecture antérieure ne peut servir de "
+                                f"preuve : {exc}", getattr(exc, "last_known", None)) from exc
                         slots = deferred["slots"]
+                elif observation.player_slots is None and observation.reading.screen == "jeu" \
+                        and player_reading is not None:
+                    try:
+                        deferred = player_reading()
+                    except DeferredUnavailable as exc:
+                        raise DeferredUnavailable(
+                            "L’inventaire du joueur est illisible et aucune lecture antérieure ne peut servir de "
+                            f"preuve : {exc}", exc.last_known) from exc
+                    except Uncertain as exc:
+                        raise Uncertain("L’inventaire du joueur est illisible et aucune lecture antérieure ne peut "
+                                        f"servir de preuve : {exc}") from exc
+                    slots = deferred["slots"]
                 else:
                     slots = observation.player_slots
+                if deferred is not None and deferred["age_seconds"] > DEFERRED_PROOF_MAX_AGE:
+                    what = "le coffre" if criterion["owner"] == "chest" else "un menu qui montre l’inventaire"
+                    raise DeferredUnavailable(
+                        f"Lecture de {round(deferred['age_seconds'])} s, au-delà de {DEFERRED_PROOF_MAX_AGE} s : "
+                        f"rouvrir {what} pour vérifier.", last_known(deferred, possibly_modified=False))
                 actual = counts(slots).get(criterion["item"], 0)
                 maximum = criterion["max"]
                 confirmed = actual >= criterion["min"] and (maximum is None or actual <= maximum)
                 evidence = {"count": actual}
                 if deferred is not None:  # lecture de la session, pas de l'observation courante
-                    evidence.update({"evidence": "last_container_reading", "request_id": deferred["request_id"],
+                    evidence.update({"evidence": deferred.get("evidence", "last_container_reading"),
+                                     "max_age_seconds": DEFERRED_PROOF_MAX_AGE,
+                                     "request_id": deferred["request_id"],
                                      "session_id": deferred["session_id"], "tick": deferred["tick"],
                                      "read_at": deferred["read_at"], "age_seconds": deferred["age_seconds"]})
             if deferred is None:
                 evidence.update({"session_id": observation.session_id, "tick": observation.tick})
     except Uncertain as exc:
-        return {"id": criterion["id"], "status": "unavailable", "reason": str(exc)}
+        row = {"id": criterion["id"], "status": "unavailable", "reason": str(exc)}
+        if getattr(exc, "last_known", None) is not None:
+            row["last_known"] = exc.last_known
+        return row
     return {"id": criterion["id"], "status": "confirmed" if confirmed else "unmet", "evidence": evidence}

@@ -6,7 +6,7 @@ from time import monotonic
 
 from .engine import MAX_AGE, Observation, counts, same_evidence, verify_observed
 from .navigation import Action
-from .objectives import CRITERIA_SCHEMA, action_spec, evaluate, validate_criteria
+from .objectives import CRITERIA_SCHEMA, DeferredUnavailable, action_spec, evaluate, last_known, validate_criteria
 from .simulation import Simulation, approach, validate_mission
 from .state import FocusLost, Reading, Uncertain
 
@@ -25,6 +25,25 @@ MANAGED_OPERATIONS = {
     "request_status": ("request_id",),
     "request_reconcile": ("request_id",),
 }
+# Ajout additif v1, 2026-12-15 : arguments facultatifs (absents = valeur par défaut, réponse inchangée).
+OPTIONAL_ARGUMENTS = {"mission_status": ("summary",), "request_status": ("summary",)}
+# Géométrie d'écran retirée des réponses ``summary: true`` : centres des cases du menu (grande liste de points).
+GEOMETRY_KEYS = frozenset({"menu_slot_centers"})
+
+
+def without_geometry(value):
+    """Copie de ``value`` sans les clés de ``GEOMETRY_KEYS`` (parcours récursif des dictionnaires et des listes)."""
+    if isinstance(value, dict):
+        return {key: without_geometry(item) for key, item in value.items() if key not in GEOMETRY_KEYS}
+    if isinstance(value, list):
+        return [without_geometry(item) for item in value]
+    return value
+
+
+def summary_flag(summary):
+    if type(summary) is not bool:
+        raise Uncertain("Le paramètre summary doit être un booléen.")
+    return summary
 
 
 def transfer_entries(plan):
@@ -101,7 +120,25 @@ class ManagedSession:
         return {"ok": focused, "source": "observation", "session_id": latest.session_id, "tick": latest.tick,
                 "age_seconds": round(max(0.0, now - latest.captured_at), 3)}
 
+    def ensure_reading(self):
+        """Lecture de l'écran pour ``context`` quand le moteur n'en a pas ou qu'elle dépasse ``MAX_AGE`` (ajout
+        additif v1, 2026-12-15). Même chemin que ``state`` (lecture seule, aucune entrée de la manageuse) ; un échec ne
+        lève pas : il rend le corps d'erreur (``message``, ``code`` éventuel) pour ``observation_error``."""
+        latest = self.engine.latest
+        if latest is not None and 0 <= monotonic() - latest.captured_at <= MAX_AGE:
+            return None
+        try:
+            self.state()  # un refus ``focus_lost`` y est déjà noté (``note_focus_lost``)
+        except (ValueError, RuntimeError, OSError) as exc:
+            body = {"message": str(exc)}
+            code = getattr(exc, "code", None)
+            if isinstance(code, str) and code:
+                body["code"] = code
+            return body
+        return None
+
     def context(self):
+        observation_error = self.ensure_reading()
         profile_report = getattr(self.agent, "profile_report", None)
         context = {
             "world": self.world, "dimension": self.dimension, "backend": self.source,
@@ -120,6 +157,8 @@ class ManagedSession:
         foreground = self.foreground()
         if foreground is not None:
             context["foreground"] = foreground
+        if observation_error is not None:  # ajout additif v1, 2026-12-15 : absent sans échec de lecture
+            context["observation_error"] = observation_error
         return context
 
     def mission(self, mission_id):
@@ -183,7 +222,29 @@ class ManagedSession:
             "pending_request_id": pending["request_id"] if pending else None,
         }
 
-    def mission_status(self, mission_id):
+    @staticmethod
+    def confirmed_transfers(records):
+        """Chaque ``transfer_exact`` confirmé des requêtes de la mission, dans l'ordre chronologique (ajout additif
+        v1, 2026-12-15) ; ``chest`` : coffre ouvert dans l'observation qui a prouvé l'effet, quand elle le donne."""
+        transfers = []
+        for record in records:
+            result = record["result"]
+            action = result.get("action") if isinstance(result, dict) else None
+            if (record["status"] != "finished" or not isinstance(result, dict) or result.get("status") != "confirmed"
+                    or not isinstance(action, dict)
+                    or action.get("name") != "transfer_exact"):
+                continue
+            args = action["args"]
+            entry = {"request_id": record["request_id"], "direction": args["direction"], "item": args["item"],
+                     "quantity": args["quantity"]}
+            seen = result.get("observation")
+            if isinstance(seen, dict) and seen.get("open_chest") is not None:
+                entry["chest"] = list(seen["open_chest"])
+            transfers.append(entry)
+        return transfers
+
+    def mission_status(self, mission_id, summary=False):
+        summary = summary_flag(summary)
         records, plan, _, progress = self.progress(mission_id)
         criteria = self.memory.criteria(*self.scope, mission_id)
         status = progress["status"]
@@ -197,9 +258,11 @@ class ManagedSession:
         # requêtes comprises).
         has_transfer = plan["mission"]["transfer"] is not None
         requests = [{**record, "local_agent": (record["result"] or {}).get("local_agent")} for record in records]
-        return {**plan, **progress, "status": status,
-                "transfer_status": progress["status"] if has_transfer else None,
-                "goals": criteria, "requests": requests}
+        response = {**plan, **progress, "status": status,
+                    "transfer_status": progress["status"] if has_transfer else None,
+                    "goals": criteria, "requests": requests,
+                    "confirmed_transfers": self.confirmed_transfers(records)}
+        return without_geometry(response) if summary else response
 
     def mission_define(self, mission_id, revision, criteria):
         return self.memory.define_criteria(*self.scope, mission_id, revision, validate_criteria(criteria))
@@ -226,7 +289,8 @@ class ManagedSession:
                     observation_error = str(exc)
             journal = {row["request_id"]: row for row in self.memory.list_requests(*self.scope, mission_id)}
             checks = [evaluate(criterion, observation, journal, observation_error,
-                               lambda chest: self.last_chest_reading(observation, chest))
+                               lambda chest: self.last_chest_reading(observation, chest),
+                               lambda: self.last_player_reading(observation))
                       for criterion in plan["criteria"]]
             remaining = [row["id"] for row in checks if row["status"] != "confirmed"]
             verification = {
@@ -253,6 +317,49 @@ class ManagedSession:
             return action is None or action.get("name") in cls.CHEST_SAFE_ACTIONS
         return False
 
+    # Pour l'inventaire du joueur (plus strict : il change davantage), seuls un refus avant entrée et ``close``
+    # laissent une lecture antérieure intacte (ajout additif v1, 2026-12-15).
+    PLAYER_SAFE_ACTIONS = frozenset({"close"})
+
+    @classmethod
+    def leaves_player_unchanged(cls, record):
+        result = record["result"]
+        if record["status"] != "finished" or not isinstance(result, dict):
+            return False
+        if result.get("status") == "refused":
+            return True  # refus avant toute entrée
+        action = result.get("action")
+        return result.get("status") == "confirmed" and isinstance(action, dict) \
+            and action.get("name") in cls.PLAYER_SAFE_ACTIONS
+
+    def last_reading(self, observation, subject, evidence, matches, unchanged):
+        """Cherche la dernière lecture **confirmée** de ``subject`` (``matches(observation_enregistrée)`` la reconnaît),
+        du monde et de la dimension de la session, de la session d'observation courante. Si une attente ou une requête
+        postérieure ne passe pas ``unchanged``, lève ``DeferredUnavailable`` (avec ``last_known`` si la lecture existe,
+        marquée possiblement modifiée) ; sans lecture, ``Uncertain``. Aucune entrée, jamais."""
+        invalid = f"Une requête en attente a pu modifier {subject} depuis sa dernière lecture." \
+            if self.memory.pending(*self.scope) is not None else None
+        for record in self.memory.progress(*self.scope, limit=1000):  # de la plus récente à la plus ancienne
+            result = record["result"]
+            seen = result.get("observation") if isinstance(result, dict) else None
+            if (record["status"] == "finished" and isinstance(result, dict) and result.get("status") == "confirmed"
+                    and isinstance(seen, dict)
+                    and seen.get("session_id") == observation.session_id
+                    and seen["reading"]["dimension"] == self.dimension and matches(seen)):
+                at = record["updated_at"]
+                reading = {"slots": seen["chest_slots"] if evidence == "last_container_reading"
+                           else seen["player_slots"], "evidence": evidence, "request_id": record["request_id"],
+                           "session_id": seen["session_id"], "tick": seen["tick"], "read_at": at,
+                           "age_seconds": round(max(0.0, self.memory.wall_clock() - at), 3)}
+                if invalid is not None:
+                    raise DeferredUnavailable(invalid, last_known(reading, possibly_modified=True))
+                return reading
+            if invalid is None and not unchanged(record):
+                invalid = (f"La requête {record['request_id']} a pu modifier {subject} depuis sa dernière lecture.")
+        if invalid is not None:
+            raise Uncertain(invalid)
+        raise Uncertain(f"Aucune lecture confirmée de {subject} dans cette session.")
+
     def last_chest_reading(self, observation, chest):
         """Dernière lecture **confirmée** du contenu d'un coffre refermé : preuve différée d'un critère ``inventory``.
 
@@ -261,29 +368,25 @@ class ManagedSession:
         lecture ne sert que si rien n'a pu modifier le coffre depuis : aucune attente, et chaque requête postérieure
         (toute mission) est un refus avant entrée ou une action de ``CHEST_SAFE_ACTIONS``. Limite : une modification
         extérieure aux requêtes (autre joueur, mécanisme, le joueur lui-même) n'est pas visible ; la configuration ne
-        connaît pas le mode serveur, la preuve n'y est donc pas refusée automatiquement (voir ``docs/manager.md``)."""
+        connaît pas le mode serveur, la preuve n'y est donc pas refusée automatiquement (voir ``docs/manager.md``).
+        L'âge maximal affirmable est jugé par ``objectives.evaluate`` (``DEFERRED_PROOF_MAX_AGE``)."""
         chest = tuple(chest)
         if observation.reading.screen == "coffre" and observation.open_chest is None:
             raise Uncertain("Un coffre est ouvert mais non identifié : il pourrait être celui demandé.")
-        if self.memory.pending(*self.scope) is not None:
-            raise Uncertain("Une requête en attente a pu modifier le coffre.")
-        for record in self.memory.progress(*self.scope, limit=1000):  # de la plus récente à la plus ancienne
-            result = record["result"]
-            seen = result.get("observation") if isinstance(result, dict) else None
-            if (record["status"] == "finished" and isinstance(result, dict) and result.get("status") == "confirmed"
-                    and isinstance(seen, dict)
-                    and seen.get("session_id") == observation.session_id
-                    and seen["reading"]["dimension"] == self.dimension
-                    and seen.get("open_chest") is not None and tuple(seen["open_chest"]) == chest
-                    and seen.get("chest_slots") is not None):
-                at = record["updated_at"]
-                return {"slots": seen["chest_slots"], "request_id": record["request_id"],
-                        "session_id": seen["session_id"], "tick": seen["tick"], "read_at": at,
-                        "age_seconds": round(max(0.0, self.memory.wall_clock() - at), 3)}
-            if not self.leaves_chests_unchanged(record):
-                raise Uncertain(f"La requête {record['request_id']} a pu modifier le coffre depuis sa dernière "
-                                "lecture.")
-        raise Uncertain("Aucune lecture confirmée de ce coffre dans cette session.")
+        return self.last_reading(
+            observation, "ce coffre", "last_container_reading",
+            lambda seen: (seen.get("open_chest") is not None and tuple(seen["open_chest"]) == chest
+                          and seen.get("chest_slots") is not None),
+            self.leaves_chests_unchanged)
+
+    def last_player_reading(self, observation):
+        """Dernière lecture **confirmée** de l'inventaire du joueur (``player_slots`` lisible), même monde, même
+        dimension, même session : preuve différée d'un critère ``inventory`` du joueur quand la vue de jeu ne le
+        montre pas. Condition plus stricte que pour un coffre : toute requête postérieure doit être un refus avant
+        entrée ou un ``close`` confirmé (``PLAYER_SAFE_ACTIONS``), sans attente."""
+        return self.last_reading(
+            observation, "l’inventaire du joueur", "last_player_reading",
+            lambda seen: seen.get("player_slots") is not None, self.leaves_player_unchanged)
 
     def replay(self, request_id, request):
         previous = self.memory.get(*self.scope, request_id)
@@ -345,11 +448,12 @@ class ManagedSession:
             raise Uncertain("Une référence à la dernière observation est requise.")
         return self.perform(request_id, request, before, action)
 
-    def request_status(self, request_id):
+    def request_status(self, request_id, summary=False):
+        summary = summary_flag(summary)
         record = self.memory.get(*self.scope, request_id)
         if record is None:
             raise Uncertain("Requête inconnue dans ce monde et cette dimension.")
-        return record
+        return without_geometry(record) if summary else record
 
     def request_reconcile(self, request_id):
         with self.memory.exclusive_effect():
