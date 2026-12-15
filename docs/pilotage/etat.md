@@ -113,4 +113,4 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 
 ### Questions pour le joueur
 
-- Qualifier en jeu `time` et `sleep` (`c166794`), séquence de la section E8.4 de `docs/fabrication-cuisson.md` (réveil réel pour ancrer l’heure, `/time set 13000`, refus de jour, pluie) ; trancher l’exposition de l’heure à la manageuse (`context.observation.day_clock`, additif) et une clé de pause solo/serveur ; puis E8.5.
+- E8.4 en jeu ([10.74](../execution-ecran.md#1074-heure-du-jeu-et-sommeil-e84)) : heure suivie après un sommeil manuel, pause et dérive conformes ; **`sleep` jamais accepté** (ciel nocturne indécidable avec F3 et regard vers le lit). Décisions à prendre : (A) autoriser `sleep` sur la nuit de l’estimation sans recoupement du ciel, ou (B) faire lever le regard avant de lire le ciel, ou (C) améliorer `visual_phase` ; et premier sommeil d’une session neuve (nuit visuelle sans base, ou manuel). Puis E8.5.

@@ -1258,3 +1258,34 @@ Essai du 2026-12-15, autorisé par le joueur, sur `2700e36` (correction de la fl
 | 30,8 | `collect` | refus `furnace_modified`, **aucun clic** |
 
 La flèche est désormais lue pendant toute la cuisson, croissante sur chaque objet (environ 10 s par objet) ; le constat 1 de 10.72 est levé. Un four modifié de l’extérieur est détecté par la conservation des quantités et `collect` refuse de récupérer à l’aveugle (constat 2 de 10.72 levé).
+
+### 10.74 Heure du jeu et sommeil (E8.4)
+
+Essais du 2026-12-15, autorisés par le joueur, sur Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché. Monde `MinecraftIA-Qualification` restauré avant et après chaque essai (IDENTIQUE), aucun fichier d’arrêt. Lit posé par l’opérateur (`/setblock`) en -5 -60 11, `/time set 13000` par l’opérateur, configuration de session avec `bed` et `pause_stops_time: true`. Une seule session d’opérateur par essai, `time` toutes les 0,5 à 1 s ; premier sommeil fait à la main par l’opérateur (clic droit hors moteur).
+
+Quatre défauts trouvés en jeu, corrigés puis rejoués sur captures et en session :
+
+1. Écran du lit non reconnu de nuit : la barre de saisie était cherchée par la luminosité du monde (`785687f`, puis comparaison par blocs jusqu’à 25 % de luminosité, `63bff8d`).
+2. Image noire de fin de fondu et transitions lit/jeu : le sommeil suivi était effacé (`785687f`).
+3. Historique du chat de l’écran du lit recouvrant la colonne gauche de F3 (position, dimension) : sommeil perdu (`6df54e4`, entrée et sortie du lit toujours lues).
+4. Premier sommeil d’un monde restauré : écran du lit lu « autre écran », très probablement à cause de la notification grise de l’avancement « Sweet Dreams » en haut à droite (`21eb8f3` ; hypothèse confirmée par le passage de l’essai suivant, non prouvée par capture).
+
+Résultat de l’essai final (`21eb8f3`) :
+
+| Mesure | Résultat |
+| --- | --- |
+| `time` avant tout réveil | inconnue, « aucun réveil vérifié » |
+| `sleep` de nuit sans réveil observé | refus `phase_unknown`, aucun clic |
+| Sommeil manuel | « sommeil observé, aube non encore vue », puis heure connue 7,7 s après le clic : tick 12, incertitude ±42 |
+| Dérive sur 10 min | ≈ 20 ticks/s ; incertitude ±42 → ±145 à 582 s, ±172 à 843 s |
+| Pause de 30 s (Échap, solo) | compteur arrêté pendant la pause (+27 ticks en 15 s autour de la reprise) |
+| `/tp` par le chat (≈ 2 s hors vue de jeu) | incertitude ±42 → ±76 |
+| Nuit annoncée par l’estimation | `night: true` à partir du tick estimé ≈ 12 700 (seuil vanilla 12 542 à ±155 près) |
+| `sleep` de jour, puis toute la nuit (65 essais jusqu’au tick ≈ 16 000) | refus `phase_unknown` : le ciel reste « indécidable » de nuit avec F3 et le regard baissé (27°) vers le lit |
+
+Constats ouverts :
+
+- **`sleep` jamais accepté par le moteur** : il exige une phase « nuit » recoupée par le ciel ; l’estimation de l’heure dit nuit, mais `visual_phase` ne décide pas le ciel nocturne dans cette vue (F3 et regard vers le lit). Décision à prendre (voir `etat.md`).
+- De jour, le refus est aussi `phase_unknown` et non `not_night`, pour la même raison.
+- Le premier sommeil d’une session neuve reste manuel (l’heure n’est ancrée que par un réveil observé).
+- Non mesurés : seuil de nuit sous la pluie, F8 pendant l’attente du réveil, message de la barre d’action (monstres impossibles en Paisible).

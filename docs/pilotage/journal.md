@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — E8.4 en jeu : heure et sommeil
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet et opérateur ; corrections Sonnet.
+- **Objectif de la session** — Qualifier `time` et `sleep` en jeu (autorisé par le joueur).
+- **Réalisé** — Quatre défauts de reconnaissance du sommeil réel trouvés en jeu et corrigés (`785687f`, `63bff8d`, `6df54e4`, `21eb8f3`) ; section 10.74 ; scripts d’opérateur et captures hors Git.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo : réveil reconnu, heure suivie (dérive ±172 ticks en 14 min, pause solo), `sleep` refusé sans clic dans tous les cas, mais jamais accepté de nuit (ciel indécidable). Monde restauré IDENTIQUE après chaque essai, aucun fichier d’arrêt. Suite complète annoncée verte par l’agent (2 054 tests) ; ruff et 282 tests ciblés relancés par le chef de projet ; pas de vérification Haiku indépendante.
+- **Décisions** — En attente du joueur : condition d’acceptation de `sleep`, premier sommeil en session neuve.
+- **Non terminé / blocages** — `sleep` par le moteur non qualifié.
+- **Passation** — Voir les prochaines étapes d’`etat.md`.
+
 ## 2026-12-15 — Heure exposée à la manageuse et clé de pause
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
