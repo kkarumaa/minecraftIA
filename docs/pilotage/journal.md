@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Flèche du four et four modifié, en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Confirmer en jeu la flèche corrigée et essayer un four modifié de l’extérieur.
+- **Réalisé** — Section 10.73 ; script d’opérateur local (hors Git) ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : flèche lue et croissante pendant toute la cuisson ; entrée vidée par l’opérateur détectée (`furnace_modified`), `collect` refusé sans clic. Monde restauré IDENTIQUE, aucun fichier d’arrêt. Un premier lancement a échoué (erreur de syntaxe de l’opérateur) sans effet sur le jeu.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Aucun pour E8.3 en vanilla solo.
+- **Passation** — E8.4.
+
 ## 2026-12-15 — Flèche du four en cours de cuisson
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; correction Sonnet.

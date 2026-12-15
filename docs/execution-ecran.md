@@ -1243,3 +1243,18 @@ Constats :
 
 1. **Flèche illisible pendant la cuisson** : `progress` est `null` dans presque toutes les lectures en cours de cuisson (lue 1,0 une seule fois, 0 au repos). Le suivi reste juste grâce aux quantités et à la flamme, mais la flèche ne sert pas encore. Trois captures en pleine résolution de la flèche en cours ont été prises (`captures/qualification-e6/operateur/fleche-1.png` à `-3.png`, hors Git) pour la correction.
 2. **Four modifié de l’extérieur non essayé** : le script d’opérateur qui devait vider l’entrée pendant la cuisson lit l’écran par `mc.py observe`, qui attend le verrou d’entrées tenu par la session ; il ne s’est pas exécuté. À refaire avec des clics d’opérateur sans lecture du moteur.
+
+### 10.73 Flèche du four et four modifié de l’extérieur
+
+Essai du 2026-12-15, autorisé par le joueur, sur `2700e36` (correction de la flèche `0ff8b5f`). Mêmes conditions que 10.72 (Minecraft Java 1.20.6 vanilla, solo, échelle 4, monde restauré avant et après, IDENTIQUE, aucun fichier d’arrêt). 6 fer brut et 1 charbon ; une seule session ; pendant la cuisson, l’opérateur vide l’entrée du four par Maj + clic, sans aucune lecture du moteur.
+
+| Temps (s) | Commande | Lecture |
+| --- | --- | --- |
+| 0 | `smelt raw_iron 6` | `smelt_started` (4 clics), 60 s annoncées |
+| 2,2 à 11,3 | `smelt_status` toutes les 3 s | flèche **0,05 → 0,36 → 0,73 → 1,0**, entrée 6, flamme 1,0 → 0,92 |
+| 14,3 à 20,4 | `smelt_status` | 1 lingot sorti, flèche **0,27 → 0,64 → 0,95** |
+| ≈ 23 | opérateur : Maj + clic sur l’entrée | (hors moteur) |
+| 30,4 | `smelt_status` | `modified` / `furnace_modified` : « Conservation rompue : entrée 0, sortie 2… » |
+| 30,8 | `collect` | refus `furnace_modified`, **aucun clic** |
+
+La flèche est désormais lue pendant toute la cuisson, croissante sur chaque objet (environ 10 s par objet) ; le constat 1 de 10.72 est levé. Un four modifié de l’extérieur est détecté par la conservation des quantités et `collect` refuse de récupérer à l’aveugle (constat 2 de 10.72 levé).
