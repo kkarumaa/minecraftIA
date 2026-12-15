@@ -20,6 +20,7 @@ import hashlib
 import json
 
 from .screen_contracts import FrameLike, Rect
+from .screen_gauges import GaugeSet
 from .screen_icons import EMPTY_CONFIDENCE, ICON_CONFIDENCE, IconGeometry, fingerprint_icon
 from .screen_observation import Field, Quality, Source
 from .screen_templates import (
@@ -79,7 +80,8 @@ class CompositeIconReader:
     (``geometry.icon_px`` de côté), comme pour les deux lecteurs composés.
     """
 
-    def __init__(self, geometry, *, learned=None, templates=None, tolerance=DEFAULT_TOLERANCE, silhouettes=None):
+    def __init__(self, geometry, *, learned=None, templates=None, tolerance=DEFAULT_TOLERANCE, silhouettes=None,
+                 gauges=None):
         if not isinstance(geometry, IconGeometry):
             raise Uncertain("Lecteur composite : géométrie d'icône invalide.")
         if learned is not None and (not hasattr(learned, "identify")
@@ -89,8 +91,12 @@ class CompositeIconReader:
             raise Uncertain("Lecteur composite : gabarits invalides.")
         if silhouettes is not None and not isinstance(silhouettes, SilhouetteSet):
             raise Uncertain("Lecteur composite : silhouettes invalides.")
+        if gauges is not None and not isinstance(gauges, GaugeSet):
+            raise Uncertain("Lecteur composite : jauges invalides.")
         self.geometry, self.learned, self.templates, self.tolerance = geometry, learned, templates, tolerance
         self.silhouettes = silhouettes if silhouettes is not None and len(silhouettes) else None
+        # Sprites de la flèche et de la flamme du four (E8.3) : lus par ``screen_menus`` pour la progression du four.
+        self.gauges = gauges if gauges is not None and len(gauges) else None
         self._template_reader = (TemplateIconReader(templates, geometry, tolerance=tolerance, learned=learned)
                                  if templates is not None and len(templates) else None)
 
@@ -110,7 +116,8 @@ class CompositeIconReader:
         if self.learned is None or not hasattr(self.learned, "with_calibration"):
             raise Uncertain("Lecteur composite : aucun lecteur d'empreintes à enrichir.")
         return CompositeIconReader(self.geometry, learned=self.learned.with_calibration(calibration),
-                                   templates=self.templates, tolerance=self.tolerance, silhouettes=self.silhouettes)
+                                   templates=self.templates, tolerance=self.tolerance, silhouettes=self.silhouettes,
+                                   gauges=self.gauges)
 
     def fingerprint(self, frame, rect):
         return fingerprint_icon(frame, rect, self.geometry)

@@ -153,6 +153,9 @@ SESSION_QUALIFICATION = {
                 "transfer_exact du catalogue de même)",
     "split": "simulation seulement (lot E8.2) : à qualifier en direct (prise partielle, clics droits)",
     "craft": "simulation seulement (lot E8.2) : à qualifier en direct (fabrication rapide, établi et grille 2 x 2)",
+    "smelt": "simulation seulement (lot E8.3) : à qualifier en direct (chargement du four, flèche et flamme)",
+    "smelt_status": "simulation seulement (lot E8.3) : lecture, aucune entrée",
+    "collect": "simulation seulement (lot E8.3) : à qualifier en direct (Maj + clic sur la sortie du four)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -806,6 +809,7 @@ class ScreenControl:
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
         self.batch_pending = None  # ``screen_batch.BatchPending`` : lot de clics (E8.2) émis, effet non encore prouvé
         self.last_batch = None  # ``BatchResult`` du dernier lot (prise partielle ou fabrication)
+        self.smelt_job = None  # ``smelting.SmeltJob`` : cuisson en cours (E8.3), mémorisée dans la session seulement
         self.auto_park = False  # stationnement d'entretien avant la lecture d'un coffre ouvert (observe_idle)
         self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
         # Survol d'identification (ID4) : budget d'apprentissage par mission, empreintes déjà tentées, dernier survol,
@@ -1313,6 +1317,31 @@ class ScreenControl:
         ``BatchResult`` ; simulation seulement."""
         from runtime import screen_batch
         return screen_batch.craft(self, recipe, quantity, book=book, prefer=prefer, assignment=assignment)
+
+    def smelt_items(self, item, count, *, book, fuel=None):
+        """Démarre la cuisson de ``count`` exemplaires de ``item`` (objet à cuire, ou produit) dans le four ouvert :
+        combustible puis entrée par prises partielles, démarrage prouvé par une lecture distincte, cuisson mémorisée
+        (``smelt_job``). Rend tout de suite un ``BatchResult`` ``in_progress`` (durée annoncée, échéance) : aucune
+        attente. Simulation seulement."""
+        from runtime import screen_furnace
+        return screen_furnace.run_smelt(self, item, count, book=book, fuel=fuel)
+
+    def smelt_status(self):
+        """Lecture seule de la cuisson mémorisée (entrée restante, combustible, sortie, flèche, flamme, temps écoulé et
+        restant) ; au plus un déplacement du pointeur, aucun bouton."""
+        from runtime import screen_furnace
+        return screen_furnace.smelt_status(self)
+
+    def collect_smelt(self):
+        """Prend la sortie du four par un Maj + clic quand tout est cuit ou que l'échéance est passée, preuve par
+        conservation ; jamais à l'aveugle (four vidé, modifié, illisible : aucun clic). Simulation seulement."""
+        from runtime import screen_furnace
+        return screen_furnace.run_collect(self)
+
+    def forget_smelt(self):
+        """Oublie la cuisson mémorisée (décision de l'opérateur ; aucune entrée)."""
+        from runtime import screen_furnace
+        return screen_furnace.forget_smelt(self)
 
     def reconcile_batch(self):
         """Relit sans clic l'effet d'un lot resté sans preuve (interruption, preuve non concluante)."""
@@ -2105,13 +2134,20 @@ SESSION_HELP = (
     "preuve par relecture garée",
     "craft <objet> <n>                    fabrication rapide de <n> exemplaires (établi ou grille 2 x 2 ouvert), "
     "résultat lu avant la prise",
+    "smelt <objet> <n> [combustible]      cuisson au four ouvert : charge combustible et entrée, répond tout de suite "
+    "(durée annoncée), n'attend pas",
+    "smelt_status                         lecture seule de la cuisson en cours (progression, temps écoulé et restant)",
+    "collect                              prend la sortie du four (Maj + clic) si tout est cuit ou si l'échéance est "
+    "passée, preuve par relecture",
+    "smelt_forget                         oublie la cuisson mémorisée (aucune entrée)",
     "hover <case>                         survole la case (aucun clic), lit l'infobulle, regare le pointeur",
     "learn [<quantité>…]                  apprend par survol les piles non identifiées (budget borné, ID4)",
     "reconcile                            relit sans entrée l'effet resté sans preuve",
     "resume                               lève la suspension (décision de l'opérateur)",
     "observe | status | help | quit       lecture seule, état, aide, fin",
 )
-_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer", "hover", "learn", "split", "craft"}
+_ACTIONS = {"maintain", "look", "open", "close", "pickup", "place", "transfer", "hover", "learn", "split", "craft",
+            "smelt", "collect"}
 
 
 def _plain(value):
@@ -2172,6 +2208,23 @@ def _craft_command(control, recipes, rest):
     return control.craft_items(candidates, int(rest[1]), book=book).to_dict()
 
 
+def _smelt_command(control, recipes, rest):
+    """``smelt <objet> <n> [combustible]`` : cuisson de ``n`` exemplaires de l'objet à cuire (ou produit) au four
+    ouvert, avec le livre de recettes de la session."""
+    if len(rest) not in (2, 3) or not rest[1].isdigit() or int(rest[1]) < 1:
+        return {"status": "refused", "reason": "smelt <objet> <n> [combustible] : objet (raw_iron ou "
+                                               "minecraft:raw_iron), quantité entière positive, combustible "
+                                               "facultatif."}
+    if recipes is None:
+        return {"status": "refused", "reason": "Aucun livre de recettes branché sur cette session."}
+    try:
+        book = recipes()
+    except (Uncertain, OSError, ValueError) as error:
+        return {"status": "refused", "reason": f"Recettes illisibles : {error}"}
+    names = [name if ":" in name else f"minecraft:{name}" for name in (rest[0], *rest[2:])]
+    return control.smelt_items(names[0], int(rest[1]), book=book, fuel=names[1] if len(names) > 1 else None).to_dict()
+
+
 def screen_session(control, config, *, reports, hwnd=None, focus=False, read_line=input, write=print,
                    arm_word=ARM_WORD, recipes=None):
     """Session interactive journalisée pour l'opérateur, sur le modèle de ``qualify_game`` : **armée par saisie
@@ -2215,7 +2268,9 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 return {"status": "info", "capabilities": list(control.capabilities), "suspended": control.suspended,
                         "engine_pending": engine.pending is not None,
                         "stack_pending": control.stack_pending is not None,
-                        "batch_pending": control.batch_pending is not None, "carried": control.carried}
+                        "batch_pending": control.batch_pending is not None, "carried": control.carried,
+                        "smelting": (control.smelt_job.to_dict(control.inputs.clock())
+                                     if control.smelt_job is not None else None)}
             if name == "observe":
                 read = control.observe_report(False)
                 return {"status": "info", "interface": _plain(read.observation.interface),
@@ -2224,6 +2279,10 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
             if name == "resume":
                 control.resume_maintenance()
                 return {"status": "info", "suspended": control.suspended}
+            if name == "smelt_status":  # lecture seule : jamais bloquée par une suspension, aucun clic
+                return control.smelt_status().to_dict()
+            if name == "smelt_forget":
+                return control.forget_smelt()
             if name == "reconcile":
                 if engine.pending is not None:
                     return _plain(engine.reconcile())
@@ -2268,6 +2327,12 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 return control.split_slots(int(rest[0]), int(rest[1]), tuple(int(item) for item in rest[2:])).to_dict()
             if name == "craft":
                 return _craft_command(control, recipes, rest)
+            if name == "smelt":
+                return _smelt_command(control, recipes, rest)
+            if name == "collect":
+                if rest:
+                    return {"status": "refused", "reason": "collect : aucun argument."}
+                return control.collect_smelt().to_dict()
             if not rest or not rest[0].isdigit():
                 return {"status": "refused", "reason": f"{name} <case> : indice entier attendu."}
             if name == "hover":

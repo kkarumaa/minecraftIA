@@ -34,6 +34,7 @@ from runtime.identity_store import cache_key, cache_path, is_inside, load_templa
 from runtime.screen_source import DesktopApi, Win32FrameSource
 
 from minecraftia.screen_adapter import ScreenAdapter
+from minecraftia.screen_gauges import build_gauges
 from minecraftia.screen_icons import (
     FingerprintIconReader,
     IconCalibration,
@@ -209,7 +210,7 @@ class IdentitySources:
             self.cache_dir = None
             self._notes = (Problem("inconsistent", "identity.cache", "dossier de cache dans l'instance ou une source "
                                    "de ressources : aucun cache sur disque"),)
-        self._memo, self._silhouette_memo = {}, {}
+        self._memo, self._silhouette_memo, self._gauge_memo = {}, {}, {}
         self.status = {"mode": self.config.mode, "active": False, "templates": 0, "skipped": 0, "cache": "none"}
 
     def compose(self, profile, learned):
@@ -237,9 +238,10 @@ class IdentitySources:
             problems.append(Problem("inconsistent", "identity.packs", f"{len(unlisted)} pack(s) de ressources actif(s) "
                                     "sans resource_sources : les objets qu'ils redessinent resteront inconnus"))
         silhouettes = self._silhouettes(profile)
+        gauges = self._gauges(profile)
         try:
             reader = CompositeIconReader(geometry, learned=learned, templates=templates,
-                                         tolerance=self.config.tolerance, silhouettes=silhouettes)
+                                         tolerance=self.config.tolerance, silhouettes=silhouettes, gauges=gauges)
         except Uncertain as error:
             problems.append(Problem("inconsistent", "identity.templates", str(error)))
             return learned, tuple(problems)
@@ -267,6 +269,28 @@ class IdentitySources:
             return None
         self._silhouette_memo[key] = found if len(found) else None
         return self._silhouette_memo[key]
+
+    def _gauges(self, profile):
+        """Sprites de la flèche et de la flamme du four (E8.3), lus dans les mêmes ressources (lecture seule) ; ``None``
+        s'ils sont indisponibles : la flèche reste alors lue comme avant (illisible sur un vrai écran) et la flamme
+        n'est pas lue. Aucun ``Problem`` ni champ de statut n'est ajouté : le contexte public ne change pas."""
+        try:
+            signature = resource_stack_signature(self.client_jar, self.resource_sources)
+        except Uncertain:
+            return None
+        key = cache_key(signature, identity_key(profile))
+        if key in self._gauge_memo:
+            return self._gauge_memo[key]
+        stack, _ = open_resource_stack(self.client_jar, self.resource_sources)
+        if stack is None:
+            return None
+        try:
+            with stack:
+                found = build_gauges(stack.read, decode_png)
+        except Uncertain:
+            return None
+        self._gauge_memo[key] = found if len(found) else None
+        return self._gauge_memo[key]
 
     def _templates(self, profile):
         try:

@@ -10,7 +10,8 @@ gabarits de ``screen_layout`` (un test les compare) :
 - inventaire du joueur (``Interface.INVENTORY``, 46 cases, E8.2) : 0 = résultat ; 1 à 4 = grille 2 x 2 en rangées ;
   5 à 8 = armure ; 9 = main secondaire ; 10 à 36 = inventaire principal ; 37 à 45 = barre rapide ;
 - four (``Interface.FURNACE``, 39 cases) : 0 = entrée ; 1 = combustible ; 2 = sortie ; 3 à 29 = inventaire principal ;
-  30 à 38 = barre rapide ; ``MenuReading.progress`` = flèche de progression (0 à 1).
+  30 à 38 = barre rapide ; ``MenuReading.progress`` = flèche de progression (0 à 1), ``MenuReading.flame`` = flamme du
+  combustible (0 à 1), toutes deux lues par masque de forme (``screen_gauges``, E8.3).
 
 Une case est **vide** (``state == "empty"``), **occupée** (``"stack"``, objet et quantité lus) ou **inconnue**
 (``"unknown"`` : illisible, couverte, ou sous le curseur ; jamais confondue avec vide). Les cases du joueur ne se
@@ -110,13 +111,20 @@ class CraftingView:
 
 @dataclass(frozen=True)
 class FurnaceView:
-    """Four : ``input``, ``fuel``, ``output``, ``player`` (36), ``progress`` (flèche de 0 à 1 ; ``None`` illisible)."""
+    """Four : ``input``, ``fuel``, ``output``, ``player`` (36), ``progress`` (flèche de 0 à 1 ; ``None`` illisible),
+    ``flame`` (flamme du combustible, 0 à 1, E8.3 ; ``None`` illisible ou non lue)."""
 
     input: SlotState
     fuel: SlotState
     output: SlotState
     player: tuple
     progress: float | None
+    flame: float | None = None
+
+    @property
+    def burning(self):
+        """Combustible en cours de combustion : ``True``/``False`` d'après la flamme, ``None`` si elle n'est pas lue."""
+        return None if self.flame is None else self.flame > 0
 
 
 def _slots(reading, kind):
@@ -141,5 +149,6 @@ def read_furnace(reading):
     """``FurnaceView`` d'une lecture de four ; ``Uncertain`` si ce n'est pas un four."""
     menu, states = _slots(reading, Interface.FURNACE)
     progress = menu.progress.value if menu.progress.ok and menu.progress.value is not None else None
+    flame = menu.flame.value if menu.flame.ok and menu.flame.value is not None else None
     return FurnaceView(states[FURNACE_INPUT], states[FURNACE_FUEL], states[FURNACE_OUTPUT],
-                       states[FURNACE_CONTAINER:], progress)
+                       states[FURNACE_CONTAINER:], progress, flame)

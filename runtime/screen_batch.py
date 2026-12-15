@@ -50,7 +50,9 @@ from minecraftia.engine import Stopped
 from minecraftia.screen_actions import Effect, EffectCheck, Next, reconcile
 from minecraftia.screen_input import InputRefused, StepKind, plan_move_to
 from minecraftia.screen_menus import read_confirmation
+from minecraftia.screen_observation import Interface
 from minecraftia.screen_reader import needs_parking
+from minecraftia.smelting import CollectPlan, furnace_same_state, verify_collect, verify_furnace_split
 
 
 class BatchPending:
@@ -332,12 +334,15 @@ class Batch:
         return "suspended", verdict.code, verdict
 
 
-def probe_split(plan):
-    """Un état de prise partielle est « restauré » (avant) ou « fait » (attendu), curseur vide."""
+def probe_split(plan, furnace=False):
+    """Un état de prise partielle est « restauré » (avant) ou « fait » (attendu), curseur vide. Vers un four
+    (``furnace``) : à ce que le jeu change seul près (allumage, cuisson)."""
+    same = furnace_same_state if furnace else same_state
+
     def probe(view):
         check = None
         for name, target in (("restored", plan.before), ("done", plan.expected)):
-            check = same_state(target, view.contents, view.cursor_empty, name, plan.ignored)
+            check = same(target, view.contents, view.cursor_empty, name, plan.ignored)
             if check.effect is Effect.EXPECTED:
                 return name, check
         return None, check
@@ -367,8 +372,9 @@ def _gate(control, batch):
     return None
 
 
-def run_split(control, source, quantity, destinations):
-    """Prise partielle : ``quantity`` objets par case de ``destinations`` depuis ``source`` (voir ``plan_split``)."""
+def run_split(control, source, quantity, destinations, *, furnace=False):
+    """Prise partielle : ``quantity`` objets par case de ``destinations`` depuis ``source`` (voir ``plan_split``).
+    ``furnace`` (E8.3) : la preuve tolère ce que le jeu change seul dans le four (``smelting.verify_furnace_split``)."""
     batch = Batch(control, "split")
     gate = _gate(control, batch)
     if gate is not None:
@@ -393,7 +399,8 @@ def run_split(control, source, quantity, destinations):
             raise
         control.batch_pending = None
         return batch.refused(refused)
-    verdict, read, view = batch.prove(lambda v: verify_split(plan, v.contents, v.cursor_empty))
+    verify = verify_furnace_split if furnace else verify_split
+    verdict, read, view = batch.prove(lambda v: verify(plan, v.contents, v.cursor_empty))
     if verdict.effect is Effect.EXPECTED:
         control.batch_pending = None
         control.carried = None
@@ -404,7 +411,8 @@ def run_split(control, source, quantity, destinations):
     if verdict.effect is Effect.ABSENT:
         control._suspend("split", verdict.code, verdict.detail)
         return batch.result("absent", verdict.code, effect=verdict.effect.value, detail=verdict.detail)
-    status, reason, verdict = batch.settle_restored(plan, read, view, grid=False, probe=probe_split(plan))
+    status, reason, verdict = batch.settle_restored(plan, read, view, grid=False,
+                                                     probe=probe_split(plan, furnace))
     if status in ("restored", "done"):
         control.batch_pending = None
         if status == "done":
@@ -572,8 +580,15 @@ def reconcile_batch(control):
         raise
     except InputRefused as error:
         return batch.result("unresolved", error.code, detail=str(error))
-    if isinstance(plan, SplitPlan):
-        verdict = verify_split(plan, view.contents, view.cursor_empty)
+    if isinstance(plan, CollectPlan):
+        from runtime.screen_furnace import apply_collect
+        verdict = verify_collect(plan, view.contents, view.cursor_empty)
+        names = {Effect.EXPECTED: "done", Effect.ABSENT: "absent"}
+        if verdict.effect is Effect.EXPECTED:
+            apply_collect(control, plan, view)
+    elif isinstance(plan, SplitPlan):
+        verify = verify_furnace_split if plan.kind is Interface.FURNACE else verify_split
+        verdict = verify(plan, view.contents, view.cursor_empty)
         names = {Effect.EXPECTED: "done", Effect.ABSENT: "absent"}
     else:
         verdict = verify_done(plan, view.contents, view.cursor_empty)

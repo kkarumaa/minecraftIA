@@ -27,7 +27,7 @@ Décisions prises avec le joueur le 2026-12-15, avant toute implémentation. Sp�
 | E8.0 | Mesure en jeu de l’intervalle minimal fiable entre deux clics, sans autre modification. Conditionne D2 et D2 bis. |
 | E8.1 | Lecture des recettes et des tags, outils de calcul, lecture de l’établi et du four qualifiée en jeu. |
 | E8.2 | Prise partielle et fabrication rapide. |
-| E8.3 | Cuisson asynchrone. |
+| E8.3 | Cuisson au four : flèche et flamme lues par masque, démarrage, suivi et récupération de la session d'opérateur (simulation seulement, [section E8.3](#e83--cuisson-au-four-livré-en-simulation-seulement)). L'asynchronisme `delegate`/MCP reste à E8.5. |
 | E8.4 | Lecture de l’heure (ciel et compteur depuis le réveil, dette L9) et action de dormir. |
 | E8.5 | Mission complète pilotée par la manageuse, sous-missions confiées à l’agent local. |
 
@@ -176,3 +176,34 @@ Les captures de l'« après » sont la première et la dernière visite du rempl
 ### Reste à qualifier en jeu
 
 Voir la séquence d'essai proposée dans le compte rendu de la délégation ; en résumé : rythme réel (`BATCH_*`) et durée par fabrication ; garde légère et délai de confirmation avec la lecture de l'établi ; clic droit répété et Maj + clic sur la case résultat dans le vrai client (pose du produit, fabrication multiple d'un seul clic) ; lecture de l'inventaire du joueur (grille 2 x 2) ; nettoyage après un clic perdu (à provoquer par une action extérieure) ; tailles de pile des objets utiles ; Forge 1.20.1 et serveur.
+
+## E8.3 : cuisson au four (livré en simulation seulement)
+
+Niveau de preuve : **simulation** (four simulé suivant l'horloge simulée, captures synthétiques reproduisant les textures 1.20.6 à l'échelle 4) et lecture seule du jar du client pour les textures. Aucune entrée réelle, rien n'a été essayé dans Minecraft.
+
+### Ce qui est livré
+
+- **Flèche et flamme lues par masque de forme** (`src/minecraftia/screen_gauges.py`). Les sprites `container/furnace/burn_progress` (24 x 16) et `lit_progress` (14 x 14) sont lus dans les sources de ressources configurées (`client_jar`, `resource_sources` ; aucun chemin de version en dur) par `build_gauges`, et transmis au lecteur par `CompositeIconReader(gauges=)`. Sans sprite, comportement d'avant : progression illisible. `read_arrow` : les pixels du masque (106 pixels, 22 colonnes) doivent être tous de la couleur vide ou de la couleur pleine, texels uniformes, colonnes pleines contiguës depuis la gauche ; au repos la lecture vaut 0 proprement ; toute autre couleur (infobulle, voile de survol, pile portée) rend la lecture illisible. `read_flame` (lecture additive, `MenuReading.flame`, `FurnaceView.flame`, propriété `burning`) : rangées allumées contiguës depuis le bas du masque (83 pixels), fraction de combustible restant dans le brûlage en cours.
+- **Démarrage** : `smelt <objet> <n> [combustible]` (`ScreenControl.smelt_items`, `runtime.screen_furnace.run_smelt`), four ouvert. `<objet>` est d'abord lu comme l'ingrédient (`fer brut`), sinon comme le produit (`iron_ingot`). Le plan (`smelting.plan_smelt`) calcule le combustible (`fuel_needed`, combustible de l'inventaire à perte minimale, `lava_bucket` exclu de l'automatique, combustible imposable) et la durée annoncée (`cook_duration`, 10 s par objet pour 200 ticks). Refus avant tout clic : interface autre que le four, curseur non vide (`cursor_not_empty`), quantité invalide, plus de 64 objets (`batch_too_large` : plusieurs passes ou fours hors périmètre), four illisible, recette inconnue, entrée ou sortie du four d'un autre objet, ingrédient insuffisant ou non identifié, combustible non géré, inconnu, incompatible avec celui du four, insuffisant ou non identifié, case de combustible pleine, place insuffisante (`room_for`, une case libérée par le chargement compte). Le chargement passe par `run_split(..., furnace=True)` (combustible puis entrée) ; l'allumage consomme un combustible et la cuisson déplace des objets d'elle-même : `verify_furnace_split` tolère exactement ces changements et aucun autre. Preuve du départ (`verify_started`) : relecture exacte de l'entrée et du combustible, puis flèche ou flamme non nulle ou sortie en hausse ; sinon `start_unconfirmed` (suspension, tâche mémorisée mais non confirmée). Réponse immédiate `in_progress` / `smelt_started` : ce qui est chargé, la sortie attendue, `duration_seconds`, `deadline_in_seconds`, l'activité lue.
+- **Suivi** : `smelt_status` (`ScreenControl.smelt_status`), lecture seule, sans clic ni plan : phases `cooking`, `complete`, `finished`, `late` (`slower`, `fuel_exhausted`), `modified` (`input_other_item`, `output_other_item`, `fuel_other_item`, `furnace_emptied`, `furnace_modified` par conservation `entrée + cuit + déjà pris = quantité`), `unreadable`. Marge `LATE_GRACE` = 2 s après l'échéance.
+- **Récupération** : `collect` (`ScreenControl.collect_smelt`, `run_collect`) : un seul Maj + clic borné sur la sortie, seulement si tout est cuit ou l'échéance passée ; refus sans clic sinon (`not_ready`, `nothing_to_collect`, `output_empty`, `room_insufficient`, `cursor_not_empty`, four modifié ou vidé de l'extérieur). Preuve par relecture (`verify_collect` : objet et quantité, conservation `gain + sortie restante = quantité prise + cuit depuis`) : `done` (tâche effacée), `partial` avec l'anomalie (`slower`, `fuel_exhausted` ; tâche conservée), `absent`/`other_state` (suspension, jamais de renvoi). F8 et perte de focus : `reconcile` relit sans cliquer. Jamais de récupération à l'aveugle.
+- **Mémoire de la tâche** : `ScreenControl.smelt_job` (`SmeltJob`), en mémoire de la session d'opérateur ; ni SQLite ni protocole. Une cuisson à la fois (`job_active` ; `smelt_forget` l'oublie). Horloge : `control.inputs.clock()`. `status` de la session ajoute `smelting`.
+- Pendant l'attente, aucune entrée : seules `smelt_status`, `status`, `observe` lisent.
+
+### Limites (hors périmètre)
+
+- `delegate` asynchrone et MCP (E8.5), attente non bloquante du serveur MCP, nuit et sommeil (E8.4), plusieurs fours ou plusieurs passes (au-delà de 64 objets), haut fourneau, fumoir, chargement de bouts de recette (seaux de lave exclus du combustible automatique).
+- **Alignement vertical de la flèche** : le fond du client place la flèche vide à y = 35 du panneau, le sprite plein se dessine à y = 34 ou 35 selon la source ; `ARROW_OFFSETS = (0, 1)` essaie les deux, une lecture ambiguë est illisible. À qualifier en jeu.
+- Le délai annoncé suppose le combustible entièrement brûlé à vitesse vanilla ; un four modifié ou un combustible absent de la table se signale par `late`.
+- La lecture de la flamme exige les gabarits d'icônes actifs (sources de ressources).
+- Stacks : `raw_iron` n'est pas qualifié dans `stack_sizes` ; la place est alors bornée prudemment.
+
+### Mesures en simulation (nominal : 8 fer brut, 1 charbon)
+
+- Démarrage : 5 clics (4 gauches, 1 droit), 5 plans de saisie plus un stationnement, 6 lectures, durée d'entrées inférieure à 1 s de plans simulés ; réponse immédiate (horloge simulée avancée de moins de 2 s).
+- Récupération : 1 Maj + clic, 1 plan, 2 lectures.
+- Suivi : 0 clic, 1 lecture.
+
+### Séquence d'essai en jeu proposée
+
+Monde de qualification restauré, four posé par l'opérateur, vanilla 1.20.6, échelle 4, session d'opérateur armée : 8 fer brut et 1 charbon dans l'inventaire (four vide). (1) `smelt raw_iron 8` : relever la réponse (5 clics attendus) ; (2) `smelt_status` toutes les 10 s : confirmer la flèche (alignement y), la flamme, la sortie ; (3) mesurer la durée réelle jusqu'au huitième lingot et la comparer à 8 x 10 s ; (4) `collect` avant puis après l'échéance ; (5) F8 pendant le remplissage puis `reconcile` ; (6) vider le four à la main puis `smelt_status`/`collect` pour vérifier le refus.

@@ -42,6 +42,7 @@ from types import MappingProxyType
 import numpy as np
 
 from .screen_contracts import CapturedFrame, CursorState, Rect, WindowIdentity, frame_ok
+from .screen_gauges import read_arrow, read_flame
 from .screen_layout import (
     DEFAULT_SLOT_STYLE,
     DEFAULT_TEMPLATES,
@@ -501,9 +502,12 @@ def _read_menu(frame, pixels, layout, scale, style, cursor, font, icons, capture
         problems.append(Problem("unreadable", "menu.slots", f"{len(unverified)} case(s) non vérifiée(s)"))
     cursor_empty, held = _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at, cursor_ok,
                                       float_rect)
-    progress = _read_progress(pixels, layout, scale, style, captured_at) if layout.region("arrow") else NOT_READ
+    gauges = getattr(icons, "gauges", None)
+    progress = (_read_progress(pixels, layout, scale, style, captured_at, gauges) if layout.region("arrow")
+                else NOT_READ)
+    flame = _read_flame(pixels, layout, scale, style, captured_at, gauges) if layout.region("flame") else NOT_READ
     menu = MenuReading(kind=kind_field, title=title, slots=tuple(slots), cursor_empty=cursor_empty,
-                       progress=progress, fingerprint=fingerprint)
+                       progress=progress, fingerprint=fingerprint, flame=flame)
     return InterfaceReading(Field.valid(kind, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail), menu,
                             layout, kind.value, tuple(problems), _thumbnails(frame, layout, scale), parking, held,
                             title_obscured)
@@ -755,9 +759,18 @@ def _read_cursor(frame, pixels, layout, scale, style, reader, icons, captured_at
                          "zone de l'objet porté sur une case occupée : objet porté ou contenu de la case ?"), None
 
 
-def _read_progress(pixels, layout, scale, style, captured_at):
-    """Progression de la flèche du four : colonnes remplies de gauche à droite, chacune unie (sinon illisible)."""
+def _read_progress(pixels, layout, scale, style, captured_at, gauges=None):
+    """Progression de la flèche du four. Avec le sprite de la flèche (``gauges``, ressources du client) : par **masque
+    de la forme** (``screen_gauges.read_arrow``), la seule lecture possible sur un vrai écran où la flèche est une forme
+    posée sur le fond. Sans lui : colonnes remplies de gauche à droite, chacune unie (sinon illisible), comportement
+    d'avant (captures synthétiques)."""
     arrow = layout.region("arrow")
+    if gauges is not None and getattr(gauges, "arrow", None) is not None:
+        value, detail = read_arrow(pixels, arrow, scale, gauges, empty=style.progress_empty, full=style.progress_full,
+                                   tolerance=style.slot.tolerance)
+        if value is None:
+            return Field.unknown(Quality.UNREADABLE, captured_at, detail)
+        return Field.valid(value, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail)
     block = pixels[arrow.y:arrow.bottom, arrow.x:arrow.right]
     columns = arrow.width // scale
     full = 0
@@ -774,6 +787,18 @@ def _read_progress(pixels, layout, scale, style, captured_at):
             return Field.unknown(Quality.UNREADABLE, captured_at, "flèche : colonne ni vide ni remplie (recouverte ?)")
     return Field.valid(full / columns, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at,
                        f"flèche du four : {full}/{columns} colonnes")
+
+
+def _read_flame(pixels, layout, scale, style, captured_at, gauges):
+    """Flamme du four (rangées allumées depuis le bas) par masque de forme ; ``NOT_READ`` sans le sprite de la flamme
+    (la lecture est alors celle d'avant : aucun indicateur de combustion)."""
+    if gauges is None or getattr(gauges, "flame", None) is None:
+        return NOT_READ
+    value, detail = read_flame(pixels, layout.region("flame"), scale, gauges, panel=style.slot.panel,
+                               empty=style.progress_empty, tolerance=style.slot.tolerance)
+    if value is None:
+        return Field.unknown(Quality.UNREADABLE, captured_at, detail)
+    return Field.valid(value, Source.SCREEN, GEOMETRY_CONFIDENCE, captured_at, detail)
 
 
 def hotbar_slot_state(menu, index):

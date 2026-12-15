@@ -123,6 +123,8 @@ class MenuView:
     window: object = None
     fingerprint: str = ""
     centers: tuple = ()
+    progress: float | None = None  # four : flèche de progression (0 à 1), ``None`` si illisible ou autre interface
+    flame: float | None = None  # four : flamme du combustible (0 à 1), ``None`` si illisible ou non lue
 
 
 def slot_count_ok(kind, size):
@@ -148,9 +150,11 @@ def menu_view(read, version=None):
     if not slot_count_ok(kind, len(menu.slots)):
         raise refuse("slot_count", f"Nombre de cases inattendu pour {kind.value} : {len(menu.slots)}.")
     cursor = menu.cursor_empty.value if menu.cursor_empty.ok else None
+    progress = menu.progress.value if kind is Interface.FURNACE and menu.progress.ok else None
+    flame = menu.flame.value if kind is Interface.FURNACE and menu.flame.ok else None
     return MenuView(kind, contents_of(tuple(slot_state(slot) for slot in menu.slots)), cursor, version,
                     observation.seq, observation.captured_at, observation.window, menu.fingerprint,
-                    tuple(slot.center for slot in menu.slots))
+                    tuple(slot.center for slot in menu.slots), progress, flame)
 
 
 def slot_role(kind, size, index):

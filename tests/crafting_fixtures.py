@@ -191,11 +191,14 @@ class MenuGame:
                                             self.width)
 
 
-def build_bench(kind="crafting", *, inventory=None, items=(), silhouettes=None, decor=False, **game_options):
+def build_bench(kind="crafting", *, inventory=None, items=(), silhouettes=None, decor=False, game_class=None,
+                gauges=False, **game_options):
     """Banc complet : ``(control, source, game, desktop, log)``. ``inventory`` : ``{indice: (objet, quantité)}`` ;
     ``items`` : icônes supplémentaires connues du lecteur ; ``silhouettes`` : ``"drawn"`` (silhouettes des cases vides
     d'armure et de seconde main dessinées, lecteur d'icônes qui ne les connaît pas) ou ``"read"`` (dessinées et
-    reconnues) ; ``decor`` : décor et liseré du fond du client vanilla dessinés."""
+    reconnues) ; ``decor`` : décor et liseré du fond du client vanilla dessinés. ``game_class`` : jeu simulé (par défaut
+    ``MenuGame``) ; ``gauges`` : flèche et flamme du four dessinées comme le client 1.20.6 et lues par masque de forme
+    (E8.3 : lecteur d'icônes à jauges, couleurs vanilla de la flèche)."""
     from runtime.screen_control import ScreenControl, ScreenInputs
 
     from minecraftia.screen_adapter import ScreenAdapter
@@ -213,10 +216,21 @@ def build_bench(kind="crafting", *, inventory=None, items=(), silhouettes=None, 
         if silhouettes == "read":
             icons = fx.with_silhouettes(icons)
     source.decor = decor
-    adapter = ScreenAdapter(source, QWERTY, fx.reader_config(QWERTY, icons=icons), clock=clock,
+    config_options = {}
+    if gauges:
+        from gauge_fixtures import gauge_set
+        from minecraftia.screen_identity import CompositeIconReader
+        from minecraftia.screen_layout import SlotStyle
+        from minecraftia.screen_menus import MenuStyle
+        from minecraftia.screen_text import TextStyle
+        icons = CompositeIconReader(icons.geometry, learned=icons, gauges=gauge_set())
+        source.gauges = (0.0, 0.0)
+        config_options["menu_style"] = MenuStyle(slot=SlotStyle(overdraw=(fx.SHADOW,)),
+                                                 count=TextStyle(color=fx.TEXT, shadow=fx.SHADOW))
+    adapter = ScreenAdapter(source, QWERTY, fx.reader_config(QWERTY, icons=icons, **config_options), clock=clock,
                             sleep=clock.advance, burst_gap=0.002, session_prefix="scr-batch")
     desktop = fx.FakeDesktop(clock, log=log)
-    game = MenuGame(source, kind if isinstance(kind, Interface) else
+    game = (game_class or MenuGame)(source, kind if isinstance(kind, Interface) else
                     {"crafting": Interface.CRAFTING, "inventory": Interface.INVENTORY,
                      "furnace": Interface.FURNACE, "chest27": Interface.CHEST}[kind], **game_options)
     desktop.on_input = game

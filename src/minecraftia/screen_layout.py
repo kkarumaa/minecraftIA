@@ -209,6 +209,7 @@ class MenuTemplate:
     gui: tuple[int, int, int, int]  # dx, dy, largeur, hauteur du fond
     title: tuple[int, int, int]  # dx, dy, largeur de la bande du titre
     arrow: tuple[int, int, int, int] | None = None  # four : flèche de progression (dx, dy, largeur, hauteur)
+    flame: tuple[int, int, int, int] | None = None  # four : flamme du combustible (dx, dy, largeur, hauteur)
     # Décor dessiné **par le jeu** sur le fond (silhouette du joueur, bouton du livre de recettes, flamme) : rectangles
     # (dx, dy, largeur, hauteur) en px GUI relatifs à l'ancre, hypothèses vanilla 1.20.6 à qualifier. Leurs pixels ne
     # prouvent jamais un objet porté (``screen_menus._read_cursor``).
@@ -281,7 +282,7 @@ def _furnace_template():
     container = (SlotSpec(48, -67, True, "input"), SlotSpec(48, -31, True, "fuel"),
                  SlotSpec(108, -49, False, "output"))
     return MenuTemplate("furnace", Interface.FURNACE, container + _player_slots(), (-7, -83, 176, 166),
-                        (1, -77, 160), arrow=(72, -49, 24, 17),
+                        (1, -77, 160), arrow=(72, -49, 24, 17), flame=_panel_rect(56, 36, 14, 14),
                         decor=FURNACE_DECOR)
 
 
@@ -493,6 +494,9 @@ def _build(template, anchor, scale, size, found, matched):
     if template.arrow is not None:
         ax, ay, aw, ah = template.arrow
         regions["arrow"] = Rect(anchor[0] + ax * scale, anchor[1] + ay * scale, aw * scale, ah * scale)
+    if template.flame is not None:
+        lx, ly, lw, lh = template.flame
+        regions["flame"] = Rect(anchor[0] + lx * scale, anchor[1] + ly * scale, lw * scale, lh * scale)
     if not all(r.within(*size) for r in regions.values()):
         return None
     framed = sum(1 for s in template.slots if s.framed)

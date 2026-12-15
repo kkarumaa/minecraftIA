@@ -157,6 +157,8 @@ class MenuReading:
     # Ajouts au document (nécessaires à to_engine, section 2.3) : identité du coffre ouvert, DERIVED.
     open_chest: Field[tuple[int, int, int] | None] = NOT_READ
     open_chest_partner: Field[tuple[int, int, int] | None] = NOT_READ
+    # Four (E8.3) : flamme du combustible, 0 à 1 (rangées allumées de la forme), lue par masque de forme.
+    flame: Field[float | None] = NOT_READ
 
 
 @dataclass(frozen=True)

@@ -628,7 +628,7 @@ def draw_panel_decor(canvas, kind, left, top, gui_w, gui_h, scale):
 
 def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, cover_slot=None, cursor=None,
                held=None, hover_slot=None, progress=None, plain_output=False, name=None, tooltip=None, carried=None,
-               matching_stack_sprites=False, silhouettes=None, decor=False):
+               matching_stack_sprites=False, silhouettes=None, decor=False, gauges=None):
     """Interface fictive à cases : ``kind`` ∈ chest27, chest54, inventory, crafting, furnace.
 
     ``slots`` : (item, count) ou None par indice (conteneur d'abord, puis 36 cases du joueur ; inventaire :
@@ -641,7 +641,9 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     ``carried`` : pile portée au curseur (``draw_carried``, coins transparents, dessinée au-dessus du voile).
     ``silhouettes`` : ``{(rôle, rang): texels}`` (``fictive_silhouettes``) dessinées dans les cases d'armure et de
     seconde main **vides** de l'inventaire du joueur, comme le client. ``decor`` : dessine le décor et le liseré du
-    fond du client vanilla (``draw_panel_decor``), absents des fixtures d'origine.
+    fond du client vanilla (``draw_panel_decor``), absents des fixtures d'origine. ``gauges`` : ``(flèche, flamme)``
+    en fractions de 0 à 1 : dessine la flèche et la flamme du four comme le client 1.20.6 (formes sur le fond,
+    ``gauge_fixtures.draw_gauges``) à la place du rectangle synthétique ; avec ``decor`` aucune flamme orange.
     """
     layout = _menu_layout(kind)
     container, player = layout["container"], layout["player"]
@@ -689,9 +691,13 @@ def menu_frame(kind, scale=2, width=1280, height=720, slots=None, title=None, co
     rects.update({f"slot_{i}": Rect(x, y, 18 * scale, 18 * scale) for i, (x, y) in enumerate(origins)})
     if layout["arrow"] is not None:
         ax, ay, aw, ah = layout["arrow"]
-        full = 0 if progress is None else round(aw * progress)
-        canvas.rect(left + ax * scale, top + ay * scale, aw * scale, ah * scale, ARROW_EMPTY)
-        canvas.rect(left + ax * scale, top + ay * scale, full * scale, ah * scale, ARROW_FULL)
+        if gauges is not None:
+            from gauge_fixtures import draw_gauges
+            draw_gauges(canvas, left, top, scale, *gauges)
+        else:
+            full = 0 if progress is None else round(aw * progress)
+            canvas.rect(left + ax * scale, top + ay * scale, aw * scale, ah * scale, ARROW_EMPTY)
+            canvas.rect(left + ax * scale, top + ay * scale, full * scale, ah * scale, ARROW_FULL)
         rects["arrow"] = Rect(left + ax * scale, top + ay * scale, aw * scale, ah * scale)
     if hover_slot is not None:
         x, y = origins[hover_slot]
@@ -1165,6 +1171,8 @@ class HoverSource:
         self.matching_stack_sprites = False
         self.silhouettes = None  # silhouettes des cases vides d'armure et de seconde main (``fictive_silhouettes``)
         self.decor = False  # décor et liseré du fond du client vanilla (``draw_panel_decor``)
+        self.gauges = None  # ``(flèche, flamme)`` du four dessinées comme le client (``menu_frame(gauges=...)``)
+        self.progress = None  # flèche synthétique du four (fractions 0..1), sans jauges de client
         self.tooltip, self.veil = tooltip, veil  # info-bulle sous le curseur ; ``veil=False`` : survol non surligné
         self.slots, self.title, self.world, self.on_grab = slots, title, False, None
         self.late = {}  # n -> secondes écoulées juste après la ``n``-ième capture (trame qui vieillit avant l'appui)
@@ -1193,7 +1201,7 @@ class HoverSource:
     def fixture(self):
         key = (tuple(self.slots) if self.slots is not None else None, self.title, self.hovered(), self.world,
                self.tooltip, self.veil, self.carried, self.cursor.client_xy if self.carried else None,
-               self.matching_stack_sprites, id(self.silhouettes), self.decor)
+               self.matching_stack_sprites, id(self.silhouettes), self.decor, self.gauges, self.progress)
         if key not in self._cache:
             if self.world:
                 self._cache[key] = world_scene(self.spec)
@@ -1207,7 +1215,9 @@ class HoverSource:
                     options.update(carried=self.carried, cursor=self.cursor.client_xy)
                 fixture = menu_frame(self.kind, slots=self.slots, title=self.title,
                                      matching_stack_sprites=self.matching_stack_sprites,
-                                     silhouettes=self.silhouettes, decor=self.decor, **options)
+                                     silhouettes=self.silhouettes, decor=self.decor, gauges=self.gauges,
+                                     **({"progress": self.progress} if self.progress is not None else {}),
+                                     **options)
                 self._cache[key] = menu_scene(fixture, self.spec)
         return self._cache[key]
 
