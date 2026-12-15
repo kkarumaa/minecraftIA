@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Rythme des lots de fabrication
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
+- **Objectif de la session** — Ramener un lot de fabrication vers 1 s (constat de 10.70).
+- **Réalisé** — `6f25305` : stabilisation du pointeur paramétrable (50 ms par défaut, 10 ms pour les lots), `src/minecraftia/precise_wait.py` (attente précise sans dépendance), une garde par étape, appui de 10 ms pour les lots.
+- **Vérifications** — Simulation : 1 906 tests (deux sautés) sans échec ; ruff, `compileall`, `pip check`, `git diff --check` propres (vérification indépendante). Visite d’un clic : 94 → 20 ms ; entonnoir n=1 hors lectures : 1,19 → 0,38 s. Cause réelle : horloge `time.monotonic` au pas de 15,6 ms et attente fixe de 50 ms.
+- **Décisions** — Aucune ; stationnement (50 ms) et attentes de Maj (2 × 30 ms) laissés tels quels jusqu’à la requalification.
+- **Non terminé / blocages** — Requalification en jeu.
+- **Passation** — Question en attente d’`etat.md`.
+
 ## 2026-12-15 — Requalification de `split` et `craft`
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
