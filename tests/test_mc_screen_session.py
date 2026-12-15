@@ -433,6 +433,26 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual((calls["session"]["focus"], calls["session"]["hwnd"]), (True, 1001))
         self.assertTrue(calls["entered"] and calls["closed"])
 
+    def test_pause_stops_time_is_passed_to_the_screen_backend_and_defaults_to_unknown(self):
+        class Desktop:
+            def choose(self, hwnd, criteria):
+                return {"hwnd": 1001, "pid": 4242}
+
+        for extra, expected in (({}, None), ({"pause_stops_time": True}, True), ({"pause_stops_time": False}, False)):
+            config = self.config(screen={"instance_dir": str(self.tmp)}, **extra)
+            seen = {}
+            control, _, _, _ = self.cli.prepare_screen_control(
+                Namespace(config=config, hwnd=None), desktop=Desktop(),
+                build=lambda hwnd, _seen=seen, **options: _seen.update(options) or object(),
+                make_layout=lambda hwnd: None, reports=self.tmp / "reports")
+            self.assertIsNotNone(control)
+            self.assertEqual(seen["pause_stops_time"], expected)
+        config = self.config(screen={"instance_dir": str(self.tmp)}, pause_stops_time="oui")
+        with self.assertRaises(Uncertain):
+            self.cli.prepare_screen_control(Namespace(config=config, hwnd=None), desktop=Desktop(),
+                                            build=lambda hwnd, **options: object(), make_layout=lambda hwnd: None,
+                                            reports=self.tmp / "reports")
+
     def test_trace_dir_is_optional_and_limited_to_ignored_folders(self):
         config = self.config(screen={"instance_dir": str(self.tmp)})
 

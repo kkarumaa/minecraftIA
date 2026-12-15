@@ -46,6 +46,7 @@ from minecraftia.state import (
     Config,
     ScreenConfig,
     Uncertain,
+    load_pause_stops_time,
     load_require_day,
     load_screen_config,
     parse_screen_config,
@@ -108,6 +109,23 @@ class TestScreenConfig(TempCase):
                     {"instance_dir": "x" * 2000}):
             with self.assertRaises(Uncertain, msg=repr(bad)):
                 parse_screen_config(bad)
+
+    def test_pause_stops_time_is_optional_boolean_and_stays_out_of_the_config_fields(self):
+        """E8.4 : clé facultative ; absente = inconnu (``None``) ; ni ``asdict(Config)`` ni les reçus ne changent."""
+        before = Config.load(ROOT / "config.example.json")
+        self.assertIsNone(load_pause_stops_time(ROOT / "config.example.json"))
+        self.assertIsNone(load_pause_stops_time(None))
+        self.assertIsNone(load_pause_stops_time(self.tmp / "absent.json"))
+        for value in (True, False):
+            path = write_config(self.tmp, pause_stops_time=value)
+            self.assertIs(load_pause_stops_time(path), value)
+            self.assertEqual(dataclasses.asdict(Config.load(path)), dataclasses.asdict(before))
+        for bad in ("oui", 1, 0, [], {}):
+            path = write_config(self.tmp, pause_stops_time=bad)
+            with self.assertRaises(Uncertain, msg=repr(bad)):
+                Config.load(path)
+            with self.assertRaises(Uncertain, msg=repr(bad)):
+                load_pause_stops_time(path)
 
     def test_config_load_validates_the_key_and_existing_files_stay_valid(self):
         before = Config.load(ROOT / "config.example.json")

@@ -63,7 +63,7 @@ class ScreenAdapter:
         self.session_prefix = session_prefix
         self.require_day = require_day  # règle de session ``require_day`` : un coffre exige le jour confirmé
         self.memory = Memory()
-        # Heure du jeu estimée (E8.4) : interne, jamais ajoutée à l'observation du protocole. ``pause_stops_time`` :
+        # Heure du jeu estimée (E8.4), exposée par ``context()`` (clé additive ``day_clock``). ``pause_stops_time`` :
         # ``True`` monde solo, ``False`` serveur, ``None`` inconnu (la pause élargit seulement l'incertitude).
         self.day_clock = DayClock(pause_stops_time=pause_stops_time)
         self.last_read: ScreenRead | None = None
@@ -174,6 +174,9 @@ class ScreenAdapter:
         context = observation_context(self._removals, self.names, self.require_day)
         read = self.last_read
         context["observed"] = read is not None
+        # Heure du jeu estimée (E8.4, additif v1) : intervalle, phase, temps avant la nuit et l'aube ; inconnue jamais
+        # devinée (``known: false`` et motif). Lecture seule, aucune entrée.
+        context["day_clock"] = self.day_estimate().to_dict()
         if read is None:  # aucune lecture : aucune capacité n'est offerte (comme ``capabilities``), jamais « actions »
             context["mode"], context["available"] = "observe_only", []
         profile = self.profile

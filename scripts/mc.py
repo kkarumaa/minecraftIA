@@ -113,10 +113,11 @@ def observe_screen(args, screen, desktop, target, *, build=None, make_api=None, 
     hwnd = target["hwnd"]
     print(f"Placez Minecraft au premier plan dans les {args.wait:g} secondes.", file=sys.stderr)
     sleep(args.wait)
-    from minecraftia.state import load_require_day
+    from minecraftia.state import load_pause_stops_time, load_require_day
 
     observer = build(hwnd, screen=screen, api=make_api(desktop), layout=make_layout(hwnd),
-                     calibration_dir=ROOT / "reports" / "screen", require_day=load_require_day(args.config))
+                     calibration_dir=ROOT / "reports" / "screen", require_day=load_require_day(args.config),
+                     pause_stops_time=load_pause_stops_time(args.config))
     read = observer.observe_report()
     try:
         read.observation.to_engine(now=clock(), max_age=MAX_AGE)
@@ -150,7 +151,7 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     Les dépendances de plateforme se remplacent pour les tests."""
     from runtime.screen_control import OPERATOR_QUALIFIED, SESSION_QUALIFIED, build_screen_control
 
-    from minecraftia.state import load_screen_config
+    from minecraftia.state import load_pause_stops_time, load_screen_config
 
     screen = load_screen_config(args.config)
     if screen is None or screen.instance_dir is None:
@@ -171,7 +172,7 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     control = build(hwnd, desktop=desktop, target=target, screen=screen, layout=make_layout(hwnd),
                     calibration_dir=reports / "screen", aim_path=reports / "screen" / "aim.json",
                     qualified=OPERATOR_QUALIFIED if operator else SESSION_QUALIFIED, start=False,
-                    require_day=config.require_day)
+                    require_day=config.require_day, pause_stops_time=load_pause_stops_time(args.config))
     if trace_dir is not None:
         control.trace_dir = trace_dir
     return control, config, hwnd, reports

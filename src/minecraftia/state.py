@@ -204,6 +204,28 @@ def load_require_day(path):
     return parse_require_day(data)
 
 
+def parse_pause_stops_time(data):
+    """Valide la clé facultative ``pause_stops_time`` (booléen ou absente) : ``true`` monde solo (le jeu s'arrête sous
+    le menu de pause), ``false`` serveur (le temps continue). Absente (``None``) : inconnu, la pause élargit seulement
+    l'intervalle de l'heure estimée (``DayClock``). Valeur sans effet sur les capacités ni sur ``asdict(Config)``."""
+    value = data.get("pause_stops_time")
+    if value is not None and type(value) is not bool:
+        raise Uncertain("pause_stops_time doit être un booléen (true : solo, le temps s'arrête en pause ; "
+                        "false : serveur, il continue) ou absent.")
+    return value
+
+
+def load_pause_stops_time(path):
+    """Lit uniquement la clé ``pause_stops_time`` d'un fichier de configuration (``None`` si le fichier ou la clé
+    manque)."""
+    if path is None or not Path(path).is_file():
+        return None
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise Uncertain("Configuration JSON invalide.")
+    return parse_pause_stops_time(data)
+
+
 def _block_list(data, key):
     """Liste facultative de blocs ``[x, y, z]`` d'une clé de configuration (absente : vide)."""
     supplied = data.get(key, [])
@@ -272,6 +294,8 @@ class Config:
         # La clé ``screen`` est validée ici mais n'entre pas dans ``Config`` : ``asdict(config)`` figure dans le
         # contexte de la manageuse et dans les reçus de qualification, qui ne doivent ni changer ni exposer de chemins.
         parse_screen_config(data.get("screen"))
+        # Même principe pour ``pause_stops_time`` (heure estimée, E8.4) : validée ici, lue à part.
+        parse_pause_stops_time(data)
         return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 

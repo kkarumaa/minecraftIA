@@ -195,6 +195,19 @@ class TestCatalogueAndPreconditions(EngineCase):
         self.assertIs(self.adapter.capability_limits("open")["require_day"], True)
         self.assertIs(self.adapter.context()["require_day"], True)
 
+    def test_context_exposes_the_estimated_day_clock_and_the_pause_key_reaches_the_clock(self):
+        before = self.adapter.context()["day_clock"]  # aucune lecture : inconnue, jamais devinée
+        self.assertIs(before["known"], False)
+        self.assertTrue(before["reason"])
+        self.assertIsNone(self.adapter.day_clock.pause_stops_time)
+        self.engine.observe()
+        context = self.adapter.context()
+        self.assertIn("known", context["day_clock"])
+        self.assertIn("reason", context["day_clock"])
+        json.dumps(context["day_clock"])
+        for value in (True, False):
+            self.assertIs(self.make_adapter(pause_stops_time=value).day_clock.pause_stops_time, value)
+
     def test_unknown_phase_after_open_does_not_hide_the_verified_effect(self):
         state = self.engine.observe()
         action = plan_observed(self.config, state, "open", {})

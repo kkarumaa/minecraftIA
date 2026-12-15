@@ -184,6 +184,20 @@ class ContextSummaryTests(Base):
                              "walk": {"executable": False, "level": "none"}}})
         self.assertLess(len(text(short)), len(text(full)))
 
+    def test_day_clock_stays_in_the_summary_and_is_absent_without_the_screen_backend(self):
+        session = self.with_screen_context()
+        clock = {"known": True, "reason": "base", "tick": 100, "uncertainty_ticks": 10, "night": False,
+                 "seconds_to_night": {"min": 1.0, "mid": 2.0, "max": 3.0},
+                 "seconds_to_day": {"min": 1.0, "mid": 2.0, "max": 3.0}}
+        observation = self.engine.backend.observation_context()
+        self.engine.backend.observation_context = lambda: {**observation, "day_clock": clock}
+        session.state()
+        self.assertEqual(session.context()["observation"]["day_clock"], clock)
+        self.assertEqual(session.context(summary=True)["observation"]["day_clock"], clock)
+        plain = self.session()
+        plain.state()
+        self.assertNotIn("observation", plain.context(summary=True))
+
     def test_a_context_without_agent_or_screen_backend_stays_as_it_was(self):
         session = self.session()
         session.state()
