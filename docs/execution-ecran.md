@@ -1164,3 +1164,26 @@ Essai du 2026-12-15, autorisé par le joueur, sur `493127d`, pour lever le const
 - Contrôle dans l’établi, après fermeture du coffre (lecture `mc.py observe`) : les 16 objets sont identifiés dans l’inventaire (« empreinte exacte (calibration) »), ainsi qu’une bûche d’épicéa posée dans la grille et le résultat `minecraft:spruce_planks` ×4. Les empreintes apprises dans le menu du coffre servent donc aussi dans l’établi.
 
 La calibration connaît maintenant, pour ce profil (vanilla 1.20.6, échelle 4) : bûches et planches des huit essences, coffre, établi, four, plus les blocs appris auparavant. Non couverts : bambou, essences du Nether (tiges), bûches écorcées, et tout autre profil (échelle, pack, Forge), à apprendre de la même façon au besoin — automatiquement en mission par l’apprentissage de 10.54, dans la limite de `max_hover_per_mission`.
+
+### 10.69 Prise partielle et fabrication rapide en jeu (E8.2)
+
+Essai du 2026-12-15, autorisé par le joueur, sur `cb07870`. Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, 120 images par seconde, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), aucun fichier d’arrêt. Établi posé par commande, objets donnés par commande (20 lingots, 4 coffres, 4 bûches de chêne, 16 planches de chêne), établi ouvert par l’opérateur, commandes `split` et `craft` de `screen-session` avec la configuration qui déclare `client_jar` (recettes lues dans le jar). Durées : premier au dernier événement du journal de la commande, lectures comprises.
+
+| Commande | Résultat | Clics | Lectures | Durée |
+| --- | --- | --- | --- | --- |
+| `split 10 5 1` (pointeur garé hors du fond du menu) | refus `cursor_not_empty`, aucun clic | 0 | 1 | — |
+| `split 10 5 1` (pointeur sur le fond) | **effet correct** (5 lingots en grille, 15 restants, curseur vide) mais suspension `other_state` : la case résultat affiche 9 pépites | 7 | 2 | — |
+| `craft hopper 1`, grille non vide | refus `grid_not_empty`, aucun clic | 0 | 1 | — |
+| `craft hopper 1` | `done` : 5 lingots et 1 coffre consommés, 1 entonnoir produit | 11 | 3 | 2,42 s |
+| `craft hopper 3` | `done`, exact (une seule prise Maj + clic) | 17 | 3 | 2,47 s |
+| `craft chest 2` | `done`, exact | 17 | 3 | 2,58 s |
+| `craft hopper 1`, sans lingots | refus `ingredients_insufficient`, aucun clic | 0 | 1 | — |
+| `craft oak_planks 2` (établi) | `done`, exact | 5 | 3 | 1,27 s |
+| `craft oak_planks 1` (grille 2 × 2 de l’inventaire) | grille vidée, état d’origine, puis suspension `unreadable_slot` | 4 | 5 | 2,33 s |
+
+La fabrication dans l’établi est **exacte** dans tous les cas, la case résultat est lue avant la prise, les refus partent avant tout clic, et les produits arrivent dans la barre d’action. Constats :
+
+1. **Durée : 2,4 s par lot au lieu de 1 s visé.** Dans `craft hopper 3`, les huit visites de remplissage prennent 1,6 s (125 à 250 ms chacune) : la garde légère capture et confirme le menu à **chaque visite**, alors que les attentes prévues ne font que 15 ms par visite. Les trois lectures complètes coûtent environ 0,2 s chacune. Une série reste en revanche presque gratuite : 3 entonnoirs prennent le même temps qu’un seul. Piste : garde Win32 sans capture entre les visites (fenêtre, focus, arrêt d’urgence) et confirmation d’écran seulement au début et à la fin du remplissage.
+2. **Curseur non prouvé vide hors du fond du menu.** Avec le pointeur garé au point neutre (hors du panneau), `cursor_empty` est illisible et `split` refuse ; le moteur ne gare pas le pointeur dans ce cas car aucune case n’est masquée (`needs_parking` faux). La lecture doit aussi garer le pointeur quand `cursor_empty` est illisible. Un point du fond proche du livre de recettes de l’inventaire a même été lu « curseur non vide » sans objet porté (capture d’opérateur `e82-faux-porte`).
+3. **`split` vers la grille d’un établi** : la case résultat change avec le contenu de la grille ; la vérification de `split` doit l’ignorer (ou l’attendre) quand une destination est une case de grille.
+4. **Grille 2 × 2 de l’inventaire inutilisable en l’état** : les cases d’armure et de seconde main vides, dessinées avec une silhouette, sont lues illisibles (« quantité 1 », aucun gabarit), soit 5 cases non lues pour une tolérance de 4. Le moteur a vidé la grille et suspendu sans dommage. Il faut reconnaître ces silhouettes comme cases vides.

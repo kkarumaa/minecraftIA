@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Essai en jeu de `split` et `craft`
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Qualifier E8.2 en jeu.
+- **Réalisé** — Section 10.69 ; scripts d’opérateur locaux (hors Git) ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : `craft` exact à l’établi (entonnoirs, coffres, planches), refus sans clic (grille non vide, ingrédients manquants) ; 2,4 s par lot ; quatre constats. Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Constats de 10.69 à corriger.
+- **Passation** — Prochaine étape d’`etat.md`.
+
 ## 2026-12-15 — E8.2 en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
