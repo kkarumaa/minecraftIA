@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — E8.4 en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification Haiku.
+- **Objectif de la session** — Livrer E8.4 (heure du jeu, sommeil) en simulation.
+- **Réalisé** — `c166794` : `src/minecraftia/day_clock.py` (`DayClock`, `finishes_before_night`, `sleep_advice`), commandes `sleep` et `time` de la session opérateur, tests, README, `docs/fabrication-cuisson.md`.
+- **Vérifications** — La vérification Haiku a trouvé 4 échecs (`test_manager`, `test_protocol`) dus à un fichier d’arrêt `runtime/.minecraft-control-stop` créé à 21:04:55 sans aucun Minecraft en cours (dernière fenêtre fermée à 20:39), donc par une exécution de test de l’agent de développement et non par F8 ; fichier effacé par `mc.py reset-stop`, puis deux exécutions complètes par le chef de projet : 2 030 tests (deux sautés) sans échec, fichier non recréé ; ruff et `git diff --check` propres.
+- **Décisions** — En attente du joueur : exposer l’heure à la manageuse (champ additif) ; clé de configuration pause solo/serveur.
+- **Non terminé / blocages** — Qualification en jeu.
+- **Passation** — Prochaine étape d’`etat.md`.
+
 ## 2026-12-15 — Flèche du four et four modifié, en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
