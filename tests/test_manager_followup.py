@@ -204,7 +204,8 @@ class PlayerInventoryAfterClosingTests(DeferredBase):
         session.mission_create("m", "x", None)
         session.mission_define("m", 1, [{**PLAYER, "min": 2, "max": 2}])
         evidence = self.check_open(session)
-        self.assertNotIn("evidence", evidence)
+        self.assertEqual(evidence["evidence"], "current_reading")
+        self.assertNotIn("request_id", evidence)
 
     @staticmethod
     def check_open(session):
@@ -272,7 +273,9 @@ class ConfirmedTransfersTests(Base):
         self.assertEqual(listed, [{"request_id": "sous#3", "direction": "take", "item": ITEM, "quantity": 12,
                                    "chest": CHEST}])
         before = session.mission_status("m")
-        self.assertEqual((before["deposited_confirmed"], before["taken_confirmed"]), (0, 0))
+        # Sans ``transfer`` : compteurs nuls (changement de valeur approuvé, 2026-12-15), comme ``transfer_status``.
+        self.assertEqual((before["deposited_confirmed"], before["taken_confirmed"], before["remaining"]),
+                         (None, None, None))
 
     def test_a_mission_with_transfer_lists_each_confirmed_transfer_and_keeps_the_tallies(self):
         transfer = json.loads((ROOT / "missions/transfer.example.json").read_text())
@@ -308,18 +311,21 @@ class SummaryTests(Base):
     def text(self, value):
         return json.dumps(value, ensure_ascii=False)
 
-    def test_summary_drops_the_screen_geometry_and_nothing_else(self):
+    def test_summary_replaces_every_observation_and_keeps_the_request_essentials(self):
         session = self.populated()
         full = session.mission_status("m")
         self.assertIn("menu_slot_centers", self.text(full))
         short = session.mission_status("m", summary=True)
-        self.assertNotIn("menu_slot_centers", self.text(short))
-        self.assertEqual(short, without_geometry(full))
+        text = self.text(short)
+        for gone in ("menu_slot_centers", "chest_slots", "player_slots", '"reading"', '"planned"', '"config"'):
+            self.assertNotIn(gone, text)
         self.assertEqual(short["confirmed_transfers"], full["confirmed_transfers"])
+        self.assertEqual(short["goals"], full["goals"])
         record = session.request_status("sous#3", summary=True)
         self.assertNotIn("menu_slot_centers", self.text(record))
         self.assertEqual(record["result"]["status"], "confirmed")
         self.assertEqual(record["request_id"], "sous#3")
+        self.assertEqual(without_geometry({"a": [{"menu_slot_centers": 1, "b": 2}]}), {"a": [{"b": 2}]})
 
     def test_the_default_response_is_identical_byte_for_byte(self):
         session = self.populated()

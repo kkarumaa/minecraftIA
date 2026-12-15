@@ -239,7 +239,7 @@ class ChestAfterClosingTests(Base):
             ref = {k: session.state()["observation"][k] for k in ("session_id", "tick")}
             self.assertEqual(session.execute(f"reopen-{number}", action, ref)["result"]["status"], "confirmed")
         evidence = self.check(session)["evidence"]
-        self.assertNotIn("evidence", evidence)
+        self.assertEqual(evidence["evidence"], "current_reading")
         self.assertEqual(evidence["tick"], self.engine.latest.tick)
 
     def test_a_later_modifying_action_makes_the_reading_unusable(self):

@@ -1,6 +1,7 @@
 """Verifiable mission criteria shared by management clients."""
 
 import math
+from time import monotonic
 
 from .engine import BLOCK, ITEM, RULES, counts, parameters
 from .state import Uncertain, vector
@@ -128,8 +129,9 @@ def evaluate(criterion, observation, journal, observation_error, chest_reading=N
                 raise Uncertain("L’effet de la requête n’a pas été confirmé.")
             result = record["result"]
             confirmed = result["status"] == "confirmed" and result["action"] == criterion["action"]
-            evidence = {"request_id": record["request_id"], "result_status": result["status"],
-                        "action": result["action"]}
+            # ``evidence`` (ajout additif v1, 2026-12-15) : même clé discriminante que les autres critères.
+            evidence = {"evidence": "action_effect", "request_id": record["request_id"],
+                        "result_status": result["status"], "action": result["action"]}
         else:
             deferred = None
             if observation is None:
@@ -194,7 +196,11 @@ def evaluate(criterion, observation, journal, observation_error, chest_reading=N
                                      "session_id": deferred["session_id"], "tick": deferred["tick"],
                                      "read_at": deferred["read_at"], "age_seconds": deferred["age_seconds"]})
             if deferred is None:
-                evidence.update({"session_id": observation.session_id, "tick": observation.tick})
+                # Critère jugé sur l'observation courante (ajout additif v1, 2026-12-15) : même place et même forme
+                # que l'évidence des preuves différées (``evidence``, ``session_id``, ``tick``, ``age_seconds``).
+                evidence.update({"evidence": "current_reading", "session_id": observation.session_id,
+                                 "tick": observation.tick,
+                                 "age_seconds": round(max(0.0, monotonic() - observation.captured_at), 3)})
     except Uncertain as exc:
         row = {"id": criterion["id"], "status": "unavailable", "reason": str(exc)}
         if getattr(exc, "last_known", None) is not None:

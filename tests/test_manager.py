@@ -60,7 +60,7 @@ class ManagedSessionTests(unittest.TestCase):
             if result["status"] == "uncertain":
                 break
         self.assertEqual(result["status"], "uncertain")
-        self.assertEqual(session.mission_status("collecte")["taken_confirmed"], 0)
+        self.assertEqual(session.mission_status("collecte")["taken_confirmed"], 0)  # avec transfer : inchangé
         self.assertEqual(session.request_reconcile(request_id)["status"], "uncertain")
         reopened = self.session()
         self.assertEqual(reopened.mission_advance("collecte", request_id), result)

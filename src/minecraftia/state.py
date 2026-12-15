@@ -20,6 +20,13 @@ class FocusLost(Uncertain):
     code = "focus_lost"
 
 
+class MissionIdConflict(Uncertain):
+    """Identifiant de mission déjà pris par une mission au contenu différent : ``code`` est le motif stable
+    ``mission_id_conflict`` (ajout additif v1, 2026-12-15)."""
+
+    code = "mission_id_conflict"
+
+
 def vector(values, size):
     if isinstance(values, (list, tuple)) and len(values) == size:
         try:

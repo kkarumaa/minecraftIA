@@ -27,8 +27,8 @@ CHOICE = {"anyOf": [ACTION, object_schema({
 CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
     "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
-# Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``mission_status`` et ``request_status`` (sans la
-# géométrie d'écran des observations).
+# Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``context``, ``mission_status`` et ``request_status``
+# (observations condensées, profil et exécution réduits).
 SUMMARY = {"type": "boolean"}
 REQUEST = {"request_id": TEXT}
 TRACKED = {"mission_id": TEXT, **REQUEST}
@@ -42,7 +42,8 @@ def tools_for(engine, agent, managed=None):
             "context": ("Lire les permissions, le catalogue et le profil local. Lit l’écran (sans aucune entrée) si "
                         "le moteur n’a pas de lecture récente ; un échec de lecture est décrit dans observation_error. "
                         "offered (context.observation.execution) reflète la dernière lecture de l’écran et vaut "
-                        "faux tant qu’aucune lecture n’existe.", {}),
+                        "faux tant qu’aucune lecture n’existe. summary: true réduit local_profile (sans les mesures "
+                        "détaillées) et observation.execution.", {"summary": SUMMARY}),
             "memory": ("Consulter les faits persistants du monde.", {
                 "dimension": TEXT, "filters": {"type": "object"},
             }),
@@ -61,7 +62,8 @@ def tools_for(engine, agent, managed=None):
                 "mission_id": TEXT, "revision": {"type": "integer", "minimum": 1},
             }),
             "mission_status": ("Lire l’objectif, les preuves et les résultats enregistrés (confirmed_transfers : "
-                               "transferts confirmés). summary: true retire la géométrie d’écran des observations.",
+                               "transferts confirmés). summary: true remplace chaque observation par un condensé "
+                               "(écran, coffre ouvert, comptes) et allège les requêtes.",
                                {"mission_id": TEXT, "summary": SUMMARY}),
             "mission_advance": ("Avancer d’au plus une action vers l’objectif enregistré.", TRACKED),
             "mission_execute": ("Associer une action validée au journal de la mission.", {
@@ -76,8 +78,9 @@ def tools_for(engine, agent, managed=None):
             "execute": ("Exécuter une action validée avec une référence d’observation.", {
                 **REQUEST, "action": ACTION, "observation": REFERENCE,
             }),
-            "request_status": ("Lire le résultat d’une requête durable. summary: true retire la géométrie d’écran "
-                               "des observations.", {**REQUEST, "summary": SUMMARY}),
+            "request_status": ("Lire le résultat d’une requête durable. summary: true remplace chaque "
+                               "observation par un condensé (écran, coffre ouvert, comptes).",
+                               {**REQUEST, "summary": SUMMARY}),
             "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
         })
     elif capabilities:

@@ -26,7 +26,7 @@ MANAGED_OPERATIONS = {
     "request_reconcile": ("request_id",),
 }
 # Ajout additif v1, 2026-12-15 : arguments facultatifs (absents = valeur par défaut, réponse inchangée).
-OPTIONAL_ARGUMENTS = {"mission_status": ("summary",), "request_status": ("summary",)}
+OPTIONAL_ARGUMENTS = {"context": ("summary",), "mission_status": ("summary",), "request_status": ("summary",)}
 # Géométrie d'écran retirée des réponses ``summary: true`` : centres des cases du menu (grande liste de points).
 GEOMETRY_KEYS = frozenset({"menu_slot_centers"})
 
@@ -38,6 +38,95 @@ def without_geometry(value):
     if isinstance(value, list):
         return [without_geometry(item) for item in value]
     return value
+
+
+def is_observation(value):
+    """Vrai pour une observation complète publiée (``Observation.public``) : lecture, session et tick."""
+    return isinstance(value, dict) and {"session_id", "tick", "reading"} <= value.keys() \
+        and isinstance(value["reading"], dict)
+
+
+def slot_counts(slots):
+    """``(comptes par objet, cases illisibles)`` d'une liste de cases publiées ; ``(None, 0)`` si le groupe est absent
+    (illisible ou contenant des piles non identifiées : l'enregistrement ne distingue pas ces cas)."""
+    if not isinstance(slots, (list, tuple)):
+        return None, 0
+    total, unread = {}, 0
+    for slot in slots:
+        if slot is None:
+            continue
+        if (isinstance(slot, (list, tuple)) and len(slot) == 2 and isinstance(slot[0], str)
+                and type(slot[1]) is int and slot[1] > 0):
+            total[slot[0]] = total.get(slot[0], 0) + slot[1]
+        else:
+            unread += 1
+    return total, unread
+
+
+def condensed_observation(observation, age_seconds=None, age_basis=None):
+    """Condensé d'une observation complète pour les réponses ``summary: true`` (ajout additif v1, 2026-12-15).
+
+    ``age_seconds`` : âge de l'enregistrement qui la porte (l'observation publiée ne porte pas son propre instant),
+    ``age_basis`` dit lequel ; absent si aucun horodatage. ``chest_counts`` / ``player_counts`` : quantité par objet,
+    ``null`` si le groupe est absent ; ``unread_slots`` (présent seulement s'il est non nul) : cases illisibles."""
+    chest, chest_unread = slot_counts(observation.get("chest_slots"))
+    player, player_unread = slot_counts(observation.get("player_slots"))
+    chest_block = observation.get("open_chest")
+    condensed = {"screen": observation["reading"].get("screen"),
+                 "open_chest": list(chest_block) if chest_block is not None else None,
+                 "session_id": observation["session_id"], "tick": observation["tick"]}
+    if age_seconds is not None:
+        condensed["age_seconds"] = age_seconds
+        condensed["age_basis"] = age_basis
+    condensed["chest_counts"], condensed["player_counts"] = chest, player
+    if chest_unread + player_unread:
+        condensed["unread_slots"] = chest_unread + player_unread
+    return condensed
+
+
+def condensed(value, age_seconds=None, age_basis=None):
+    """Copie de ``value`` dont chaque observation complète est remplacée par son condensé."""
+    if is_observation(value):
+        return condensed_observation(value, age_seconds, age_basis)
+    if isinstance(value, dict):
+        return {key: condensed(item, age_seconds, age_basis) for key, item in value.items()}
+    if isinstance(value, list):
+        return [condensed(item, age_seconds, age_basis) for item in value]
+    return value
+
+
+def condensed_request(record, now):
+    """Enregistrement de requête allégé pour ``summary: true`` : l'action, le motif, le code, le rôle, l'étape, la
+    décision locale et les observations condensées restent ; ``prepared`` perd la configuration et les points ou deltas
+    planifiés, ``request.sub_mission`` ses étapes répétées (il garde ``request_id``, ``step`` et ``of``) et
+    ``request.criteria`` les actions candidates quand l'action exécutée est connue."""
+    def age(moment):
+        return round(max(0.0, now - moment), 3) if isinstance(moment, (int, float)) else None
+
+    light = dict(record)
+    request = record.get("request")
+    if isinstance(request, dict) and isinstance(request.get("sub_mission"), dict):
+        sub = request["sub_mission"]
+        light["request"] = {**request, "sub_mission": {
+            "request_id": sub.get("request_id"), "step": sub.get("step"),
+            "of": len(sub["steps"]) if isinstance(sub.get("steps"), list) else None}}
+    result = record.get("result")
+    prepared = record.get("prepared")
+    known = (isinstance(result, dict) and result.get("action") is not None) \
+        or (isinstance(prepared, dict) and prepared.get("action") is not None)
+    if known and isinstance(light.get("request"), dict) and "criteria" in light["request"]:
+        # Les actions candidates de la délégation répètent l'action exécutée, déjà dans ``prepared`` et ``result``.
+        light["request"] = {key: item for key, item in light["request"].items() if key != "criteria"}
+    if isinstance(prepared, dict):
+        light["prepared"] = {
+            **({"before": condensed_observation(prepared["before"], age(record.get("started_at")),
+                                                "request.started_at")}
+               if is_observation(prepared.get("before")) else {}),
+            **{key: prepared[key] for key in ("action", "role", "stage") if key in prepared}}
+    if isinstance(result, dict):
+        kept = {key: item for key, item in result.items() if not (key == "local_agent" and "local_agent" in record)}
+        light["result"] = condensed(kept, age(record.get("updated_at")), "request.updated_at")
+    return light
 
 
 def summary_flag(summary):
@@ -137,15 +226,44 @@ class ManagedSession:
             return body
         return None
 
-    def context(self):
+    @staticmethod
+    def summarized_profile(profile):
+        """``local_profile`` résumé (ajout additif v1, 2026-12-15) : identité, granularité recommandée et état de la
+        mesure (``qualification.status`` et son motif), sans les preuves détaillées de la qualification."""
+        if not isinstance(profile, dict):
+            return profile
+        light = {key: profile[key] for key in ("profile", "model", "engine", "hardware", "endpoint",
+                                               "recommended_granularity") if key in profile}
+        qualification = profile.get("qualification")
+        if isinstance(qualification, dict):
+            light["qualification"] = {key: qualification[key] for key in ("status", "reason") if key in qualification}
+        return light
+
+    @staticmethod
+    def summarized_execution(execution):
+        """``observation.execution`` résumé : le détail par capacité (``offered``, ``backend``, ``reference``,
+        ``detail``) recouvre le catalogue et ``observation.available`` ; restent le niveau d'exécution par capacité
+        (``executable``, ``level``) et l'état d'attente (``suspended``, ``stack_pending``)."""
+        if not isinstance(execution, dict):
+            return execution
+        light = {key: value for key, value in execution.items() if key != "capabilities"}
+        if isinstance(execution.get("capabilities"), dict):
+            light["capabilities"] = {
+                name: {key: entry[key] for key in ("executable", "level") if key in entry}
+                for name, entry in execution["capabilities"].items() if isinstance(entry, dict)}
+        return light
+
+    def context(self, summary=False):
+        summary = summary_flag(summary)
         observation_error = self.ensure_reading()
         profile_report = getattr(self.agent, "profile_report", None)
+        profile = profile_report() if profile_report is not None else None
         context = {
             "world": self.world, "dimension": self.dimension, "backend": self.source,
             "permissions": asdict(self.engine.config),
             "capabilities": self.engine.capabilities(),
             "criteria_schema": CRITERIA_SCHEMA,
-            "local_profile": profile_report() if profile_report is not None else None,
+            "local_profile": self.summarized_profile(profile) if summary else profile,
             "pending": self.memory.pending(*self.scope),
         }
         # Ajout additif du protocole v1 : seul le backend d'observation par écran décrit ses capacités retirées, ses
@@ -153,6 +271,9 @@ class ManagedSession:
         describe = getattr(self.engine.backend, "observation_context", None)
         if callable(describe):
             context["observation"] = describe()
+            if summary and isinstance(context["observation"], dict) and "execution" in context["observation"]:
+                context["observation"] = {**context["observation"], "execution":
+                                          self.summarized_execution(context["observation"]["execution"])}
         # Ajout additif du protocole v1 (2026-12-15) : état du premier plan, absent si le backend ne le dit pas.
         foreground = self.foreground()
         if foreground is not None:
@@ -214,8 +335,10 @@ class ManagedSession:
             "status": "confirmed" if complete else "suspended" if pending or abandoned else "in_progress",
             "abandoned_request_id": abandoned["request_id"] if abandoned else None,
             "suspension_reason": abandoned["result"]["reason"] if abandoned else None,
-            "taken_confirmed": sum(stage["taken_confirmed"] for stage in stages),
-            "deposited_confirmed": sum(stage["deposited_confirmed"] for stage in stages),
+            # Sans ``transfer`` : ``null`` (changement de valeur approuvé par le joueur, 2026-12-15), comme
+            # ``transfer_status`` ; ``confirmed_transfers`` reste la source du décompte.
+            "taken_confirmed": sum(stage["taken_confirmed"] for stage in stages) if stages else None,
+            "deposited_confirmed": sum(stage["deposited_confirmed"] for stage in stages) if stages else None,
             "remaining": sum(stage["quantity"] - stage["deposited_confirmed"] for stage in stages)
             if stages else None,
             "objectives": stages,
@@ -262,7 +385,12 @@ class ManagedSession:
                     "transfer_status": progress["status"] if has_transfer else None,
                     "goals": criteria, "requests": requests,
                     "confirmed_transfers": self.confirmed_transfers(records)}
-        return without_geometry(response) if summary else response
+        if summary:
+            now = self.memory.wall_clock()
+            response = without_geometry({
+                **response, "requests": [condensed_request(request, now) for request in requests],
+                "goals": condensed(criteria, None, None)})
+        return response
 
     def mission_define(self, mission_id, revision, criteria):
         return self.memory.define_criteria(*self.scope, mission_id, revision, validate_criteria(criteria))
@@ -453,7 +581,7 @@ class ManagedSession:
         record = self.memory.get(*self.scope, request_id)
         if record is None:
             raise Uncertain("Requête inconnue dans ce monde et cette dimension.")
-        return without_geometry(record) if summary else record
+        return without_geometry(condensed_request(record, self.memory.wall_clock())) if summary else record
 
     def request_reconcile(self, request_id):
         with self.memory.exclusive_effect():

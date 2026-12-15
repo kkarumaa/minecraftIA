@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .engine import Observation, counts
-from .state import Uncertain
+from .state import MissionIdConflict, Uncertain
 
 _SCHEMA = (
     """CREATE TABLE sessions (
@@ -153,6 +153,19 @@ def _mission_record(row):
     mission = json.loads(row["mission"])
     mission.pop("initial_transfer", None)
     return {"mission_id": row["mission_id"], "mission": mission, "created_at": row["created_at"]}
+
+
+def _mission_conflict(mission_id, existing, requested, created_at):
+    """Erreur ``mission_id_conflict`` : nomme les champs qui diffèrent, la date de création et l'objectif existant."""
+    fields = [field for field in ("objective", "transfer") if existing.get(field) != requested.get(field)]
+    objective = existing.get("objective")
+    objective = objective if isinstance(objective, str) else ""
+    shortened = objective if len(objective) <= 80 else objective[:79] + "…"
+    created = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(created_at))
+    return MissionIdConflict(
+        f"Identifiant de mission « {mission_id} » déjà utilisé avec un contenu différent "
+        f"(champs différents : {', '.join(fields) or 'inconnus'}). Mission existante créée le {created}, "
+        f"objectif : « {shortened} ». Choisir un autre mission_id, ou relire la mission existante.")
 
 
 def _request(db, scope, request_id):
@@ -505,7 +518,7 @@ class WorldMemory:
                 if "initial_transfer" in initial:
                     initial["transfer"] = initial.pop("initial_transfer")
                 if _json(initial) != payload:
-                    raise Uncertain("Identifiant de mission déjà utilisé avec un contenu différent.")
+                    raise _mission_conflict(mission_id, initial, json.loads(payload), existing["created_at"])
                 return _mission_record(existing)
             db.execute("INSERT INTO missions VALUES (?, ?, ?, ?, ?)",
                        (*scope, mission_id, payload, self.wall_clock()))
