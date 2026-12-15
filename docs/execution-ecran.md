@@ -1224,3 +1224,22 @@ Durées mesurées comme en 10.69 et 10.70, du premier au dernier événement du 
 | `craft oak_planks 1` (grille 2 × 2) | `done`, exact | 4 | 4 | 0,88 s (1,25 s) |
 
 Aucun clic perdu ni mal placé avec l’appui de 10 ms et la stabilisation de 10 ms. Dans `craft hopper 3`, les huit visites de remplissage prennent 0,45 s (contre 1,33 s), les visites sans capture 15 à 60 ms ; le reste est fait de trois lectures d’environ 0,2 s. Un lot de fabrication est donc **autour de 1 s**, quel que soit le nombre d’exemplaires : l’objectif de D2 est atteint pour ce profil (solo, 120 images par seconde). Pistes restantes, non nécessaires : stationnement (50 ms) et attentes autour de Maj (2 × 30 ms), à ne raccourcir qu’après mesure. À requalifier à fréquence d’images plus basse, sur Forge et sur serveur.
+
+### 10.72 Cuisson au four en jeu (E8.3)
+
+Essai du 2026-12-15, autorisé par le joueur, sur `035fc6a` (E8.3 `4025e10`). Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, 120 images par seconde, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), aucun fichier d’arrêt. Four posé par commande, 8 fer brut et 1 charbon donnés par commande, four ouvert par l’opérateur, pointeur hors du panneau, une seule session `screen-session` (configuration avec `client_jar`) pour toute la cuisson.
+
+| Temps (s) | Commande | Résultat |
+| --- | --- | --- |
+| 0 | `smelt raw_iron 8` | `in_progress` / `smelt_started` : 8 fer brut et 1 charbon chargés (4 clics, 7 lectures), **80 s annoncées** |
+| 4 | `collect` | refus `not_ready`, aucun clic (8 restent à cuire) |
+| 13 à 76 | `smelt_status` toutes les 9 s | `cooking` : entrée 7, 6, 6, 5, 4, 3, 2, 1 ; sortie 1 à 7 ; flamme lue de 0,92 à 0,08 ; aucun clic |
+| 85,5 | `smelt_status` | `complete` / `all_cooked` (sortie 8) |
+| 87,5 | `collect` | `done` / `collect_done` : 8 lingots dans l’inventaire, 1 Maj + clic, 2 lectures |
+
+Durée réelle : la dernière cuisson est terminée entre 76 s et 84 s après le démarrage, conforme aux 80 s annoncées (8 × 10 s). Au repos, la flèche est lue 0 (« 0/22 colonnes de la forme ») : le constat 1 de 10.67 est levé pour le repos. Une seconde cuisson (4 fer brut) puis une troisième (3 fer brut, sortie déjà occupée par un lingot) ont démarré et été suivies de la même façon ; un refus `fuel_insufficient` sans clic a été obtenu quand le charbon manquait.
+
+Constats :
+
+1. **Flèche illisible pendant la cuisson** : `progress` est `null` dans presque toutes les lectures en cours de cuisson (lue 1,0 une seule fois, 0 au repos). Le suivi reste juste grâce aux quantités et à la flamme, mais la flèche ne sert pas encore. Trois captures en pleine résolution de la flèche en cours ont été prises (`captures/qualification-e6/operateur/fleche-1.png` à `-3.png`, hors Git) pour la correction.
+2. **Four modifié de l’extérieur non essayé** : le script d’opérateur qui devait vider l’entrée pendant la cuisson lit l’écran par `mc.py observe`, qui attend le verrou d’entrées tenu par la session ; il ne s’est pas exécuté. À refaire avec des clics d’opérateur sans lecture du moteur.

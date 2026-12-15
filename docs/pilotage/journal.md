@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Cuisson au four en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu ; autorisation du joueur de tester et d’avancer sans le solliciter pendant 15 minutes.
+- **Objectif de la session** — Qualifier E8.3 en jeu.
+- **Réalisé** — Section 10.72 ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : `smelt`, `smelt_status`, `collect` exacts, durée conforme (80 s annoncées), refus sans clic ; flèche illisible en cours de cuisson ; four modifié de l’extérieur non essayé. Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Flèche en cours de cuisson ; essai du four modifié.
+- **Passation** — Prochaine étape d’`etat.md`.
+
 ## 2026-12-15 — E8.3 en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.
