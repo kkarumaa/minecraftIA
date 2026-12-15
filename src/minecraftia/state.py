@@ -204,6 +204,14 @@ def load_require_day(path):
     return parse_require_day(data)
 
 
+def _block_list(data, key):
+    """Liste facultative de blocs ``[x, y, z]`` d'une clé de configuration (absente : vide)."""
+    supplied = data.get(key, [])
+    if not isinstance(supplied, list):
+        raise Uncertain(f"La clé {key} doit être un tableau de coordonnées.")
+    return tuple(vector(block, 3) for block in supplied)
+
+
 @dataclass(frozen=True)
 class Config:
     zone: Zone
@@ -212,6 +220,10 @@ class Config:
     chests: tuple
     window: WindowCriteria = WindowCriteria()
     require_day: bool = True  # contrainte de session : un coffre (ouverture, transfert) exige le jour confirmé
+    # Clés facultatives (lot E8.1, docs/fabrication-cuisson.md D4) : établis et fours autorisés de la session, même
+    # forme et mêmes validations que ``chests``. Absentes : listes vides. Pas encore utilisées par le moteur.
+    crafting_tables: tuple = ()
+    furnaces: tuple = ()
 
     @classmethod
     def load(cls, path):
@@ -228,6 +240,8 @@ class Config:
             if not isinstance(supplied_chests, list):
                 raise Uncertain("La liste des coffres doit être un tableau.")
             chests = tuple(vector(chest, 3) for chest in supplied_chests)
+            crafting_tables = _block_list(data, "crafting_tables")
+            furnaces = _block_list(data, "furnaces")
             dimension = data["dimension"]
         except (KeyError, TypeError) as exc:
             raise Uncertain("Configuration incomplète ou invalide.") from exc
@@ -245,6 +259,12 @@ class Config:
                        or not zone.contains(tuple(value + 0.5 for value in block))
                        for block in (bed, *chests) if block is not None)):
             raise Uncertain("Lit et coffres distincts, en coordonnées entières dans la zone.")
+        blocks = [*chests, *([bed] if bed is not None else []), *crafting_tables, *furnaces]
+        if (len(set(blocks)) != len(blocks)
+                or any(any(type(value) is not int for value in block)
+                       or not zone.contains(tuple(value + 0.5 for value in block))
+                       for block in (*crafting_tables, *furnaces))):
+            raise Uncertain("Coffres, lit, établis et fours distincts, en coordonnées entières dans la zone.")
         try:
             window = parse_window_criteria(data.get("window"))
         except WindowConfigError as exc:
@@ -252,7 +272,7 @@ class Config:
         # La clé ``screen`` est validée ici mais n'entre pas dans ``Config`` : ``asdict(config)`` figure dans le
         # contexte de la manageuse et dans les reçus de qualification, qui ne doivent ni changer ni exposer de chemins.
         parse_screen_config(data.get("screen"))
-        return cls(zone, dimension, bed, chests, window, parse_require_day(data))
+        return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 
 @dataclass(frozen=True)

@@ -112,7 +112,8 @@ class TestScreenConfig(TempCase):
     def test_config_load_validates_the_key_and_existing_files_stay_valid(self):
         before = Config.load(ROOT / "config.example.json")
         self.assertEqual(set(dataclasses.asdict(before)),
-                         {"zone", "dimension", "bed", "chests", "window", "require_day"})
+                         {"zone", "dimension", "bed", "chests", "window", "require_day", "crafting_tables",
+                          "furnaces"})
         self.assertIs(before.require_day, True)
         screen = {"instance_dir": "C:/Fictif/instance", "plugin_titles": ["Boutique"]}
         path = write_config(self.tmp, screen=screen)
