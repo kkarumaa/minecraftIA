@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-15 — Requalification de `split` et `craft`
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur en jeu, essai autorisé par le joueur.
+- **Objectif de la session** — Requalifier en jeu les corrections de 10.69.
+- **Réalisé** — Section 10.70 ; aucun changement de code.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, échelle 4 : `split` et `craft` exacts à l’établi et dans la grille 2 × 2, pointeur garé par le moteur, faux « non vide » disparu, refus sans clic ; 2,0 s par lot (2,4 s avant). Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Objectif de 1 s : attente fixe de 50 ms par déplacement du pointeur dans le contrôleur.
+- **Passation** — Prochaine étape d’`etat.md`.
+
 ## 2026-12-15 — Corrections des constats de 10.69
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet, vérification indépendante Haiku.

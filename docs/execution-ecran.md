@@ -1187,3 +1187,22 @@ La fabrication dans l’établi est **exacte** dans tous les cas, la case résul
 2. **Curseur non prouvé vide hors du fond du menu.** Avec le pointeur garé au point neutre (hors du panneau), `cursor_empty` est illisible et `split` refuse ; le moteur ne gare pas le pointeur dans ce cas car aucune case n’est masquée (`needs_parking` faux). La lecture doit aussi garer le pointeur quand `cursor_empty` est illisible. Un point du fond proche du livre de recettes de l’inventaire a même été lu « curseur non vide » sans objet porté (capture d’opérateur `e82-faux-porte`).
 3. **`split` vers la grille d’un établi** : la case résultat change avec le contenu de la grille ; la vérification de `split` doit l’ignorer (ou l’attendre) quand une destination est une case de grille.
 4. **Grille 2 × 2 de l’inventaire inutilisable en l’état** : les cases d’armure et de seconde main vides, dessinées avec une silhouette, sont lues illisibles (« quantité 1 », aucun gabarit), soit 5 cases non lues pour une tolérance de 4. Le moteur a vidé la grille et suspendu sans dommage. Il faut reconnaître ces silhouettes comme cases vides.
+
+### 10.70 Requalification de `split` et `craft` après les corrections de 10.69
+
+Essai du 2026-12-15, autorisé par le joueur, sur `7be968b` (corrections `624c387`). Mêmes conditions que 10.69 : Minecraft Java 1.20.6 vanilla, FTB, solo, échelle 4, 120 images par seconde, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), aucun fichier d’arrêt, mêmes objets. Cette fois, le pointeur est **laissé hors du panneau** (point neutre de l’opérateur) avant chaque série de commandes.
+
+| Commande | Résultat | Clics | Lectures | Durée (10.69) |
+| --- | --- | --- | --- | --- |
+| `split 10 5 1` (établi, pointeur hors du panneau) | `done` : pointeur garé par le moteur, 5 lingots en grille, case résultat ignorée | 7 | 3 | 1,02 s (suspendu) |
+| `split 10 2 2 3` | `done` | 6 | 2 | 0,81 s |
+| `craft hopper 1` | `done`, exact | 11 | 4 | 1,97 s (2,42 s) |
+| `craft hopper 3` | `done`, exact | 17 | 3 | 1,98 s (2,47 s) |
+| `craft chest 2` | `done`, exact | 17 | 3 | 2,03 s (2,58 s) |
+| `craft oak_planks 2` (établi) | `done`, exact | 5 | 3 | 1,05 s (1,27 s) |
+| `craft oak_planks 1` (grille 2 × 2 de l’inventaire) | `done`, exact : silhouettes d’armure et de seconde main lues vides | 4 | 4 | 1,25 s (suspendu) |
+| `split 12 1 1 2` avec une seule bûche | refus `quantity_too_large`, aucun clic | 0 | 1 | — |
+
+Dans l’inventaire, le point proche du bouton du livre de recettes qui donnait « curseur non vide » sans objet porté rend désormais « illisible » ; un autre point du fond aussi. Les quatre constats de 10.69 sont levés.
+
+**Durée : 2,0 s par lot au lieu de 1 s visée.** Les visites sans capture prennent encore 95 à 250 ms (`craft hopper 3` : remplissage 1,33 s pour huit visites, puis 0,2 s par lecture). Cause identifiée dans le contrôleur : chaque déplacement du pointeur (`runtime/minecraft_control.py`, ligne 338) attend **50 ms fixes** après `SetCursorPos`, encadrées de deux gardes de fenêtre, au lieu des 10 ms mesurées en 10.66 ; s’y ajoute la granularité de `time.sleep` sous Windows (environ 15,6 ms), qui allonge chaque attente de 5 ou 10 ms. Pistes : attente de stabilisation paramétrable pour les lots (10 ms) et attentes courtes à haute résolution, sans dépendance nouvelle ; à requalifier.
