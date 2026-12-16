@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.minecraft_control import ControlError
-from runtime.screen_control import ARM_WORD, SESSION_QUALIFIED, screen_session
+from runtime.screen_control import ARM_WORD, screen_session
 
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
@@ -83,7 +83,7 @@ class TestArming(SessionCase):
         self.assertEqual((result["status"], result["reason"]), ("closed", "quit"))
         events = self.journal()
         self.assertEqual([event["event"] for event in events], ["start", "closed"])
-        self.assertEqual(events[0]["qualified"], sorted(SESSION_QUALIFIED))
+        self.assertEqual(events[0]["qualified"], sorted(self.control.qualified))
         self.assertIn("à qualifier en direct", events[0]["qualification"]["open"])
         self.assertIn("à qualifier en direct", events[0]["qualification"]["transfer"])
         self.assertTrue(any("à qualifier en direct" in line for line in self.out))
@@ -427,7 +427,7 @@ class TestCommandLine(unittest.TestCase):
         hwnd, options = calls["build"]
         self.assertEqual(hwnd, 1001)
         self.assertEqual((options["start"], set(options["qualified"])),
-                         (False, {"open", "close", "transfer_exact", "sleep"}))
+                         (False, {"open", "close", "transfer_exact", "target", "sleep"}))
         self.assertEqual(options["screen"].instance_dir, str(self.tmp))
         self.assertEqual(Path(options["aim_path"]).parent, self.tmp / "reports" / "screen")  # emplacement ignoré
         self.assertEqual((calls["session"]["focus"], calls["session"]["hwnd"]), (True, 1001))

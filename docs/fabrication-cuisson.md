@@ -337,7 +337,7 @@ Résultats **en simulation** (trames fictives lues par le vrai lecteur, bureau e
 ### Limites
 
 - **Piles entières seulement** : `transfer_exact` du backend écran déplace des piles entières (`transfer_not_whole_stack` sinon). L'exécuteur prend donc la plus petite pile qui suffit (sinon les plus grandes), vérifie la place pour cette pile, et dépose dans un coffre un sous-ensemble de piles de somme exacte (`destination_not_exact`, signalé en anomalie, sinon). Le surplus déplacé reste dans l'inventaire.
-- **Visée et déplacement non qualifiés sur le backend écran** : l'exécuteur ne tente `target` ou `navigate` que si le moteur les permet, sinon le but est `blocked` (`not_in_position`). Un but à plusieurs stations n'est donc exécutable de bout en bout qu'en simulation tant que la visée n'est pas qualifiée ; le joueur se place devant la station.
+- **Visée et déplacement sur le backend écran** : `target` est exécutable depuis l'E8.5 lot 3 (voir ci-dessous) ; `navigate` reste non qualifié. L'exécuteur ne tente `target` ou `navigate` que si le moteur les permet, sinon le but est `blocked` (`not_in_position`) : un bloc hors de portée exige que le joueur se place devant la station.
 - Un four, une passe (64 objets), pas de haut fourneau ni de fumoir. `quantity` > 64 refusée pour `smelt`.
 - La cuisson mémorisée (`smelt_job`) vit dans la mémoire du processus : un redémarrage la perd.
 - `execute` est synchrone : l'attente d'une cuisson occupe l'appelant. Le raccordement asynchrone (`delegate`, MCP) est le lot suivant.
@@ -358,3 +358,30 @@ Résultats **en simulation** : vrai `Engine`, vraie `ManagedSession` et mémoire
 ### Reste à qualifier
 
 En jeu (vanilla 1.20.6, solo) : cinq entonnoirs et huit fer brut par `delegate` à travers le serveur MCP avec le fil lecteur réel, attente de cuisson sans entrée, arrêt F8 pendant l’attente, redémarrage du serveur en pleine cuisson puis reprise ; mesure du profil de boucle (durée d’un tour, latence de F8 pendant l’attente).
+
+## E8.5 lot 3 : visée d'un bloc déclaré par le regard, capacité `target` du backend écran (simulation seulement)
+
+Résultats **en simulation** : trames fictives (F3, barre rapide) lues par le vrai lecteur, bureau et caméra simulés (lancer de rayon de l'œil contre des blocs pleins, `tests/target_fixtures.py`), vrai `Engine` et vrai `ScreenControl` (`tests/test_screen_target.py`) ; buts bout en bout dans `tests/goal_sim.py` et `tests/test_sub_missions.py`. Aucune fenêtre Minecraft, aucune entrée système, aucun modèle local. Protocole JSON/MCP v1, configuration, calibration du regard et mémoire inchangés ; `target` existait déjà dans `RULES` (paramètre `target`, un bloc).
+
+### Ce qui est livré
+
+- **`target` dans `SESSION_QUALIFIED`** (session de la manageuse, `json --screen`, `mcp --screen` et session d'opérateur) : offerte au catalogue quand la lecture le permet. Qualification annoncée **« simulation »** (`SESSION_QUALIFICATION`, `context.observation.execution`). L'exécuteur de buts (`goals.py`) l'emploie sans changement d'interface : `station()` propose `target` pour un bloc `near`, `navigate` sinon.
+- **Visée calculée** (`minecraftia/screen_target.py`, pur) : `aim_angles(position, bloc)` donne le lacet et le tangage de l'œil (position F3 + **1,62** de hauteur d'yeux) au centre du bloc (convention du jeu : lacet 0 vers +Z, 90 vers -X, de -180 à 180 ; tangage positif vers le bas). Lacet indéterminé à la verticale du centre : le lacet actuel est gardé ; tangage au-delà de **89°** : refus `pitch_limit` avant toute entrée.
+- **Rotation par le regard qualifié** : `ScreenControl.look_by(..., to=(lacet, tangage))` (orientation absolue, même boucle : calibration, bornes, une lecture F3 par impulsion, jamais de renvoi, relâchement). La visée demande des impulsions de **48 counts** (≈ 7° à 0,15 °/count, comme le regard levé de `sleep`) et au plus **40 impulsions** par visée (demi-tour compris) ; tolérance par axe de `AimLimits` (**0,5°**).
+- **Preuve** : après la rotation, `ScreenControl.observe()` relit F3 ; le bloc visé doit être le bloc demandé et son type celui de la configuration (`Action.kind` : `chest`, `crafting_table`, `furnace`, `bed`). Le moteur prouve ensuite l'effet comme pour toute action (`verify_observed` : observation distincte, bloc, type, position inchangée).
+- **Corrections bornées** : si le regard n'est pas dans la tolérance du centre (position légèrement changée, borne d'impulsions), **au plus 2 ajustements**, recalculés depuis l'observation neuve, puis `target_not_reached`. Aucune correction quand le regard est déjà sur le centre.
+- **Refus** (`TargetRefused`, code d'`InputRefused`, `status: refused`, `code: precondition`, aucun clic ni touche, jamais d'ouverture) : `pitch_limit`, `target_obstructed` (un autre bloc est visé alors que le regard est sur le centre : un bloc se trouve entre l'œil et la cible), `target_type_mismatch` (bloc déclaré mais F3 lit un autre type), `moved` (position changée de plus de `POSITION_ERROR`), `not_in_world`, `target_not_reached`, `look_<motif>` (regard refusé : F3 fermé, réglages de souris inconnus…). Bloc hors de portée (`near`), non déclaré, hors du jour pour un coffre : refusés par le moteur avant toute entrée, comme avant. La vue a pu tourner avant un refus de visée : une rotation prouvée par F3 n'a aucun effet sur le monde, d'où un refus et non un effet incertain.
+- **Effet incertain** : une impulsion émise dont la rotation n'est pas prouvée (`unverified`), une entrée interrompue (F8, perte de focus : relâchement, puis `Uncertain`/`InputAborted` selon que des entrées ont été émises) laissent l'effet en attente ; aucune autre entrée, jamais de renvoi.
+- **Aucun déplacement** : `navigate` reste non qualifié ; un bloc hors de portée reste `not_in_position` pour l'exécuteur de buts. Un but à deux stations (coffre source puis four, ou coffre puis établi) devient exécutable de bout en bout, le joueur restant à portée des deux.
+
+### Limites et à mesurer en jeu
+
+- La hauteur des yeux est celle du joueur **debout** (1,62) ; accroupi, à la nage ou à cheval, la visée tombe à côté : la preuve par F3 refuse alors (`target_obstructed` ou `target_not_reached`), rien n'est supposé.
+- Le centre du bloc est visé : pour un coffre (hauteur 14/16) et un lit (9/16) le centre reste dans le bloc ; à vérifier sur chaque variante (pack de ressources, coffre double, autres lits).
+- La portée est celle de `near` (pieds au centre, 4,5) ; la portée d'interaction du jeu se compte depuis l'œil jusqu'au point touché : un bloc tout juste « à portée » peut ne pas s'ouvrir, et l'ouverture le dira (preuve du menu), sans renvoi. Mesurer la marge réelle.
+- Durée d'une visée : jusqu'à 40 impulsions de 0,5 s, chacune suivie d'une lecture ; mesurer le nombre d'impulsions pour un demi-tour et pour les corrections, le gain mesuré à 48 counts, l'accélération de la souris du client.
+- Un obstacle non plein (herbe haute, panneau, plaque) que F3 compte comme bloc visé donne `target_obstructed` : à voir en jeu.
+
+### Reste à qualifier
+
+En jeu (vanilla 1.20.6, solo, monde de qualification) : visée d'un coffre, d'un établi, d'un four et du lit depuis des orientations variées, dont derrière le joueur et au-dessus ou au-dessous du regard ; refus avec un obstacle réel ; puis le but `smelt` coffre, four, joueur ; ensuite variantes moddées et serveur.

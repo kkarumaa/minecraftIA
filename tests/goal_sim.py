@@ -26,9 +26,11 @@ from minecraftia.engine import Engine, Observation, Stopped, station_kind
 from minecraftia.manager import ManagedSession
 from minecraftia.memory import WorldMemory
 from minecraftia.recipes import RecipeBook
+from minecraftia.screen_target import aim_at_block
 from minecraftia.simulation import Simulation
 from minecraftia.smelting import SmeltJob
 from minecraftia.state import Config, Uncertain
+from target_fixtures import ray_hit
 
 CHEST, DEPOT = (102, 65, 100), (106, 65, 100)
 TABLE, FURNACE = (101, 65, 102), (99, 65, 102)
@@ -105,6 +107,7 @@ class StationSimulation(Simulation):
         self.status_reads = []  # heure simulée de chaque lecture de la cuisson (sans entrée)
         self.inputs = SimpleNamespace(clock=clock.time, desktop=SimpleNamespace(check_stop=self.check_stop))
         self.executed = []  # (nom, arguments) de chaque entrée émise par le backend
+        self.aimed = []  # (bloc visé, lacet, tangage, impulsions) de chaque ``target`` exécuté par ``aim_at_block``
 
     # -- contrat de ``control`` pour ``ScreenGoalEnv`` -------------------------------------------------------------
 
@@ -161,12 +164,37 @@ class StationSimulation(Simulation):
         label = action.label
         if label == "open" and station_kind(self.config, before.reading.target) in ("crafting_table", "furnace"):
             self.station = (station_kind(self.config, before.reading.target), before.reading.target)
+        elif label == "target":
+            self.aim(action, before)
         elif label == "close" and self.station is not None:
             self.station = None
         elif label in self.internal:
             self.internal_action(action)
         else:
             super().execute(action, before)
+
+    def world_blocks(self):
+        config = self.config
+        blocks = {block: "chest" for block in config.chests}
+        blocks.update({block: "crafting_table" for block in config.crafting_tables})
+        blocks.update({block: "furnace" for block in config.furnaces})
+        if config.bed is not None:
+            blocks[config.bed] = "bed"
+        return blocks
+
+    def aim(self, action, before):
+        """``target`` par le **vrai** ``aim_at_block`` : la vue tourne vers l'orientation demandée (rotation
+        parfaite, la boucle d'impulsions étant couverte par ``test_screen_target``) et le bloc visé est relu par un
+        lancer de rayon de l'œil contre les blocs déclarés."""
+        blocks = self.world_blocks()
+
+        def look_to(yaw, pitch):
+            yaw, pitch = round(yaw, 1), round(pitch, 1)
+            block, _ = ray_hit(self.reading.position, yaw, pitch, blocks)
+            self.reading = replace(self.reading, yaw=yaw, pitch=pitch, target=block)
+            self.aimed.append((action.target, yaw, pitch))
+            return SimpleNamespace(status="aligned", reason="within_tolerance", impulses=1)
+        aim_at_block(action.target, action.kind, before, observe=self.observe, look_to=look_to, tolerance=0.5)
 
     def stock(self):
         total = Counter()

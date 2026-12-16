@@ -339,7 +339,7 @@ def plan_observed(config, state, name, args, opened=None):
             or target == config.bed and bed_distance(config, reading.position) <= 2
         ):
             raise Uncertain("Marge insuffisante pour un pas.")
-        return Action(name, target=target)
+        return Action(name, target=target, kind=kind)
     if name == "transfer_exact":
         partner = (state.metadata or {}).get("open_chest_partner")
         if (reading.screen != "coffre" or config.require_day and reading.phase != "jour" or not state.cursor_empty

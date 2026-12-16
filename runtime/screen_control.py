@@ -120,6 +120,14 @@ from minecraftia.screen_input import (
 )
 from minecraftia.screen_observation import Interface, jsonable
 from minecraftia.screen_phase import RAISED_PITCH
+from minecraftia.screen_target import (
+    PITCH_LIMIT,
+    TARGET_LOOK_COUNTS,
+    TARGET_MAX_IMPULSES,
+    TargetRefused,
+    aim_angles,
+    aim_at_block,
+)
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.state import IdentityConfig, Uncertain
 
@@ -143,7 +151,9 @@ CONFIRM_REASONS = {ConfirmStatus.MISMATCH: "tooltip_mismatch", ConfirmStatus.TOO
                    ConfirmStatus.NAME_UNKNOWN: "tooltip_name_unknown",
                    ConfirmStatus.NAME_AMBIGUOUS: "tooltip_name_ambiguous"}
 F8_VK = 0x77
-SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que la session exécute (essai opérateur)
+# Actions du moteur que la session exécute (essai opérateur). ``target`` (E8.5 lot 3) : visée d'un bloc déclaré par le
+# regard déjà qualifié ; simulation seulement.
+SESSION_QUALIFIED = ("open", "close", "transfer_exact", "target")
 # Session d'opérateur seulement (E8.4) : ``sleep`` s'y ajoute ; ``json`` et ``mcp --screen`` gardent SESSION_QUALIFIED.
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
@@ -162,6 +172,8 @@ SESSION_QUALIFICATION = {
     "place": "clic gardé qualifié en direct (10.3) ; preuve d'effet par relecture : simulation seulement",
     "open": "simulation seulement : à qualifier en direct",
     "close": "simulation seulement : à qualifier en direct",
+    "target": "simulation seulement (lot E8.5 lot 3) : à qualifier en direct (visée du centre d'un bloc déclaré à "
+              "portée par le regard, preuve par le bloc visé de F3 ; aucun déplacement)",
     "sleep": "simulation seulement (lot E8.4) : à qualifier en direct (regard levé pour lire le ciel, retour sur le "
              "lit, clic droit sur le lit, écran du lit, réveil)",
     "time": "simulation seulement (lot E8.4) : lecture, aucune entrée (heure du jeu estimée, temps avant la nuit)",
@@ -992,6 +1004,9 @@ class ScreenControl:
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._internal_request(action)  # refus avant toute entrée ; la lecture complète du lot refuse le reste
             return
+        if getattr(action, "label", None) == "target":
+            self._target_request(action, before)
+            return
         if getattr(action, "label", None) == "transfer_exact":
             self._transfer_source(action, before)
             return
@@ -1005,6 +1020,9 @@ class ScreenControl:
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
+            return
+        if getattr(action, "label", None) == "target":
+            self._aim_block(action, before)
             return
         if getattr(action, "label", None) == "transfer_exact":
             result = self._stack("transfer_exact", self._transfer_source(action, before), catalogue=(action, before))
@@ -1024,6 +1042,42 @@ class ScreenControl:
         if action.label in ("open", "sleep"):
             self._track_open(self.last_input.ended_at, action.label)
         self._settle()
+
+    # -- visée d'un bloc déclaré (E8.5 lot 3) ------------------------------------------------------------
+
+    def _target_request(self, action, before):
+        """Refus avant toute entrée de ``target`` : capacité non qualifiée, entretien suspendu ou lot en attente,
+        bloc ou type absents, tangage hors de la butée, réglages de souris inconnus."""
+        if "target" not in self.qualified:
+            raise InputRefused("not_qualified", "Aucune exécution qualifiée pour target (ScreenControl).")
+        if self.suspended is not None or self.batch_pending is not None:
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        if action.target is None or action.kind is None:
+            raise InputRefused("invalid_plan", "Visée sans bloc déclaré ni type attendu.")
+        _, pitch = aim_angles(before.reading.position, action.target, before.reading.yaw)
+        if abs(pitch) > PITCH_LIMIT:
+            raise TargetRefused("pitch_limit", f"Le bloc est trop près de la verticale du regard ({pitch:.1f}°).")
+        self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
+
+    def _aim_block(self, action, before):
+        """Tourne la vue vers le centre du bloc déclaré par ``look_by`` (même circuit : calibration, bornes, garde,
+        relâchement) avec des impulsions plus larges et davantage d'impulsions que le regard ordinaire (demi-tour au
+        plus) ; ``aim_at_block`` relit F3 après la rotation et corrige au plus ``TARGET_ADJUSTMENTS`` fois. Le moteur
+        prouve ensuite l'effet par une observation distincte (``verify_observed``)."""
+        self._target_request(action, before)
+        input_limits = replace(self.limits, look_max_counts=TARGET_LOOK_COUNTS,
+                               look_max_seconds=self.limits.look_step_seconds * TARGET_LOOK_COUNTS)
+        limits = replace(self.aim_limits, max_impulses=max(self.aim_limits.max_impulses, TARGET_MAX_IMPULSES))
+
+        def look_to(yaw, pitch):
+            return self.look_by(limits=limits, input_limits=input_limits, to=(yaw, pitch))
+
+        def journal(code, detail):
+            self._journal("decision", "target", code, detail)
+        aimed = aim_at_block(action.target, action.kind, before, observe=self.observe, look_to=look_to,
+                             tolerance=limits.tolerance, journal=journal)
+        self._journal("verification", "target", "aimed",
+                      f"Bloc visé relu par F3 après {aimed.impulses} impulsions et {aimed.adjustments} ajustements.")
 
     # -- capacités internes de sous-mission (E8.5 lot 1) ------------------------------------------------
 
@@ -2012,7 +2066,7 @@ class ScreenControl:
         self.aim = usable_calibration(self.observer.profile, stored)
         return self.aim
 
-    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None):
+    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None):
         """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés, par impulsions de souris
         relatives bornées, **chacune vérifiée** par la lecture de l'orientation de F3 (une lecture par impulsion). Le
         gain estimé est remplacé par le gain mesuré à chaque impulsion prouvée. Sans F3 lisible, aucune entrée. Une
@@ -2022,17 +2076,25 @@ class ScreenControl:
         ``input_limits`` (facultatif) : bornes d'entrée de l'impulsion (``InputLimits``) à la place de celles de la
         session, pour un grand mouvement borné par l'appelant (le regard levé de ``sleep``, E8.4). Le plan est toujours
         validé et exécuté par le même circuit (``validate_plan`` et ``ScreenInputs.run`` avec les bornes de session :
-        durée, maintien, focus, arrêt)."""
+        durée, maintien, focus, arrêt).
+
+        ``to`` (facultatif, E8.5 lot 3) : orientation **absolue** ``(lacet, tangage)`` visée à la place de la rotation
+        relative (``dyaw`` et ``dpitch`` sont alors ignorés) ; même boucle, mêmes preuves."""
         limits = self.aim_limits if limits is None else limits
         input_limits = self.limits if input_limits is None else input_limits
-        if (any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in (dyaw, dpitch))):
+        if to is not None:
+            if (not isinstance(to, tuple) or len(to) != 2
+                    or any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in to)):
+                raise Uncertain("Regard : orientation absolue de deux degrés finis attendue.")
+        elif any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in (dyaw, dpitch)):
             raise Uncertain("Regard : degrés finis attendus.")
         profile = self.observer.profile
         try:
             calibration = self.calibration()
         except InputRefused as error:
             return self._looked(LookResult("refused", error.code))
-        pending, target, impulses, rotations, rereads = None, None, 0, [], 0
+        pending, impulses, rotations, rereads = None, 0, [], 0
+        target = None if to is None else (wrap_yaw(float(to[0])), float(to[1]))
 
         def result(status, reason, orientation=None, remaining=None):
             return self._looked(LookResult(status, reason, impulses, orientation, remaining, tuple(rotations),

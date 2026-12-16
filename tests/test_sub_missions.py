@@ -25,6 +25,7 @@ from minecraftia import mcp, memory, protocol
 from minecraftia.manager import MANAGED_OPERATIONS, ManagedSession
 from minecraftia.protocol import error_body
 from minecraftia.screen_input import InputRefused
+from minecraftia.screen_target import aim_angles
 from minecraftia.serving import EOF, LineSource, request_lines
 from minecraftia.state import SubMissionActive, Uncertain
 
@@ -208,6 +209,24 @@ class Scenarios(Fixture):
         self.assertGreater(len(reads), 70)
         self.assertLessEqual(max(b - a for a, b in zip(reads, reads[1:], strict=False)), 2.0)  # CONTINUOUS_GAP
         self.assertEqual(final["result"]["announced"]["cook_seconds"], 80.0)
+
+    def test_a_smelt_goal_from_a_chest_to_the_furnace_aims_each_station_with_the_real_target_driver(self):
+        """E8.5 lot 3 : coffre source, puis four, puis joueur ; chaque visée passe par ``aim_at_block`` (angles
+        calculés, bloc et type relus), jamais par un déplacement de la vue posé d'office par la simulation."""
+        rig = self.rig(chest=SMELT_STOCK)
+        replies = self.serve(rig, [delegate("sub", SMELT), *statuses(400)])
+        final = replies[-1].value
+        self.assertEqual(final["status"], "succeeded", final["result"])
+        self.assertEqual(rig.sim.stock()[IRON], 8)
+        self.assertEqual([block for block, _, _ in rig.sim.aimed], [CHEST, FURNACE])
+        executed = [name for name, _ in rig.sim.executed]
+        self.assertLess(executed.index("target"), executed.index("open"))
+        self.assertEqual(executed.count("target"), 2)
+        self.assertNotIn("navigate", executed)
+        for block, yaw, pitch in rig.sim.aimed:
+            # angles dérivés de l'œil, arrondis au dixième comme l'affiche F3
+            self.assertLessEqual(abs(aim_angles(rig.config.zone.origin, block)[0] - yaw), 0.05 + 1e-9)
+            self.assertLessEqual(abs(aim_angles(rig.config.zone.origin, block)[1] - pitch), 0.05 + 1e-9)
 
     def test_observations_come_back_at_the_deadline_while_the_goal_keeps_running(self):
         rig = self.rig(chest=SMELT_STOCK)

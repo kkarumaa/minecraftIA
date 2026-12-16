@@ -26,6 +26,8 @@ class Action:
     fuel: str | None = None
     recipe: str | None = None
     prefer: tuple = ()
+    # Type du bloc déclaré visé par ``target`` (``chest``, ``crafting_table``, ``furnace``, ``bed``), E8.5 lot 3.
+    kind: str | None = None
 
 
 def check_state(config, reading):
