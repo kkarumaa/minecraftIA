@@ -274,7 +274,13 @@ def _missing(observation, name, require_day=True, thumbnails=None):
     world, menu = observation.world, observation.menu
     codes = {p.code for p in observation.problems}
     missing, worst = [], None
-    for field_name in REQUIRED.get(name, WORLD_FIELDS):
+    required = REQUIRED.get(name, WORLD_FIELDS)
+    if (name == "close" and observation.interface.ok
+            and observation.interface.value in (Interface.CRAFTING, Interface.FURNACE)):
+        # Le panneau de l'établi ou du four recouvre F3 : seule la fermeture du menu, preuve par le curseur vide lu dans
+        # le menu, reste exigée (E8.5, essai en jeu du 2026-12-16). Le coffre et la vue de jeu sont inchangés.
+        required = ("menu.cursor_empty",)
+    for field_name in required:
         if field_name == "phase" and not require_day and name in PHASE_GATED:
             continue
         quality = (_phase_quality(observation, name, field_name) if field_name in {"phase", "day_tick"}

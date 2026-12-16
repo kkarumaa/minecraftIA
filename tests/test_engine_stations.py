@@ -28,8 +28,9 @@ TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
 class StationGame:
     """Jeu simulé : un clic droit en vue de jeu ouvre le menu de la source, Échap le ferme."""
 
-    def __init__(self, source, escape=0x01):
+    def __init__(self, source, escape=0x01, menu_spec=None):
         self.source, self.escape, self.effects = source, escape, []
+        self.world_spec, self.menu_spec = source.spec, menu_spec
         source.world, source.hide_in_world = True, True
         source.slots = [None] * len(source.centers)
 
@@ -39,10 +40,11 @@ class StationGame:
             source.cursor = fx.CursorState(True, (event[1], event[2]))
         elif event[0] == "button" and event[2] is True and source.world and event[1] == RIGHT_BUTTON:
             source.world = False
+            source.spec = self.menu_spec or self.world_spec  # le panneau du menu peut recouvrir des lignes de F3
             source.cursor = fx.CursorState(True, source.park)
             self.effects.append("open")
         elif event[0] == "key" and event[2] is True and event[1] == self.escape and not source.world:
-            source.world, source.carried = True, None
+            source.world, source.carried, source.spec = True, None, self.world_spec
             self.effects.append("close")
 
 
@@ -50,7 +52,7 @@ class StationCase(unittest.TestCase):
     kind, target_type = "crafting", "minecraft:crafting_table"
     tables, furnaces = (BLOCK,), ()
 
-    def build(self, *, target=BLOCK, target_type=None, tables=None, furnaces=None, chests=()):
+    def build(self, *, target=BLOCK, target_type=None, tables=None, furnaces=None, chests=(), cover=()):
         spec = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=target,
                          target_type=target_type or self.target_type)
         config = dataclasses.replace(Config.load(ROOT / "config.example.json"), chests=tuple(chests),
@@ -59,7 +61,8 @@ class StationCase(unittest.TestCase):
         profile = fx.options_profile("options_default_qwerty.txt")
         self.log = []
         self.source = fx.LiveHoverSource(fx.RealClock(), spec, log=self.log, kind=self.kind)
-        self.game = StationGame(self.source)
+        covered = dataclasses.replace(spec, cover=cover) if cover else None
+        self.game = StationGame(self.source, menu_spec=covered)
         self.desktop = fx.FakeDesktop(time.monotonic, log=self.log)
         self.desktop.on_input = self.game
         adapter = ScreenAdapter(self.source, profile, fx.reader_config(profile), burst_gap=0.002,
@@ -129,6 +132,162 @@ class TestCraftingTable(StationCase):
             refused = self.propose(name, args)
             self.assertEqual(refused["status"], "refused", (name, refused))
         self.assertEqual(self.presses(RIGHT_BUTTON), [self.presses(RIGHT_BUTTON)[0]])  # un seul clic : l'ouverture
+
+
+MASKED = ("xyz", "block", "facing", "dimension", "target", "target_type")
+
+
+class TestMenuMasksF3(StationCase):
+    """Le panneau de l'établi ou du four recouvre la colonne de F3 (position, angles, dimension, bloc visé) : ces champs
+    sont inconnus sous le menu, comme à l'écran du lit ; la vue de jeu reste exigeante."""
+
+    def setUp(self):
+        self.build(cover=MASKED)
+
+    def test_the_table_opens_and_closes_with_f3_masked_by_its_menu(self):
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        observation = self.engine.observe()
+        self.assertEqual((observation.reading.screen, observation.menu_kind), ("autre", "crafting"))
+        self.assertIsNone(observation.reading.position)
+        self.assertEqual(self.engine.opened, ("crafting_table", BLOCK))
+        closed = self.propose("close")
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertIsNone(self.engine.opened)
+        self.assertIsNotNone(self.engine.observe().reading.position)
+
+    def test_the_game_view_stays_strict_with_f3_masked(self):
+        from minecraftia.state import Uncertain
+        self.source.spec = dataclasses.replace(self.source.spec, cover=MASKED)  # vue de jeu : F3 recouvert
+        with self.assertRaises(Uncertain):
+            self.engine.observe()
+
+    def test_an_open_with_the_world_view_unchanged_is_never_confirmed_by_masked_fields(self):
+        self.source.hide_in_world = True
+        self.assertEqual(self.engine.observe().reading.screen, "jeu")
+        self.game.menu_spec = self.source.spec  # le menu ne s'ouvre pas : la vue de jeu reste
+        self.desktop.on_input = lambda event: None
+        result = self.propose("open")
+        self.assertNotEqual(result["status"], "confirmed", result)
+
+    def test_an_uncertain_open_is_reconciled_by_the_menu_seen(self):
+        self.control.reread_delay = 0.01
+        original = self.engine.confirm
+        calls = []
+
+        def failing(before, action):
+            calls.append(action)
+            if len(calls) == 1:
+                raise RuntimeError("preuve perdue")
+            return original(before, action)
+
+        self.engine.confirm = failing
+        opened = self.propose("open")
+        self.assertEqual((opened["status"], opened["code"]), ("uncertain", "effect_unverified"), opened)
+        self.assertIsNone(self.engine.opened)
+        self.engine.confirm = original
+        reconciled = self.engine.reconcile()
+        self.assertEqual(reconciled["status"], "confirmed", reconciled)
+        self.assertEqual(self.engine.opened, ("crafting_table", BLOCK))
+        self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
+
+
+def with_doors(base):
+    """Jeu de banc (``MenuGame`` ou ``FurnaceGame``) précédé de la vue de jeu : un clic droit ouvre le menu, Échap le
+    ferme ; le panneau du menu recouvre les lignes de F3 de ``MASKED`` (``menu_spec``)."""
+
+    class Doors(base):
+        def __init__(self, source, kind, **options):
+            super().__init__(source, kind, **options)
+            self.world_spec, self.menu_spec = source.spec, source.spec
+            source.world = True
+
+        def __call__(self, event):
+            source = self.source
+            if source.world:
+                if event[0] == "button" and event[2] is True and event[1] == RIGHT_BUTTON:
+                    source.world, source.spec = False, self.menu_spec
+                    source.cursor = fx.CursorState(True, source.park)
+                return None
+            if event[0] == "key" and event[2] is True and event[1] == 0x01:
+                source.world, source.carried, source.spec = True, None, self.world_spec
+                return None
+            return super().__call__(event)
+
+    return Doors
+
+
+class TestRealPathUnderMaskedMenus(unittest.TestCase):
+    """Chemin réel (lecteur, ``to_engine``, moteur, ``ScreenControl``) avec F3 recouvert par le menu : de ``open`` à
+    ``close`` pour l'établi (``craft``) et le four (``smelt``, ``collect``). Simulation, horloge simulée."""
+
+    def build(self, kind, target_type, game, **options):
+        from unittest import mock
+
+        import crafting_fixtures as cf
+        from minecraftia.recipes import RecipeBook
+        self.control, self.source, self.game, self.desktop, self.log = cf.build_bench(
+            kind, game_class=with_doors(game), **options)
+        world = dataclasses.replace(self.source.spec, target=BLOCK, target_type=target_type)
+        self.source.spec = self.game.world_spec = world
+        self.game.menu_spec = dataclasses.replace(world, cover=MASKED)
+        self.control.qualified = frozenset({"open", "close", "transfer_exact"})
+        self.source.tick = 0.2  # la source simulée n'attend pas ``not_before`` : une trame passe plus de 0,17 s
+        self.control.internal = frozenset(INTERNAL_QUALIFIED)
+        self.book = RecipeBook()
+        self.control.recipe_book = lambda: self.book
+        config = dataclasses.replace(Config.load(ROOT / "config.example.json"), chests=(),
+                                     crafting_tables=(BLOCK,) if kind == "crafting" else (),
+                                     furnaces=(BLOCK,) if kind == "furnace" else ())
+        self.engine = Engine(config, self.control)
+        patch = mock.patch("minecraftia.engine.time.monotonic", self.control.inputs.clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def propose(self, name, args=None, **options):
+        return self.engine.propose(name, args or {}, self.engine.observe(), **options)
+
+    def test_table_open_craft_close(self):
+        import crafting_fixtures as cf
+        self.build("crafting", "minecraft:crafting_table", cf.MenuGame, inventory={10: (cf.PLANKS, 2)})
+        self.book.recipes = {recipe.id: recipe for recipe in cf.RECIPES}
+        self.book._by_result = {}
+        for recipe in cf.RECIPES:
+            self.book._by_result.setdefault(recipe.result, set()).add(recipe.id)
+        self.assertEqual(self.engine.observe().reading.screen, "jeu")
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        self.assertEqual(self.engine.opened, ("crafting_table", BLOCK))
+        self.assertIsNone(self.engine.observe().reading.position)
+        crafted = self.propose("craft", {"item": "minecraft:stick", "times": 1}, internal=True)
+        self.assertEqual(crafted["status"], "confirmed", crafted)
+        self.assertEqual(self.control.last_batch.data["crafted"], 1)
+        closed = self.propose("close")
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertIsNone(self.engine.opened)
+        self.assertEqual(self.engine.observe().reading.screen, "jeu")
+
+    def test_furnace_open_smelt_collect_close(self):
+        import furnace_fixtures as ff
+        self.build("furnace", "minecraft:furnace", ff.FurnaceGame, inventory={3: (ff.RAW_IRON, 8), 4: (ff.COAL, 5)},
+                   items=ff.FURNACE_ITEMS, gauges=True)
+        self.book.recipes = ff.smelting_book().recipes
+        self.book._by_result = ff.smelting_book()._by_result
+        opened = self.propose("open")
+        self.assertEqual(opened["status"], "confirmed", opened)
+        self.assertEqual(self.engine.opened, ("furnace", BLOCK))
+        smelting = self.propose("smelt", {"item": ff.RAW_IRON, "quantity": 8}, internal=True)
+        self.assertEqual(smelting["status"], "confirmed", smelting)
+        self.assertEqual(self.control.last_batch.status, "in_progress")
+        self.control.inputs.clock.advance(90)
+        status = self.engine.query("smelt_status")
+        self.assertEqual(status["status"], "complete", status)
+        collected = self.propose("collect", {}, internal=True)
+        self.assertEqual(collected["status"], "confirmed", collected)
+        self.assertEqual(self.control.last_batch.data["collected"], 8)
+        closed = self.propose("close")
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertEqual(self.engine.observe().reading.screen, "jeu")
 
 
 class TestFurnace(StationCase):

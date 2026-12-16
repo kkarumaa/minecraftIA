@@ -58,6 +58,7 @@ class Interface(Enum):
     UNKNOWN = "unknown"
 
 
+UNDER_MENU_UNKNOWN = frozenset({Interface.BED, Interface.CRAFTING, Interface.FURNACE})  # F3 masqué : inconnu
 SCREEN_NAME = {Interface.WORLD: "jeu", Interface.CHEST: "coffre", Interface.BED: "lit"}
 OTHER_SCREENS = frozenset({Interface.INVENTORY, Interface.FURNACE, Interface.CRAFTING, Interface.PAUSE,
                            Interface.CHAT, Interface.OTHER_SCREEN})
@@ -250,9 +251,12 @@ class ScreenObservation:
         # l'historique du chat peut recouvrir sa colonne gauche (position, angles, dimension ``masked``). Ces champs,
         # seulement quand leur qualité est ``masked`` ou ``unreadable``, sont transmis inconnus (``None``) : l'écran du
         # lit lui-même (bouton « Leave Bed ») est la preuve du coucher. ``stale`` et ``inconsistent`` refusent toujours,
-        # et toute autre interface est inchangée.
+        # et toute autre interface est inchangée. Même règle pour l'établi et le four (E8.5, essai en jeu du
+        # 2026-12-16) : leur panneau recouvre la colonne de F3 ; l'interface reconnue (cases, titre, empreinte) et le
+        # bloc ouvert par le moteur sont la preuve, les champs masqués restent inconnus (jamais devinés). La vue de
+        # jeu et l'écran du coffre sont inchangés.
         bed_unknown = set()
-        if self.interface.ok and self.interface.value is Interface.BED:
+        if self.interface.ok and self.interface.value in UNDER_MENU_UNKNOWN:
             bed_unknown = {name for name in ("position", "yaw", "pitch", "dimension", "stationary", "empty_hands")
                            if name in needed and not needed[name].ok
                            and needed[name].quality in (Quality.MASKED, Quality.UNREADABLE)}

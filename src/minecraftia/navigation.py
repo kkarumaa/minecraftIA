@@ -37,15 +37,20 @@ def check_state(config, reading):
     lacet et tangage 0), si bien que deux trames d'une même rafale peuvent différer ; l'écran du lit (le joueur ne peut
     plus bouger) est lui-même la preuve. Le message nomme les contrôles en échec."""
     lit = reading.screen == "lit"
-    position = None if lit and reading.position is None else vector(reading.position, 3)
-    yaw = None if lit and reading.yaw is None else vector((reading.yaw,), 1)[0]
-    pitch = None if lit and reading.pitch is None else vector((reading.pitch,), 1)[0]
+    # Sous un menu (``screen`` autre que la vue de jeu et le coffre), ``ScreenObservation.to_engine`` transmet inconnu
+    # (``None``) seulement les champs de F3 recouverts par le panneau de l'établi ou du four, jamais devinés. En
+    # vue de jeu et au coffre, ils sont toujours exigés.
+    menu = reading.screen == "autre"
+    unknown_ok = lit or menu
+    position = None if unknown_ok and reading.position is None else vector(reading.position, 3)
+    yaw = None if unknown_ok and reading.yaw is None else vector((reading.yaw,), 1)[0]
+    pitch = None if unknown_ok and reading.pitch is None else vector((reading.pitch,), 1)[0]
     failed = []
-    if reading.dimension != config.dimension and not (lit and reading.dimension is None):
+    if reading.dimension != config.dimension and not (unknown_ok and reading.dimension is None):
         failed.append("dimension")
     if reading.phase not in (None, "jour", "nuit"):
         failed.append("phase")
-    if reading.stationary is not True and not lit:
+    if reading.stationary is not True and not lit and not (menu and reading.stationary is None):
         failed.append("immobilité")
     if not (yaw is None or -180 <= yaw <= 180) or not (pitch is None or -90 <= pitch <= 90):
         failed.append("angles")
@@ -104,6 +109,12 @@ def angle_difference(end, start):
 
 
 def verify_motion(config, before, after, action):
+    if any(value is None for reading in (before, after) for value in (reading.position, reading.yaw, reading.pitch)):
+        # Un menu d'établi ou de four (ou l'écran du lit) recouvre F3 : position et angles inconnus d'un côté. Aucune
+        # comparaison n'est possible ni devinée ; l'écran attendu et le type de menu prouvent l'action (``verify``).
+        if action.label in ("walk", "look"):
+            raise Uncertain("Le mouvement exige la position et les angles lus avant et après.")
+        return
     travel = math.dist(before.position, after.position)
     yaw = angle_difference(after.yaw, before.yaw)
     pitch = after.pitch - before.pitch

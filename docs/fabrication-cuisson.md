@@ -385,3 +385,11 @@ Résultats **en simulation** : trames fictives (F3, barre rapide) lues par le vr
 ### Reste à qualifier
 
 En jeu (vanilla 1.20.6, solo, monde de qualification) : visée d'un coffre, d'un établi, d'un four et du lit depuis des orientations variées, dont derrière le joueur et au-dessus ou au-dessous du regard ; refus avec un obstacle réel ; puis le but `smelt` coffre, four, joueur ; ensuite variantes moddées et serveur.
+
+### Correctif : menus d'établi et de four qui recouvrent F3 (essai en jeu du 2026-12-16, simulation)
+
+**Constat en jeu.** `open` d'un établi donnait `uncertain` / `effect_unverified` : « Champs non validés (masked) : position, yaw, pitch, dimension, stationary. » Le panneau de l'établi (comme celui du four) recouvre la colonne de F3 ; `ScreenObservation.to_engine` n'admettait des champs inconnus que sous l'écran du lit, et `check_state`, `verify_motion` et la politique des capacités (`close` exige la position) les refusaient.
+
+**Correctif ciblé.** Interfaces `crafting` et `furnace` : `UNDER_MENU_UNKNOWN` (avec le lit) transmet inconnus (`None`) position, angles, dimension, immobilité, mains vides et couple bloc visé / type, **seulement** si leur qualité est `masked` ou `unreadable` ; `stale` et `inconsistent` refusent toujours, l'interface, le type de menu, l'empreinte et le curseur restent exigés. `check_state` accepte ces `None` pour l'écran « autre » (jamais en vue de jeu ni au coffre, où `to_engine` ne les produit pas) ; `verify_motion` ne compare rien quand l'un des côtés est inconnu (et refuse `walk` et `look` dans ce cas) ; `close` ne demande plus que le curseur vide lu dans le menu quand l'interface est un établi ou un four. Le coffre, la vue de jeu et l'inventaire du joueur sont inchangés.
+
+**Preuve (simulation, chemin réel : lecteur, `to_engine`, moteur, `ScreenControl`).** `tests/test_engine_stations.py` : F3 recouvert par le menu, `open` puis `craft` puis `close` (établi), `open`, `smelt`, `smelt_status`, `collect`, `close` (four) ; `reconcile` d'un `open` incertain conclut « confirmé » par le menu vu, sans second clic ; la vue de jeu reste stricte. Contre-épreuve : sans le correctif, ces tests échouent avec le message réel ci-dessus. **Reste à qualifier en jeu.**
