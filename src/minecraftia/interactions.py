@@ -65,7 +65,10 @@ def plan(config, reading, line, size):
 def verify(config, before, after, action, result=""):
     check_state(config, after)
     if action.label == "sleep":
-        if config.bed is None or math.dist(after.position, tuple(v + 0.5 for v in config.bed)) > 2.5:
+        # Écran du lit sans position lue (F3 recouvert par le chat) : l'écran du lit est la preuve, la position d'avant
+        # le clic (lit visé à portée) et celle du réveil bornent le reste.
+        unread = after.screen == "lit" and after.position is None
+        if config.bed is None or (not unread and math.dist(after.position, tuple(v + 0.5 for v in config.bed)) > 2.5):
             raise Uncertain("Le coucher ou le réveil a produit une position inattendue.")
     else:
         verify_motion(config, before, after, action)

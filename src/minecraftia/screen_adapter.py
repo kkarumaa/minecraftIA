@@ -43,6 +43,7 @@ from .state import Uncertain
 
 DEFAULT_BURST_GAP = 0.03  # s entre les deux trames d'une rafale (quelques dizaines de ms, Q7)
 DEFAULT_PARK_SETTLE = 0.05  # s entre la fin du déplacement du curseur et la première trame de relecture
+WAKE_META_TICKS = 1200  # ticks (une minute) après un réveil suivi : fenêtre de la preuve de ``reconcile``
 SKY_VALIDITY = 20.0  # s : durée de validité d'une nuit lue dans le ciel pour le clic qui suit (E8.4)
 
 
@@ -248,6 +249,12 @@ class ScreenAdapter:
         if reading.phase is None and self._sky_valid(observation.session_id, reading.screen):
             if reading.dimension == OVERWORLD:
                 return replace(observation, reading=replace(reading, phase="nuit"))
+        if (reading.screen == "jeu" and reading.phase == "jour" and type(reading.day_tick) is int
+                and 0 <= reading.day_tick <= WAKE_META_TICKS):
+            # Réveil suivi par le lecteur de phase (séjour au lit, même lit, ciel de jour) il y a moins d'une minute :
+            # preuve que ``Engine.reconcile`` d'un ``sleep`` reste sans écran du lit peut conclure (clé additive des
+            # métadonnées, présente seulement dans ce cas).
+            return replace(observation, metadata={**(observation.metadata or {}), "sleep_and_wake_confirmed": True})
         return observation
 
     def day_estimate(self):

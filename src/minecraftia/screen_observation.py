@@ -246,6 +246,21 @@ class ScreenObservation:
                           and all(item.ok or item.quality is Quality.MASKED for item in pair))
         if target_unknown:  # l'un ou l'autre coupé : le couple est inconnu, jamais un bloc sans type
             del needed["target_block"], needed["target_type"]
+        # Écran du lit (E8.4, essai en jeu du 2026-12-16) : F3 n'y montre plus la ligne du bloc visé (``unreadable``) et
+        # l'historique du chat peut recouvrir sa colonne gauche (position, angles, dimension ``masked``). Ces champs,
+        # seulement quand leur qualité est ``masked`` ou ``unreadable``, sont transmis inconnus (``None``) : l'écran du
+        # lit lui-même (bouton « Leave Bed ») est la preuve du coucher. ``stale`` et ``inconsistent`` refusent toujours,
+        # et toute autre interface est inchangée.
+        bed_unknown = set()
+        if self.interface.ok and self.interface.value is Interface.BED:
+            bed_unknown = {name for name in ("position", "yaw", "pitch", "dimension", "stationary", "empty_hands")
+                           if name in needed and not needed[name].ok
+                           and needed[name].quality in (Quality.MASKED, Quality.UNREADABLE)}
+            pair_bad = [item for item in pair if not item.ok]
+            if pair_bad and all(item.quality in (Quality.MASKED, Quality.UNREADABLE) for item in pair_bad):
+                bed_unknown |= {"target_block", "target_type"}
+            for name in bed_unknown:
+                needed.pop(name, None)
         if menu is not None:
             needed["menu.kind"] = menu.kind
         _require(needed)
@@ -260,14 +275,18 @@ class ScreenObservation:
             raise ScreenUncertain("inconsistent", "Le type de menu contredit l'interface.", ["menu.kind"])
         if (menu is not None) == (interface is Interface.WORLD) or menu is None and interface is Interface.CHEST:
             raise ScreenUncertain("inconsistent", "Présence du menu incohérente avec l'interface.", ["menu"])
-        position = tuple(float(v) for v in _valid(world.position, "position", lambda v: vector(v, 3)))
-        yaw = float(_valid(world.yaw, "yaw", _angle(180)))
-        pitch = float(_valid(world.pitch, "pitch", _angle(90)))
-        dimension = _valid(world.dimension, "dimension", lambda v: isinstance(v, str) and DIMENSION.fullmatch(v))
+        position = (None if "position" in bed_unknown
+                    else tuple(float(v) for v in _valid(world.position, "position", lambda v: vector(v, 3))))
+        yaw = None if "yaw" in bed_unknown else float(_valid(world.yaw, "yaw", _angle(180)))
+        pitch = None if "pitch" in bed_unknown else float(_valid(world.pitch, "pitch", _angle(90)))
+        dimension = None if "dimension" in bed_unknown else _valid(
+            world.dimension, "dimension", lambda v: isinstance(v, str) and DIMENSION.fullmatch(v))
         if self.field_is_current(world.phase):
             _valid(world.phase, "phase", lambda v: v in ("jour", "nuit"))
-        stationary = _valid(world.stationary, "stationary", _boolean)
+        stationary = None if "stationary" in bed_unknown else _valid(world.stationary, "stationary", _boolean)
+        hands_unknown = hands_unknown or "empty_hands" in bed_unknown
         hands = None if hands_unknown else _valid(world.empty_hands, "empty_hands", _boolean)
+        target_unknown = target_unknown or "target_block" in bed_unknown
         target = None if target_unknown else _valid(world.target_block, "target_block", _optional(_block))
         target = None if target is None else tuple(target)
         target_type = None if target_unknown else _valid(

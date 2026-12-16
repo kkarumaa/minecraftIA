@@ -25,11 +25,19 @@ class Action:
 
 
 def check_state(config, reading):
-    position = vector(reading.position, 3)
-    yaw, pitch = vector((reading.yaw, reading.pitch), 2)
-    if (reading.dimension != config.dimension or reading.phase not in (None, "jour", "nuit")
-            or reading.stationary is not True or not -180 <= yaw <= 180 or not -90 <= pitch <= 90
-            or not config.zone.contains(position, ORIGIN_ERROR + POSITION_ERROR)):
+    """Position, angles, dimension, phase et immobilité dans les limites. À l'écran du lit seulement, un champ inconnu
+    (``None``, F3 recouvert par le chat ou sans ligne de visée) est ignoré ; un champ lu reste validé."""
+    lit = reading.screen == "lit"
+    position = None if lit and reading.position is None else vector(reading.position, 3)
+    yaw = None if lit and reading.yaw is None else vector((reading.yaw,), 1)[0]
+    pitch = None if lit and reading.pitch is None else vector((reading.pitch,), 1)[0]
+    unknown_dimension = lit and reading.dimension is None
+    unknown_stationary = lit and reading.stationary is None
+    if ((reading.dimension != config.dimension and not unknown_dimension)
+            or reading.phase not in (None, "jour", "nuit")
+            or (reading.stationary is not True and not unknown_stationary)
+            or not (yaw is None or -180 <= yaw <= 180) or not (pitch is None or -90 <= pitch <= 90)
+            or (position is not None and not config.zone.contains(position, ORIGIN_ERROR + POSITION_ERROR))):
         raise Uncertain("Position, angles, dimension, phase ou immobilité hors des limites configurées.")
 
 

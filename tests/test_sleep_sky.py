@@ -18,14 +18,14 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from unittest import mock
 
-from runtime.screen_control import InputAborted, InputStopped, LookResult
+from runtime.screen_control import InputAborted, InputStopped, LookResult, _sleep_command
 
 import screen_fixtures as fx
 import test_screen_control as sc
 from minecraftia.engine import Stopped
 from minecraftia.screen_adapter import SKY_VALIDITY, SkyRead
 from minecraftia.screen_input import RIGHT_BUTTON
-from minecraftia.screen_observation import Field, Quality, Source
+from minecraftia.screen_observation import Field, Interface, Quality, Source
 from minecraftia.screen_phase import MIN_RAISED_PITCH, RAISED_PITCH, raised_sky
 from minecraftia.state import Uncertain
 from test_engine_screen import world
@@ -403,6 +403,97 @@ class TestRaisedLookSleep(SkyCase):
         self.assertEqual(sleep["status"], "confirmed", sleep)
         self.assertEqual(self.looks, [])
         self.assertNotIn("sky", sleep)
+
+
+class TestBedProofWithUnreadableF3(SkyCase):
+    """Essai en jeu du 2026-12-16 : sur l'écran du lit, la ligne F3 du bloc visé est illisible (``unreadable`` sur
+    ``target_block`` et ``target_type``) ; l'historique du chat peut aussi recouvrir position, angles et dimension
+    (``masked``). La lecture réelle de la scène est remplacée par ce que le lecteur a rendu en jeu ; tout le reste
+    (clic, preuve du moteur, attente du réveil, base de l'heure, ``reconcile``) suit le chemin réel de la session."""
+
+    chat = False
+
+    def setUp(self):
+        super().setUp()
+        adapter = self.control.observer
+        real_read = adapter._read
+
+        def read(*args, **kwargs):
+            result = real_read(*args, **kwargs)
+            observation = result.observation
+            if observation.interface.value is not Interface.BED:
+                return result
+            world = observation.world
+            at = world.target_block.captured_at
+            hidden = {"target_block": Field.unknown(Quality.UNREADABLE, at, "cible absente ou masquée par l'interface"),
+                      "target_type": Field.unknown(Quality.UNREADABLE, at, "cible absente ou masquée par l'interface")}
+            if self.chat:
+                hidden.update({name: Field.unknown(Quality.MASKED, at, "recouvert par le chat")
+                               for name in ("position", "yaw", "pitch", "dimension")})
+            observation = dataclasses.replace(observation, world=dataclasses.replace(world, **hidden))
+            return dataclasses.replace(result, observation=observation)
+        adapter._read = read
+        self.sleep_run = lambda: _sleep_command(self.control, self.engine, self.config, self.desktop, [])
+
+    def test_the_bed_screen_proves_the_sleep_and_the_wake_follows_to_a_known_time(self):
+        sleep = self.sleep_run()
+        self.assertEqual(sleep["status"], "confirmed", sleep)
+        self.assertEqual(sleep["observation"]["reading"]["screen"], "lit")
+        self.assertIsNone(sleep["observation"]["reading"]["target"])  # bloc visé inconnu au lit, jamais inventé
+        self.assertEqual(sleep["wake"]["status"], "woke", sleep["wake"])
+        self.assertEqual(len(self.clicks()), 1)  # jamais de renvoi
+        self.assertIsNone(self.engine.pending)
+        self.assertTrue(self.control.day_estimate().known)  # la base de l'heure est posée par le réveil suivi
+
+    def test_the_same_proof_holds_when_the_chat_hides_position_angles_and_dimension(self):
+        self.chat = True
+        sleep = self.sleep_run()
+        self.assertEqual(sleep["status"], "confirmed", sleep)
+        self.assertIsNone(sleep["observation"]["reading"]["position"])
+        self.assertEqual(sleep["wake"]["status"], "woke", sleep["wake"])
+        self.assertEqual(len(self.clicks()), 1)
+
+    def test_a_second_sleep_then_trusts_the_known_time_without_any_gaze(self):
+        first = self.sleep_run()
+        self.assertEqual(first["wake"]["status"], "woke")
+        self.assertEqual(len(self.looks), 2)
+        self.set_clock_after_wake(13300, 13400)
+        self.go("night")
+        self.engine.observe()
+        second = self.sleep_run()
+        self.assertEqual(second["status"], "confirmed", second)
+        self.assertEqual(second["clock"]["source"], "day_clock")
+        self.assertEqual(len(self.looks), 2)  # aucun regard de plus
+        self.assertEqual(len(self.clicks()), 2)
+
+    def set_clock_after_wake(self, low, high):
+        clock = self.control.observer.day_clock
+        self.assertTrue(clock.based)  # base posée par le réveil, avant la dérive simulée
+        clock._low, clock._high, clock._state = float(low), float(high), "running"
+        clock._at = self.control.observer.clock()
+
+    def test_the_other_actions_keep_their_strict_validation_on_an_unreadable_target(self):
+        """Le champ ``target_block`` illisible refuse toujours l'observation en vue de jeu (``open``)."""
+        from minecraftia.screen_observation import ScreenUncertain
+        read = self.control.observe_report(False)
+        world = dataclasses.replace(
+            read.observation.world, target_block=Field.unknown(Quality.UNREADABLE, read.observation.captured_at, "x"))
+        with self.assertRaises(ScreenUncertain):
+            dataclasses.replace(read.observation, world=world).to_engine(now=self.control.observer.clock())
+
+    def test_reconcile_concludes_a_sleep_without_proof_once_the_wake_is_followed(self):
+        self.desktop.on_input = lambda event: None  # le clic n'a produit aucune preuve (écran du lit non vu)
+        self.set_clock_after_wake_free()
+        sleep = self.sleep_run()
+        self.assertEqual((sleep["status"], sleep["code"]), ("uncertain", "effect_unverified"))
+        self.assertIsNotNone(self.engine.pending)
+        self.go("day")  # le réveil est ensuite vu en vue de jeu : jour, compteur dérivé près de zéro
+        self.assertEqual(self.engine.reconcile()["status"], "confirmed")
+        self.assertIsNone(self.engine.pending)
+        self.assertEqual(len(self.clicks()), 1)  # reconcile relit, ne renvoie rien
+
+    def set_clock_after_wake_free(self):
+        self.control.observer.day_clock.reset("session neuve")
 
 
 class TestSkyAttestation(SkyCase):
