@@ -2205,7 +2205,15 @@ def screen_managed_session(engine, memory, world, source, agent, control):
                 control.reset_hover_budget()
             return result
 
-    return ScreenManagedSession(engine, memory, world, source, agent)
+    session = ScreenManagedSession(engine, memory, world, source, agent)
+    # E8.5 lot 2 : sous-missions asynchrones (``delegate`` avec ``criteria.goal``) et ``recipe`` sur le backend écran.
+    # Seul le backend écran les exécute ; avec un contrôleur sans livre de recettes, ``recipe`` refuse proprement.
+    if hasattr(control, "internal") and hasattr(control, "_recipes"):
+        from runtime.screen_goals import ScreenGoalEnv
+
+        session.goal_env_factory = lambda performer: ScreenGoalEnv(engine, control, performer=performer)
+        session.recipe_book = control._recipes
+    return session
 
 
 def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,

@@ -7,6 +7,7 @@ from .manager import OPTIONAL_ARGUMENTS
 from .objectives import ACTION_SCHEMA, CRITERIA_SCHEMA
 from .objectives import schema_object as object_schema
 from .protocol import dispatch, error_body, reject_constant, unique_object
+from .serving import request_lines
 
 MCP_VERSION = "2025-11-25"
 
@@ -27,6 +28,15 @@ CHOICE = {"anyOf": [ACTION, object_schema({
 CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
     "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
+# Ajout additif v1 (E8.5 lot 2) : ``goal`` délègue un but à l'agent local, sous-mission asynchrone (réponse immédiate
+# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``).
+GOAL = {"type": "object", "properties": {
+    "kind": {"enum": ["craft", "smelt"]}, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
+    "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
+    "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,
+                                                                        "maxLength": 118}},
+    "required": ["kind"], "additionalProperties": False}
+CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 # Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``context``, ``mission_status`` et ``request_status``
 # (observations condensées, profil et exécution réduits).
 SUMMARY = {"type": "boolean"}
@@ -72,15 +82,30 @@ def tools_for(engine, agent, managed=None):
             "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
                          "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères. offered dépend "
                          "de la dernière lecture de l’écran : delegate revérifie préconditions, fraîcheur et capacités "
-                         "avant toute entrée.", {
+                         "avant toute entrée. criteria.goal (craft, smelt, resume) lance une sous-mission asynchrone : "
+                         "réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; jusqu'à "
+                         "l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
+                         "mission_execute, mission_advance, request_reconcile et un nouveau delegate sont refusés "
+                         "(code sub_mission_active, délai restant) ; suivre par request_status, annuler par "
+                         "request_cancel.", {
                 **TRACKED, "objective": TEXT, "criteria": CRITERIA,
             }),
             "execute": ("Exécuter une action validée avec une référence d’observation.", {
                 **REQUEST, "action": ACTION, "observation": REFERENCE,
             }),
             "request_status": ("Lire le résultat d’une requête durable. summary: true remplace chaque "
-                               "observation par un condensé (écran, coffre ouvert, comptes).",
+                               "observation par un condensé (écran, coffre ouvert, comptes). Pour une sous-mission "
+                               "asynchrone : phase, avancement, délai restant et, à la fin, le compte rendu (report) ; "
+                               "aucune observation du jeu.",
                                {**REQUEST, "summary": SUMMARY}),
+            "request_cancel": ("Annuler la sous-mission asynchrone en cours à la frontière de pas : rien n'est envoyé, "
+                               "compte rendu partiel rendu (pas faits, produits, station ouverte, cuisson reprenable "
+                               "par un but smelt avec resume). Sans effet sur une sous-mission déjà terminée.",
+                               REQUEST),
+            "recipe": ("Recettes connues du livre de la session pour un objet (fabrication, cuisson) et "
+                       "nomenclature descendue pour la quantité (1 par défaut), sans observation ni entrée. Refus "
+                       "sans livre de recettes (backend sans écran).", {"item": TEXT, "quantity": {
+                           "type": "integer", "minimum": 1, "maximum": 2304}}),
             "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
         })
     elif capabilities:
@@ -139,13 +164,20 @@ def tool_result(engine, agent, tools, params, managed=None):
 
 def serve(engine, source, destination, agent=None, managed=None):
     tools = tools_for(engine, agent, managed)
-    negotiated = ready = False
 
     def reply(request_id, **message):
         response = {"jsonrpc": "2.0", "id": request_id, **message}
         print(json.dumps(response, ensure_ascii=True, allow_nan=False), file=destination, flush=True)
 
-    for line in source:
+    try:
+        serve_lines(request_lines(source, managed), engine, agent, managed, tools, reply)
+    finally:
+        getattr(managed, "end_service", lambda: None)()
+
+
+def serve_lines(lines, engine, agent, managed, tools, reply):
+    negotiated = ready = False
+    for line in lines:
         try:
             request = json.loads(line, parse_constant=reject_constant, object_pairs_hook=unique_object)
         except (ValueError, RecursionError):

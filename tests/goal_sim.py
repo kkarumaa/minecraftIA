@@ -1,0 +1,273 @@
+"""Simulation de bout en bout des sous-missions asynchrones (E8.5 lot 2) : un **vrai** ``Engine``, une vraie
+``ManagedSession`` (mémoire SQLite), un vrai ``ScreenGoalEnv`` et les vrais serveurs ``json`` et ``mcp``, sur un monde
+simulé en mémoire (coffres, établi, four) et une **horloge simulée** (aucune attente réelle, aucune entrée système,
+aucune
+fenêtre Minecraft)."""
+
+import dataclasses
+import json
+import sys
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from time import monotonic
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+for folder in (ROOT / "src", ROOT, ROOT / "tests"):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+from runtime.minecraft_control import ControlError
+from runtime.screen_goals import ScreenGoalEnv
+
+import recipe_fixtures as rf
+from minecraftia.engine import Engine, Observation, Stopped, station_kind
+from minecraftia.manager import ManagedSession
+from minecraftia.memory import WorldMemory
+from minecraftia.recipes import RecipeBook
+from minecraftia.simulation import Simulation
+from minecraftia.smelting import SmeltJob
+from minecraftia.state import Config, Uncertain
+
+CHEST, DEPOT = (102, 65, 100), (106, 65, 100)
+TABLE, FURNACE = (101, 65, 102), (99, 65, 102)
+IRON, HOPPER = "minecraft:iron_ingot", "minecraft:hopper"
+RAW, COAL, OAK = "minecraft:raw_iron", "minecraft:coal", "minecraft:oak_log"
+COOK_SECONDS = 10.0  # par objet (200 ticks)
+
+
+def recipe_book():
+    book = RecipeBook()
+    for name, document in rf.vanilla_files().items():
+        book.add_member(name, json.dumps(document).encode())
+    return book
+
+
+def cells(*stacks, size=27):
+    contents = [None] * size
+    for index, stack in enumerate(stacks):
+        contents[index] = stack
+    return contents
+
+
+class Clock:
+    """Horloge simulée : ``now`` (monotone, en secondes) et ``wall`` (heure Unix) avancent ensemble."""
+
+    def __init__(self, wall=1_800_000_000.0):
+        self.now, self.base = 1000.0, wall
+
+    def time(self):
+        return self.now
+
+    def wall(self):
+        return self.base + self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@dataclass
+class Batch:
+    action: str
+    status: str
+    reason: str = ""
+    data: dict = field(default_factory=dict)
+
+    def to_dict(self):
+        return {"action": self.action, "status": self.status, "reason": self.reason, "data": self.data}
+
+
+class StationSimulation(Simulation):
+    """``Simulation`` du coffre étendue d'un établi, d'un four et des capacités internes ``craft``, ``smelt`` et
+    ``collect`` : sert à la fois de backend du ``Engine`` et de ``control`` du ``ScreenGoalEnv``. Le monde survit à un
+    « redémarrage » du serveur (une nouvelle ``ManagedSession`` sur la même simulation)."""
+
+    internal_capabilities = ("craft", "smelt", "collect", "smelt_status")
+    internal = frozenset(internal_capabilities)
+
+    def __init__(self, config, clock, *, chest=(), depot=(), player=(), stop_requested=lambda: False):
+        super().__init__(config, "normal", stop_requested)
+        self.clock, self.book = clock, recipe_book()
+        self.chests = {block: cells() for block in config.chests}
+        self.chests[CHEST] = cells(*chest)
+        self.chests[DEPOT] = cells(*depot)
+        self.player = cells(*player, size=36)
+        self.station = None
+        self.furnace = None
+        self.smelt_job = None
+        self.last_batch = None
+        self.modify_furnace = False
+        self.break_proof = None  # nom de capacité interne dont la preuve échoue (effet incertain)
+        self.stop_flag = False
+        self.stop_at = None  # heure simulée à laquelle F8 est levé (pendant une attente)
+        self.cook_factor = 1.0  # > 1 : le four réel est plus lent que la durée annoncée
+        self.status_reads = []  # heure simulée de chaque lecture de la cuisson (sans entrée)
+        self.inputs = SimpleNamespace(clock=clock.time, desktop=SimpleNamespace(check_stop=self.check_stop))
+        self.executed = []  # (nom, arguments) de chaque entrée émise par le backend
+
+    # -- contrat de ``control`` pour ``ScreenGoalEnv`` -------------------------------------------------------------
+
+    def check_stop(self):
+        if self.stop_flag:
+            raise ControlError("Stopped: F8 or stop file.")
+
+    def guard(self):
+        if self.stop_flag:
+            raise Stopped("Arrêt demandé (simulation).")
+        super().guard()
+
+    def _recipes(self):
+        return self.book
+
+    def _client_version(self):
+        return "1.20.6"
+
+    def _pause(self, seconds):
+        self.clock.advance(seconds)
+        if self.stop_at is not None and self.clock.now >= self.stop_at:
+            self.stop_flag = True
+
+    # -- lecture ------------------------------------------------------------------------------------------------------
+
+    def observe(self):
+        self.tick += 1
+        reading, config = self.reading, self.config
+        target = reading.target
+        kind = None
+        if target in self.chests:
+            kind = "chest"
+        elif config.bed is not None and target == config.bed:
+            kind = "bed"
+        elif target is not None:
+            kind = station_kind(config, target)
+        open_chest = self.open_chest
+        menu = chest_slots = None
+        if open_chest is not None:
+            menu, chest_slots = "chest", tuple(self.chests[open_chest])
+        elif self.station is not None:
+            reading = replace(reading, screen="autre")
+            menu = {"crafting_table": "crafting", "furnace": "furnace"}[self.station[0]]
+        return Observation(session_id=self.session_id, tick=self.tick, reading=reading, captured_at=monotonic(),
+                           target_type=kind, open_chest=open_chest, chest_slots=chest_slots,
+                           player_slots=tuple(self.player), cursor_empty=True, menu_kind=menu)
+
+    # -- exécution
+    # -------------------------------------------------------------------------------------------------------
+
+    def execute(self, action, before):
+        self.guard()
+        self.executed.append((action.label, action.item))
+        label = action.label
+        if label == "open" and station_kind(self.config, before.reading.target) in ("crafting_table", "furnace"):
+            self.station = (station_kind(self.config, before.reading.target), before.reading.target)
+        elif label == "close" and self.station is not None:
+            self.station = None
+        elif label in self.internal:
+            self.internal_action(action)
+        else:
+            super().execute(action, before)
+
+    def stock(self):
+        total = Counter()
+        for cell in self.player:
+            if cell:
+                total[cell[0]] += cell[1]
+        return total
+
+    def remove(self, item, count):
+        for index, cell in enumerate(self.player):
+            if cell and cell[0] == item and count:
+                take = min(count, cell[1])
+                count -= take
+                self.player[index] = (item, cell[1] - take) if cell[1] > take else None
+        assert count == 0, "stock insuffisant dans la simulation"
+
+    def add(self, item, count):
+        for index, cell in enumerate(self.player):
+            if cell is None:
+                self.player[index] = (item, count)
+                return
+        raise AssertionError("inventaire plein")
+
+    def internal_action(self, action):
+        if action.label == "craft":
+            recipe, times = self.book.recipes[action.recipe], action.quantity
+            for ingredient, per in recipe.requirements():
+                options = self.book.alternatives(ingredient)
+                have = self.stock()
+                wanted = ([o for o in action.prefer if o in options and have[o] >= per * times]
+                          or [o for o in options if have[o] >= per * times])
+                assert wanted, "matériaux absents dans la simulation"
+                self.remove(wanted[0], per * times)
+            self.add(recipe.result, recipe.result_count * times)
+            self.last_batch = Batch("craft", "done", data={"crafted": times})
+        elif action.label == "smelt":
+            self.remove(action.item, action.quantity)
+            self.remove(action.fuel, 1)
+            now, duration = self.clock.now, action.quantity * COOK_SECONDS
+            self.furnace = {"item": action.item, "count": action.quantity, "fuel": action.fuel,
+                            "end": now + duration * self.cook_factor}
+            self.smelt_job = SmeltJob(action.item, IRON, "minecraft:iron_ingot_from_smelting_raw_iron",
+                                      action.quantity, action.quantity, 1, 200, action.fuel, 1, 0, now, duration,
+                                      now + duration, confirmed=True)
+            self.last_batch = Batch("smelt", "in_progress", data={"deadline_in_seconds": duration})
+        else:
+            count = self.furnace["count"]
+            self.add(IRON, count)
+            self.furnace = self.smelt_job = None
+            self.last_batch = Batch("collect", "done", data={"collected": count})
+
+    def effect_proven(self, action, before, after):
+        result = self.last_batch
+        if result is None or result.action != action.label or self.break_proof == action.label:
+            raise Uncertain(f"{action.label} non prouvé (simulation).")
+
+    def read_smelt_status(self):
+        self.status_reads.append(self.clock.now)
+        job = self.furnace
+        if job is None:
+            return {"status": "refused", "reason": "no_job"}
+        if self.modify_furnace:
+            return {"status": "modified", "reason": "furnace_emptied", "data": {"state": {"reason": "furnace_emptied"}}}
+        left = max(0.0, job["end"] - self.clock.now)
+        return {"status": "cooking" if left > 0 else "complete", "data": {"state": {"remaining_seconds": left}}}
+
+
+class SimGoalEnv(ScreenGoalEnv):
+    """``ScreenGoalEnv`` réel ; seule la lecture du menu d'un établi ou d'un four (lecture d'écran complète) est
+    simulée."""
+
+    def inventory(self):
+        sim = self.control
+        if sim.station is None:
+            return super().inventory()
+        from minecraftia.goals import Inventory
+
+        return Inventory(sim.station[0], (), tuple(sim.player))
+
+
+def test_config():
+    config = Config.load(ROOT / "config.example.json")
+    return dataclasses.replace(config, crafting_tables=(TABLE,), furnaces=(FURNACE,))
+
+
+class Rig:
+    """Un « processus » : ``Engine`` + ``ManagedSession`` sur la simulation et la mémoire données. Un nouveau ``Rig``
+    sur les mêmes ``sim`` et ``database`` représente un redémarrage du serveur (le jeu, lui, continue)."""
+
+    def __init__(self, database, clock, sim=None, *, config=None, **world):
+        self.config = config or test_config()
+        self.clock = clock
+        self.sim = sim if sim is not None else StationSimulation(self.config, clock, **world)
+        self.engine = Engine(self.config, self.sim)
+        self.memory = WorldMemory(database, wall_clock=clock.wall)
+        self.session = ManagedSession(self.engine, self.memory, "w", "screen", None)
+        self.session.goal_env_factory = lambda performer: SimGoalEnv(self.engine, self.sim, performer=performer,
+                                                                     wall=clock.wall)
+        self.session.recipe_book = self.sim._recipes
+        self.session.mission_create("m", "Fabriquer ou cuire", None)
+
+
+def json_request(op, **fields):
+    return json.dumps({"version": 1, "op": op, **fields}) + "\n"

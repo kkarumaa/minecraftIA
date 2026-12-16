@@ -36,6 +36,7 @@ from .menu_roles import FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT
 from .recipes import DEFAULT_COOKING_TIME
 from .screen_actions import Effect, EffectCheck, Next
 from .screen_observation import Interface
+from .state import Uncertain
 
 SMELT_MAX = 64  # objets au plus par cuisson : une pile, un four (plusieurs passes ou fours : hors périmètre)
 FURNACE_SLOTS = (FURNACE_INPUT, FURNACE_FUEL, FURNACE_OUTPUT)
@@ -379,6 +380,33 @@ def job_from_plan(plan, now, furnace=None):
                     now + plan.duration, furnace=furnace)
 
 
+def job_snapshot(job, now, wall):
+    """Cuisson mémorisée sérialisable en JSON, **en heure murale** (E8.5 lot 2) : ``now`` (horloge monotone de la
+    session) et ``wall`` (heure Unix) à l'instant de l'appel fixent ``started_unix`` ; l'échéance en est déduite. Sert
+    à reprendre la cuisson après un redémarrage du serveur, où l'horloge monotone n'est plus comparable."""
+    return {"item": job.item, "product": job.product, "recipe_id": job.recipe_id, "count": job.count,
+            "requested": job.requested, "result_count": job.result_count, "cooking_ticks": job.cooking_ticks,
+            "fuel": job.fuel, "fuel_loaded": job.fuel_loaded, "base": job.base, "duration": job.duration,
+            "confirmed": job.confirmed, "collected": job.collected,
+            "started_unix": wall - max(0.0, now - job.started)}
+
+
+def job_restore(data, now, wall):
+    """``SmeltJob`` d'un instantané de ``job_snapshot`` rapporté à l'horloge monotone courante ``now`` (``wall`` : heure
+    Unix actuelle). L'échéance est celle du four **réel** : la lecture du four (``assess_smelt``) conclut, jamais
+    l'heure seule. ``Uncertain`` si l'instantané est incomplet."""
+    try:
+        started = now - max(0.0, wall - float(data["started_unix"]))
+        job = SmeltJob(str(data["item"]), str(data["product"]), str(data["recipe_id"]), int(data["count"]),
+                       int(data["requested"]), int(data["result_count"]), int(data["cooking_ticks"]),
+                       str(data["fuel"]), int(data["fuel_loaded"]), int(data["base"]), started,
+                       float(data["duration"]), started + float(data["duration"]),
+                       confirmed=bool(data.get("confirmed", True)), collected=int(data.get("collected", 0)))
+    except (KeyError, TypeError, ValueError) as error:
+        raise Uncertain("Instantané de cuisson incomplet ou invalide.") from error
+    return job
+
+
 @dataclass(frozen=True)
 class SmeltState:
     """État d'une cuisson d'après une lecture. ``phase`` : ``cooking``, ``complete`` (tout est cuit, à récupérer),
@@ -531,5 +559,6 @@ def verify_collect(plan, actual, cursor_empty):
 
 
 __all__ = ["CollectPlan", "FURNACE_SLOTS", "LATE_GRACE", "NOT_AUTOMATIC", "SMELT_MAX", "SmeltJob", "SmeltPlan",
-           "SmeltState", "assess_smelt", "furnace_activity", "furnace_same_state", "job_from_plan", "plan_collect",
+           "SmeltState", "assess_smelt", "furnace_activity", "furnace_same_state", "job_from_plan", "job_restore",
+           "job_snapshot", "plan_collect",
            "plan_smelt", "verify_collect", "verify_furnace_split", "verify_started"]

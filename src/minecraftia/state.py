@@ -27,6 +27,27 @@ class MissionIdConflict(Uncertain):
     code = "mission_id_conflict"
 
 
+class SubMissionActive(Uncertain):
+    """Refus sans effet : une sous-mission asynchrone tourne (E8.5 lot 2). ``code`` vaut ``sub_mission_active`` ;
+    ``details`` (``request_id``, ``phase``, ``remaining_seconds``, ``overdue``, ``next_poll_seconds``) est publié à plat
+    dans le corps d'erreur du protocole (ajout additif v1)."""
+
+    code = "sub_mission_active"
+
+    def __init__(self, message, details=None):
+        super().__init__(message)
+        self.details = dict(details or {})
+
+
+class GoalRefused(Uncertain):
+    """Refus d'un but de sous-mission avant toute entrée ; ``code`` : ``invalid_goal``, ``goal_unavailable``,
+    ``no_recipe_book``…"""
+
+    def __init__(self, message, code="invalid_goal"):
+        super().__init__(message)
+        self.code = code
+
+
 def vector(values, size):
     if isinstance(values, (list, tuple)) and len(values) == size:
         try:

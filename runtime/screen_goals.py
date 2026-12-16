@@ -8,6 +8,8 @@ lecture complète curseur garé de ``runtime.screen_batch.Batch`` (aucun clic), 
 
 from __future__ import annotations
 
+import time
+
 from runtime.minecraft_control import ControlError
 from runtime.screen_batch import Batch
 
@@ -15,6 +17,7 @@ from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
 from minecraftia.goals import Inventory, Outcome
 from minecraftia.screen_input import InputRefused
+from minecraftia.smelting import job_restore
 from minecraftia.state import Uncertain
 
 WAIT_SLICE = 0.25  # s entre deux gardes pendant une attente
@@ -30,11 +33,16 @@ def _cell(slot):
 
 
 class ScreenGoalEnv:
-    """``GoalEnv`` du backend écran : ``engine`` (``Engine`` ou ``LearningEngine`` de la session) et son ``control``."""
+    """``GoalEnv`` du backend écran : ``engine`` (``Engine`` ou ``LearningEngine`` de la session) et son ``control``.
 
-    def __init__(self, engine, control):
+    ``performer`` (E8.5 lot 2) : ``(nom, args, observation) -> résultat du moteur`` ; sans lui, le pas est proposé
+    directement au moteur ; avec lui, la session de la manageuse le fait passer par le journal durable (une requête
+    ``<sous-mission>#<n>`` par pas, même circuit de validation). ``wall`` : heure Unix (reprise d'une cuisson)."""
+
+    def __init__(self, engine, control, performer=None, wall=time.time):
         self.engine, self.control = engine, control
         self.config = engine.config
+        self.performer, self.wall = performer, wall
 
     # -- données de session ----------------------------------------------------------------------------
 
@@ -56,6 +64,29 @@ class ScreenGoalEnv:
 
     def now(self):
         return self.control.inputs.clock()
+
+    def check_stop(self):
+        """F8 ou fichier d'arrêt : ``Stopped`` (le but s'arrête, rien n'est repris). Aucune entrée."""
+        try:
+            self.control.inputs.desktop.check_stop()
+        except ControlError as error:
+            raise Stopped(str(error)) from error
+
+    def smelt_job(self):
+        """Cuisson mémorisée par la session (``SmeltJob``), ou ``None``."""
+        return self.control.smelt_job
+
+    def restore_job(self, snapshot):
+        """Rétablit la cuisson d'un instantané (``smelting.job_snapshot``) après un redémarrage : la tâche en mémoire
+        est
+        gardée si c'est la même, refusée si c'en est une autre. Le four lui-même est relu ensuite (``smelt_status``)."""
+        job = self.control.smelt_job
+        if job is not None:
+            if (job.item, job.product, job.count) != (snapshot.get("item"), snapshot.get("product"),
+                                                     snapshot.get("count")):
+                raise Uncertain("Une autre cuisson est déjà mémorisée dans cette session.")
+            return
+        self.control.smelt_job = job_restore(snapshot, self.now(), self.wall())
 
     # -- lectures ---------------------------------------------------------------------------------------
 
@@ -95,7 +126,10 @@ class ScreenGoalEnv:
         if internal:
             self.control.last_batch = None
         observation = self.engine.observe()
-        result = self.engine.propose(name, args, observation, internal=True)
+        if self.performer is None:
+            result = self.engine.propose(name, args, observation, internal=True)
+        else:
+            result = self.performer(name, args, observation)
         data = {}
         batch = self.control.last_batch if internal else None
         if batch is not None:

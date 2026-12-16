@@ -345,3 +345,16 @@ Résultats **en simulation** (trames fictives lues par le vrai lecteur, bureau e
 ### Reste à qualifier
 
 En jeu : ouverture de l'établi et du four par le moteur (vanilla 1.20.6, solo), `craft` et `smelt`/`collect` par les capacités internes, buts complets (cinq entonnoirs depuis un coffre, huit fer brut avec du charbon), puis variantes moddées et serveur.
+
+## E8.5 lot 2 : sous-missions asynchrones, boucle à un seul fil, persistance et reprise (simulation seulement)
+
+Résultats **en simulation** : vrai `Engine`, vraie `ManagedSession` et mémoire SQLite, vrai `ScreenGoalEnv`, vrais serveurs `json` et `mcp`, monde, établi, four et horloge simulés (`tests/goal_sim.py`, `tests/test_sub_missions.py`). Aucune fenêtre Minecraft, aucune entrée système, aucun modèle local. Protocole v1 par ajouts seulement, formats de configuration inchangés, schéma SQLite inchangé (`user_version` 3).
+
+- **`delegate` avec `criteria.goal`** : réponse immédiate `in_progress` avec `deadline_seconds` et `next_poll_seconds` calculés par `goals.announce_goal` (durées de cuisson, nombre d’actions bornées à 6 s chacune, marge de 30 s). Nouveaux : `request_cancel`, `recipe`, code `sub_mission_active`. Détail, comportement à l’échéance et exemple : [manager.md](manager.md#sous-mission-asynchrone-delegate-avec-criteriagoal-e85-lot-2).
+- **Boucle à un seul fil** (`serving.py`) : un fil lecteur ne fait que mettre les lignes dans une file (lancé à la première sous-mission) ; le fil principal sert une requête puis exécute un pas (`GoalRun.step`). L’attente d’une cuisson est faite de lectures de la flèche et de la flamme espacées d’au plus 2 s (`CONTINUOUS_GAP`), sans entrée. F8, fichier d’arrêt et premier plan : contrôlés à chaque tour (`ScreenGoalEnv.check_stop`) ; un arrêt donne `blocked` / `stopped`, sans entrée.
+- **Persistance** : ligne `requests` à l’état `in_progress` (but, avancement, journal des pas avec preuves, cuisson sérialisée en heure murale par `smelting.job_snapshot` / `job_restore`), états finaux `succeeded`, `blocked`, `cancelled`, `unverified` (résultat `uncertain`), `interrupted`. Au démarrage, `in_progress` devient `interrupted` sans rejouer un clic. Reprise : sous-mission `{"kind":"smelt","resume":"<id>","destination"}` qui rouvre le four, relit son contenu et collecte une seule fois ; four modifié : `furnace_modified`. Motifs ajoutés : `no_job_to_resume`, `nothing_to_resume`, `job_not_restorable`, `cancelled`, `service_closed`.
+- **Limites** : un seul but à la fois ; la réconciliation d’une action interne (`craft`, `smelt`, `collect`) d’une **autre** session est refusée (rien ne la prouve sans l’observation de l’époque) : la reprise passe par la sous-mission `resume` ; `choice_unqualified` n’apparaît qu’à la planification, après la lecture du coffre.
+
+### Reste à qualifier
+
+En jeu (vanilla 1.20.6, solo) : cinq entonnoirs et huit fer brut par `delegate` à travers le serveur MCP avec le fil lecteur réel, attente de cuisson sans entrée, arrêt F8 pendant l’attente, redémarrage du serveur en pleine cuisson puis reprise ; mesure du profil de boucle (durée d’un tour, latence de F8 pendant l’attente).

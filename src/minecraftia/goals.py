@@ -27,7 +27,12 @@ Garanties :
 
 Limites (lot 1) : une pile entière à la fois entre un coffre et l'inventaire (``transfer_exact`` de l'écran), donc une
 pile entière du matériau peut être déplacée au lieu de la seule quantité utile ; un seul four et une seule passe
-(64 objets au plus) ; l'asynchronisme de ``delegate`` et du serveur MCP est le lot suivant.
+(64 objets au plus).
+
+Lot 2 (asynchronisme) : ``GoalRun.step()`` fait un pas et rend le compte rendu à la fin (la boucle à un seul fil du
+serveur alterne requêtes et pas) ; ``abort()`` arrête à la frontière de pas sans rien envoyer ; un but ``smelt`` peut
+**reprendre** une cuisson mémorisée (``resume``) d'une sous-mission interrompue ou annulée, en relisant le four ;
+``announce_goal`` calcule le délai annoncé à la manageuse.
 """
 
 from __future__ import annotations
@@ -56,6 +61,9 @@ from .state import Uncertain
 DEFAULT_MAX_ACTIONS = 80
 DEFAULT_MAX_SECONDS = 1800.0
 DEFAULT_POLL = 10.0  # s entre deux lectures de la cuisson (aucune entrée)
+ASYNC_POLL = 1.0  # s entre deux lectures de la cuisson en sous-mission asynchrone (heure : ``CONTINUOUS_GAP`` = 2 s)
+ACTION_SECONDS = 6.0  # borne prudente d'un pas qui émet des entrées, lectures comprises (lots mesurés : 1 à 2,4 s)
+ANNOUNCE_OVERHEAD = 30.0  # s de marge ajoutées au délai annoncé
 MAX_QUANTITY = 2304
 STATUS_RETRIES = 3  # lectures illisibles consécutives de l'état du four avant d'arrêter
 EVIDENCE_STEPS = 60  # pas conservés au plus dans le compte rendu
@@ -162,11 +170,13 @@ class CraftGoal:
 
 @dataclass(frozen=True)
 class SmeltGoal:
-    item: str
+    item: str | None
     quantity: int | None
-    source: tuple
+    source: tuple | None
     destination: object  # bloc du coffre de dépôt, ou ``"player"``
     furnace: tuple
+    # identifiant d'une sous-mission dont on reprend la cuisson (``item`` et ``source`` absents)
+    resume: str | None = None
 
 
 def _item(value, key):
@@ -200,10 +210,17 @@ def parse_goal(goal, config):
     if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt"):
         raise Uncertain("But : « kind » vaut craft ou smelt.")
     kind = goal["kind"]
+    resuming = kind == "smelt" and "resume" in goal
     allowed = ({"kind", "item", "quantity", "source", "table"} if kind == "craft"
+               else {"kind", "resume", "destination", "furnace"} if resuming
                else {"kind", "item", "quantity", "source", "destination", "furnace"})
     if set(goal) - allowed:
         raise Uncertain("But : clés inconnues " + ", ".join(sorted(set(goal) - allowed)) + ".")
+    if resuming:
+        resume = goal["resume"]
+        if not isinstance(resume, str) or not 1 <= len(resume) <= 118:
+            raise Uncertain("resume : identifiant de sous-mission attendu.")
+        return SmeltGoal(None, None, None, _destination(goal, config), _furnace(goal, config), resume)
     item = _item(goal.get("item"), "item")
     quantity = goal.get("quantity")
     if kind == "craft":
@@ -218,14 +235,21 @@ def parse_goal(goal, config):
     if goal.get("source") is None:
         raise Uncertain("source : coffre déclaré exigé.")
     source = _block(goal["source"], "source", config.chests, "un coffre")
+    return SmeltGoal(item, quantity, source, _destination(goal, config), _furnace(goal, config))
+
+
+def _destination(goal, config):
     destination = goal.get("destination")
     if destination != "player":
         if destination is None:
             raise Uncertain('destination : un coffre déclaré ou "player".')
         destination = _block(destination, "destination", config.chests, "un coffre")
-    furnace = (_block(goal["furnace"], "furnace", config.furnaces, "un four") if goal.get("furnace") is not None
-               else _only(config.furnaces, "furnace", "fours"))
-    return SmeltGoal(item, quantity, source, destination, furnace)
+    return destination
+
+
+def _furnace(goal, config):
+    return (_block(goal["furnace"], "furnace", config.furnaces, "un four") if goal.get("furnace") is not None
+            else _only(config.furnaces, "furnace", "fours"))
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -479,12 +503,13 @@ class GoalRun:
     décision)."""
 
     def __init__(self, goal, env, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS,
-                 poll=DEFAULT_POLL):
+                 poll=DEFAULT_POLL, resume=None):
         for name, value in (("max_actions", max_actions), ("max_seconds", max_seconds), ("poll", poll)):
             if type(value) not in (int, float) or value <= 0:
                 raise Uncertain(f"{name} : nombre positif attendu.")
         self.goal, self.env = goal, env
         self.max_actions, self.max_seconds, self.poll = max_actions, max_seconds, poll
+        self.resume = resume  # instantané de ``smelting.job_snapshot`` d'une cuisson à reprendre (``SmeltGoal.resume``)
         self.actions = 0
         self.reads = 0
         self.waits = 0
@@ -507,16 +532,52 @@ class GoalRun:
     # -- mécanique commune -------------------------------------------------------------------------
 
     def run(self):
+        while True:
+            report = self.step()
+            if report is not None:
+                return report
+
+    def step(self):
+        """Un seul pas borné (budgets vérifiés avant). Rend le ``GoalReport`` quand le but est terminé, ``None`` sinon.
+        Appelable seulement entre deux pas : jamais en cours de pas (le serveur à un seul fil l'alterne avec les
+        requêtes)."""
+        if self.report is not None:
+            return self.report
         try:
-            while True:
-                self._budget()
-                self.advance()
+            self._budget()
+            self.advance()
         except _Stop as stop:
             return self._finish(stop)
         except Uncertain as error:  # lecture impossible ou arrêt d'urgence : aucun pas n'est repris
             code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
             reason = code if code in ("stopped", "focus_lost") else "observation_unavailable"
             return self._finish(_Stop("blocked", reason, detail=str(error)))
+        return None
+
+    def abort(self, reason, status="blocked", **evidence):
+        """Arrête le but à la frontière de pas : **aucune entrée n'est envoyée**. Rend le compte rendu partiel (produits
+        déjà récupérés, pas faits, station restée ouverte). Sans effet si le but est déjà terminé."""
+        if self.report is not None:
+            return self.report
+        goal, produced = self.goal, ()
+        if isinstance(goal, SmeltGoal) and self.collected and self.plan is not None:
+            produced = _items(Counter({self.plan.product: self.collected}))
+        opened = getattr(self.env, "opened", None)
+        if opened is not None:
+            evidence.setdefault("open_station", [opened[0], list(opened[1])])
+        return self._finish(_Stop(status, reason, produced=produced, **evidence))
+
+    def journal(self):
+        """Pas faits, sans le bruit des attentes : les derniers pas (``EVIDENCE_STEPS``) et la dernière lecture du
+        four."""
+        steps = [step for step in self.steps if step["name"] not in ("wait", "smelt_status")]
+        reads = [step for step in self.steps if step["name"] == "smelt_status"]
+        return [*steps[-EVIDENCE_STEPS:], *reads[-1:]]
+
+    def progress(self):
+        """Avancement lisible sans aucune lecture du jeu : phase, pas, budgets consommés."""
+        return {"phase": self.phase, "actions_used": self.actions, "reads": self.reads, "waits": self.waits,
+                "seconds": round(self.env.now() - self.started, 3), "steps": self.journal()}
 
     def _finish(self, stop):
         evidence = {"steps": self.steps[-EVIDENCE_STEPS:], "reads": self.reads, "waits": self.waits,
@@ -588,10 +649,34 @@ class GoalRun:
     def _start(self):
         goal = self.goal
         self.steps.append({"n": 0, "name": "goal", "kind": type(goal).__name__})
-        if isinstance(goal, CraftGoal):
+        if isinstance(goal, SmeltGoal) and goal.resume is not None:
+            self._resume_plan()
+            self.phase = "open_furnace"
+        elif isinstance(goal, CraftGoal):
             self.phase = "open_source" if goal.source is not None else "open_table"
         else:
             self.phase = "open_source"
+
+    def _resume_plan(self):
+        """Reprise d'une cuisson mémorisée : le four est relu ouvert (``smelt_status``), jamais récupéré à l'aveugle."""
+        snapshot = self.resume
+        if not isinstance(snapshot, dict):
+            raise _Stop("blocked", "no_job_to_resume", resume=self.goal.resume)
+        try:
+            count, collected = int(snapshot["count"]), int(snapshot.get("collected", 0))
+            self.plan = SmeltPlan(str(snapshot["item"]), str(snapshot["product"]), count, str(snapshot["fuel"]),
+                                  int(snapshot["fuel_loaded"]), (), int(snapshot["cooking_ticks"]),
+                                  float(snapshot["duration"]), f"reprise de {self.goal.resume}")
+        except (KeyError, TypeError, ValueError) as error:
+            raise _Stop("blocked", "no_job_to_resume", resume=self.goal.resume, detail=str(error)) from error
+        if collected >= count:
+            raise _Stop("blocked", "nothing_to_resume", resume=self.goal.resume, collected=collected)
+        try:
+            self.env.restore_job(snapshot)
+        except Uncertain as error:
+            raise _Stop("blocked", "job_not_restorable", resume=self.goal.resume, detail=str(error)) from error
+        self.steps.append({"n": self.actions, "name": "resume", "resume": self.goal.resume, "count": count,
+                           "product": self.plan.product})
 
     def _open_source(self):
         if self.station(self.goal.source, "chest"):
@@ -712,7 +797,7 @@ class GoalRun:
 
     def _open_furnace(self):
         if self.station(self.goal.furnace, "furnace"):
-            self.phase = "start_smelt"
+            self.phase = "smelt_read" if self.goal.resume is not None else "start_smelt"
 
     def _start_smelt(self):
         plan = self.plan
@@ -814,6 +899,41 @@ class GoalRun:
         raise self._success()
 
 
+def announce_goal(goal, book, *, remaining_cook=None):
+    """Délai annoncé à la manageuse pour un but (calculé par le code, **sans aucune lecture du jeu**) : durée de
+    cuisson de ``cook_duration`` (pire cas : 64 objets si la quantité n'est pas donnée) et borne du nombre de pas qui
+    émettent des entrées, ``ACTION_SECONDS`` chacun, plus ``ANNOUNCE_OVERHEAD``. ``remaining_cook`` : cuisson qui reste
+    (reprise). Rend ``{"deadline_seconds", "next_poll_seconds", "actions_bound", "cook_seconds"}``."""
+    cook, actions = 0.0, 8
+    if isinstance(goal, CraftGoal):
+        try:
+            bom = bill_of_materials(book, goal.item, goal.quantity, {})
+            actions = 8 + len(bom.steps) + 2 * max(1, len(bom.raw))
+        except (Uncertain, PlanTooLarge):
+            actions = 8
+    elif goal.resume is not None:
+        cook, actions = max(0.0, float(remaining_cook or 0.0)), 10 + (0 if goal.destination == "player" else 6)
+    else:
+        recipes = book.smelting_of(goal.item) or book.smelting_for(goal.item)
+        cooking = (recipes[0].cooking_time or DEFAULT_COOKING_TIME) if recipes else DEFAULT_COOKING_TIME
+        per = recipes[0].result_count if recipes and book.smelting_for(goal.item) and not book.smelting_of(
+            goal.item) else 1
+        wanted = SMELT_MAX if goal.quantity is None else max(1, -(-goal.quantity // per))
+        try:
+            cook = cook_duration(min(wanted, SMELT_MAX), 1, cooking).seconds
+        except (Uncertain, ValueError):
+            cook = SMELT_MAX * cooking / 20
+        actions = 18 + (0 if goal.destination == "player" else 6)
+    deadline = round(ANNOUNCE_OVERHEAD + ACTION_SECONDS * actions + cook, 1)
+    return {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
+            "actions_bound": actions, "cook_seconds": round(cook, 1)}
+
+
+def goal_budget(deadline_seconds):
+    """Délai mural maximal du but (``max_seconds``) : deux fois le délai annoncé plus une minute, 2 h au plus."""
+    return min(7200.0, 2 * float(deadline_seconds) + 60.0)
+
+
 def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS, poll=DEFAULT_POLL):
     """Déroule ``goal`` (dictionnaire de but) dans ``env`` (``GoalEnv`` : ``config``, ``book``, ``version``, ``opened``,
     ``observe``, ``propose``, ``query``, ``inventory``, ``day``, ``now``, ``wait``) et rend un ``GoalReport``. Un but
@@ -826,6 +946,6 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
     return run.run()
 
 
-__all__ = ["CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome", "SmeltGoal", "SmeltPlan",
-           "find_choices", "night_choice", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt", "run_goal",
-           "subset_sum"]
+__all__ = ["ACTION_SECONDS", "ASYNC_POLL", "CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome",
+           "SmeltGoal", "SmeltPlan", "announce_goal", "find_choices", "goal_budget", "night_choice", "parse_goal",
+           "pick_stacks", "plan_craft", "plan_smelt", "run_goal", "subset_sum"]

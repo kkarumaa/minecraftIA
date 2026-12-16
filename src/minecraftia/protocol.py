@@ -4,6 +4,7 @@ import json
 
 from .engine import VERSION, same_evidence
 from .manager import MANAGED_OPERATIONS, OPTIONAL_ARGUMENTS
+from .serving import request_lines
 from .state import Uncertain
 
 OPERATIONS = {
@@ -28,6 +29,8 @@ def dispatch(engine, request, agent=None, managed=None):
     if not required <= request.keys() <= required | {"id", *OPTIONAL_ARGUMENTS.get(operation, ())}:
         raise Uncertain("Champs obligatoires ou clés inattendues.")
 
+    if managed is not None:  # sous-mission en cours : refus sans effet (``sub_mission_active``)
+        getattr(managed, "guard_operation", lambda _: None)(operation)
     if operation in MANAGED_OPERATIONS:
         if managed is None:
             raise Uncertain("Cette opération exige une mémoire et un monde configurés.")
@@ -94,19 +97,27 @@ def error_body(exc):
     code = getattr(exc, "code", None)
     if isinstance(code, str) and code:
         body["code"] = code
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict):  # ajout additif v1 (E8.5 lot 2) : ``sub_mission_active`` et son délai restant
+        body.update({key: value for key, value in details.items() if key not in body})
     return body
 
 
 def serve(engine, source, destination, agent=None, managed=None):
-    for line in source:
-        response = {"version": VERSION}
-        try:
-            request = json.loads(line, parse_constant=reject_constant, object_pairs_hook=unique_object)
-            if isinstance(request, dict) and "id" in request:
-                if type(request["id"]) not in {str, int} and request["id"] is not None:
-                    raise Uncertain("L’identifiant doit être une chaîne, un entier ou null.")
-                response["id"] = request["id"]
-            response["result"] = dispatch(engine, request, agent, managed)
-        except (ValueError, RuntimeError, OSError, RecursionError) as exc:
-            response["error"] = error_body(exc)
-        print(json.dumps(response, ensure_ascii=True, allow_nan=False), file=destination, flush=True)
+    """Boucle à un seul fil : une requête servie, puis (avec une sous-mission en cours) un pas borné du but
+    (``serving.request_lines``). Sans sous-mission, comportement et réponses inchangés."""
+    try:
+        for line in request_lines(source, managed):
+            response = {"version": VERSION}
+            try:
+                request = json.loads(line, parse_constant=reject_constant, object_pairs_hook=unique_object)
+                if isinstance(request, dict) and "id" in request:
+                    if type(request["id"]) not in {str, int} and request["id"] is not None:
+                        raise Uncertain("L’identifiant doit être une chaîne, un entier ou null.")
+                    response["id"] = request["id"]
+                response["result"] = dispatch(engine, request, agent, managed)
+            except (ValueError, RuntimeError, OSError, RecursionError) as exc:
+                response["error"] = error_body(exc)
+            print(json.dumps(response, ensure_ascii=True, allow_nan=False), file=destination, flush=True)
+    finally:
+        getattr(managed, "end_service", lambda: None)()

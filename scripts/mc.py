@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from runtime.minecraft_control import STOP_FILE, ControlError, InputLockHeld, Windows, run_action
 
+from minecraftia.serving import EOF, LineSource
 from minecraftia.session import session
 from minecraftia.state import Config
 from minecraftia.window_selection import load_window_criteria
@@ -227,14 +228,9 @@ class ServeJournal:
         self.log.flush()
 
     def requests(self, source):
-        for line in source:
-            try:
-                self.control.inputs.desktop.check_stop()
-            except ControlError as error:  # rien n'est envoyé après l'arrêt d'urgence ; la requête n'est pas servie
-                self.status, self.reason = "stopped", str(error)
-                return
-            self.event(event="request", line=line.rstrip("\r\n"))
-            yield line
+        """Flux des requêtes servies : l'arrêt d'urgence est vérifié et chaque requête journalisée **dans le fil
+        appelant** (le fil principal, E8.5 lot 2) ; ``source`` peut être un ``LineSource`` (lecture avec délai)."""
+        return JournalRequests(self, source)
 
     def write(self, text):
         self.destination.write(text)
@@ -252,6 +248,41 @@ class ServeJournal:
 
     def close(self):
         self.event(event="closed", status=self.status, reason=self.reason)
+
+
+class JournalRequests:
+    """Requêtes de ``ServeJournal`` : itérable (``for line in …``, bloquant, comme l'ancien générateur) et lisible avec
+    délai (``get``, utilisé par ``serving.request_lines`` pour alterner requêtes et pas de sous-mission)."""
+
+    def __init__(self, journal, source):
+        self.journal = journal
+        self.source = source if hasattr(source, "get") else LineSource(source)
+        self.finished = False
+
+    def get(self, timeout=None):
+        if self.finished:
+            return EOF
+        line = self.source.get(timeout)
+        if line is None or line is EOF:
+            return line
+        journal = self.journal
+        try:
+            journal.control.inputs.desktop.check_stop()
+        except ControlError as error:  # rien n'est envoyé après l'arrêt d'urgence ; la requête n'est pas servie
+            journal.status, journal.reason = "stopped", str(error)
+            self.finished = True
+            return EOF
+        journal.event(event="request", line=line.rstrip("\r\n"))
+        return line
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = self.get(None)
+        if line is EOF:
+            raise StopIteration
+        return line
 
 
 def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=None, source=None, destination=None):

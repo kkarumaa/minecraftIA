@@ -47,6 +47,13 @@ _SCHEMA = (
 )
 
 _UNSET = object()
+# Sous-missions asynchrones (E8.5 lot 2) : lignes de la table ``requests`` existante, sans changement de schéma ni de
+# ``user_version``. ``in_progress`` n'entre pas dans l'index des requêtes non résolues (``pending``, ``uncertain``) :
+# les
+# pas de la sous-mission (``<request_id>#<n>``) y restent seuls. Un but non prouvé s'enregistre ``unverified`` (et non
+# ``uncertain``) pour ne pas occuper l'index une seconde fois.
+SUB_MISSION_FINAL = ("succeeded", "blocked", "cancelled", "unverified", "interrupted")
+SUB_MISSION_STATES = ("in_progress", *SUB_MISSION_FINAL)
 _CRITERIA_SCHEMA = """CREATE TABLE mission_criteria (
     world_id TEXT NOT NULL, dimension TEXT NOT NULL, mission_id TEXT NOT NULL,
     revision INTEGER NOT NULL, criteria TEXT NOT NULL, verification TEXT,
@@ -486,6 +493,97 @@ class WorldMemory:
                 (_json(result), now, *scope, request_id),
             )
             return _request_record(_request(db, scope, request_id))
+
+    # -- sous-missions asynchrones (E8.5 lot 2) -----------------------------------------------------------------
+
+    def begin_sub_mission(self, world_id, dimension, request_id, request, *, session_id, progress):
+        """Réserve la ligne d'une sous-mission (``in_progress``, ``result`` = progression). Rend ``(créée, ligne)`` ;
+        une requête identique déjà enregistrée est rendue telle quelle (rejeu). Refuse si un effet attend sa
+        réconciliation ou si une autre sous-mission est en cours dans ce monde."""
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        session_id = _identifier(session_id, "session")
+        payload = _required_object(request)
+        mission_id = request.get("mission_id")
+        if mission_id is not None:
+            mission_id = _identifier(mission_id, "mission")
+        with self._connect(write=True) as db:
+            existing = _request(db, scope, request_id)
+            if existing is not None:
+                if existing["request"] != payload:
+                    raise Uncertain("Identifiant de requête déjà utilisé avec un contenu différent.")
+                return False, _request_record(existing)
+            pending = _pending(db, scope)
+            if pending is not None:
+                raise Uncertain(f"Réconcilier la requête {pending['request_id']} avant toute autre action.")
+            if db.execute("SELECT 1 FROM requests WHERE world_id = ? AND dimension = ? AND status = 'in_progress'",
+                          scope).fetchone() is not None:
+                raise Uncertain("Une sous-mission est déjà en cours dans ce monde.")
+            if mission_id is not None and _mission(db, scope, mission_id) is None:
+                raise Uncertain("La mission doit être enregistrée avant toute action associée.")
+            now = self.wall_clock()
+            db.execute(
+                """INSERT INTO requests(world_id, dimension, request_id, session_id, mission_id,
+                                        request, status, result, started_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?)""",
+                (*scope, request_id, session_id, mission_id, payload, _required_object(progress), now, now),
+            )
+            return True, _request_record(_request(db, scope, request_id))
+
+    def update_sub_mission(self, world_id, dimension, request_id, progress):
+        """Enregistre la progression d'une sous-mission encore ``in_progress`` (sans effet sinon : rend ``False``)."""
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        payload = _required_object(progress)
+        with self._connect(write=True) as db:
+            done = db.execute(
+                """UPDATE requests SET result = ?, updated_at = ? WHERE world_id = ? AND dimension = ?
+                   AND request_id = ? AND status = 'in_progress'""",
+                (payload, self.wall_clock(), *scope, request_id))
+            return done.rowcount == 1
+
+    def end_sub_mission(self, world_id, dimension, request_id, status, result):
+        """Termine une sous-mission ``in_progress`` : ``status`` parmi ``SUB_MISSION_FINAL``. Une seule fois."""
+        scope = _scope(world_id, dimension)
+        request_id = _identifier(request_id, "requête")
+        if status not in SUB_MISSION_FINAL:
+            raise Uncertain("État final de sous-mission invalide.")
+        payload = _required_object(result)
+        with self._connect(write=True) as db:
+            existing = _request(db, scope, request_id)
+            if existing is None:
+                raise Uncertain("Sous-mission introuvable.")
+            if existing["status"] != "in_progress":
+                if existing["status"] == status and existing["result"] == payload:
+                    return _request_record(existing)
+                raise Uncertain("Cette sous-mission est déjà terminée.")
+            db.execute(
+                """UPDATE requests SET result = ?, status = ?, updated_at = ?
+                   WHERE world_id = ? AND dimension = ? AND request_id = ?""",
+                (payload, status, self.wall_clock(), *scope, request_id))
+            return _request_record(_request(db, scope, request_id))
+
+    def interrupt_in_progress(self, world_id, dimension, *, reason):
+        """Au démarrage d'un serveur : toute sous-mission restée ``in_progress`` dans ce monde passe à ``interrupted``
+        (le processus qui la menait n'existe plus). **Aucune entrée n'est rejouée** : cette couche n'en connaît aucune ;
+        le but, le journal des pas et la cuisson mémorisée sont conservés pour une reprise par une nouvelle
+        sous-mission qui relit le jeu. Rend les identifiants touchés."""
+        scope = _scope(world_id, dimension)
+        touched = []
+        with self._connect(write=True) as db:
+            rows = db.execute(
+                "SELECT * FROM requests WHERE world_id = ? AND dimension = ? AND status = 'in_progress'", scope
+            ).fetchall()
+            now = self.wall_clock()
+            for row in rows:
+                previous = json.loads(row["result"]) if row["result"] else {}
+                result = {**previous, "status": "interrupted", "reason": reason, "interrupted_at": now}
+                db.execute(
+                    """UPDATE requests SET result = ?, status = 'interrupted', updated_at = ?
+                       WHERE world_id = ? AND dimension = ? AND request_id = ?""",
+                    (_json(result), now, *scope, row["request_id"]))
+                touched.append(row["request_id"])
+        return touched
 
     def progress(self, world_id, dimension, *, session_id=None, limit=100):
         args = _scope(world_id, dimension)

@@ -4,11 +4,13 @@ import json
 from dataclasses import asdict
 from time import monotonic
 
-from .engine import MAX_AGE, Observation, counts, same_evidence, verify_observed
+from .engine import INTERNAL_RULES, MAX_AGE, Observation, counts, same_evidence, verify_observed
+from .memory import SUB_MISSION_STATES
 from .navigation import Action
 from .objectives import CRITERIA_SCHEMA, DeferredUnavailable, action_spec, evaluate, last_known, validate_criteria
 from .simulation import Simulation, approach, validate_mission
 from .state import FocusLost, Reading, Uncertain
+from .sub_missions import SubMissionMixin
 
 MANAGED_OPERATIONS = {
     "context": (),
@@ -24,9 +26,13 @@ MANAGED_OPERATIONS = {
     "execute": ("request_id", "action", "observation"),
     "request_status": ("request_id",),
     "request_reconcile": ("request_id",),
+    # Ajouts additifs v1, E8.5 lot 2 : annulation d'une sous-mission asynchrone et recette en lecture seule.
+    "request_cancel": ("request_id",),
+    "recipe": ("item",),
 }
 # Ajout additif v1, 2026-12-15 : arguments facultatifs (absents = valeur par défaut, réponse inchangée).
-OPTIONAL_ARGUMENTS = {"context": ("summary",), "mission_status": ("summary",), "request_status": ("summary",)}
+OPTIONAL_ARGUMENTS = {"context": ("summary",), "mission_status": ("summary",), "request_status": ("summary",),
+                      "recipe": ("quantity",)}
 # Géométrie d'écran retirée des réponses ``summary: true`` : centres des cases du menu (grande liste de points).
 GEOMETRY_KEYS = frozenset({"menu_slot_centers"})
 
@@ -153,7 +159,7 @@ def abandon_request(memory, world, dimension, request_id, *, reason=None):
         return memory.abandon(world, dimension, request_id, reason=reason)
 
 
-class ManagedSession:
+class ManagedSession(SubMissionMixin):
     def __init__(self, engine, memory, world_id, source, agent=None):
         self.engine = engine
         self.memory = memory
@@ -164,6 +170,7 @@ class ManagedSession:
         self.source = source
         self.agent = agent
         self.focus_lost_at = None  # monotonic du dernier refus ``focus_lost`` (ajout v1, 2026-12-15)
+        self.init_sub_missions()  # E8.5 lot 2 : une sous-mission restée ``in_progress`` passe à ``interrupted``
 
     @property
     def scope(self):
@@ -385,6 +392,9 @@ class ManagedSession:
                     "transfer_status": progress["status"] if has_transfer else None,
                     "goals": criteria, "requests": requests,
                     "confirmed_transfers": self.confirmed_transfers(records)}
+        active = self.active_summary()  # ajout additif v1 (E8.5 lot 2) : absente sans sous-mission en cours
+        if active is not None:
+            response["active_sub_mission"] = active
         if summary:
             now = self.memory.wall_clock()
             response = without_geometry({
@@ -433,8 +443,16 @@ class ManagedSession:
     # cause une lecture antérieure ; tout autre nom d'action, une attente ou un effet inconnu la rendent inutilisable.
     CHEST_SAFE_ACTIONS = frozenset({"open", "close", "target", "navigate", "look"})
 
+    @staticmethod
+    def is_sub_mission_row(record):
+        """Ligne d'une sous-mission asynchrone (E8.5 lot 2) : une enveloppe, ses pas ``<request_id>#<n>`` portent chacun
+        leur propre effet et décident seuls de la validité d'une lecture antérieure."""
+        return record["status"] in SUB_MISSION_STATES
+
     @classmethod
     def leaves_chests_unchanged(cls, record):
+        if cls.is_sub_mission_row(record):
+            return True
         result = record["result"]
         if record["status"] != "finished" or not isinstance(result, dict):
             return False
@@ -451,6 +469,8 @@ class ManagedSession:
 
     @classmethod
     def leaves_player_unchanged(cls, record):
+        if cls.is_sub_mission_row(record):
+            return True
         result = record["result"]
         if record["status"] != "finished" or not isinstance(result, dict):
             return False
@@ -523,7 +543,7 @@ class ManagedSession:
         return previous
 
     def perform(self, request_id, request, before, action, *, role=None, stage=0, journal=None, result=None,
-                extra=None):
+                extra=None, internal=False):
         if before.reading.dimension != self.dimension:
             raise Uncertain("La dimension observée ne correspond pas à celle de la session.")
         expectation = {} if journal is None else {
@@ -542,7 +562,9 @@ class ManagedSession:
             if not created:
                 return record
             if action is not None:
-                result = self.engine.propose(action["name"], action["args"], before, before_execute=persist_evidence)
+                options = {"internal": True} if internal else {}  # capacités internes : jamais par le protocole
+                result = self.engine.propose(action["name"], action["args"], before, before_execute=persist_evidence,
+                                             **options)
             return self.finish(request_id, result, action, role, stage, extra=extra)
 
     def finish(self, request_id, result, action, role, stage=0, *, reconcile=False, extra=None):
@@ -581,12 +603,13 @@ class ManagedSession:
         record = self.memory.get(*self.scope, request_id)
         if record is None:
             raise Uncertain("Requête inconnue dans ce monde et cette dimension.")
+        record = self.with_live_progress(record)  # sous-mission en cours : phase et délai restant, sans lecture du jeu
         return without_geometry(condensed_request(record, self.memory.wall_clock())) if summary else record
 
     def request_reconcile(self, request_id):
         with self.memory.exclusive_effect():
             record = self.request_status(request_id)
-            if record["status"] in ("finished", "abandoned"):
+            if record["status"] in ("finished", "abandoned", *SUB_MISSION_STATES):
                 return record  # une attente abandonnée par le joueur n'est jamais rouverte : effet inconnu
             proof = record["prepared"]
             if proof is None:
@@ -616,6 +639,10 @@ class ManagedSession:
         maintient l'attente : l'**absence** d'effet n'est jamais conclue depuis une autre session (un coffre a pu être
         ouvert puis refermé, une entrée a pu être émise sans trace), seul un effet prouvé présent libère l'attente."""
         stored = proof["before"]
+        if (proof.get("action") or {}).get("name") in INTERNAL_RULES:
+            raise Uncertain("Le lot d'une capacité interne (craft, smelt, collect) ne se prouve pas depuis une autre "
+                            "session : l'attente est maintenue ; relire le four ou l'inventaire par une nouvelle "
+                            "sous-mission, ou abandon par le joueur.")
         live = self.engine.backend.observe()
         if (not isinstance(live, Observation) or not isinstance(live.session_id, str) or not live.session_id
                 or type(live.tick) is not int or not 0 <= monotonic() - live.captured_at <= MAX_AGE):
@@ -749,6 +776,10 @@ class ManagedSession:
 
     def delegate(self, mission_id, request_id, objective, criteria):
         self.text_objective(objective)
+        if isinstance(criteria, dict) and criteria.keys() == {"goal"}:  # ajout additif v1 (E8.5 lot 2) : asynchrone
+            return self.delegate_goal(mission_id, request_id, objective, criteria["goal"])
+        if self.active is not None:
+            raise self.refusal("delegate")
         if isinstance(criteria, dict) and criteria.keys() == {"steps"}:
             return self.delegate_steps(mission_id, request_id, objective, criteria["steps"])
         choices = self.delegated_choices(criteria)
