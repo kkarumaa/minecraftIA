@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-16 — E8.4 : `sleep` par le moteur qualifié en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet et opérateur ; développement Sonnet.
+- **Objectif de la session** — Rendre `sleep` acceptable par le moteur et le qualifier en jeu (décisions du joueur).
+- **Réalisé** — Regard levé pour lire le ciel (`7e799e6`, `3abec51`) ; `sleep` se fie à l’heure connue (`5a0f4fe`) ; preuve du coucher à l’écran du lit (`1475c2e`, `ec45576`) ; réveil inféré (`24c38d2`) ; suivi du coucher malgré la trame du clic (`d0b1f64`) ; section 10.75. Captures et scripts d’opérateur hors Git.
+- **Vérifications** — Minecraft 1.20.6 vanilla, FTB, solo : trois sommeils confirmés par le moteur avec regard levé, réveil reconnu, refus de jour sans mouvement, aucun renvoi ; heure perdue en 146 s avec une lecture toutes les 9 s. Monde restauré IDENTIQUE, aucun fichier d’arrêt. Simulation : voir la dernière vérification d’`etat.md`.
+- **Décisions** — Joueur : nuit lue au ciel avec regard levé ; se fier à l’heure connue ; réveil sans ciel ; option C pour l’heure entre deux lectures (consignées dans `etat.md`).
+- **Non terminé / blocages** — Commits `7e799e6` à `d0b1f64` locaux, push soumis à l’accord du joueur ; métadonnée `sleep_and_wake_confirmed` à présenter au joueur.
+- **Passation** — E8.5.
+
 ## 2026-12-15 — E8.4 en jeu : heure et sommeil
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet et opérateur ; corrections Sonnet.

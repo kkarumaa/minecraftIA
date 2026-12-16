@@ -1289,3 +1289,32 @@ Constats ouverts :
 - De jour, le refus est aussi `phase_unknown` et non `not_night`, pour la même raison.
 - Le premier sommeil d’une session neuve reste manuel (l’heure n’est ancrée que par un réveil observé).
 - Non mesurés : seuil de nuit sous la pluie, F8 pendant l’attente du réveil, message de la barre d’action (monstres impossibles en Paisible).
+
+### 10.75 `sleep` par le moteur, regard levé et réveil (E8.4)
+
+Essais du 2026-12-16, autorisés par le joueur, sur Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché. Monde `MinecraftIA-Qualification` restauré avant et après chaque essai (IDENTIQUE), aucun fichier d’arrêt. Lit autorisé posé par l’opérateur, joueur à 2 blocs le visant (tangage 27,1°), heure réglée par commande d’opérateur.
+
+Le regard levé (`7e799e6`, recalé sur captures réelles en `3abec51`) a d’abord été essayé seul : aller-retour 9,6 à 9,8 s, regard rendu, refus `not_night` de jour sans clic ; de nuit le ciel était d’abord indécidable, d’où le recalage.
+
+Quatre défauts trouvés en jeu sur le chemin complet, corrigés puis rejoués :
+
+1. Preuve du coucher refusée parce que la ligne F3 du bloc visé disparaît à l’écran du lit (« Champs non validés ») : champs masqués ou illisibles inconnus à l’écran du lit seulement (`1475c2e`).
+2. Preuve refusée par les limites de session : à l’entrée au lit le jeu déplace le joueur et fait pivoter la vue (relevé en jeu : `stationary: false`, lacet et tangage 0) ; l’immobilité n’est plus exigée à l’écran du lit, le message nomme le contrôle en échec (`ec45576`).
+3. Réveil non reconnu : vue horizontale au réveil, ciel indécidable. Décision du joueur : réveil inféré de la sortie du lit (`24c38d2`).
+4. Réveil inféré jamais déclenché : la trame prise par le clic rompait la suite stricte des numéros avant le premier écran du lit, le coucher n’était pas suivi. Établi en rejouant 54 trames réelles d’un cycle complet ; transition jeu → lit bornée à 1 s (`d0b1f64`).
+
+Résultat de l’essai final (`d0b1f64`, 18 min, une seule session) :
+
+| Moment | Commande | Résultat |
+| --- | --- | --- |
+| 1 s (tick 18000, session neuve) | `sleep` | regard levé 9,6 s, ciel « nuit », regard rendu, un clic, `confirmed` (écran du lit), réveil `woke` après 14 lectures, heure connue (tick 0) |
+| 62 s (jour, heure connue) | `sleep` | refus `not_night`, aucun mouvement |
+| 41 à 137 s | `time` toutes les 9 s | incertitude ±287 → ±1 159 ticks, puis heure inconnue à 146 s (« incertitude trop grande ») |
+| 967 s (nuit, heure inconnue) | `sleep` | regard levé 9,6 s, `confirmed`, réveil `woke` |
+
+Constats :
+
+- `sleep` est qualifié en vanilla solo avec le regard levé : trois sommeils confirmés (dont un dans un essai interrompu à cause du suivi du réveil), aucun renvoi.
+- **L’heure ne reste connue que si la session lit l’écran au moins toutes les 2 s** (`CONTINUOUS_GAP`) : entre deux lectures plus espacées, la borne basse n’avance pas (pause possible en solo). Décision du joueur (option C) : garder cette règle ; `sleep` lève le regard quand l’heure est inconnue. Le cas « heure connue de nuit, sans regard levé » reste prouvé en simulation seulement.
+- Le ciel de jour reste décidable à l’horizontale environ 7 rafales sur 10 (rejeu des trames réelles) ; la notification du tutoriel en haut à droite ne gêne pas la lecture.
+- Non mesurés : sortie manuelle du lit (« Leave Bed ») et sa base fausse, seuil de nuit sous la pluie, message de la barre d’action.
