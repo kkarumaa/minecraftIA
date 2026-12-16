@@ -391,10 +391,20 @@ class TestRealPhaseThroughTheSession(SleepCase):
         self.assertFalse(any("continuité non établies" in reason for reason in reasons), reasons)
         self.assertTrue(self.read("day")["day"]["known"])
 
-    def test_leaving_the_bed_and_staying_in_the_dark_never_gives_a_wake(self):
-        for stage in ("night", "night", "bed", "bed", "bed", "fade", "dawn", "dawn", "dawn", "dawn"):
+    def test_leaving_the_bed_in_a_night_sky_never_gives_a_wake(self):
+        """Le ciel de nuit lu après la sortie du lit contredit le réveil : rien d'ancré."""
+        self.scenes["dusk"] = (fx.with_sky(self.scenes["dawn"][0], "nuit"), self.hidden)
+        for stage in ("night", "night", "bed", "bed", "bed", "fade", "dusk", "dusk", "dusk", "dusk"):
             result = self.read(stage)
         self.assertFalse(result["day"]["known"])
+
+    def test_leaving_the_bed_with_an_undecidable_sky_is_an_inferred_wake(self):
+        """Observé en jeu : vue horizontale (0/0, F3 en haut) au réveil, phase nulle, ciel indécidable pendant toute
+        la suite. Le retour en vue de jeu au bord du lit, après le séjour au lit, ancre le réveil."""
+        for stage in ("night", "night", "bed", "bed", "bed", "bed", "fade", "dawn", "dawn", "dawn", "dawn", "dawn"):
+            result = self.read(stage)
+        self.assertTrue(result["day"]["known"], result)
+        self.assertLess(result["day"]["tick"], 200)
 
     def test_await_wake_recognises_the_cycle_after_a_proven_bed_screen(self):
         for stage in self.SCRIPT[:2]:
@@ -409,6 +419,24 @@ class TestRealPhaseThroughTheSession(SleepCase):
                 time.sleep(0.04)
                 stage = next(stages, "day")
                 self.source.show(*self.scenes[stage])
+        self.source.on_grab = advance
+        wake = await_wake(self.control, self.desktop, wait=10.0, poll=0.0)
+        self.assertEqual(wake["status"], "woke", wake)
+        self.assertLess(wake["day_tick"], 200)
+
+    def test_await_wake_recognises_the_wake_when_the_sky_stays_undecidable(self):
+        """Essai en jeu 2026-12-16 : réveil en vue horizontale, ciel indécidable pendant toute l'attente."""
+        for stage in self.SCRIPT[:2]:
+            self.read(stage)
+        self.stage["mode"] = "bed"
+        stages = iter(("bed",) * 2 + ("bed_dim",) * 2 + ("bed_chat",) * 2 + ("bed_dark",) + ("fade",))
+        counter = []
+
+        def advance(_source):
+            counter.append(1)
+            if len(counter) % 2 == 1:
+                time.sleep(0.04)
+                self.source.show(*self.scenes[next(stages, "dawn")])  # jamais de ciel de jour
         self.source.on_grab = advance
         wake = await_wake(self.control, self.desktop, wait=10.0, poll=0.0)
         self.assertEqual(wake["status"], "woke", wake)

@@ -58,6 +58,7 @@ class PhaseMemory:
     sleeping: SleepCandidate | None = None
     wake_at: float | None = None
     changed_at: float | None = None
+    wake_inferred: bool = False  # réveil établi par la sortie du lit seule, ciel de jour encore non lu
 
 
 def visual_phase(sample):
@@ -272,6 +273,17 @@ def _sleep_cycle(memory, first, last, first_visual, visual):
     return sleeping, None
 
 
+def _inferred_wake(sleeping, first, last, visual):
+    """Réveil inféré de la seule sortie du lit : séjour au lit d'au moins ``MIN_BED_TIME`` s (vérifié par
+    ``_sleep_cycle``), retour en vue de jeu au bord du même lit, position lue par F3, aucun ciel de nuit. La vue de
+    jeu au réveil est horizontale (F3 en haut) : le ciel n'y est pas décidable de façon fiable, il ne peut donc pas
+    être exigé. Retourne la date d'ancrage du réveil, ou ``None``."""
+    if (sleeping is None or sleeping.left_at is None or visual == "nuit" or last.interface is not Interface.WORLD
+            or _masked(first) or _masked(last) or first.position is None or last.position is None):
+        return None
+    return sleeping.left_at
+
+
 def _unknown(at, detail, quality=Quality.MASKED):
     return Field.unknown(quality, at, detail, source=Source.DERIVED)
 
@@ -308,6 +320,12 @@ def read_phase(memory, first, last, *, context, valid=True):
     before_sky, after_sky = visual_phase(first), visual_phase(last)
     visual = after_sky if before_sky == after_sky else None
     sleeping, wake = _sleep_cycle(memory, first, last, before_sky, visual)
+    inferred = memory.wake_inferred and wake is None
+    if wake is None and memory.wake_at is None:
+        wake = _inferred_wake(sleeping, first, last, visual)
+        inferred = wake is not None
+        if inferred:
+            sleeping = None  # le candidat est consommé : le réveil est établi
     wake_at = memory.wake_at if wake is None else wake
     # Entrer au lit peut remettre l'heure à zéro avant que la vue de jeu permette de vérifier le réveil.
     if last.interface is Interface.BED or memory.sleeping is not None and wake is None:
@@ -316,7 +334,9 @@ def read_phase(memory, first, last, *, context, valid=True):
         wake_at = None  # pas de tour supplémentaire sans recalage
     if first.bed != last.bed:
         last = PhaseSample(last.capture, last.interface, last.dimension, last.position)
-    memory = PhaseMemory(context, last, visual, sleeping, wake_at, changed_at)
+    if visual == "jour" and wake_at is not None:
+        inferred = False  # un ciel de jour lu dans la suite confirme le réveil inféré
+    memory = PhaseMemory(context, last, visual, sleeping, wake_at, changed_at, inferred and wake_at is not None)
     if wake_at is None:
         evidence = ("sommeil observé, aube non encore vue" if sleeping is not None and sleeping.left_at is not None
                     else "aucun réveil vérifié dans la suite continue")
@@ -336,6 +356,10 @@ def read_phase(memory, first, last, *, context, valid=True):
     confidence = 0.9 - 0.5 * age * TICKS_PER_SECOND / DAY_LENGTH
     tick = Field.valid(estimated_tick, Source.DERIVED, confidence, at,
                        "temps de jeu estimé à 20 TPS depuis le réveil observé")
+    if visual is None and inferred and estimated is not None:
+        phase = Field.valid(estimated, Source.DERIVED, min(confidence, 0.5), at,
+                            "réveil inféré de la sortie du lit ; ciel non lu à l'horizontale")
+        return phase, tick, memory
     if visual is None or estimated is None:
         detail = "ciel indécidable" if visual is None else "compteur dans une zone de transition"
         return _unknown(at, detail), tick, memory

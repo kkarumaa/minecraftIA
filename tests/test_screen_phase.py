@@ -61,7 +61,7 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual((phase.source, day_tick.source), (Source.DERIVED, Source.DERIVED))
         return phase, day_tick
 
-    def real_sleep(self, *, entry_sky="nuit", bed_seconds=4.2, leave_mixed=True, masked=None):
+    def real_sleep(self, *, entry_sky="nuit", bed_seconds=4.2, leave_mixed=True, masked=None, awake=AWAKE):
         """Cycle observé en jeu (1.20.6) : rafales toutes les 0,5 s, écran du lit de 4,2 s, trame de fondu sombre
         sans interface, aube sans ciel décidable pendant ~1 s, puis ciel de jour."""
         hidden = {} if masked is None else {"position": None, **masked}  # F3 recouvert par l'historique du chat
@@ -76,9 +76,9 @@ class PhaseTests(unittest.TestCase):
             self.burst(at, Interface.BED, context=bed_context, **hidden)
             at += 0.5
         if leave_mixed:
-            self.burst(at, Interface.WORLD, None, first_interface=Interface.BED, position=AWAKE)
+            self.burst(at, Interface.WORLD, None, first_interface=Interface.BED, position=awake)
         else:
-            self.burst(at, Interface.WORLD, None, position=AWAKE)
+            self.burst(at, Interface.WORLD, None, position=awake)
         return at + 0.04
 
     def after(self, left, sky, steps=(0.5, 1.0, 1.5)):
@@ -86,17 +86,21 @@ class PhaseTests(unittest.TestCase):
             self.burst(left + step, Interface.WORLD, None, position=AWAKE)
         return self.burst(left + steps[-1], Interface.WORLD, sky, position=AWAKE)
 
-    def test_real_sleep_timeline_is_a_verified_wake_anchored_at_leaving_the_bed(self):
+    def test_real_sleep_timeline_is_a_wake_anchored_at_leaving_the_bed(self):
+        """Retour en vue de jeu au bord du lit après un séjour plausible : réveil inféré, ancré à la sortie du lit, ciel
+        non lu (vue horizontale, F3 en haut). Un ciel de jour lu ensuite le confirme, sans changer l'ancrage."""
         left = self.real_sleep()
-        for at in (left + 0.5, left + 1.0):  # fondu puis aube : ciel encore indécidable
+        for at, ticks in ((left + 0.5, 10), (left + 1.0, 20)):  # fondu puis aube : ciel encore indécidable
             phase, tick = self.burst(at, Interface.WORLD, None, position=AWAKE)
-            self.assertEqual((phase.value, tick.value), (None, None))
-            self.assertIn("aube non encore vue", tick.evidence)
+            self.assertEqual((phase.value, tick.value), ("jour", ticks))
+            self.assertIn("inféré", phase.evidence)
+            self.assertLessEqual(phase.confidence, 0.5)
         phase, tick = self.burst(left + 1.5, Interface.WORLD, "jour", position=AWAKE)
-        self.assertEqual((phase.value, tick.value), ("jour", 30))  # ancré à la sortie du lit, pas à la confirmation
+        self.assertEqual((phase.value, tick.value), ("jour", 30))  # ancré à la sortie du lit
         self.assertEqual((phase.source, tick.source), (Source.DERIVED, Source.DERIVED))
-        phase, tick = self.burst(left + 2.0, Interface.WORLD, "jour", position=AWAKE)
-        self.assertEqual((phase.value, tick.value), ("jour", 40))
+        self.assertNotIn("inféré", phase.evidence)
+        phase, tick = self.burst(left + 2.0, Interface.WORLD, None, position=AWAKE)  # confirmé : plus d'inférence
+        self.assertEqual((phase.value, tick.value), (None, 40))
 
     def test_a_bed_screen_with_f3_masked_by_the_chat_is_still_a_followed_sleep(self):
         for hidden in ({"dimension": None}, {}):  # dimension masquée avec la position, ou lue seule
@@ -143,11 +147,22 @@ class PhaseTests(unittest.TestCase):
                 self.assertIsNone(self.after(left, sky_after)[1].value)
                 self.assertIsNone(self.burst(left + 2.0, Interface.WORLD, "jour", position=AWAKE)[1].value)
 
-    def test_dawn_not_seen_within_the_bounded_window_cannot_anchor(self):
+    def test_an_inferred_wake_is_contradicted_by_a_night_sky(self):
+        """Quitter le lit sans dormir (la nuit dure) : un ciel de nuit lu ensuite abandonne le réveil inféré."""
         left = self.real_sleep()
-        for step in range(1, 22):
-            self.burst(left + step, Interface.WORLD, None, position=AWAKE)
-        self.assertIsNone(self.burst(left + 22, Interface.WORLD, "jour", position=AWAKE)[1].value)
+        self.assertEqual(self.burst(left + 0.5, Interface.WORLD, None, position=AWAKE)[0].value, "jour")
+        phase, tick = self.burst(left + 1.0, Interface.WORLD, "nuit", position=AWAKE)
+        self.assertEqual((phase.value, tick.value), (None, None))
+        self.assertIsNone(self.burst(left + 1.5, Interface.WORLD, None, position=AWAKE)[1].value)
+
+    def test_a_night_sky_at_the_first_world_frame_never_infers_a_wake(self):
+        left = self.real_sleep()
+        self.assertIsNone(self.burst(left + 0.5, Interface.WORLD, "nuit", position=AWAKE)[1].value)
+        self.assertIsNone(self.burst(left + 1.0, Interface.WORLD, None, position=AWAKE)[1].value)
+
+    def test_an_inferred_wake_needs_a_readable_position_near_the_bed(self):
+        left = self.real_sleep(leave_mixed=False, masked={}, awake=None)  # position illisible à la sortie
+        self.assertIsNone(self.burst(left + 0.5, Interface.WORLD, None, position=None)[1].value)
 
     def test_other_mixed_bursts_still_reset_the_sleep_candidate(self):
         for first, last in ((Interface.WORLD, Interface.CHEST), (Interface.PAUSE, Interface.BED),
@@ -162,7 +177,8 @@ class PhaseTests(unittest.TestCase):
         for options in ({"position": (110.0, 65.0, 102.5)}, {"valid": False}, {"dimension": None}):
             with self.subTest(options=options):
                 self.setUp()
-                left = self.real_sleep(leave_mixed=False)
+                far = options.get("position", AWAKE)
+                left = self.real_sleep(leave_mixed=False, awake=far)  # sortie loin du lit : rien d'ancré
                 self.burst(left + 0.5, Interface.WORLD, None, **{"position": AWAKE, **options})
                 self.assertIsNone(self.burst(left + 1.0, Interface.WORLD, "jour", position=AWAKE)[1].value)
 
@@ -387,7 +403,7 @@ class SleepReplayTests(unittest.TestCase):
             with self.subTest(label):
                 ticks = [tick for _, tick in self.wake_ticks(bursts) if tick is not None]
                 self.assertTrue(ticks, "aucun réveil reconnu")
-                self.assertTrue(20 <= ticks[0] <= 20 * WAKE_CONFIRM, ticks)  # ancré à la sortie du lit (≈ 5,2 s)
+                self.assertTrue(0 <= ticks[0] <= 20 * WAKE_CONFIRM, ticks)  # ancré à la sortie du lit (≈ 5,2 s)
                 self.assertEqual(ticks, sorted(ticks))
 
 

@@ -66,6 +66,7 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 | 2026-12-15 | E8.4 : l’heure estimée est exposée à la manageuse par un champ additif (`context.observation.day_clock`) ; une clé de configuration facultative indique si le temps s’arrête en pause (solo) ou continue (serveur) ; les seuils de nuit vanilla sont qualifiés en jeu. |
 | 2026-12-15 | E8.4 `sleep` : avant de viser le lit, le moteur lève le regard pour lire le ciel puis revient sur le lit, à condition que ce soit rapide (quelques secondes ; une minute serait trop exposée) ; une nuit vue dans le ciel suffit au premier sommeil d’une session neuve, risque du point de réapparition accepté.
 | 2026-12-16 | E8.4 `sleep` : quand l’heure est connue (réveil observé) et annonce la nuit avec sa marge, `sleep` s’y fie sans lever le regard ni recouper le ciel ; le regard levé ne sert que lorsque l’heure est inconnue (premier sommeil d’une session neuve). Lecture « nuit » du ciel levé à partir d’environ 12 900 (estimé) acceptée.
+| 2026-12-16 | E8.4 réveil : admis sans ciel lu (« réveil inféré », confiance 0,5) quand l’écran du lit a été vu au moins 3 s puis que la vue de jeu revient d’elle-même près du même lit, position et dimension lues, ciel non « nuit ». Risque accepté : une sortie du lit manuelle ou par dégât fausse la base d’heure (jour cru) jusqu’à un ciel de nuit lu ; `require_day` pourrait alors admettre un coffre de nuit. |
 
 ## Dette et anomalies connues
 

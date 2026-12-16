@@ -2291,8 +2291,9 @@ def _time_command(control, rest):
 
 def await_wake(control, desktop, *, wait=SLEEP_WAIT, poll=SLEEP_POLL):
     """Après un coucher prouvé (écran du lit lu) : **lectures seules**, aucune entrée, jusqu'au réveil reconnu ou à
-    ``wait`` s. Le réveil est établi quand la vue de jeu revient avec la phase « jour » recoupée et le compteur
-    dérivé (le lecteur exige le séjour au lit, le même lit et un ciel de jour). Rend ``woke``, ``asleep`` (encore au
+    ``wait`` s. Le réveil est établi quand la vue de jeu revient avec la phase « jour » et le compteur dérivés (le
+    lecteur exige le séjour au lit et le même lit ; un ciel de jour le confirme, un ciel de nuit l'abandonne ; sans
+    ciel décidable à l'horizontale, le réveil est inféré de la sortie du lit). Rend ``woke``, ``asleep`` (encore au
     lit à l'échéance) ou ``unconfirmed`` (vue de jeu sans réveil recoupé, ou lectures impossibles)."""
     deadline = control.inputs.clock() + wait
     reads, last, seen_bed = 0, "aucune lecture", False
