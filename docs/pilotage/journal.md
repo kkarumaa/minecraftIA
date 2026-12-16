@@ -25,7 +25,8 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Réalisé** — Regard levé pour lire le ciel (`7e799e6`, `3abec51`) ; `sleep` se fie à l’heure connue (`5a0f4fe`) ; preuve du coucher à l’écran du lit (`1475c2e`, `ec45576`) ; réveil inféré (`24c38d2`) ; suivi du coucher malgré la trame du clic (`d0b1f64`) ; section 10.75. Captures et scripts d’opérateur hors Git.
 - **Vérifications** — Minecraft 1.20.6 vanilla, FTB, solo : trois sommeils confirmés par le moteur avec regard levé, réveil reconnu, refus de jour sans mouvement, aucun renvoi ; heure perdue en 146 s avec une lecture toutes les 9 s. Monde restauré IDENTIQUE, aucun fichier d’arrêt. Simulation : voir la dernière vérification d’`etat.md`.
 - **Décisions** — Joueur : nuit lue au ciel avec regard levé ; se fier à l’heure connue ; réveil sans ciel ; option C pour l’heure entre deux lectures (consignées dans `etat.md`).
-- **Non terminé / blocages** — Commits `7e799e6` à `d0b1f64` locaux, push soumis à l’accord du joueur ; métadonnée `sleep_and_wake_confirmed` à présenter au joueur.
+- **Non terminé / blocages** — Commits `7e799e6` à `d0b1f64` locaux, poussés avec l’accord du joueur.
+- **Correction du 2026-12-16** — Le joueur conserve la métadonnée `sleep_and_wake_confirmed` (consigné dans `etat.md`).
 - **Passation** — E8.5.
 
 ## 2026-12-15 — E8.4 en jeu : heure et sommeil
