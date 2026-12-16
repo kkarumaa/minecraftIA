@@ -637,3 +637,99 @@ class TestLookWithLargerPulses(sc.LookCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+REPLAY3 = ROOT / "captures" / "qualification-e6" / "sommeil-3"
+SESSION_CONFIG = ROOT / "captures" / "qualification-e6" / "config-sommeil.json"
+
+
+@unittest.skipUnless(REPLAY3.is_dir() and (REPLAY3 / "12.2.png").is_file() and SESSION_CONFIG.is_file(),
+                     "captures réelles de sommeil à l'horizontale ou configuration locale absentes (ignorées par Git)")
+class RealHorizontalWakeReplayTests(unittest.TestCase):
+    """Rejeu passif, par le lecteur complet (``ScreenObserver``, police et profil de l'instance lus en lecture seule
+    comme la session), d'un sommeil réel capturé à l'horizontale (vue 0/0, F3, toast de tutoriel à droite) : vue de jeu
+    avant le clic, **une trame prise entre la rafale et le lit** (garde du clic), écran du lit 4 à 5 s, retour en vue
+    de jeu. Aucune entrée, aucun Minecraft. Le curseur système (visible au lit, absent des trames) est supposé."""
+
+    GUARD_FRAME_AT = 0.3  # s après la rafale de jeu : seconde de la trame de garde, avant le premier écran du lit
+
+    @classmethod
+    def setUpClass(cls):
+        from dataclasses import dataclass
+
+        import numpy as np
+        from runtime.client_files import read_png
+        from runtime.screen_observer import build_screen_observer
+
+        from minecraftia.screen_contracts import CapturedFrame, WindowIdentity
+        from minecraftia.state import load_screen_config
+
+        @dataclass(frozen=True)
+        class Frame:
+            width: int
+            height: int
+            rgb: bytes
+
+        names = sorted(path.stem for path in REPLAY3.glob("*.png") if path.stem[0].isdigit())
+        frames = {}
+        for name in names:
+            sheet = read_png(str(REPLAY3 / f"{name}.png"))
+            pixels = np.frombuffer(sheet.data, np.uint8).reshape(sheet.height, sheet.width, sheet.channels)[..., :3]
+            frames[name] = Frame(sheet.width, sheet.height, pixels.tobytes())
+        cls.names, cls.frames = names, frames
+        base = 10.0  # les dates commencent après 0 (barrière de stabilisation)
+
+        class Source:
+            def __init__(self):
+                self.calls, self.at, self.queue = 0, 0.0, list(names[1:])
+
+            def guard(self):
+                pass
+
+            def grab(self, *, not_before=0.0):
+                self.calls += 1
+                if self.calls <= 3:  # rafale de jeu avant le clic (2 trames) puis trame de garde
+                    name, at = names[0], base + (0.1, 0.11, GUARD_AT)[self.calls - 1]
+                    cursor = CursorState(False, None)
+                else:
+                    name = self.queue.pop(0) if self.queue else names[-1]
+                    at = base + float(name[:4])
+                    cursor = CursorState(True, (1376, 552)) if float(name[:4]) <= 5.0 else CursorState(False, None)
+                self.at = at
+                frame = frames[name]
+                window = WindowIdentity(1, 1, "Minecraft", (0, 0, frame.width, frame.height), 96, True, False)
+                return CapturedFrame(self.calls, frame, window, cursor, at, 1e9 + at)
+
+        GUARD_AT = cls.GUARD_FRAME_AT + 0.0
+        try:
+            screen = load_screen_config(str(SESSION_CONFIG))
+            cls.source = Source()
+            cls.observer = build_screen_observer(
+                source=cls.source, screen=screen.screen if hasattr(screen, "screen") else screen,
+                clock=lambda: cls.source.at, sleep=lambda _s: None, burst_gap=0.0, resolution=(2752, 1104))
+        except (Uncertain, OSError, ValueError, KeyError) as error:
+            raise unittest.SkipTest(f"instance ou police locale illisible : {type(error).__name__}") from error
+
+    def replay(self):
+        reads = []
+        self.observer.observe_report(False)  # rafale de jeu avant le clic
+        self.source.grab()  # trame prise entre cette rafale et l'écran du lit (garde d'entrée du clic)
+        while self.source.queue:
+            try:
+                reads.append(self.observer.observe_report(False))
+            except Uncertain:
+                reads.append(None)
+        return reads
+
+    def test_the_real_horizontal_wake_is_recognised_with_the_known_time(self):
+        reads = self.replay()
+        observed = [read for read in reads if read is not None]
+        interfaces = [read.observation.interface.value for read in observed]
+        self.assertIn(Interface.BED, interfaces)
+        self.assertEqual(interfaces[-1], Interface.WORLD)
+        woke = [read.observation for read in observed
+                if read.observation.interface.value is Interface.WORLD
+                and read.observation.confirmed_phase() == "jour" and read.observation.world.day_tick.ok]
+        self.assertTrue(woke, "aucun réveil reconnu par await_wake")
+        self.assertLess(woke[0].world.day_tick.value, 100)  # ancré à la sortie du lit, première rafale hors du lit
+        self.assertTrue(self.observer.day_estimate().known)

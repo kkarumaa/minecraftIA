@@ -195,9 +195,20 @@ def _readable(sample):
     return sample.position is not None and sample.dimension == OVERWORLD
 
 
-def _consecutive(first, last):
+def _entering_bed(before, first):
+    """Passage de la vue de jeu à l'écran du lit entre deux rafales : le clic qui couche prend lui-même une trame
+    (garde de la fenêtre) entre la dernière rafale de jeu et la première du lit."""
+    return before.interface is Interface.WORLD and first.interface is Interface.BED
+
+
+def _consecutive(first, last, *, between_bursts=False):
+    """Deux trames successives. Pour l'entrée au lit seulement (``between_bursts``), une trame prise par le moteur
+    entre les deux n'interrompt pas la suite : seule la borne de temps ``MAX_PHASE_FRAME_GAP`` compte, l'ordre des
+    numéros restant exigé. Partout ailleurs, dans une rafale comme entre deux rafales, les numéros se suivent : un
+    écart de numéros reste une rupture de continuité de l'heure."""
     before, after = first.capture, last.capture
-    return (after.seq == before.seq + 1 and 0 < after.captured_at - before.captured_at <= MAX_PHASE_FRAME_GAP
+    ordered = after.seq > before.seq if between_bursts else after.seq == before.seq + 1
+    return (ordered and 0 < after.captured_at - before.captured_at <= MAX_PHASE_FRAME_GAP
             and before.window == after.window
             and first.dimension in (None, OVERWORLD) and last.dimension in (None, OVERWORLD)
             and _readable(first) and _readable(last)
@@ -307,7 +318,8 @@ def read_phase(memory, first, last, *, context, valid=True):
     blind = _masked(last) and context[2] is None and memory.context is not None and memory.context[:2] == context[:2]
     if blind:
         context = memory.context  # dimension masquée avec F3 : celle lue avant l'entrée au lit reste la référence
-    if memory.context != context or memory.last is None or not _consecutive(memory.last, first):
+    if memory.context != context or memory.last is None or not _consecutive(
+            memory.last, first, between_bursts=_entering_bed(memory.last, first)):
         memory = PhaseMemory()
     changed_at = at
     if (memory.last is not None and memory.changed_at is not None

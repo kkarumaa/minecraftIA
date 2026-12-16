@@ -164,6 +164,22 @@ class PhaseTests(unittest.TestCase):
         left = self.real_sleep(leave_mixed=False, masked={}, awake=None)  # position illisible à la sortie
         self.assertIsNone(self.burst(left + 0.5, Interface.WORLD, None, position=None)[1].value)
 
+    def test_a_frame_taken_by_the_engine_between_the_world_burst_and_the_bed_does_not_lose_the_sleep(self):
+        """Essai en jeu : la garde du clic prend une trame entre la dernière rafale de jeu et la première du lit
+        (numéros 2 d'écart, 0,3 s) ; le coucher doit rester suivi. Au-delà de la borne de temps, il est perdu."""
+        for skip, gap, kept in ((1, 0.3, True), (3, 0.9, True), (1, 1.4, False)):
+            with self.subTest(skip=skip, gap=gap):
+                self.setUp()
+                self.burst(100, Interface.WORLD, "nuit")
+                self.seq += skip
+                at = 100.04 + gap
+                for step in range(0, 12):
+                    self.burst(at + step / 2, Interface.BED)
+                left = at + 6.0
+                self.burst(left, Interface.WORLD, None, position=AWAKE)
+                phase, tick = self.burst(left + 0.5, Interface.WORLD, None, position=AWAKE)
+                self.assertEqual(tick.value is not None, kept)
+
     def test_other_mixed_bursts_still_reset_the_sleep_candidate(self):
         for first, last in ((Interface.WORLD, Interface.CHEST), (Interface.PAUSE, Interface.BED),
                             (Interface.BED, Interface.CHEST), (Interface.BED, Interface.PAUSE)):
