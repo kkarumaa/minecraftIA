@@ -26,19 +26,28 @@ class Action:
 
 def check_state(config, reading):
     """Position, angles, dimension, phase et immobilité dans les limites. À l'écran du lit seulement, un champ inconnu
-    (``None``, F3 recouvert par le chat ou sans ligne de visée) est ignoré ; un champ lu reste validé."""
+    (``None``, F3 recouvert par le chat ou sans ligne de visée) est ignoré ; un champ lu reste validé, **sauf**
+    l'immobilité : à l'entrée au lit le jeu déplace le joueur et fait pivoter sa vue (F3 passe à l'angle imposé, ici
+    lacet et tangage 0), si bien que deux trames d'une même rafale peuvent différer ; l'écran du lit (le joueur ne peut
+    plus bouger) est lui-même la preuve. Le message nomme les contrôles en échec."""
     lit = reading.screen == "lit"
     position = None if lit and reading.position is None else vector(reading.position, 3)
     yaw = None if lit and reading.yaw is None else vector((reading.yaw,), 1)[0]
     pitch = None if lit and reading.pitch is None else vector((reading.pitch,), 1)[0]
-    unknown_dimension = lit and reading.dimension is None
-    unknown_stationary = lit and reading.stationary is None
-    if ((reading.dimension != config.dimension and not unknown_dimension)
-            or reading.phase not in (None, "jour", "nuit")
-            or (reading.stationary is not True and not unknown_stationary)
-            or not (yaw is None or -180 <= yaw <= 180) or not (pitch is None or -90 <= pitch <= 90)
-            or (position is not None and not config.zone.contains(position, ORIGIN_ERROR + POSITION_ERROR))):
-        raise Uncertain("Position, angles, dimension, phase ou immobilité hors des limites configurées.")
+    failed = []
+    if reading.dimension != config.dimension and not (lit and reading.dimension is None):
+        failed.append("dimension")
+    if reading.phase not in (None, "jour", "nuit"):
+        failed.append("phase")
+    if reading.stationary is not True and not lit:
+        failed.append("immobilité")
+    if not (yaw is None or -180 <= yaw <= 180) or not (pitch is None or -90 <= pitch <= 90):
+        failed.append("angles")
+    if position is not None and not config.zone.contains(position, ORIGIN_ERROR + POSITION_ERROR):
+        failed.append("position")
+    if failed:
+        raise Uncertain("Position, angles, dimension, phase ou immobilité hors des limites configurées "
+                        f"({', '.join(failed)}).")
 
 
 def toward(yaw):

@@ -24,6 +24,7 @@ import screen_fixtures as fx
 import test_screen_control as sc
 from minecraftia.engine import Stopped
 from minecraftia.screen_adapter import SKY_VALIDITY, SkyRead
+from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import RIGHT_BUTTON
 from minecraftia.screen_observation import Field, Interface, Quality, Source
 from minecraftia.screen_phase import MIN_RAISED_PITCH, RAISED_PITCH, raised_sky
@@ -494,6 +495,71 @@ class TestBedProofWithUnreadableF3(SkyCase):
 
     def set_clock_after_wake_free(self):
         self.control.observer.day_clock.reset("session neuve")
+
+
+class TestBedScreenAtTheRealSessionLimits(SkyCase):
+    """Essai en jeu du 2026-12-16 (journal de session) : la preuve du coucher était refusée par ``check_state``
+    (« Position, angles, dimension, phase ou immobilité hors des limites configurées »). Configuration équivalente à
+    ``config-sommeil.json`` (copie fictive : zone et lit du monde de qualification) et valeurs relevées au lit sur les
+    captures réelles (``sommeil/00.5.png``) : joueur à (-5.5, -59.4375, 11.5), « Facing south (0.0 / 0.0) » imposé par
+    jeu (la vue de jeu visait le lit à 27,1° vers le bas), F3 lisible mais bloc visé absent. À l'entrée au lit le jeu
+    déplace le joueur et pivote sa vue : deux trames de la première rafale de preuve peuvent différer (immobilité
+    fausse) ; la cause exacte du refus réel n'a pas été relevée (les lectures ne sont pas journalisées) : l'immobilité
+    est la seule contrainte de ``check_state`` que ces valeurs peuvent violer, les autres sont vérifiées ici."""
+
+    def setUp(self):
+        super().setUp()
+        from minecraftia.engine import Engine
+        from minecraftia.state import Zone
+        zone = Zone(origin=(-4.5, -60.0, 9.5), low=(-12, -64, 2), high=(3, -56, 18), radius=10, travel=2)
+        self.config = dataclasses.replace(self.config, zone=zone, bed=(-5, -60, 11))
+        self.engine = Engine(self.config, self.control)
+        aiming = dataclasses.replace(BED_SPEC, position=(-4.5, -60.0, 9.5), yaw=0.0, pitch=27.1, target=(-5, -60, 11))
+        self.night_scene = fx.with_sky(world(aiming), "nuit")
+        self.back_scene = self.night_scene
+        raised = world(up(aiming))
+        self.up = {"nuit": fx.with_sky(raised, "nuit"), "jour": fx.with_sky(raised, "jour"), None: raised}
+        lying = dataclasses.replace(aiming, position=(-5.5, -59.4375, 11.5), yaw=0.0, pitch=0.0, target=None,
+                                    target_type=None, target_props=())
+        turning = dataclasses.replace(lying, position=(-5.2, -59.7, 11.2), yaw=12.0, pitch=15.0)
+        self.bed_scene = fx.menu_scene(fx.bed_frame(), lying)
+        self.turning_scene = fx.menu_scene(fx.bed_frame(), turning)
+        self.go("night")
+        self.engine.observe()
+        self.bed_proof_grabs = 0
+
+    def on_grab(self, source):
+        if self.stage["mode"] == "bed":
+            self.bed_grabs += 1
+            if self.bed_grabs <= 1:  # première trame de la première rafale : vue encore en rotation
+                source.show(self.turning_scene, CursorState(True, (640, 360)))
+            elif self.bed_grabs == 2:
+                source.show(self.bed_scene, CursorState(True, (640, 360)))
+            if self.bed_grabs > self.bed_reads * 2 + 6:
+                self.go("day")
+
+    def test_the_bed_screen_proves_the_sleep_even_when_the_view_is_still_turning_into_the_bed(self):
+        sleep = _sleep_command(self.control, self.engine, self.config, self.desktop, [])
+        self.assertEqual(sleep["status"], "confirmed", sleep)
+        self.assertEqual(sleep["observation"]["reading"]["screen"], "lit")
+        self.assertEqual(sleep["wake"]["status"], "woke", sleep["wake"])
+        self.assertEqual(len(self.clicks()), 1)
+        self.assertTrue(self.control.day_estimate().known)
+        self.assertIsNone(self.engine.pending)
+
+    def test_the_other_limits_still_refuse_at_the_bed_screen_and_name_the_failed_check(self):
+        from minecraftia.navigation import check_state
+        from minecraftia.state import Reading
+        reading = Reading((-5.5, -59.4375, 11.5), 0.0, 0.0, "minecraft:overworld", "nuit", "lit", False, None, None)
+        check_state(self.config, reading)  # le lit : immobilité sans objet
+        for changes, name in (({"position": (40.0, -59.4, 11.5)}, "position"),
+                              ({"dimension": "minecraft:the_nether"}, "dimension"), ({"yaw": 400.0}, "angles")):
+            with self.subTest(name=name), self.assertRaises(Uncertain) as caught:
+                check_state(self.config, dataclasses.replace(reading, **changes))
+            self.assertIn(name, str(caught.exception))
+        with self.assertRaises(Uncertain) as caught:  # en vue de jeu l'immobilité reste exigée
+            check_state(self.config, dataclasses.replace(reading, screen="jeu"))
+        self.assertIn("immobilité", str(caught.exception))
 
 
 class TestSkyAttestation(SkyCase):
