@@ -604,7 +604,8 @@ def reconcile_batch(control):
     status = names.get(verdict.effect)
     if status is not None:
         control.batch_pending = None
-        return batch.result(status, verdict.code, effect=verdict.effect.value, detail=verdict.detail)
+        extra = {"crafted": plan.quantity} if isinstance(plan, CraftPlan) and status == "done" else {}
+        return batch.result(status, verdict.code, effect=verdict.effect.value, detail=verdict.detail, **extra)
     control._suspend(batch.action, verdict.code, verdict.detail)
     return batch.result("suspended", verdict.code, effect=verdict.effect.value, detail=verdict.detail)
 

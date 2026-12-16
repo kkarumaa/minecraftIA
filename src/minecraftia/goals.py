@@ -1,0 +1,831 @@
+"""Exécuteur de buts de l'agent local (E8.5 lot 1, docs/fabrication-cuisson.md) : machine à états déterministe, en
+simulation seulement.
+
+Un **but** est un objectif borné confié à une sous-mission :
+
+- ``{"kind": "craft", "item", "quantity", "source"?, "table"?}`` : posséder ``quantity`` de ``item`` dans l'inventaire
+  (le stock déjà présent compte), en fabriquant ce qui manque dans un établi déclaré, avec la nomenclature descendue
+  seulement pour ce qui manque ; ``source`` : coffre déclaré où prendre les matériaux ;
+- ``{"kind": "smelt", "item", "quantity"?, "source", "destination", "furnace"?}`` : cuire ``item`` (objet à cuire, ou
+  produit) pris dans le coffre ``source``, dans un four déclaré, puis déposer le produit dans le coffre
+  ``destination`` ou le laisser dans l'inventaire (``"player"``).
+
+L'exécuteur calcule lui-même (nomenclature, combustible, durée, place, ``finishes_before_night``) et décide tout ce qui
+est déterministe. Il produit des **pas bornés, une capacité à la fois**, que le moteur valide (``Engine.propose(...,
+internal=True)``) : jamais d'entrée émise ici. **Il expose les moments de choix** (essence de bois ou variante d'un
+ingrédient, combustible, dormir ou continuer) mais, avant la mesure du profil en boucle (décision du joueur du
+2026-12-16), un but qui en exige un est refusé ``choice_unqualified`` : aucune option n'est choisie en silence.
+
+Garanties :
+
+- tout refus du moteur, tout effet incertain, toute observation illisible **arrête** le but, avec un compte rendu
+  ``GoalReport`` (``succeeded``, ``blocked`` ou ``uncertain``) ; **jamais de renvoi** d'un pas, jamais de relance ;
+- budgets en paramètres : ``max_actions`` (pas qui peuvent émettre une entrée) et ``max_seconds`` (délai mural) ;
+- l'attente d'une cuisson est un pas « attendre puis relire » **sans entrée** (``GoalEnv.wait`` puis ``query``) ; un
+  four modifié de l'extérieur arrête le but (``furnace_modified``), jamais de récupération à l'aveugle ;
+- le module n'importe aucune plateforme : l'environnement (``GoalEnv``) est injecté.
+
+Limites (lot 1) : une pile entière à la fois entre un coffre et l'inventaire (``transfer_exact`` de l'écran), donc une
+pile entière du matériau peut être déplacée au lieu de la seule quantité utile ; un seul four et une seule passe
+(64 objets au plus) ; l'asynchronisme de ``delegate`` et du serveur MCP est le lot suivant.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+
+from .crafting_plan import (
+    FUEL_TICKS,
+    PlanTooLarge,
+    StackSizeUnknown,
+    bill_of_materials,
+    cook_duration,
+    fuel_needed,
+    fuel_options,
+    room_for,
+    slots_needed,
+)
+from .day_clock import finishes_before_night, sleep_advice
+from .engine import ITEM, Stopped
+from .interactions import near
+from .recipes import DEFAULT_COOKING_TIME
+from .smelting import NOT_AUTOMATIC, SMELT_MAX
+from .state import Uncertain
+
+DEFAULT_MAX_ACTIONS = 80
+DEFAULT_MAX_SECONDS = 1800.0
+DEFAULT_POLL = 10.0  # s entre deux lectures de la cuisson (aucune entrée)
+MAX_QUANTITY = 2304
+STATUS_RETRIES = 3  # lectures illisibles consécutives de l'état du four avant d'arrêter
+EVIDENCE_STEPS = 60  # pas conservés au plus dans le compte rendu
+PREFERRED_FUEL = "minecraft:coal"
+MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
+
+
+# ---------------------------------------------------------------------------------------------------
+# Types
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Outcome:
+    """Issue d'un pas rendue par l'environnement : ``status`` ``confirmed``, ``refused``, ``uncertain`` ou ``info``
+    (lecture) ; ``code`` et ``reason`` du moteur ; ``data`` : détail du backend (``batch`` : ``BatchResult.to_dict()``
+    d'un lot ; pour une lecture, le dictionnaire de la lecture)."""
+
+    status: str
+    reason: str = ""
+    code: str = ""
+    data: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Inventory:
+    """Contenu lu du menu ouvert : ``container`` (cases du conteneur : coffre, ou cases propres de l'établi ou du four)
+    et ``player`` (36 cases). Une case vaut ``None`` (vide), ``(objet, quantité)`` ou ``False`` (non lue ou non
+    identifiée : elle pourrait porter n'importe quoi)."""
+
+    kind: str
+    container: tuple
+    player: tuple
+
+    def group(self, name):
+        return self.container if name == "container" else self.player
+
+    def counts(self, name="player"):
+        total = Counter()
+        for cell in self.group(name):
+            if cell:
+                total[cell[0]] += cell[1]
+        return total
+
+    def unknown(self, name="player"):
+        return sum(1 for cell in self.group(name) if cell is False)
+
+    def stacks(self, name, item):
+        return [cell[1] for cell in self.group(name) if cell and cell[0] == item]
+
+    def free_slots(self, name="player"):
+        return sum(1 for cell in self.group(name) if cell is None)
+
+    def partial(self, name="player"):
+        held = {}
+        for cell in self.group(name):
+            if cell:
+                held.setdefault(cell[0], []).append(cell[1])
+        return held
+
+
+@dataclass(frozen=True)
+class GoalReport:
+    """Compte rendu d'un but : ``status`` ``succeeded``, ``blocked`` (refus, manque, choix, budget : rien d'incertain)
+    ou ``uncertain`` (effet non prouvé : réconcilier, jamais de renvoi) ; ``missing`` et ``produced`` :
+    ``[{item, count}]`` ; ``actions_used`` : pas qui peuvent émettre une entrée ; ``evidence`` : preuves et pas."""
+
+    status: str
+    reason: str
+    missing: tuple = ()
+    produced: tuple = ()
+    actions_used: int = 0
+    evidence: dict = field(default_factory=dict)
+
+    def to_dict(self):
+        return {"status": self.status, "reason": self.reason, "missing": [dict(item) for item in self.missing],
+                "produced": [dict(item) for item in self.produced], "actions_used": self.actions_used,
+                "evidence": self.evidence}
+
+
+class _Stop(Exception):
+    """Fin du but (interne) : porte le ``GoalReport``."""
+
+    def __init__(self, status, reason, *, missing=(), produced=(), **evidence):
+        super().__init__(reason)
+        self.status, self.reason, self.evidence = status, reason, evidence
+        self.missing, self.produced = missing, produced
+
+
+def _items(counter):
+    return tuple({"item": item, "count": count} for item, count in sorted(counter.items()) if count > 0)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Buts
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class CraftGoal:
+    item: str
+    quantity: int
+    source: tuple | None
+    table: tuple
+
+
+@dataclass(frozen=True)
+class SmeltGoal:
+    item: str
+    quantity: int | None
+    source: tuple
+    destination: object  # bloc du coffre de dépôt, ou ``"player"``
+    furnace: tuple
+
+
+def _item(value, key):
+    if not isinstance(value, str) or not value:
+        raise Uncertain(f"{key} : identifiant d'objet attendu.")
+    name = value if ":" in value else f"minecraft:{value}"
+    if not ITEM.fullmatch(name):
+        raise Uncertain(f"{key} : identifiant d'objet invalide.")
+    return name
+
+
+def _block(value, key, declared, label):
+    if not isinstance(value, (list, tuple)) or len(value) != 3 or any(type(part) is not int for part in value):
+        raise Uncertain(f"{key} : bloc [x, y, z] entier attendu.")
+    block = tuple(value)
+    if block not in declared:
+        raise Uncertain(f"{key} : ce bloc n'est pas {label} déclaré dans la configuration de la session.")
+    return block
+
+
+def _only(declared, key, label):
+    if len(declared) != 1:
+        raise Uncertain(f"{key} : {len(declared)} {label} déclarés, en indiquer un.")
+    return tuple(declared[0])
+
+
+def parse_goal(goal, config):
+    """``CraftGoal`` ou ``SmeltGoal`` d'après un dictionnaire de but et la configuration de la session ; ``Uncertain``
+    (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est jamais ouvert hors de la
+    configuration."""
+    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt"):
+        raise Uncertain("But : « kind » vaut craft ou smelt.")
+    kind = goal["kind"]
+    allowed = ({"kind", "item", "quantity", "source", "table"} if kind == "craft"
+               else {"kind", "item", "quantity", "source", "destination", "furnace"})
+    if set(goal) - allowed:
+        raise Uncertain("But : clés inconnues " + ", ".join(sorted(set(goal) - allowed)) + ".")
+    item = _item(goal.get("item"), "item")
+    quantity = goal.get("quantity")
+    if kind == "craft":
+        if type(quantity) is not int or not 1 <= quantity <= MAX_QUANTITY:
+            raise Uncertain(f"quantity : entier de 1 à {MAX_QUANTITY} attendu.")
+        source = None if goal.get("source") is None else _block(goal["source"], "source", config.chests, "un coffre")
+        table = (_block(goal["table"], "table", config.crafting_tables, "un établi") if goal.get("table") is not None
+                 else _only(config.crafting_tables, "table", "établis"))
+        return CraftGoal(item, quantity, source, table)
+    if quantity is not None and (type(quantity) is not int or not 1 <= quantity <= SMELT_MAX):
+        raise Uncertain(f"quantity : entier de 1 à {SMELT_MAX} attendu (un four, une passe).")
+    if goal.get("source") is None:
+        raise Uncertain("source : coffre déclaré exigé.")
+    source = _block(goal["source"], "source", config.chests, "un coffre")
+    destination = goal.get("destination")
+    if destination != "player":
+        if destination is None:
+            raise Uncertain('destination : un coffre déclaré ou "player".')
+        destination = _block(destination, "destination", config.chests, "un coffre")
+    furnace = (_block(goal["furnace"], "furnace", config.furnaces, "un four") if goal.get("furnace") is not None
+               else _only(config.furnaces, "furnace", "fours"))
+    return SmeltGoal(item, quantity, source, destination, furnace)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Calculs déterministes (purs)
+# ---------------------------------------------------------------------------------------------------
+
+def pick_stacks(stacks, need):
+    """Piles **entières** (quantités) à déplacer pour couvrir ``need`` : la plus petite pile qui suffit seule, sinon les
+    plus grandes d'abord. ``None`` si l'ensemble ne suffit pas."""
+    if need <= 0:
+        return ()
+    enough = sorted(count for count in stacks if count >= need)
+    if enough:
+        return (enough[0],)
+    chosen, total = [], 0
+    for count in sorted(stacks, reverse=True):
+        chosen.append(count)
+        total += count
+        if total >= need:
+            return tuple(chosen)
+    return None
+
+
+def subset_sum(stacks, target):
+    """Sous-ensemble de ``stacks`` (quantités) de somme exactement ``target`` : tuple trié, ou ``None``."""
+    reachable = {0: ()}
+    for count in sorted(stacks, reverse=True):
+        for total, picked in list(reachable.items()):
+            new = total + count
+            if new <= target and new not in reachable:
+                reachable[new] = (*picked, count)
+    return reachable.get(target)
+
+
+def find_choices(book, bom, stock):
+    """Moments de choix de la nomenclature ``bom`` : un ingrédient (tag) qui accepte plusieurs variantes dont **au moins
+    deux** suffiraient chacune à elles seules, en stock ou fabricables depuis ``stock`` (essence de bois, par exemple).
+    Liste de ``{"kind": "variant", "recipe", "item", "options"}`` ; vide si le stock force la variante."""
+    choices = []
+    for step in bom.steps:
+        recipe = book.recipes[step.recipe_id]
+        for ingredient, per in recipe.requirements():
+            options = book.alternatives(ingredient)
+            if len(options) < 2:
+                continue
+            need = per * step.times
+            usable = []
+            for option in options:
+                if stock.get(option, 0) >= need:
+                    usable.append(option)
+                    continue
+                try:
+                    if bill_of_materials(book, option, need, dict(stock)).complete:
+                        usable.append(option)
+                except (Uncertain, PlanTooLarge):
+                    continue
+            if len(usable) >= 2:
+                choices.append({"kind": "variant", "recipe": step.recipe_id, "item": step.item,
+                                "options": sorted(usable)})
+    return choices
+
+
+def _room(takes, inventory, version):
+    """Les piles ``takes`` (``((objet, quantité), ...)``) tiennent-elles dans l'inventaire du joueur ? Taille de pile
+    non qualifiée : une case libre par pile déplacée (borne sûre)."""
+    counts = Counter()
+    for item, count in takes:
+        counts[item] += count
+    free = inventory.free_slots("player")
+    try:
+        return slots_needed(counts, version, partial=inventory.partial("player")) <= free
+    except StackSizeUnknown:
+        return len(takes) <= free
+
+
+def _takes(source_counts_stacks, shortfall):
+    """Piles à prendre pour ``shortfall`` (``{objet: manque}``) ; ``source_counts_stacks`` : ``item -> [quantités]``.
+    Rend ``(takes, missing)``."""
+    takes, missing = [], Counter()
+    for item, need in sorted(shortfall.items()):
+        picked = pick_stacks(source_counts_stacks.get(item, ()), need)
+        if picked is None:
+            missing[item] = need - sum(source_counts_stacks.get(item, ()))
+        else:
+            takes.extend((item, count) for count in picked)
+    return tuple(takes), missing
+
+
+@dataclass(frozen=True)
+class CraftPlan:
+    """Plan déterministe d'un but ``craft`` : ``takes`` (piles entières à prendre dans la source), ``crafts``
+    (``(objet, fabrications, recette, variantes)`` dans l'ordre), ``seconds`` (durée estimée pour l'anticipation de la
+    nuit), ``bom`` (nomenclature)."""
+
+    takes: tuple
+    crafts: tuple
+    seconds: float
+    bom: object
+
+
+def plan_craft(book, goal, player, source, version):
+    """``CraftPlan`` d'un but ``craft`` d'après les inventaires lus (``player`` : ``Inventory`` du joueur ; ``source`` :
+    ``Inventory`` du coffre ou ``None``), ou ``_Stop`` ``blocked`` : recette inconnue, matériaux manquants, case non
+    lue qui pourrait les porter, choix de variante (``choice_unqualified``), place insuffisante."""
+    if not book.recipes_for(goal.item) and goal.item not in player.counts() and (
+            source is None or goal.item not in source.counts("container")):
+        raise _Stop("blocked", "no_recipe", item=goal.item)
+    stock = Counter(player.counts("player"))
+    chest = Counter() if source is None else source.counts("container")
+    stock.update(chest)
+    try:
+        bom = bill_of_materials(book, goal.item, goal.quantity, stock)
+    except PlanTooLarge as error:
+        raise _Stop("blocked", "plan_too_large", detail=str(error)) from error
+    unread = player.unknown("player") + (0 if source is None else source.unknown("container"))
+    if bom.raw:
+        reason = "inventory_unreadable" if unread else "missing_materials"
+        raise _Stop("blocked", reason, missing=_items(Counter(dict(bom.raw))), unread_cells=unread,
+                    smeltable={item: list(ids) for item, ids in bom.smeltable})
+    choices = find_choices(book, bom, stock)
+    if choices:
+        raise _Stop("blocked", "choice_unqualified", choices=choices)
+    required = Counter(dict(bom.from_stock))
+    shortfall = Counter({item: need - player.counts("player")[item] for item, need in required.items()
+                         if need > player.counts("player")[item]})
+    takes, missing = (), Counter()
+    if shortfall:
+        if source is None:
+            raise _Stop("blocked", "missing_materials", missing=_items(shortfall))
+        held = {item: source.stacks("container", item) for item in shortfall}
+        takes, missing = _takes(held, shortfall)
+        if missing:
+            raise _Stop("blocked", "missing_materials", missing=_items(missing))
+        if not _room(takes, player, version):
+            raise _Stop("blocked", "room_insufficient", moving=[{"item": i, "count": n} for i, n in takes],
+                        free_slots=player.free_slots("player"))
+    crafts = tuple((step.item, step.times, step.recipe_id, tuple(item for item, _ in step.inputs))
+                   for step in bom.steps)
+    seconds = 10.0 + 3.0 * len(crafts) + 2.0 * len(takes)
+    return CraftPlan(takes, crafts, seconds, bom)
+
+
+@dataclass(frozen=True)
+class SmeltPlan:
+    """Plan déterministe d'un but ``smelt`` : objet à cuire, produit, ``count``, combustible choisi et sa quantité,
+    piles à prendre dans la source, durée de cuisson annoncée."""
+
+    item: str
+    product: str
+    count: int
+    fuel: str
+    fuel_count: int
+    takes: tuple
+    cooking_ticks: int
+    duration: float
+    note: str | None = None
+
+
+def _smelting_recipe(book, item, quantity, stock):
+    """``(recette, objet à cuire)`` : ``item`` d'abord comme ingrédient, sinon comme produit (l'ingrédient le mieux
+    approvisionné)."""
+    recipes = book.smelting_of(item)
+    if recipes:
+        return recipes[0], item
+    produced = book.smelting_for(item)
+    best = None
+    for recipe in produced:
+        for candidate in book.alternatives(recipe.cells[0]):
+            key = (-stock[candidate], recipe.id, candidate)
+            if best is None or key < best[0]:
+                best = (key, recipe, candidate)
+    if best is None:
+        raise _Stop("blocked", "no_recipe", item=item)
+    return best[1], best[2]
+
+
+def plan_smelt(book, goal, player, source, version):
+    """``SmeltPlan`` d'un but ``smelt`` d'après les inventaires lus (le coffre ``source`` et le joueur), ou ``_Stop``
+    ``blocked`` : recette inconnue, rien ou trop peu à cuire, combustible manquant (``missing_fuel``), plusieurs
+    combustibles possibles (``choice_unqualified``), place insuffisante."""
+    stock = Counter(player.counts("player"))
+    stock.update(source.counts("container"))
+    unread = player.unknown("player") + source.unknown("container")
+    recipe, raw = _smelting_recipe(book, goal.item, goal.quantity, stock)
+    product = recipe.result
+    if goal.item == raw:
+        wanted = goal.quantity
+    else:  # le produit est demandé : autant de produits que de cuissons (``result_count`` 1 en vanilla)
+        wanted = None if goal.quantity is None else -(-goal.quantity // recipe.result_count)
+    note = None
+    if wanted is None:
+        wanted = min(stock[raw], SMELT_MAX)
+        if stock[raw] > SMELT_MAX:
+            note = f"{stock[raw]} {raw} disponibles : une passe de {SMELT_MAX} seulement."
+    if wanted < 1 or stock[raw] < wanted:
+        need = max(1, wanted)
+        raise _Stop("blocked", "inventory_unreadable" if unread else "missing_materials",
+                    missing=_items(Counter({raw: need - stock[raw]})), unread_cells=unread)
+    cooking = recipe.cooking_time or DEFAULT_COOKING_TIME
+    candidates = [item for item in stock if item in FUEL_TICKS and item not in NOT_AUTOMATIC and stock[item] > 0]
+    options = fuel_options(wanted, stock, cooking, candidates)
+    covered = [option for option in options if option.covered]
+    if len(covered) > 1:
+        raise _Stop("blocked", "choice_unqualified", choices=[{
+            "kind": "fuel", "options": [{"item": o.item, "count": o.count, "wasted_ticks": o.wasted_ticks}
+                                        for o in covered]}])
+    if not covered:
+        raise _Stop("blocked", "inventory_unreadable" if unread else "missing_fuel",
+                    missing=_items(Counter({PREFERRED_FUEL: fuel_needed(wanted, PREFERRED_FUEL, cooking)
+                                            - stock[PREFERRED_FUEL]})),
+                    alternatives=["minecraft:charcoal"], unread_cells=unread)
+    fuel = covered[0]
+    shortfall = Counter()
+    for item, need in ((raw, wanted), (fuel.item, fuel.count)):
+        have = player.counts("player")[item]
+        if need > have:
+            shortfall[item] += need - have
+    takes, missing = _takes({item: source.stacks("container", item) for item in shortfall}, shortfall)
+    if missing:
+        raise _Stop("blocked", "missing_materials", missing=_items(missing))
+    if takes and not _room(takes, player, version):
+        raise _Stop("blocked", "room_insufficient", moving=[{"item": i, "count": n} for i, n in takes],
+                    free_slots=player.free_slots("player"))
+    room = room_for(Counter({product: wanted * recipe.result_count}), version, player.free_slots("player"),
+                    partial=player.partial("player"))
+    if not room.fits and room.slots_needed is not None:
+        raise _Stop("blocked", "room_insufficient", detail=room.reason)
+    duration = cook_duration(wanted, 1, cooking).seconds
+    return SmeltPlan(raw, product, wanted, fuel.item, fuel.count, takes, cooking, duration, note)
+
+
+def night_choice(day, seconds):
+    """Choix « dormir ou continuer » : ``None`` si la tâche de ``seconds`` finit avant la nuit ou si l'heure est
+    inconnue (rien n'est deviné) ; sinon la description du choix (options, verdict, conseil)."""
+    if day is None:
+        return None
+    verdict = finishes_before_night(day, seconds)
+    if verdict.fits is not False:
+        return None
+    return {"kind": "sleep_or_continue", "options": ["sleep", "continue"], "verdict": verdict.to_dict(),
+            "advice": sleep_advice(day, seconds).to_dict()}
+
+
+# ---------------------------------------------------------------------------------------------------
+# Exécution
+# ---------------------------------------------------------------------------------------------------
+
+class GoalRun:
+    """Machine à états d'un but. ``run()`` rend un ``GoalReport`` ; ``phase`` nomme l'état courant, chaque appel de
+    ``advance()`` effectue **un seul pas borné** (une capacité, une lecture, une attente sans entrée ou une
+    décision)."""
+
+    def __init__(self, goal, env, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS,
+                 poll=DEFAULT_POLL):
+        for name, value in (("max_actions", max_actions), ("max_seconds", max_seconds), ("poll", poll)):
+            if type(value) not in (int, float) or value <= 0:
+                raise Uncertain(f"{name} : nombre positif attendu.")
+        self.goal, self.env = goal, env
+        self.max_actions, self.max_seconds, self.poll = max_actions, max_seconds, poll
+        self.actions = 0
+        self.reads = 0
+        self.waits = 0
+        self.steps = []
+        self.started = env.now()
+        self.phase = "start"
+        self.report = None
+        self.player_before = None  # inventaire du joueur à la première lecture
+        self.source_inv = None
+        self.plan = None
+        self.queue = []
+        self.furnace_reads = 0
+        self.remaining = 0.0
+        self.collected = 0
+        self.final_count = None  # ``craft`` : quantité de l'objet dans l'inventaire à la dernière lecture
+        self.smelt_anomaly = None
+        self.deposited = None
+        self.notes = []
+
+    # -- mécanique commune -------------------------------------------------------------------------
+
+    def run(self):
+        try:
+            while True:
+                self._budget()
+                self.advance()
+        except _Stop as stop:
+            return self._finish(stop)
+        except Uncertain as error:  # lecture impossible ou arrêt d'urgence : aucun pas n'est repris
+            code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
+            reason = code if code in ("stopped", "focus_lost") else "observation_unavailable"
+            return self._finish(_Stop("blocked", reason, detail=str(error)))
+
+    def _finish(self, stop):
+        evidence = {"steps": self.steps[-EVIDENCE_STEPS:], "reads": self.reads, "waits": self.waits,
+                    "seconds": round(self.env.now() - self.started, 3), "phase": self.phase, **stop.evidence}
+        self.report = GoalReport(stop.status, stop.reason, tuple(stop.missing), tuple(stop.produced), self.actions,
+                                 evidence)
+        return self.report
+
+    def _budget(self):
+        if self.actions >= self.max_actions:
+            raise _Stop("blocked", "actions_budget_exhausted", max_actions=self.max_actions)
+        if self.env.now() - self.started > self.max_seconds:
+            raise _Stop("blocked", "wall_budget_exhausted", max_seconds=self.max_seconds)
+
+    def advance(self):
+        getattr(self, f"_{self.phase}")()
+
+    def act(self, name, args):
+        """Un pas qui peut émettre une entrée : proposé au moteur, **jamais renvoyé**. Tout autre résultat que
+        ``confirmed`` arrête le but."""
+        self.actions += 1
+        outcome = self.env.propose(name, args)
+        self.steps.append({"n": self.actions, "name": name, "args": args, "status": outcome.status,
+                           **({"reason": outcome.reason} if outcome.status != "confirmed" else {})})
+        if outcome.status == "confirmed":
+            return outcome
+        batch = outcome.data.get("batch") or {}
+        if outcome.status == "uncertain":
+            raise _Stop("uncertain", "effect_unverified", step=name, engine_reason=outcome.reason, batch=batch,
+                        code=outcome.code)
+        code = outcome.code if outcome.code in ("stopped", "focus_lost") else None
+        reason = code or batch.get("reason") or "engine_refused"
+        raise _Stop("blocked", reason, step=name, engine_reason=outcome.reason, code=outcome.code, batch=batch)
+
+    def read(self, what):
+        self.reads += 1
+        return what()
+
+    # -- ouverture d'une station -------------------------------------------------------------------
+
+    def station(self, block, kind):
+        """Un pas vers l'ouverture de ``block`` (``kind`` : ``chest``, ``crafting_table`` ou ``furnace``) : rend
+        ``True`` quand le menu attendu est ouvert (preuve du moteur), sinon ``False`` après un pas (navigation, visée
+        ou ouverture). Un menu autre ou un bloc hors de portée sans capacité pour s'en approcher arrête le but."""
+        env, observation = self.env, self.read(self.env.observe)
+        menu = MENU_OF[kind]
+        if observation.reading.screen != "jeu":
+            opened = (observation.open_chest == block) if kind == "chest" else (env.opened == (kind, tuple(block)))
+            if observation.menu_kind == menu and opened:
+                return True
+            raise _Stop("blocked", "unexpected_screen", screen=observation.reading.screen,
+                        menu=observation.menu_kind, expected=kind)
+        reading = observation.reading
+        aimed = observation.target_type == kind and reading.target is not None and tuple(reading.target) == tuple(block)
+        if aimed and near(reading, block):
+            self.act("open", {})
+            return True
+        name = "target" if near(reading, block) else "navigate"
+        try:
+            self.act(name, {"target": list(block)})
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
+            raise
+        return False
+
+    # -- phases : ``craft`` ------------------------------------------------------------------------
+
+    def _start(self):
+        goal = self.goal
+        self.steps.append({"n": 0, "name": "goal", "kind": type(goal).__name__})
+        if isinstance(goal, CraftGoal):
+            self.phase = "open_source" if goal.source is not None else "open_table"
+        else:
+            self.phase = "open_source"
+
+    def _open_source(self):
+        if self.station(self.goal.source, "chest"):
+            self.phase = "inspect_source"
+
+    def _inspect_source(self):
+        inventory = self.read(self.env.inventory)
+        self.source_inv = inventory
+        if self.player_before is None:
+            self.player_before = inventory.counts("player")
+        if isinstance(self.goal, CraftGoal):
+            self._plan_craft(inventory)
+        else:
+            self._plan_smelt(inventory)
+
+    def _plan_craft(self, inventory):
+        goal = self.goal
+        self.plan = plan_craft(self.env.book, goal, inventory, inventory, self.env.version)
+        choice = night_choice(self.env.day(), self.plan.seconds)
+        if choice is not None:
+            raise _Stop("blocked", "choice_unqualified", choices=[choice])
+        self.queue = list(self.plan.takes)
+        self.steps.append({"n": self.actions, "name": "plan", "takes": [list(t) for t in self.plan.takes],
+                           "crafts": [list(c[:3]) for c in self.plan.crafts]})
+        self.phase = "take"
+
+    def _take(self):
+        if not self.queue:
+            nothing_to_craft = isinstance(self.goal, CraftGoal) and not self.plan.crafts
+            self.phase = "verify_source" if nothing_to_craft else "close_source"
+            return
+        item, count = self.queue.pop(0)
+        self.act("transfer_exact", {"direction": "take", "item": item, "quantity": count})
+
+    def _verify_source(self):
+        """Rien à fabriquer : le but se vérifie sur l'inventaire lu après les prises (menu de la source)."""
+        inventory = self.read(self.env.inventory)
+        self._conclude_craft(inventory, "close_source_end")
+
+    def _close_source(self):
+        self.act("close", {})
+        self.phase = "open_table" if isinstance(self.goal, CraftGoal) else "open_furnace"
+
+    def _close_source_end(self):
+        self.act("close", {})
+        raise self._success()
+
+    def _open_table(self):
+        if self.station(self.goal.table, "crafting_table"):
+            self.phase = "inspect_table"
+
+    def _inspect_table(self):
+        inventory = self.read(self.env.inventory)
+        if self.player_before is None:  # sans source : le stock se lit dans le menu de l'établi
+            self.player_before = inventory.counts("player")
+            self._plan_craft_without_source(inventory)
+            return
+        self.queue = list(self.plan.crafts)
+        self.phase = "craft"
+
+    def _plan_craft_without_source(self, inventory):
+        self.plan = plan_craft(self.env.book, self.goal, inventory, None, self.env.version)
+        choice = night_choice(self.env.day(), self.plan.seconds)
+        if choice is not None:
+            raise _Stop("blocked", "choice_unqualified", choices=[choice])
+        self.queue = list(self.plan.crafts)
+        self.steps.append({"n": self.actions, "name": "plan", "takes": [],
+                           "crafts": [list(c[:3]) for c in self.plan.crafts]})
+        self.phase = "craft"
+
+    def _craft(self):
+        if not self.queue:
+            self.phase = "verify_table"
+            return
+        item, times, recipe, prefer = self.queue.pop(0)
+        self.act("craft", {"item": item, "times": times, "recipe": recipe, "prefer": list(prefer)})
+
+    def _verify_table(self):
+        inventory = self.read(self.env.inventory)
+        self._conclude_craft(inventory, "close_table")
+
+    def _conclude_craft(self, inventory, close):
+        self.final_count = inventory.counts("player")[self.goal.item]
+        self.phase = close
+
+    def _close_table(self):
+        self.act("close", {})
+        raise self._success()
+
+    def _success(self):
+        goal = self.goal
+        if isinstance(goal, CraftGoal):
+            after = self.final_count
+            gained = Counter({goal.item: max(0, after - self.player_before[goal.item])})
+            if after < goal.quantity:
+                return _Stop("blocked", "quantity_not_reached", produced=_items(gained), have=after,
+                             wanted=goal.quantity)
+            return _Stop("succeeded", "goal_reached", produced=_items(gained), have=after)
+        produced = Counter({self.plan.product: self.collected}) if self.collected else Counter()
+        if self.smelt_anomaly is not None:
+            return _Stop("blocked", f"smelt_incomplete:{self.smelt_anomaly}", produced=_items(produced))
+        return _Stop("succeeded", "goal_reached", produced=_items(produced), deposited=self.deposited)
+
+    # -- phases : ``smelt`` ------------------------------------------------------------------------
+
+    def _plan_smelt(self, inventory):
+        self.plan = plan_smelt(self.env.book, self.goal, inventory, inventory, self.env.version)
+        if self.plan.note:
+            self.notes.append(self.plan.note)
+        choice = night_choice(self.env.day(), self.plan.duration + 60.0)
+        if choice is not None:
+            raise _Stop("blocked", "choice_unqualified", choices=[choice])
+        self.queue = list(self.plan.takes)
+        self.steps.append({"n": self.actions, "name": "plan", "item": self.plan.item, "count": self.plan.count,
+                           "fuel": self.plan.fuel, "fuel_count": self.plan.fuel_count, "duration": self.plan.duration,
+                           "takes": [list(t) for t in self.plan.takes]})
+        self.phase = "take"
+
+    def _open_furnace(self):
+        if self.station(self.goal.furnace, "furnace"):
+            self.phase = "start_smelt"
+
+    def _start_smelt(self):
+        plan = self.plan
+        outcome = self.act("smelt", {"item": plan.item, "quantity": plan.count, "fuel": plan.fuel})
+        data = (outcome.data.get("batch") or {}).get("data") or {}
+        self.remaining = float(data.get("deadline_in_seconds") or plan.duration)
+        self.phase = "smelt_wait"
+
+    def _smelt_wait(self):
+        seconds = min(self.poll, max(1.0, self.remaining + 0.5))
+        self.waits += 1
+        self.steps.append({"n": self.actions, "name": "wait", "seconds": round(seconds, 3)})
+        self.env.wait(seconds)
+        self.phase = "smelt_read"
+
+    def _smelt_read(self):
+        outcome = self.read(lambda: self.env.query("smelt_status"))
+        batch = outcome.data
+        phase = batch.get("status")
+        state = (batch.get("data") or {}).get("state") or {}
+        self.steps.append({"n": self.actions, "name": "smelt_status", "phase": phase,
+                           "reason": batch.get("reason") or outcome.reason})
+        if outcome.status != "info":
+            raise _Stop("blocked", "status_refused", engine_reason=outcome.reason)
+        if phase == "refused":
+            raise _Stop("blocked", batch.get("reason") or "no_job", state=state)
+        if phase in (None, "unreadable", "unresolved"):
+            self.furnace_reads += 1
+            if self.furnace_reads >= STATUS_RETRIES:
+                raise _Stop("uncertain", "furnace_unreadable", detail=outcome.reason or batch.get("reason"),
+                            state=state)
+            self.phase = "smelt_wait"
+            self.remaining = 1.0
+            return
+        self.furnace_reads = 0
+        if phase == "cooking":
+            self.remaining = float(state.get("remaining_seconds") or 0.0)
+            self.phase = "smelt_wait"
+        elif phase in ("complete", "late"):
+            if phase == "late":
+                self.smelt_anomaly = state.get("reason") or "late"
+            self.phase = "collect"
+        elif phase == "modified":
+            raise _Stop("blocked", "furnace_modified", state=state)
+        else:
+            raise _Stop("blocked", f"smelt_unexpected:{phase}", state=state)
+
+    def _collect(self):
+        outcome = self.act("collect", {})
+        batch = outcome.data.get("batch") or {}
+        data = batch.get("data") or {}
+        self.collected = int(data.get("collected") or 0)
+        self.smelt_anomaly = (data.get("anomaly") or batch.get("reason") or "partial") \
+            if batch.get("status") == "partial" else None
+        if self.goal.destination == "player":
+            self.phase = "close_furnace_end"
+        else:
+            self.phase = "close_furnace"
+
+    def _close_furnace_end(self):
+        self.act("close", {})
+        raise self._success()
+
+    def _close_furnace(self):
+        self.act("close", {})
+        self.phase = "open_destination"
+
+    def _open_destination(self):
+        if self.station(self.goal.destination, "chest"):
+            self.phase = "inspect_destination"
+
+    def _inspect_destination(self):
+        inventory = self.read(self.env.inventory)
+        product = self.plan.product
+        stacks = inventory.stacks("player", product)
+        target = self.collected
+        picked = subset_sum(stacks, target) if target else ()
+        if picked is None:
+            self.deposited = {"item": product, "moved": 0, "reason": "destination_not_exact"}
+            self.queue = []
+            self.phase = "close_destination"
+            self.smelt_anomaly = self.smelt_anomaly or "deposit_not_exact"
+            return
+        if len(picked) > inventory.free_slots("container") and not inventory.stacks("container", product):
+            raise _Stop("blocked", "room_insufficient", destination=True, produced=_items(Counter({product: target})))
+        self.queue = [(product, count) for count in picked]
+        self.deposited = {"item": product, "moved": sum(picked)}
+        self.phase = "deposit"
+
+    def _deposit(self):
+        if not self.queue:
+            self.phase = "close_destination"
+            return
+        item, count = self.queue.pop(0)
+        self.act("transfer_exact", {"direction": "deposit", "item": item, "quantity": count})
+
+    def _close_destination(self):
+        self.act("close", {})
+        raise self._success()
+
+
+def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS, poll=DEFAULT_POLL):
+    """Déroule ``goal`` (dictionnaire de but) dans ``env`` (``GoalEnv`` : ``config``, ``book``, ``version``, ``opened``,
+    ``observe``, ``propose``, ``query``, ``inventory``, ``day``, ``now``, ``wait``) et rend un ``GoalReport``. Un but
+    invalide, ou des paramètres invalides, donnent un compte rendu ``blocked`` ``invalid_goal`` sans aucune lecture."""
+    try:
+        parsed = parse_goal(goal, env.config)
+        run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+    except Uncertain as error:
+        return GoalReport("blocked", "invalid_goal", evidence={"detail": str(error)})
+    return run.run()
+
+
+__all__ = ["CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome", "SmeltGoal", "SmeltPlan",
+           "find_choices", "night_choice", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt", "run_goal",
+           "subset_sum"]

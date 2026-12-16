@@ -47,9 +47,12 @@ def plan(config, reading, line, size):
     if command == "close" and not args and reading.screen == "coffre":
         return Action(command, keys=("esc",))
     if command in {"open", "sleep"} and not args and reading.screen == "jeu" and reading.empty_hands is True:
-        targets = config.chests if command == "open" else ((config.bed,) if config.bed is not None else ())
+        targets = ((*config.chests, *config.crafting_tables, *config.furnaces) if command == "open"
+                   else ((config.bed,) if config.bed is not None else ()))
         phase = "jour" if command == "open" else "nuit"
-        phase_ok = reading.phase == phase or command == "open" and not config.require_day
+        # Seul un coffre exige le jour (``require_day``) : l'établi et le four déclarés s'ouvrent à toute heure.
+        phase_ok = reading.phase == phase or command == "open" and (
+            not config.require_day or reading.target not in config.chests)
         if phase_ok and reading.target in targets and near(reading, reading.target):
             if command == "sleep" and not config.zone.contains(tuple(v + 0.5 for v in config.bed), 2.5):
                 raise Uncertain("Marge insuffisante autour du lit pour le coucher et le réveil.")
@@ -62,7 +65,9 @@ def plan(config, reading, line, size):
     raise Uncertain("Action incompatible avec la vue, la phase, les mains ou la cible observées.")
 
 
-def verify(config, before, after, action, result=""):
+def verify(config, before, after, action, result="", screen=None):
+    """``screen`` : écran attendu après l'action quand il diffère du tableau par défaut (``open`` d'un établi ou d'un
+    four : « autre », le type du menu étant prouvé par l'appelant)."""
     check_state(config, after)
     if action.label == "sleep":
         # Écran du lit sans position lue (F3 recouvert par le chat) : l'écran du lit est la preuve, la position d'avant
@@ -76,7 +81,7 @@ def verify(config, before, after, action, result=""):
                 "take": "coffre", "deposit": "coffre"}
     if action.label == "sleep" and after.screen == "jeu" and after.phase == "jour" and result == "reveil":
         return
-    if after.screen != expected.get(action.label, "jeu"):
+    if after.screen != (screen or expected.get(action.label, "jeu")):
         raise Uncertain("L’écran attendu n’a pas été confirmé.")
     if action.point is not None and not result.strip():
         raise Uncertain("Le transfert doit être confirmé dans les deux inventaires.")

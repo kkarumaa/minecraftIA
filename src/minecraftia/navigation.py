@@ -22,6 +22,10 @@ class Action:
     item: str | None = None
     quantity: int | None = None
     direction: str | None = None
+    # Capacités internes de sous-mission (E8.5 lot 1) : combustible imposé, recette retenue, variantes préférées.
+    fuel: str | None = None
+    recipe: str | None = None
+    prefer: tuple = ()
 
 
 def check_state(config, reading):

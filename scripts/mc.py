@@ -149,7 +149,7 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     ``screen`` de la configuration, dossier de trace, fenêtre choisie sans ambiguïté (``--hwnd`` ou critères).
     Rend ``(control, config, hwnd, reports)``. ``operator`` : session d'opérateur, qui exécute aussi ``sleep`` (E8.4).
     Les dépendances de plateforme se remplacent pour les tests."""
-    from runtime.screen_control import OPERATOR_QUALIFIED, SESSION_QUALIFIED, build_screen_control
+    from runtime.screen_control import INTERNAL_QUALIFIED, OPERATOR_QUALIFIED, SESSION_QUALIFIED, build_screen_control
 
     from minecraftia.state import load_pause_stops_time, load_screen_config
 
@@ -175,6 +175,12 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
                     require_day=config.require_day, pause_stops_time=load_pause_stops_time(args.config))
     if trace_dir is not None:
         control.trace_dir = trace_dir
+    # E8.5 lot 1 : capacités internes de sous-mission (craft, smelt, collect) et livre de recettes de la session, lu
+    # à la première utilisation (même source que la commande ``craft`` de ``screen-session``). Jamais au catalogue de la
+    # manageuse : ``Engine.propose`` ne les accepte qu'avec ``internal=True``, que le protocole ne passe pas.
+    if hasattr(control, "internal"):  # un contrôleur de test minimal n'a pas ces attributs
+        control.internal = frozenset(INTERNAL_QUALIFIED)
+        control.recipe_book = lambda: session_recipe_book(args.config, control)
     return control, config, hwnd, reports
 
 

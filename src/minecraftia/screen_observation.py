@@ -330,7 +330,8 @@ class ScreenObservation:
         return Observation(session_id=self.session_id, tick=self.seq, reading=reading,
                            captured_at=self.captured_at, size=(width, height), target_type=target_type,
                            open_chest=open_chest, chest_slots=chest, player_slots=player,
-                           cursor_empty=cursor_empty, metadata=metadata, unidentified=unidentified)
+                           cursor_empty=cursor_empty, metadata=metadata, unidentified=unidentified,
+                           menu_kind=None if interface is Interface.WORLD else interface.value)
 
     def field_is_current(self, field):
         return field.ok and field.captured_at is not None and field.captured_at >= self.captured_at

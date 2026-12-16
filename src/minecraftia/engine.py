@@ -25,8 +25,8 @@ RULES = {
     "look": ("Ajuster brièvement la caméra.", {"dx": integer(-12, 12), "dy": integer(-12, 12)}),
     "navigate": ("Faire un pas vers un bloc connu sur le trajet dégagé du backend.", {"target": BLOCK}),
     "target": ("Viser un bloc connu et à portée.", {"target": BLOCK}),
-    "open": ("Ouvrir de jour le coffre autorisé effectivement visé.", {}),
-    "close": ("Quitter le coffre avec le curseur vide.", {}),
+    "open": ("Ouvrir le coffre (de jour), l'établi ou le four autorisé effectivement visé.", {}),
+    "close": ("Quitter le coffre, l'établi ou le four avec le curseur vide.", {}),
     "sleep": ("Utiliser de nuit le lit autorisé et effectivement visé.", {}),
     "transfer_exact": ("Transférer une quantité exacte et vérifier les deux inventaires.", {
         "direction": {"type": "string", "enum": ["take", "deposit"]},
@@ -40,18 +40,62 @@ ACTION_EVIDENCE = {
              "Déplacement vers l’avant dans la marge, caméra stable, joueur arrêté."),
     "look": ("Vue de jeu, deltas non nuls dans les limites et hors butée.",
              "Position stable, variation des angles dans le sens demandé."),
-    "navigate": ("Bloc autorisé, trajet dégagé et marge du pas. Un coffre exige le jour.",
+    "navigate": ("Bloc autorisé (coffre, lit, établi, four), trajet dégagé et marge du pas. Un coffre exige le jour.",
                  "Un pas horizontal d’au plus un bloc dans la direction du bloc, dans la zone."),
-    "target": ("Bloc autorisé à portée en vue de jeu. Un coffre exige le jour.",
+    "target": ("Bloc autorisé (coffre, lit, établi, four) à portée en vue de jeu. Un coffre exige le jour.",
                "Position stable, coordonnées et type du bloc visé confirmés."),
-    "open": ("Jour, vue de jeu, mains vides et coffre autorisé effectivement visé à portée.",
-             "Position et caméra stables, menu du même coffre."),
-    "close": ("Menu de coffre, curseur vide.", "Position et caméra stables, retour en vue de jeu."),
+    "open": ("Vue de jeu, mains vides et bloc autorisé effectivement visé à portée, relu par F3 (coffre, de jour ; "
+             "établi ou four déclarés).",
+             "Position et caméra stables, menu du même coffre, ou menu d'établi ou de four reconnu."),
+    "close": ("Menu de coffre, d'établi ou de four, curseur vide.",
+              "Position et caméra stables, retour en vue de jeu."),
     "sleep": ("Nuit, mains vides, lit autorisé visé à portée avec marge de réveil.",
               "Sommeil ou cycle sommeil/réveil observé dans la marge du lit."),
     "transfer_exact": ("Jour, coffre autorisé identifié à portée, curseur vide, stocks et place vérifiés.",
                        "Même menu, curseur vide, variations opposées exactes des deux inventaires."),
 }
+
+
+# Capacités **internes** (E8.5 lot 1) : réservées aux sous-missions de l'agent local, validées par le même circuit que
+# le catalogue (``Engine.propose(..., internal=True)``) mais jamais listées dans ``Engine.capabilities()`` (catalogue de
+# la manageuse) ni atteignables sans ``internal=True`` (le protocole JSON/MCP ne le passe jamais). Paramètres
+# ``optional`` : absents admis. ``craft`` compte des **fabrications** (``times``), pas des produits.
+INTERNAL_RULES = {
+    "craft": ("Fabriquer ``times`` fois une recette dans l'établi ouvert par le moteur.", {
+        "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "times": integer(1, 2304),
+        "recipe": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True},
+        "prefer": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "optional": True}}),
+    "smelt": ("Charger le four ouvert par le moteur et démarrer la cuisson (réponse immédiate, aucune attente).", {
+        "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "quantity": integer(1, 64),
+        "fuel": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True}}),
+    "collect": ("Prendre la sortie du four ouvert par le moteur quand tout est cuit ou l'échéance passée.", {}),
+}
+INTERNAL_READS = {"smelt_status": "Lire sans entrée l'état de la cuisson mémorisée du four ouvert par le moteur."}
+INTERNAL_EVIDENCE = {
+    "craft": ("Établi ouvert par le moteur (menu d'établi reconnu), curseur vide, grille et résultat vides, stock et "
+              "place vérifiés, case résultat lue avant la prise.",
+              "Lot prouvé par une lecture complète distincte : consommation et produits exacts, grille vide."),
+    "smelt": ("Four ouvert par le moteur, curseur vide, entrée, combustible et place vérifiés.",
+              "Chargement exact prouvé, démarrage prouvé (flamme, flèche ou conservation), tâche mémorisée."),
+    "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
+                "Sortie prise par un Maj + clic, conservation prouvée par lecture complète."),
+}
+STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
+INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
+
+
+def station_kind(config, block):
+    """``chest``, ``crafting_table`` ou ``furnace`` si ``block`` est déclaré dans la configuration, sinon ``None``."""
+    block = None if block is None else tuple(block)
+    if block is None:
+        return None
+    if block in config.chests:
+        return "chest"
+    if block in config.crafting_tables:
+        return "crafting_table"
+    if block in config.furnaces:
+        return "furnace"
+    return None
 
 
 class Stopped(Uncertain):
@@ -120,10 +164,13 @@ class Observation:
     known_stocks: dict | None = None
     metadata: dict | None = None
     unidentified: Unidentified | None = None  # interne : jamais dans ``public()`` (protocole v1 inchangé)
+    # interne (E8.5 lot 1) : type du menu lu (``chest``, ``crafting``, ``furnace``, ``inventory``, ``bed``…), ``None``
+    # en vue de jeu ; jamais dans ``public()``.
+    menu_kind: str | None = None
 
     def public(self):
         state = asdict(replace(self, unidentified=None))
-        del state["captured_at"], state["unidentified"]
+        del state["captured_at"], state["unidentified"], state["menu_kind"]
         if self.reading.screen == "jeu":
             # En vue de jeu, il n'y a pas de curseur d'inventaire : inconnu / non applicable (ajout v1, 2026-12-15).
             # La valeur interne reste fausse (le sens sûr) : aucune garde ne change, ``close`` et ``open`` exigent
@@ -234,13 +281,19 @@ def unidentified_message(item, blockers):
 
 
 def parameters(name, args):
-    specs = RULES[name][1]
-    if not isinstance(args, dict) or args.keys() != specs.keys():
+    specs = (RULES[name] if name in RULES else INTERNAL_RULES[name])[1]
+    required = {key for key, spec in specs.items() if not spec.get("optional")}
+    if not isinstance(args, dict) or not required <= args.keys() <= specs.keys():
         raise Uncertain("Paramètres obligatoires ou clés inattendues.")
     for key, spec in specs.items():
+        if key not in args:
+            continue
         value = args[key]
         if spec["type"] == "integer":
             valid = type(value) is int and spec["minimum"] <= value <= spec["maximum"]
+        elif spec["type"] == "array" and spec["items"]["type"] == "string":
+            valid = (isinstance(value, (list, tuple)) and len(value) <= spec["maxItems"]
+                     and all(isinstance(part, str) and ITEM.fullmatch(part) for part in value))
         elif spec["type"] == "array":
             valid = all(type(part) is int for part in vector(value, 3))
         else:
@@ -256,15 +309,28 @@ def block_center(block):
     return tuple(value + 0.5 for value in block)
 
 
-def plan_observed(config, state, name, args):
+def plan_observed(config, state, name, args, opened=None):
+    """Action planifiée pour ``name`` d'après ``state``. ``opened`` : ``(type, bloc)`` de l'établi ou du four ouvert
+    **par le moteur** (``Engine.opened``), exigé par les capacités internes ``craft``, ``smelt`` et ``collect``."""
     reading = state.reading
     check_state(config, reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
+    if name in INTERNAL_RULES:
+        menu = INTERNAL_MENU[name]
+        kind = {"crafting": "crafting_table", "furnace": "furnace"}[menu]
+        if (reading.screen != "autre" or state.menu_kind != menu or opened is None or opened[0] != kind
+                or station_kind(config, opened[1]) != kind):
+            raise Uncertain(f"{name} exige le menu {menu} d'un bloc déclaré, ouvert par le moteur.")
+        if not state.cursor_empty:
+            raise Uncertain("Le curseur doit être prouvé vide.")
+        return Action(name, item=args.get("item"), quantity=args.get("times", args.get("quantity")),
+                      fuel=args.get("fuel"), recipe=args.get("recipe"), prefer=tuple(args.get("prefer", ())))
     if name in {"navigate", "target"}:
         target = tuple(args["target"])
-        if (reading.screen != "jeu" or target not in (*config.chests, config.bed)
-                or config.require_day and reading.phase != "jour" and target != config.bed):
+        kind = "bed" if target == config.bed else station_kind(config, target)
+        if (reading.screen != "jeu" or kind is None
+                or config.require_day and reading.phase != "jour" and kind == "chest"):
             raise Uncertain("Ce bloc ne peut pas être approché ou visé dans ce contexte.")
         if name == "target" and not near(reading, target):
             raise Uncertain("Bloc hors de portée.")
@@ -289,14 +355,25 @@ def plan_observed(config, state, name, args):
         if source.get(args["item"], 0) < args["quantity"]:
             raise Uncertain("Stock source insuffisant.")
         return Action(name, target=state.open_chest, **args)
-    if name in {"open", "sleep"} and state.target_type != {"open": "chest", "sleep": "bed"}[name]:
-        raise Uncertain("Le type du bloc visé doit être confirmé.")
     if name == "open":
+        # Le bloc visé (type lu par F3) doit être déclaré **sous ce type** : un autre bloc ou un bloc hors configuration
+        # est refusé avant toute entrée.
+        if (state.target_type not in STATION_MENU or reading.target is None
+                or station_kind(config, reading.target) != state.target_type):
+            raise Uncertain("Le type du bloc visé doit être confirmé et le bloc déclaré dans la configuration.")
+    elif name == "sleep" and state.target_type != "bed":
+        raise Uncertain("Le type du bloc visé doit être confirmé.")
+    if name == "open" and state.target_type == "chest":
         partner = (state.metadata or {}).get("target_chest_partner")
         if partner is not None and partner not in config.chests:
             raise Uncertain("Les deux moitiés du double coffre doivent être autorisées.")
     if name == "close" and not state.cursor_empty:
         raise Uncertain("La fermeture exige un curseur vide.")
+    if name == "close" and reading.screen == "autre":
+        declared = {"crafting": config.crafting_tables, "furnace": config.furnaces}.get(state.menu_kind)
+        if not declared:
+            raise Uncertain("Ce menu n'est ni un coffre, ni un établi ou un four déclarés.")
+        return Action("close", keys=("esc",))
     line = " ".join((name, *(str(args[key]) for key in RULES[name][1])))
     action = plan(config, reading, line, state.size)
     return replace(action, target=reading.target) if name in {"open", "sleep"} else action
@@ -320,7 +397,7 @@ def verify_observed(config, before, after, action):
                 or dx * vx + dz * vz < 0.95 * distance * remaining):
             raise Uncertain("Le pas observé ne correspond pas au trajet prévu.")
     elif action.label == "target":
-        expected = "bed" if action.target == config.bed else "chest"
+        expected = "bed" if action.target == config.bed else station_kind(config, action.target)
         if (new.screen != "jeu" or new.target != action.target or after.target_type != expected
                 or math.dist(old.position, new.position) > POSITION_ERROR):
             raise Uncertain("La cible attendue n’est pas confirmée.")
@@ -344,10 +421,20 @@ def verify_observed(config, before, after, action):
                 del expected[action.item]
             if known_counts(later) != expected:
                 raise Uncertain("Les deux inventaires ne confirment pas le transfert exact.")
+    elif action.label in INTERNAL_RULES:
+        # Capacités internes : le menu reste le même (type et fenêtre), rien ne bouge ; l'effet lui-même est prouvé par
+        # le backend (``effect_proven``, lecture complète du lot) dans ``Engine.confirm``.
+        verify_motion(config, old, new, action)
+        if new.screen != "autre" or after.menu_kind != before.menu_kind or not after.cursor_empty:
+            raise Uncertain("Le menu a changé ou le curseur contient un objet.")
     else:
         wake = "reveil" if new_meta.get("sleep_and_wake_confirmed") is True else ""
-        verify(config, old, new, action, wake)
-        if action.label == "open":
+        station = action.label == "open" and station_kind(config, action.target) in ("crafting_table", "furnace")
+        verify(config, old, new, action, wake, screen="autre" if station else None)
+        if station:
+            if after.menu_kind != STATION_MENU[station_kind(config, action.target)]:
+                raise Uncertain("Le menu ouvert n'est pas celui du bloc visé.")
+        elif action.label == "open":
             expected = {action.target, old_meta.get("target_chest_partner")}
             observed = {after.open_chest, new_meta.get("open_chest_partner")}
             if expected != observed or after.open_chest is None:
@@ -356,7 +443,7 @@ def verify_observed(config, before, after, action):
 
 def same_evidence(first, second):
     fields = ("session_id", "size", "target_type", "open_chest",
-              "chest_slots", "player_slots", "cursor_empty")
+              "chest_slots", "player_slots", "cursor_empty", "menu_kind")
     old_meta, new_meta = first.metadata or {}, second.metadata or {}
     if comparable_slots(first) != comparable_slots(second):  # piles non identifiées : champ public ``None``
         return False
@@ -379,17 +466,44 @@ class Engine:
         self.pending = None
         self.started = False
         self.mission_checkpoints = {}
+        self.opened = None  # ``(type, bloc)`` de l'établi ou du four ouvert **par le moteur** (E8.5 lot 1)
+        self._proposed = None  # action de la proposition en cours, pour suivre ``opened``
 
-    def permits(self, name):
+    def permits(self, name, *, internal=False):
+        """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
+        n'existent que pour lui) ; le catalogue de la manageuse n'en passe jamais."""
+        if name in INTERNAL_RULES or name in INTERNAL_READS:
+            offered = getattr(self.backend, "internal_capabilities", ())
+            stations = self.config.crafting_tables if name == "craft" else self.config.furnaces
+            return internal and name in offered and bool(stations)
         if name not in RULES or name not in self.backend.capabilities:
             return False
         if name == "sleep":
             return self.config.bed is not None
-        if name in {"open", "transfer_exact"}:
+        if name == "open":
+            return bool(self.config.chests or self.config.crafting_tables or self.config.furnaces)
+        if name == "transfer_exact":
             return bool(self.config.chests)
         if name in {"target", "navigate"}:
-            return self.config.bed is not None or bool(self.config.chests)
+            return (self.config.bed is not None or bool(self.config.chests or self.config.crafting_tables
+                                                        or self.config.furnaces))
         return True
+
+    def internal_capabilities(self):
+        """Capacités internes offertes aux sous-missions (même forme que ``capabilities``) : jamais au catalogue de la
+        manageuse."""
+        entries = []
+        for name, (description, specs) in INTERNAL_RULES.items():
+            if self.permits(name, internal=True):
+                entries.append({
+                    "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
+                    "evidence": INTERNAL_EVIDENCE[name][1],
+                    "reconcile": "Relire sans clic l'effet du lot ; jamais de renvoi.",
+                    "qualification": getattr(self.backend, "qualification", "backend_declared"),
+                    "parameters": {"type": "object", "properties": specs,
+                                   "required": [key for key, spec in specs.items() if not spec.get("optional")],
+                                   "additionalProperties": False}})
+        return entries
 
     def capabilities(self):
         limits = getattr(self.backend, "capability_limits", None)
@@ -419,6 +533,9 @@ class Engine:
         ):
             raise Uncertain("La session ou la séquence des observations a changé.")
         self.latest = state
+        if self.opened is not None and (
+                state.reading.screen == "jeu" or state.menu_kind != STATION_MENU.get(self.opened[0])):
+            self.opened = None  # le menu ouvert par le moteur n'est plus à l'écran
         if not self.started and self.capabilities():
             check_state(self.config, state.reading)
             if (state.reading.screen not in ("jeu", "coffre")
@@ -436,13 +553,41 @@ class Engine:
         if after.tick <= before.tick or after.captured_at < before.captured_at:
             raise Uncertain("Aucune observation distincte après l’action.")
         verify_observed(self.config, before, after, action)
+        if action.label in INTERNAL_RULES:
+            proof = getattr(self.backend, "effect_proven", None)
+            if proof is None:
+                raise Uncertain("Le backend ne prouve pas l'effet de cette capacité interne.")
+            proof(action, before, after)  # ``Uncertain`` si le lot n'est pas prouvé par sa lecture complète
         return after.public()
 
-    def propose(self, name, args, observation, *, before_execute=None):
+    def _track_opened(self, action):
+        """Suit l'établi ou le four ouvert par le moteur : ``open`` confirmé, ``close`` confirmé."""
+        if action.label == "open":
+            kind = station_kind(self.config, action.target)
+            self.opened = (kind, tuple(action.target)) if kind in ("crafting_table", "furnace") else None
+        elif action.label == "close":
+            self.opened = None
+
+    def query(self, name):
+        """Lecture interne sans entrée (``smelt_status``), même précondition que ``craft`` : four ouvert par le moteur.
+        Rend le dictionnaire du backend, ou lève ``Uncertain`` (aucune lecture ne sert alors de preuve)."""
+        if name not in INTERNAL_READS or not self.permits(name, internal=True):
+            raise Uncertain("Lecture indisponible dans cette session.")
+        if self.pending is not None:
+            raise Uncertain("Réconcilier l’effet incertain avant toute lecture de cuisson.")
+        self.backend.guard()
+        state = self.observe()
+        check_state(self.config, state.reading)
+        if (state.reading.screen != "autre" or state.menu_kind != INTERNAL_MENU[name] or self.opened is None
+                or self.opened[0] != "furnace"):
+            raise Uncertain("Le four doit être ouvert par le moteur.")
+        return self.backend.read_smelt_status()
+
+    def propose(self, name, args, observation, *, before_execute=None, internal=False):
         def authorize():
             if self.pending is not None:
                 raise Uncertain("Réconcilier l’effet incertain avant toute autre action.")
-            if not isinstance(name, str) or not self.permits(name):
+            if not isinstance(name, str) or not self.permits(name, internal=internal):
                 raise Uncertain("Capacité indisponible dans cette session.")
             self.backend.guard()
             if (not isinstance(observation, Observation)
@@ -452,7 +597,7 @@ class Engine:
             before = self.observe()
             if not same_evidence(observation, before):
                 raise Uncertain("L’état a changé depuis la proposition.")
-            action = plan_observed(self.config, before, name, parameters(name, args))
+            action = plan_observed(self.config, before, name, parameters(name, args), self.opened)
             validate = getattr(self.backend, "validate", None)
             if validate is not None:
                 validate(action, before)
@@ -480,6 +625,7 @@ class Engine:
         def execute(prepared):
             before, action = prepared
             self.pending = prepared
+            self._proposed = action
             try:
                 self.backend.execute(action, before)
             except Exception as error:
@@ -491,6 +637,8 @@ class Engine:
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
         if outcome.status == "confirmed":
             self.pending = None
+            if self._proposed is not None:
+                self._track_opened(self._proposed)
             return {"status": "confirmed", "observation": outcome.value}
         if isinstance(outcome.error, KeyboardInterrupt):
             raise outcome.error
@@ -516,7 +664,9 @@ class Engine:
             observation = self.confirm(*self.pending)
         except (ValueError, RuntimeError, OSError) as exc:
             return {"status": "uncertain", "reason": str(exc)}
+        _, action = self.pending
         self.pending = None
+        self._track_opened(action)
         released = getattr(self.backend, "after_reconcile", None)
         if released is not None:  # la preuve des deux inventaires libère aussi l'attente propre au backend
             released()

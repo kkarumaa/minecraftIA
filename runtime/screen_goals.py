@@ -1,0 +1,122 @@
+"""Environnement de l'exécuteur de buts sur le backend écran (E8.5 lot 1, simulation seulement).
+
+``ScreenGoalEnv`` relie ``minecraftia.goals.run_goal`` à un ``Engine`` et à son ``ScreenControl`` : les pas partent par
+``Engine.propose(..., internal=True)`` (même circuit de validation que le catalogue), les lectures de menu par la
+lecture complète curseur garé de ``runtime.screen_batch.Batch`` (aucun clic), l'attente est une suite de pauses gardées
+(F8, fichier d'arrêt, garde de la fenêtre) sans aucune entrée. Rien n'est renvoyé : le moteur garde l'effet incertain.
+"""
+
+from __future__ import annotations
+
+from runtime.minecraft_control import ControlError
+from runtime.screen_batch import Batch
+
+from minecraftia.crafting_actions import player_slots
+from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
+from minecraftia.goals import Inventory, Outcome
+from minecraftia.screen_input import InputRefused
+from minecraftia.state import Uncertain
+
+WAIT_SLICE = 0.25  # s entre deux gardes pendant une attente
+
+
+def _cell(slot):
+    """Case normalisée : ``None``, ``(objet, quantité)`` ou ``False`` (non lue ou non identifiée)."""
+    if slot is None:
+        return None
+    if isinstance(slot, UnidentifiedStack) or slot is False:
+        return False
+    return tuple(slot)
+
+
+class ScreenGoalEnv:
+    """``GoalEnv`` du backend écran : ``engine`` (``Engine`` ou ``LearningEngine`` de la session) et son ``control``."""
+
+    def __init__(self, engine, control):
+        self.engine, self.control = engine, control
+        self.config = engine.config
+
+    # -- données de session ----------------------------------------------------------------------------
+
+    @property
+    def book(self):
+        return self.control._recipes()  # InputRefused si aucun livre n'est branché : la session le dit
+
+    @property
+    def version(self):
+        return self.control._client_version()
+
+    @property
+    def opened(self):
+        return self.engine.opened
+
+    def day(self):
+        estimate = getattr(self.control, "day_estimate", None)
+        return None if estimate is None else estimate()
+
+    def now(self):
+        return self.control.inputs.clock()
+
+    # -- lectures ---------------------------------------------------------------------------------------
+
+    def observe(self):
+        return self.engine.observe()
+
+    def inventory(self):
+        """Contenu du menu ouvert : coffre (observation du moteur), établi ou four (lecture complète garée)."""
+        state = self.engine.observe()
+        if state.menu_kind == "chest":
+            return Inventory("chest", tuple(_cell(slot) for slot in inventory_view(state, "chest")),
+                             tuple(_cell(slot) for slot in inventory_view(state, "player")))
+        if state.menu_kind not in ("crafting", "furnace"):
+            raise Uncertain("Aucun coffre, établi ou four ouvert : inventaire illisible.")
+        try:
+            _, view = Batch(self.control, "inventory").read_parked()
+        except InputRefused as error:
+            raise Uncertain(f"Lecture du menu impossible : {error}") from error
+        size = len(view.contents)
+        mine = set(player_slots(view.kind, size))
+        return Inventory(view.kind.value, tuple(_cell(view.contents[i]) for i in range(size) if i not in mine),
+                         tuple(_cell(view.contents[i]) for i in sorted(mine)))
+
+    def query(self, name):
+        try:
+            return Outcome("info", data=self.engine.query(name))
+        except Stopped:
+            raise
+        except Uncertain as error:
+            return Outcome("refused", str(error), getattr(error, "code", ""))
+
+    # -- pas ---------------------------------------------------------------------------------------------
+
+    def propose(self, name, args):
+        """Un pas proposé au moteur sur une observation neuve ; jamais renvoyé. ``batch`` : détail du lot du backend."""
+        internal = name in ("craft", "smelt", "collect")
+        if internal:
+            self.control.last_batch = None
+        observation = self.engine.observe()
+        result = self.engine.propose(name, args, observation, internal=True)
+        data = {}
+        batch = self.control.last_batch if internal else None
+        if batch is not None:
+            data["batch"] = batch.to_dict()
+        return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
+                       data)
+
+    def wait(self, seconds):
+        """Attente **sans entrée**, par tranches gardées : F8, fichier d'arrêt et garde de la fenêtre à chaque tour."""
+        desktop, clock = self.control.inputs.desktop, self.control.inputs.clock
+        end = clock() + seconds
+        while True:
+            try:
+                desktop.check_stop()
+            except ControlError as error:  # F8 ou fichier d'arrêt : fin du but, rien n'est repris
+                raise Stopped(str(error)) from error
+            self.control.guard()
+            left = end - clock()
+            if left <= 0:
+                return
+            self.control._pause(min(WAIT_SLICE, left))
+
+
+__all__ = ["ScreenGoalEnv"]

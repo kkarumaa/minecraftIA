@@ -146,6 +146,9 @@ F8_VK = 0x77
 SESSION_QUALIFIED = ("open", "close", "transfer_exact")  # actions du moteur que la session exécute (essai opérateur)
 # Session d'opérateur seulement (E8.4) : ``sleep`` s'y ajoute ; ``json`` et ``mcp --screen`` gardent SESSION_QUALIFIED.
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
+# Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
+# (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. Simulation seulement.
+INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status")
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
@@ -791,7 +794,7 @@ class ScreenControl:
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
-                 open_settle=OPEN_SETTLE, hover_budget=None):
+                 open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None):
         if (not isinstance(inputs, ScreenInputs) or hover_budget is not None
                 and (type(hover_budget) is not int or hover_budget < 0)
                 or not hasattr(observer, "observe") or settle < 0
@@ -799,6 +802,11 @@ class ScreenControl:
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
         self.observer, self.inputs, self.qualified = observer, inputs, frozenset(qualified)
+        # E8.5 lot 1 : capacités internes exécutables (``INTERNAL_QUALIFIED``) et livre de recettes de la session
+        # (appelable sans argument, lu à la première utilisation ; même source que ``screen-session``).
+        self.internal = frozenset(internal)
+        self.recipe_book = recipe_book
+        self._book = None
         self.limits, self.settle = limits, settle
         self.fixed, self.policy = fixed, policy
         # Sans planificateur fourni : ``open``, ``close`` et ``look`` selon le profil courant du client (E6.4) ; seules
@@ -876,6 +884,14 @@ class ScreenControl:
     def capabilities(self):
         """Capacités offertes par la dernière lecture **et** qualifiées pour l'exécution."""
         return tuple(name for name in self.observer.capabilities if name in self.qualified)
+
+    @property
+    def internal_capabilities(self):
+        """Capacités internes offertes : qualifiées pour cette session et un menu lu (``close`` offert par la dernière
+        lecture : menu reconnu, curseur lu). Lues par ``Engine.permits(..., internal=True)``."""
+        if "close" not in self.observer.capabilities:
+            return ()
+        return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal)
 
     def capability_limits(self, name):
         limits = dict(self.observer.capability_limits(name))
@@ -973,6 +989,9 @@ class ScreenControl:
         ``transfer_exact`` du catalogue n'a pas de plan fixé d'avance : sa case source vient de l'observation."""
         if self.stack_pending is not None:  # un clic de case reste sans preuve : aucune autre entrée (jamais de renvoi)
             raise InputRefused("pending", "Un clic de case reste sans preuve : réconcilier d'abord, aucune entrée.")
+        if getattr(action, "label", None) in INTERNAL_QUALIFIED:
+            self._internal_request(action)  # refus avant toute entrée ; la lecture complète du lot refuse le reste
+            return
         if getattr(action, "label", None) == "transfer_exact":
             self._transfer_source(action, before)
             return
@@ -984,6 +1003,9 @@ class ScreenControl:
         ``transfer_exact`` (E6.5) : Maj + clic gardé de la pile entière (``transfer_slot``), prouvé par relecture. Un
         refus sans entrée lève ``InputRefused`` (le moteur rend ``refused``) ; une entrée émise dont l'effet n'est pas
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
+        if getattr(action, "label", None) in INTERNAL_QUALIFIED:
+            self._execute_internal(action)
+            return
         if getattr(action, "label", None) == "transfer_exact":
             result = self._stack("transfer_exact", self._transfer_source(action, before), catalogue=(action, before))
             if result.status == "done":
@@ -1003,11 +1025,92 @@ class ScreenControl:
             self._track_open(self.last_input.ended_at, action.label)
         self._settle()
 
+    # -- capacités internes de sous-mission (E8.5 lot 1) ------------------------------------------------
+
+    def _internal_request(self, action):
+        """Prépare la requête de ``action`` (``craft``, ``smelt``, ``collect``) : ``(livre, recettes)`` ou rien. Refuse
+        avant toute entrée (``InputRefused``) : capacité non qualifiée, entretien suspendu, lot en attente, livre
+        absent ou illisible, recette inconnue."""
+        name = action.label
+        if name not in self.internal:
+            raise InputRefused("not_qualified", f"Aucune exécution qualifiée pour {name} (ScreenControl).")
+        if self.suspended is not None:
+            raise InputRefused("pending", "L'entretien est suspendu : aucune entrée.")
+        if self.batch_pending is not None:
+            raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
+        if name == "collect":
+            return None, ()
+        book = self._recipes()
+        if name == "smelt":
+            return book, ()
+        if action.recipe is not None:
+            recipe = book.recipes.get(action.recipe)
+            if recipe is None or recipe.result != action.item or recipe.kind not in ("shaped", "shapeless"):
+                raise InputRefused("recipe_unknown", f"Recette {action.recipe} inconnue ou qui ne produit pas "
+                                                     f"{action.item}.")
+            return book, (recipe,)
+        candidates = book.recipes_for(action.item)
+        if not candidates:
+            raise InputRefused("recipe_unknown", f"Aucune recette façonnée ou sans forme pour {action.item}.")
+        return book, candidates
+
+    def _recipes(self):
+        if self._book is None:
+            if self.recipe_book is None:
+                raise InputRefused("no_recipe_book", "Aucun livre de recettes branché sur cette session.")
+            try:
+                self._book = self.recipe_book()
+            except (Uncertain, OSError, ValueError) as error:
+                raise InputRefused("recipes_unreadable", f"Recettes illisibles : {error}") from error
+        return self._book
+
+    def _execute_internal(self, action):
+        """Exécute le lot de ``action`` par les implémentations existantes (``craft_items``, ``smelt_items``,
+        ``collect_smelt``), qui lisent, jouent et prouvent le lot elles-mêmes. Refus sans entrée : ``InputRefused`` ;
+        lot non prouvé (partiel, restauré, suspendu, interrompu) : ``Uncertain``, effet en attente, jamais de renvoi."""
+        book, candidates = self._internal_request(action)
+        self.last_batch = None
+        if action.label == "craft":
+            result = self.craft_items(candidates, action.quantity, book=book, prefer=action.prefer)
+        elif action.label == "smelt":
+            result = self.smelt_items(action.item, action.quantity, book=book, fuel=action.fuel)
+        else:
+            result = self.collect_smelt()
+        self.last_batch = result
+        if result.status == "refused" and result.clicks == 0 and not result.data.get("crafted"):
+            raise InputRefused(result.reason, result.detail or f"{action.label} refusé : {result.reason}.")
+        if result.status not in ("done", "in_progress", "partial") or (
+                result.status == "partial" and action.label != "collect"):
+            raise Uncertain(f"{action.label} non prouvé ({result.status} : {result.reason}) : relire sans renvoyer.")
+
+    def effect_proven(self, action, before, after):
+        """Preuve de l'effet d'une capacité interne, lue dans le dernier lot : ``Uncertain`` sinon. Appelée par
+        ``Engine.confirm`` après la vérification de l'observation distincte (même menu, même fenêtre)."""
+        result = self.last_batch
+        if (result is None or result.action != action.label or self.batch_pending is not None
+                or self.suspended is not None):
+            raise Uncertain("Le lot n'est pas prouvé par une lecture complète.")
+        if action.label == "craft":
+            proven = result.status == "done" and result.data.get("crafted") == action.quantity
+        elif action.label == "smelt":
+            proven = (result.status == "in_progress" and self.smelt_job is not None
+                      and self.smelt_job.confirmed)
+        else:
+            proven = result.status in ("done", "partial")
+        if not proven:
+            raise Uncertain(f"{action.label} non prouvé ({result.status} : {result.reason}).")
+
+    def read_smelt_status(self):
+        """Lecture seule demandée par ``Engine.query`` : ``smelt_status`` en dictionnaire."""
+        return self.smelt_status().to_dict()
+
     def before_reconcile(self):
         """Crochet de ``Engine.reconcile`` : relit sans aucun bouton l'effet du dernier clic de case resté sans preuve
         (pointeur garé d'abord), avant que le moteur relise les deux inventaires. Jamais de renvoi."""
         if self.stack_pending is not None:
             self.reconcile_stack()
+        if self.batch_pending is not None:
+            self.last_batch = self.reconcile_batch()
 
     def after_reconcile(self):
         """Crochet de ``Engine.reconcile`` après une preuve **confirmée** par le moteur (variations exactes des deux
@@ -2043,8 +2146,8 @@ class LearningEngine(Engine):
     additive ``learning`` (motifs, survols, empreintes apprises, budget restant) et le motif en fin de ``reason``. Tout
     autre résultat est rendu tel quel. Le protocole v1 est inchangé : ``learning`` est un champ additif du détail."""
 
-    def propose(self, name, args, observation, *, before_execute=None):
-        outcome = super().propose(name, args, observation, before_execute=before_execute)
+    def propose(self, name, args, observation, *, before_execute=None, internal=False):
+        outcome = super().propose(name, args, observation, before_execute=before_execute, internal=internal)
         learner = getattr(type(self.backend), "learn_for_transfer", None)
         if (learner is None or name != "transfer_exact" or outcome.get("status") != "refused"
                 or not str(outcome.get("reason", "")).startswith("item_unidentified")
@@ -2069,7 +2172,7 @@ class LearningEngine(Engine):
             except Uncertain as error:
                 note["after"] = f"unreadable: {error}"
             else:
-                second = super().propose(name, args, fresh, before_execute=before_execute)
+                second = super().propose(name, args, fresh, before_execute=before_execute, internal=internal)
                 if second.get("status") == "refused" and str(second.get("reason", "")).startswith("item_unidentified"):
                     return {**second, "reason": second["reason"] + learning_motive(report), "learning": note}
                 return {**second, "learning": note}
@@ -2108,7 +2211,8 @@ def screen_managed_session(engine, memory, world, source, agent, control):
 def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None, inputs=None, monitor=None,
                          qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
                          fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
-                         aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, open_settle=OPEN_SETTLE, **observer_options):
+                         aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, open_settle=OPEN_SETTLE, internal=(),
+                         recipe_book=None, **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
     - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
@@ -2116,7 +2220,9 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
       (``SessionMonitor`` par défaut) ;
     - ``start`` : prend le verrou d'entrées et démarre le moniteur ; le fermer par ``close()`` ou ``with`` ;
     - ``open_settle`` : s entre l'entrée d'ouverture et sa rafale de preuve (réglable pour la qualification) ;
-    - ``aim_path`` : fichier local ignoré de la calibration du regard (aucune écriture sans lui).
+    - ``aim_path`` : fichier local ignoré de la calibration du regard (aucune écriture sans lui) ;
+    - ``internal`` : capacités internes de sous-mission exécutables (``INTERNAL_QUALIFIED``), ``recipe_book`` :
+      appelable sans argument qui rend le ``RecipeBook`` de la session (E8.5 lot 1).
 
     Le HWND du ``target`` doit être celui de la source de trames de l'observateur."""
     if observer is None:
@@ -2137,7 +2243,8 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
         raise Uncertain("La fenêtre des entrées doit être celle de la source de trames.")
     control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
                             fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
-                            aim_limits=aim_limits, open_settle=open_settle)
+                            aim_limits=aim_limits, open_settle=open_settle, internal=internal,
+                            recipe_book=recipe_book)
     return control.start() if start else control
 
 
@@ -2652,7 +2759,8 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
 
 
 __all__ = [
-    "ARM_WORD", "OPERATOR_QUALIFIED", "SESSION_QUALIFICATION", "SESSION_QUALIFIED", "ClickRecord", "Holds",
+    "ARM_WORD", "INTERNAL_QUALIFIED", "OPERATOR_QUALIFIED", "SESSION_QUALIFICATION", "SESSION_QUALIFIED",
+    "ClickRecord", "Holds",
     "HoverResult", "InputAborted",
     "InputReport", "InputStopped", "LearnReport", "LookResult", "MaintenanceCycle", "MaintenanceEntry",
     "MaintenanceResult", "ScreenControl", "ScreenInputs", "SessionMonitor", "StackPending", "StackResult",
