@@ -124,4 +124,6 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 
 ### Questions pour le joueur
 
+- **Déplacement** : questions QD1–QD5 de la [conception proposée](../deplacement.md#questions-pour-le-joueur) (trajets déclarés, accroupi par défaut, démarrage hors de l’origine, essais N0, mémoire des trajets).
+
 - Aucune question ouverte sur E8.4 : décisions du 2026-12-16 consignées ci-dessus ; essais en jeu en [10.75](../execution-ecran.md#1075-sleep-par-le-moteur-regard-levé-et-réveil-e84).
