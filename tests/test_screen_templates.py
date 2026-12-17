@@ -1,10 +1,9 @@
 """Lot ID1 : gabarits d'objets plats. Données synthétiques seulement, aucun asset Mojang."""
 
+import io
 import json
-import struct
 import sys
 import unittest
-import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
+from PIL import Image
 from runtime.client_files import decode_png
 
 import icon_fixtures as ic
@@ -43,33 +43,23 @@ COAL, TORCH, TWIN_A, TWIN_B = "minecraft:coal", "minecraft:torch", "minecraft:tw
 # Fabrication de PNG et de ressources
 # ---------------------------------------------------------------------------------------------------
 
-def chunk(kind, body):
-    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-
-
-def png(width, height, color, depth, rows, plte=None, trns=None):
-    """PNG non entrelacé ; ``rows`` : octets déjà empaquetés d'une ligne, sans l'octet de filtre."""
-    raw = b"".join(b"\x00" + bytes(row) for row in rows)
-    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0))
-    if plte is not None:
-        out += chunk(b"PLTE", bytes(v for rgb in plte for v in rgb))
-    if trns is not None:
-        out += chunk(b"tRNS", bytes(trns))
-    return out + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+def png_bytes(image, **options):
+    """PNG valide écrit par Pillow."""
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", **options)
+    return buffer.getvalue()
 
 
 def rgba_png(texels):
-    height, width = texels.shape[:2]
-    return png(width, height, 6, 8, [texels[y].astype(np.uint8).tobytes() for y in range(height)])
+    return png_bytes(Image.fromarray(np.ascontiguousarray(texels, dtype=np.uint8), "RGBA"))
 
 
 def palette4_png(indices, plte, trns):
-    """PNG palette 4 bits (deux pixels par octet)."""
-    rows = []
-    for line in indices:
-        padded = list(line) + [0] * (len(line) % 2)
-        rows.append(bytes((padded[i] << 4) | padded[i + 1] for i in range(0, len(padded), 2)))
-    return png(len(indices[0]), len(indices), 3, 4, rows, plte, trns)
+    """PNG palette 4 bits (deux pixels par octet), avec transparence ``tRNS``."""
+    image = Image.new("P", (len(indices[0]), len(indices)))
+    image.putdata([index for line in indices for index in line])
+    image.putpalette([value for rgb in plte for value in rgb])
+    return png_bytes(image, bits=4, transparency=bytes(trns))
 
 
 def blank():

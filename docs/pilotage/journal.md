@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Décodage et encodage PNG par Pillow (worktree `pillow-png-c8d56a`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), session déléguée par le chef de projet.
+- **Objectif de la session** — Remplacer le décodeur PNG (≈ 140 lignes), les deux encodeurs PNG et les générateurs de PNG valides des tests par Pillow, sans changer les pixels rendus.
+- **Réalisé** — `requirements.txt` : `pillow==13.0.0` ; `pyproject.toml` : `pillow>=13,<14`. `runtime/client_files.py` : `decode_png` vérifie toujours lui-même signature, sommes de contrôle de tous les blocs (Pillow ne contrôle pas celle des `IDAT`), `IHDR`/`IEND`, `MAX_PNG_BYTES` et `MAX_PNG_PIXELS` avant Pillow, indépendamment de `Image.MAX_IMAGE_PIXELS` et `ImageFile.LOAD_TRUNCATED_IMAGES` ; décodage complet par `load()`, toute erreur de Pillow devient `Uncertain`. Palette absente ou indice hors palette toujours refusés (Pillow les tolère). Contournement d’un défaut de Pillow 13 : un `tRNS` de palette `00 0a` est réduit à « entrée 0 transparente » (regex terminée par `$`, qui accepte un `\n` final) ; l’alpha est donc construit depuis le bloc `tRNS` lu par le code (cas réel : `item/pink_petals.png` de 1.20.6). `_unfilter` et `_unpack_bits` supprimés. `runtime/win_capture.py` (`Frame.save`) et `runtime/screen_control.py` (`write_png`, hors périmètre initial, même encodeur maison) écrivent par Pillow. `Frame.resize_to_width` gardé : le plus proche voisin de Pillow échantillonne au centre des pixels et changerait le résultat. Tests : générateur de `test_screen_text.py` gardé (filtres, profondeurs, fichiers corrompus), corrigé pour les lignes 16 bits ; `test_screen_templates.py` fabrique ses PNG valides avec Pillow ; `test_session.py` relit la capture écrite.
+- **Changements de comportement** — Acceptés désormais : PNG entrelacés (Adam7), 16 bits (octet de poids fort), gris 1/2/4 bits avec `tRNS` (ignorée, comme déjà en 8 bits). Les tests qui exigeaient leur refus vérifient maintenant leur décodage ; ajout de refus testés : `IEND` absent, flux compressé tronqué à sommes exactes, filtre inconnu.
+- **Vérifications** — Simulation seulement. ruff propre ; pytest 2583 réussis, 28 ignorés, 1 échec préexistant (`test_client_profile::test_required_action_absent_or_unrecognized`, identique sur `89b1355` inchangé) ; compileall OK ; pip check OK. Comparaison ancien / nouveau décodeur : 3 349 PNG (jar vanilla 1.20.6 et `captures/`), pixels identiques. Aucun essai en jeu.
+- **Décisions** — Pillow retenu pour les PNG seulement (etat.md, 2026-12-18).
+- **Non terminé / blocages** — Rien. Pillow est installé dans le `.venv` de l’arbre principal.
+- **Passation** — Fusionner la branche ; à la montée de version de Pillow, revérifier le défaut `tRNS` (test `test_color_types`).
+
 ## 2026-12-17 — Suite de tests accélérée (5 min → 40 s)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

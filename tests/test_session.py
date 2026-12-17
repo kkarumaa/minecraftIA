@@ -1,8 +1,7 @@
 import io
-import struct
 import sys
+import tempfile
 import unittest
-import zlib
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from runtime.client_files import decode_png
 from runtime.win_capture import Frame
 
 from minecraftia.interactions import plan, verify
@@ -134,9 +134,10 @@ class FrameTests(unittest.TestCase):
 
     def test_png_is_lossless(self):
         frame = Frame(2, 1, bytes([255, 0, 0, 0, 42, 255]))
-        with patch("runtime.win_capture.Path.write_bytes") as writer:
-            frame.save("test.png")
-        png = writer.call_args.args[0]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.png"
+            frame.save(path)
+            png = path.read_bytes()
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
-        size = struct.unpack_from(">I", png, 33)[0]
-        self.assertEqual(zlib.decompress(png[41:41 + size]), b"\x00" + frame.rgb)
+        sheet = decode_png(png)
+        self.assertEqual((sheet.width, sheet.height, sheet.channels, sheet.data), (2, 1, 3, frame.rgb))

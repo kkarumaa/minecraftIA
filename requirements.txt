@@ -1,3 +1,6 @@
 # Dépendances d’exécution (Python 3.12, Windows).
 # numpy : comparaisons de pixels du backend d’observation par écran (accord du joueur, 2026-12-11).
 numpy==2.5.5
+# pillow : décodage des PNG du client (polices, textures) et écriture des captures PNG. Projet officiel
+# python-pillow sur PyPI (licence MIT-CMU) ; remplace le décodeur et les encodeurs PNG écrits à la main (2026-12-18).
+pillow==13.0.0
