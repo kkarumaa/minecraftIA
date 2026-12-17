@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Buts à choix, lot 1 : mesure avec les vrais poids
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; agent local Ollama `qwen3.5:9b`.
+- **Objectif de la session** — Mesurer `qualify-choices` avec les poids réels.
+- **Réalisé** — Ollama 0.40.21 relancé depuis l’installation existante de `reports/ollama-benchmark/` (le chemin `%LOCALAPPDATA%\MinecraftIA` de la procédure n’existe pas sur ce poste) ; mesure consignée dans [local-model.md](../local-model.md) et dans le profil local.
+- **Vérifications** — Poids locaux, Minecraft fermé : 18/18 réponses valides, 13/18 choix attendus ; sans préférence 6/6, avec préférence 7/12 (`sleep_declined` 0/2). Aucune sorte qualifiée, `choice_kinds` vide.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Le lot 2 ne servirait à rien tant qu’aucune sorte n’est qualifiée. Pistes à arbitrer par le joueur : revoir la consigne de choix (une préférence explicite prime sur les données des options) et la sonde `variant_spruce_preferred` (épicéa absent du stock), essayer un autre modèle, ou laisser le code trancher les cas sans préférence. Commits non poussés.
+- **Passation** — Obtenir l’arbitrage du joueur avant le lot 2.
+
 ## 2026-12-17 — Buts à choix, lot 1 : contrat et mesure du modèle local
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
