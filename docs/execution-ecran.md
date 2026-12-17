@@ -1419,3 +1419,13 @@ Essai du 2026-12-17 autorisé par le joueur, sur `9463618` : Minecraft Java 1.20
 2. F3 affiché, second `delegate` : `actions_bound` 19 et `deadline_seconds` 224 annoncés (action réservée). **`blocked` `choice_unqualified`** à `inspect_source` (charbon ou bûches), puis `close_on_block` → `close` confirmé : `evidence.close_on_block` = `{menu: chest, status: closed}`, 2 actions, 2,4 s. Capture suivante : vue de jeu, coffre refermé, aucune entrée de l’opérateur.
 
 Constat : la fermeture d’un menu par un but bloqué est qualifiée pour le coffre en vanilla solo. Non mesurés : établi, four et inventaire ; pile portée au blocage ; refus ou preuve manquante de la fermeture.
+
+### 10.81 Arrêt d’urgence : compte rendu `stopped` rendu par le même serveur
+
+Essai du 2026-12-17 autorisé par le joueur, sur `9c12f5b` : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), scène de 10.76 sans bûches dans le coffre.
+
+1. `delegate` `smelt` 8 fer brut par `mc.py json --screen`, suivi par `request_status` toutes les 5 s. Le script d’opérateur crée le fichier d’arrêt à 32,7 s, pendant l’attente de cuisson (`smelt_wait`, 7 actions faites).
+2. `request_status` suivant (37,7 s) : **`blocked` `stopped`**, compte rendu complet (cuisson mémorisée). Sur le **même serveur** : `state` refusé (« Arrêt d’urgence… »), `request_status` répété et `request_cancel` rendent le même compte rendu final, `mission_status` servi. Le serveur ne se ferme qu’à la fin de son entrée (code de sortie 0) ; journal : 14 requêtes, 14 réponses, 5 événements `stop`, clôture `closed` / `stopped`.
+3. Aucune entrée après l’arrêt : la capture suivante montre le menu du four encore ouvert, cuisson en cours (fermé par le but suivant ou une reprise, 10.79). Fichier d’arrêt attribué au script d’opérateur et levé par `reset-stop`.
+
+Constat : la perte du compte rendu `stopped` (10.79) est corrigée pour le fichier d’arrêt en vanilla solo. Non mesuré : F8. La réponse « sans statut » de 10.79 était la fin du flux vue par le script d’opérateur.
