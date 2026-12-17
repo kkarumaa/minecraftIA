@@ -8,6 +8,7 @@ import dataclasses
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -539,8 +540,11 @@ class TestSessionMonitorProcess(unittest.TestCase):
         try:
             self.assertTrue(monitor.healthy())
             monitor.start()  # idempotent
-            monitor.holds.arm(123.0)
-            self.assertEqual(monitor.holds.deadline.value, 123.0)
+            # Échéance lointaine : une échéance passée ferait déclencher au moniteur réel l'arrêt d'urgence, qui pose
+            # le vrai fichier d'arrêt (runtime/.minecraft-control-stop) et bloque ensuite toute action.
+            until = time.time() + 3600.0
+            monitor.holds.arm(until)
+            self.assertEqual(monitor.holds.deadline.value, until)
             monitor.holds.disarm()
         finally:
             monitor.close()

@@ -28,6 +28,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Rien de commité : l’arbre contient le travail non commité d’autres sessions.
 - **Passation** — Commiter `tests/conftest.py`, `src/minecraftia/__init__.py` et cette entrée seuls.
 
+## 2026-12-18 — Allègement des tests appliqué
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; quatre chantiers délégués (Sonnet), chacun dans son worktree.
+- **Objectif de la session** — Décision du joueur : appliquer l’audit (défauts, factorisation, suppressions à risque faible), hors fichiers d’une autre session.
+- **Réalisé** — Quatre branches fusionnées dans `main` (`44ac583`, `24cb007`, `ac9c744`, `5b9deb2`) : 72 tests retirés ou fusionnés (2 692 → 2 620 collectés), `tests/` de 38 822 à 38 373 lignes ; bancs communs `screen_fixtures.screen_inputs` et `TARGET`, `reader_fixtures.py`, `icon_fixtures.learned_reader`, `manager_support.py`, `cli_support.py` ; `__main__` replacés en fin de fichier ; assertions sans effet corrigées ; impressions `[mesure]` retirées ; lectures des rejeux réels mises en cache. Gardés malgré l’audit, après relecture : `test_engine_screen.py:975`, quelques fusions de `test_mc_screen_session`, `test_sleep_sky`, `test_goals` (bancs différents), le remplacement des helpers d’infobulle (rendus différents au pixel). **Défaut trouvé à l’intégration** : `TestSessionMonitorProcess` armait le vrai moniteur avec une échéance passée (`123.0`) ; sous charge, le moniteur déclenchait l’arrêt d’urgence et posait le vrai `runtime/.minecraft-control-stop`, ce qui faisait ensuite refuser (`stopped`) les parcours `json`/`mcp` de `test_manager` et `test_protocol` (constat attribué à tort, le 2026-12-17, au travail d’une autre session). Échéance lointaine désormais ; fichier d’arrêt posé par les tests retiré de l’arbre principal. `RealPotionReplayTests` reprend aussi `_read` (cache des rejeux).
+- **Vérifications** — Simulation, arbre principal avec captures locales : ruff propre, pytest 2618 OK (2 ignorés) trois fois de suite ≈ 31 s, compileall et pip check OK ; fichier d’arrêt non recréé. Aucun essai en jeu.
+- **Décisions** — Néant de nouveau.
+- **Non terminé / blocages** — Candidats à risque moyen non appliqués ; candidats de `test_sub_missions.py` (dont l’assertion tautologique `:460`) et `test_goal_choices.py` à reprendre maintenant que l’autre session a commité. Le moniteur réel lit toujours la vraie touche F8 pendant ce test.
+- **Passation** — Voir [l’audit](audit-tests-2026-12.md) pour les candidats restants.
+
 ## 2026-12-18 — Audit de redondance des tests
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; quatre audits délégués (Sonnet), en lecture seule.

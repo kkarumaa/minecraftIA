@@ -937,7 +937,7 @@ class RealPotionReplayTests(unittest.TestCase):
     def setUpClass(cls):
         RealGlintReplayTests.setUpClass.__func__(cls)
 
-    read = RealGlintReplayTests.read
+    read, _read = RealGlintReplayTests.read, RealGlintReplayTests._read
 
     def test_the_speed_potion_is_never_the_glass_bottle_and_the_ingot_is_still_identified(self):
         _, reading = self.read("4ac0da6b", 4, 1, "return")
