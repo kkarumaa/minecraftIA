@@ -501,6 +501,12 @@ def main():
     setup.add_argument("--trials", type=int, default=2)
     setup.add_argument("--minecraft-ram-gib", type=float, default=8)
     setup.add_argument("--minecraft-vram-gib", type=float, default=4)
+    choices = commands.add_parser("qualify-choices", help="Mesurer les choix de buts du modèle local qualifié.")
+    choices.add_argument("--profiles", type=Path, default=ROOT / "reports" / "inference.local.json")
+    choices.add_argument("--output", type=Path)
+    choices.add_argument("--profile")
+    choices.add_argument("--trials", type=int, default=2)
+    choices.add_argument("--choice-timeout", type=float, help="Délai par choix, en secondes (0 à 600).")
     memory = commands.add_parser("memory", help="Consulter la mémoire locale sans lancer Minecraft.")
     memory.add_argument("--memory", type=Path, default=ROOT / "reports" / "worlds.sqlite3")
     memory.add_argument("--world", required=True)
@@ -556,6 +562,12 @@ def main():
         return setup_local(args.profiles, args.output, profile=args.profile, confirm=args.confirm,
                            pull=args.pull, trials=args.trials, minecraft_ram_gib=args.minecraft_ram_gib,
                            minecraft_vram_gib=args.minecraft_vram_gib, stop_requested=STOP_FILE.exists)
+    if args.command == "qualify-choices":
+        from minecraftia.choices import qualify_choices_profile
+
+        return qualify_choices_profile(args.profiles, args.output or args.profiles, profile=args.profile,
+                                       trials=args.trials, timeout_seconds=args.choice_timeout,
+                                       stop_requested=STOP_FILE.exists)
     if args.command == "qualify-game":
         from runtime.forge_control import qualify_game
 

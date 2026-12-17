@@ -16,6 +16,14 @@ class InferenceError(ValueError):
     """The local provider could not produce a usable decision."""
 
 
+class InferenceTimeout(InferenceError):
+    """The local provider exceeded its time budget."""
+
+
+class InvalidResponse(InferenceError):
+    """The provider answered, but not with a complete and valid structured reply."""
+
+
 class ActionDecision(TypedDict):
     kind: Literal["action"]
     name: str
@@ -27,10 +35,27 @@ class NoDecision(TypedDict):
     reason: str
 
 
+class ChoiceMade(TypedDict):
+    kind: Literal["choice"]
+    option: str
+    reason: str
+
+
+class NoChoice(TypedDict):
+    kind: Literal["no_choice"]
+    code: Literal["invalid_request", "timeout", "service_error", "invalid_response"]
+    reason: str
+
+
 class LocalAgent(Protocol):
     def decide(self, objective: dict | str, state: dict,
                capabilities: list[dict]) -> ActionDecision | NoDecision:
         """Return one suggestion for the caller to validate against the session."""
+
+    def choose(self, choice: dict, objective: str, context: dict) -> ChoiceMade | NoChoice:
+        """Pick exactly one listed option of a goal choice, or report that no valid choice was made.
+
+        Never falls back to a default option: the caller decides what an unanswered choice means."""
 
     def profile_report(self) -> dict:
         """Describe the configured model and the basis of its delegation limits."""
@@ -49,6 +74,18 @@ SYSTEM_PROMPT = (
     "kind=no_decision et reason si aucune action ne convient."
 )
 PROMPT_DIGEST = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+CHOICE_SYSTEM_PROMPT = (
+    "Tranche un seul choix parmi les options listées. "
+    "Réponds avec l'identifiant exact d'une option dans « option » et un motif court dans « reason ». "
+    "Si l'objectif exprime une préférence explicite (matériau, combustible, dormir ou non), "
+    "choisis l'option qui la respecte. "
+    "Sans préférence, choisis n'importe quelle option valide en t'appuyant sur les données fournies "
+    "(perte, compte, verdict, conseil). N'invente aucune option et ne propose rien d'autre."
+)
+CHOICE_PROMPT_DIGEST = hashlib.sha256(CHOICE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()
+CHOICE_KINDS = ("fuel", "variant", "sleep_or_continue")
+MAX_CHOICE_OBJECTIVE = 2000
+MAX_TIMEOUT_SECONDS = 600
 
 
 def _unique_pairs(pairs):
@@ -132,6 +169,50 @@ def _validated_decision(decision, capabilities):
     raise InferenceError("La décision renvoyée ne correspond pas au catalogue ou au format attendu.")
 
 
+def no_choice(code, reason):
+    """Explicit « no choice » result: the caller never receives a default option."""
+    return {"kind": "no_choice", "code": code, "reason": reason}
+
+
+def choice_option_ids(choice):
+    """Identifiers of the options of a goal choice (``fuel``: the item, ``variant`` and ``sleep_or_continue``: the
+    option itself). Raises ``InferenceError`` when the choice does not have the shape produced by ``goals.py``."""
+    if not isinstance(choice, dict) or choice.get("kind") not in CHOICE_KINDS:
+        raise InferenceError("Sorte de choix inconnue.")
+    options = choice.get("options")
+    if not isinstance(options, list) or len(options) < 2:
+        raise InferenceError("Un choix exige au moins deux options.")
+    if choice["kind"] == "fuel":
+        if not all(isinstance(option, dict) for option in options):
+            raise InferenceError("Option de combustible illisible.")
+        identifiers = [option.get("item") for option in options]
+    else:
+        identifiers = list(options)
+    if (not all(isinstance(item, str) and item.strip() for item in identifiers)
+            or len(set(identifiers)) != len(identifiers)):
+        raise InferenceError("Les options doivent avoir des identifiants distincts.")
+    return identifiers
+
+
+def validated_choice(reply, identifiers):
+    """The reply of a model as ``ChoiceMade``; ``InvalidResponse`` unless it names one listed option and a reason."""
+    if not isinstance(reply, dict) or reply.keys() != {"option", "reason"}:
+        raise InvalidResponse("Le choix renvoyé n'a pas le format attendu.")
+    option, reason = reply["option"], reply["reason"]
+    if not isinstance(option, str) or option not in identifiers:
+        raise InvalidResponse("L'option renvoyée ne fait pas partie de la liste.")
+    if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 240:
+        raise InvalidResponse("Le motif du choix est absent ou trop long.")
+    return {"kind": "choice", "option": option, "reason": reason}
+
+
+def _choice_schema(identifiers):
+    return {"type": "object",
+            "properties": {"option": {"enum": list(identifiers)},
+                           "reason": {"type": "string", "minLength": 1, "maxLength": 240}},
+            "required": ["option", "reason"], "additionalProperties": False}
+
+
 @dataclass(frozen=True)
 class OllamaAgent:
     host: str
@@ -144,11 +225,12 @@ class OllamaAgent:
     think: bool | None = None
     profile_name: str | None = None
     qualification: dict | None = None
+    choice_timeout_seconds: float | None = None
 
     def _request(self, method, path, deadline, payload=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise InferenceError("Délai Ollama dépassé.")
+            raise InferenceTimeout("Délai Ollama dépassé.")
         connection = HTTPConnection(self.host, self.port, timeout=remaining)
         try:
             body = json.dumps(payload, allow_nan=False).encode("utf-8") if payload is not None else None
@@ -158,12 +240,12 @@ class OllamaAgent:
                     raise InferenceError(f"Ollama a refusé la requête {path} (HTTP {response.status}).")
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             if time.monotonic() >= deadline:
-                raise InferenceError("Délai Ollama dépassé.")
+                raise InferenceTimeout("Délai Ollama dépassé.")
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise InferenceError("Réponse Ollama trop volumineuse.")
             return _json_object(raw)
         except TimeoutError as exc:
-            raise InferenceError("Délai Ollama dépassé.") from exc
+            raise InferenceTimeout("Délai Ollama dépassé.") from exc
         except (OSError, HTTPException) as exc:
             raise InferenceError("Connexion au service Ollama local impossible.") from exc
         finally:
@@ -220,6 +302,62 @@ class OllamaAgent:
                 or not isinstance(message.get("content"), str)):
             raise InferenceError("Réponse Ollama locale, complète et structurée attendue.")
         return _validated_decision(_json_object(message["content"]), parameters)
+
+    def choose(self, choice: dict, objective: str, context: dict | None = None, *,
+               timeout_seconds: float | None = None) -> ChoiceMade | NoChoice:
+        """Ask the model for one option of ``choice``. The answer is checked against the listed options; an invalid
+        answer, a timeout or a service error is a ``no_choice`` result with its code, never a default option."""
+        try:
+            identifiers = choice_option_ids(choice)
+            if (not isinstance(objective, str) or not objective.strip()
+                    or len(objective) > MAX_CHOICE_OBJECTIVE):
+                raise InferenceError("Un objectif court est requis.")
+            context = {} if context is None else context
+            if not isinstance(context, dict):
+                raise InferenceError("Le contexte doit être un objet JSON.")
+            timeout = (timeout_seconds if timeout_seconds is not None
+                       else self.choice_timeout_seconds or self.timeout_seconds)
+            if (type(timeout) not in (int, float) or not math.isfinite(timeout)
+                    or not 0 < timeout <= MAX_TIMEOUT_SECONDS):
+                raise InferenceError("Délai de choix invalide.")
+            prompt = json.dumps({"objective": objective, "choice": choice, "context": context},
+                                ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except InferenceError as exc:
+            return no_choice("invalid_request", str(exc))
+        except (TypeError, ValueError, RecursionError):
+            return no_choice("invalid_request", "Choix, objectif ou contexte illisible.")
+
+        try:
+            deadline = time.monotonic() + timeout
+            if self._model_entry("/api/tags", deadline) is None:
+                raise InferenceError(f"Modèle local absent du service Ollama ({self.model}).")
+            options = {"num_ctx": self.context_tokens, "num_predict": self.max_output_tokens, "temperature": 0}
+            if self.hardware == "cpu":
+                options["num_gpu"] = 0
+            payload = {"model": self.model, "stream": False, "format": _choice_schema(identifiers),
+                       "messages": [{"role": "system", "content": CHOICE_SYSTEM_PROMPT},
+                                    {"role": "user", "content": prompt}],
+                       "options": options}
+            if self.think is not None:
+                payload["think"] = self.think
+            response = self._request("POST", "/api/chat", deadline, payload)
+            message = response.get("message")
+            if (response.get("done") is not True or response.get("done_reason") not in (None, "stop")
+                    or response.get("remote_model") or response.get("remote_host")
+                    or not isinstance(message, dict) or message.get("tool_calls")
+                    or not isinstance(message.get("content"), str)):
+                raise InvalidResponse("Réponse Ollama locale, complète et structurée attendue.")
+            try:
+                reply = _json_object(message["content"])
+            except InferenceError as exc:
+                raise InvalidResponse(str(exc)) from exc
+            return validated_choice(reply, identifiers)
+        except InferenceTimeout as exc:
+            return no_choice("timeout", str(exc))
+        except InvalidResponse as exc:
+            return no_choice("invalid_response", str(exc))
+        except InferenceError as exc:
+            return no_choice("service_error", str(exc))
 
     def _model_entry(self, path, deadline):
         models = self._request("GET", path, deadline).get("models")
@@ -285,18 +423,37 @@ class OllamaAgent:
                     else:
                         reason = "Le moteur ou les poids ont changé depuis la mesure."
         can_act = any(case != "abstain" for case in suites)
+        choice_kinds = []
+        if status == "measured":
+            choice_kinds = measured_choice_kinds(evidence, settings)
         report = {"profile": self.profile_name, **settings,
                   "qualification": {"status": status, "evidence": evidence},
                   "recommended_granularity": {
                       "max_verified_objectives": int(bool(suites)),
                       "max_verified_actions_per_objective": int(can_act),
                       "qualified_cases": suites,
+                      "choice_kinds": choice_kinds,
+                      "choice_basis": "isolated_simulation_with_weights" if choice_kinds else "no_current_measurement",
                       "basis": "isolated_simulation_with_weights" if status == "measured" else "no_current_measurement",
                       "planning_default": "one_next_action_with_explicit_success_criterion",
                   }}
         if reason is not None:
             report["qualification"]["reason"] = reason
         return report
+
+
+def measured_choice_kinds(evidence, settings):
+    """Kinds of goal choices qualified by the ``choices`` section of a measured profile. A profile without the section,
+    or whose section was measured with other settings, instructions or weights, qualifies no kind."""
+    section = evidence.get("choices") if isinstance(evidence, dict) else None
+    if (not isinstance(section, dict) or section.get("settings") != settings
+            or section.get("prompt_digest") != CHOICE_PROMPT_DIGEST
+            or section.get("identity") != evidence.get("identity")):
+        return []
+    kinds = section.get("qualified")
+    if not isinstance(kinds, list):
+        return []
+    return [kind for kind in CHOICE_KINDS if kind in kinds]
 
 
 def _ollama_agent(settings):
@@ -318,15 +475,20 @@ def _ollama_agent(settings):
     context = settings.get("context_tokens")
     output = settings.get("max_output_tokens")
     think = settings.get("think")
+    choice_timeout = settings.get("choice_timeout_seconds")
     if (not isinstance(model, str) or not model or any(char.isspace() for char in model)
             or model.lower().endswith((":cloud", "-cloud"))
             or hardware not in ("cpu", "gpu_limited", "gpu_large")
             or type(timeout) not in (int, float) or not 0 < timeout <= 600 or not math.isfinite(timeout)
             or type(context) is not int or not 512 <= context <= 262144
             or type(output) is not int or not 32 <= output <= min(1024, context // 4)
-            or think is not None and type(think) is not bool):
+            or think is not None and type(think) is not bool
+            or choice_timeout is not None and (type(choice_timeout) not in (int, float)
+                                               or not 0 < choice_timeout <= MAX_TIMEOUT_SECONDS
+                                               or not math.isfinite(choice_timeout))):
         raise InferenceError("Modèle local, profil matériel ou limites d’inférence invalides.")
-    return OllamaAgent(address.hostname, port or 11434, model, hardware, timeout, context, output, think)
+    return OllamaAgent(address.hostname, port or 11434, model, hardware, timeout, context, output, think,
+                       choice_timeout_seconds=choice_timeout)
 
 
 def read_profiles(path):

@@ -84,7 +84,7 @@ Configurez le client pour démarrer `<chemin absolu vers .venv\Scripts\python.ex
 
 ### Agent local Ollama
 
-Lancez `& $python .\scripts\mc.py setup-local` pour inspecter les ressources et obtenir une recommandation. Ajoutez `--confirm` et éventuellement `--profile <nom>` pour mesurer le modèle choisi et enregistrer le profil. [Installation et interprétation des mesures](docs/local-model.md)
+Lancez `& $python .\scripts\mc.py setup-local` pour inspecter les ressources et obtenir une recommandation. Ajoutez `--confirm` et éventuellement `--profile <nom>` pour mesurer le modèle choisi et enregistrer le profil. Une fois le profil qualifié, `& $python .\scripts\mc.py qualify-choices` mesure le choix du modèle local sur les moments de choix des buts (combustible, variante, sommeil) et ajoute la section `choices` du profil. [Installation et interprétation des mesures](docs/local-model.md)
 
 ```powershell
 '{"version":1,"op":"decide","objective":"Viser le coffre source [102,65,100]"}' |

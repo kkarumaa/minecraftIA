@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Buts à choix, lot 1 : contrat et mesure du modèle local
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Préparer le choix par le modèle local (décision du joueur) : contrat, sondes et profil.
+- **Réalisé** — `LocalAgent.choose` et `OllamaAgent.choose` (`inference.py`) : schéma qui énumère les options, revalidation par le code, `no_choice` explicite (`invalid_request`, `timeout`, `service_error`, `invalid_response`), délai borné (`choice_timeout_seconds`). Neuf sondes (`choices.py`, trois par sorte, options issues de `fuel_options` et `night_choice`, rang décalé à chaque essai). Section additive `qualification.evidence.choices` et `recommended_granularity.choice_kinds` (vide si poids, réglages ou consignes changent). Commande `mc.py qualify-choices`. Rien n’est branché dans les buts.
+- **Vérifications** — Simulation : ruff propre, unittest 2412 OK (2 ignorés), compileall et pip check OK, git diff --check propre. Aucune inférence réelle : Ollama ne tournait pas.
+- **Décisions** — Joueur : le modèle local tranche les choix.
+- **Non terminé / blocages** — Mesure `qualify-choices` avec les vrais poids (Ollama à lancer) ; `setup-local --confirm` remplace le rapport et efface la section `choices` (relancer `qualify-choices`) ; lots 2 et 3 ; commit non poussé.
+- **Passation** — Lancer Ollama, puis `qualify-choices --profile gpu-standard --trials 2`.
+
 ## 2026-12-17 — L’annulation ferme le menu ouvert
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.

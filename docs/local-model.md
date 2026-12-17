@@ -80,6 +80,23 @@ La première commande actualise le profil choisi et conserve les autres profils 
 
 Le contrat Python `LocalAgent` accepte un objectif, une observation et le catalogue actif. `load_agent(..., engines=...)` accepte une table de fabriques pour sélectionner un autre moteur par la clé `engine`. L’adaptateur Ollama fourni expose aussi l’identité et le placement de ses poids pour la procédure de qualification.
 
+## Choix des buts (contrat et mesure, lot 1)
+
+Quand un but expose un moment de choix (`choice_unqualified`), c’est le modèle local qui tranche. Trois sortes existent : `fuel` (combustible, options `{item, count, wasted_ticks}`), `variant` (essence de bois ou variante d’un ingrédient) et `sleep_or_continue` (`sleep` ou `continue`, avec `verdict` et `advice`). Ce lot définit le contrat et la mesure ; le branchement dans les sous-missions est un lot ultérieur.
+
+- **Contrat.** `LocalAgent.choose(choice, objective, context)` reçoit le choix tel que `goals.py` le produit, le texte de l’objectif de la sous-mission (non vide, 2 000 caractères au plus) et un contexte court (objet JSON). `OllamaAgent.choose` envoie une sortie structurée dont le schéma énumère les identifiants des options (l’objet pour `fuel`, l’option elle-même pour les deux autres) et répond `{"kind": "choice", "option", "reason"}`. Le code revalide : l’option doit appartenir à la liste et le motif tenir en 240 caractères.
+- **Pas de choix.** Toute autre issue est `{"kind": "no_choice", "code", "reason"}`, jamais une option par défaut : `invalid_request` (choix, objectif ou délai illisibles, aucune requête envoyée), `timeout`, `service_error` (connexion, HTTP, modèle absent) ou `invalid_response` (JSON invalide, option hors liste, réponse tronquée). Le délai vaut `timeout_seconds` du profil, ou `choice_timeout_seconds` (champ facultatif du profil, 0 à 600 s), ou le paramètre `timeout_seconds` de l’appel.
+- **Sondes.** `src/minecraftia/choices.py` définit neuf cas, sans Minecraft, construits avec `fuel_options` et `night_choice` réels et la forme de `find_choices` : par sorte, deux préférences explicites opposées et un cas sans préférence (toute option valide est acceptée). Les options tournent d’un rang à chaque essai pour qu’aucune position ne suffise. Cas : `fuel_logs_preferred`, `fuel_coal_preferred`, `fuel_no_preference`, `variant_oak_preferred`, `variant_spruce_preferred`, `variant_no_preference`, `sleep_declined`, `sleep_if_night_falls`, `sleep_no_preference`.
+- **Mesure.** Avec Ollama lancé et le profil déjà qualifié par `setup-local --confirm` :
+
+```powershell
+& $python .\scripts\mc.py qualify-choices --profiles .\reports\inference.local.json --profile gpu-standard --trials 2
+```
+
+  `--output` écrit ailleurs, `--choice-timeout` borne chaque choix (secondes). La commande refuse un profil non qualifié ou dont les poids ou réglages ont changé, et laisse le fichier intact si aucune réponse structurée n’est obtenue. Relancer `setup-local --confirm` remplace le rapport et efface la section `choices` : relancer alors `qualify-choices`.
+- **Section `choices`** (ajout au rapport v1, `qualification.evidence.choices`) : `qualified` (sortes dont tous les cas réussissent à tous les essais), `per_kind`, `per_case` (réussites, réponses valides, médiane), `rows` (une ligne par essai : statut `confirmed`, `unexpected_choice` ou `no_choice`, option, code, latence), `first_response_seconds` et `subsequent_response_median_seconds` (le premier essai inclut le chargement des poids), `valid_structured_responses` / `total_responses`, `identity`, `settings`, `prompt_digest`, `basis: isolated_simulation_with_weights`. Un profil sans cette section reste lisible et ne qualifie aucune sorte.
+- **Manageuse.** `recommended_granularity.choice_kinds` liste les sortes qualifiées, et seulement si la mesure d’action est courante et si la section a été mesurée avec les mêmes poids, réglages et consignes de choix ; `choice_basis` vaut `isolated_simulation_with_weights` ou `no_current_measurement`. Ce sont des mesures en simulation, pas en jeu.
+
 ## Mesures du 11 décembre 2026
 
 Deux essais par cas dans le simulateur avec les poids locaux, Ollama 0.40.21 et une RTX 4090, en contexte de 4 096 jetons. Minecraft était fermé. Le premier essai de chaque profil comprenait le chargement du modèle. La médiane porte sur les quinze réponses suivantes.
