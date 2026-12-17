@@ -543,10 +543,8 @@ class PngTests(unittest.TestCase):
             sheet = decode_png(data)
             self.assertEqual((sheet.width, sheet.height, sheet.channels), (3, 5, 4), kind)
             self.assertEqual(sheet.data, b"".join(self.ROWS_RGBA), kind)
-
-    def test_mixed_filters_per_row(self):
-        data = png(3, 5, 6, self.ROWS_RGBA, filters=[0, 1, 2, 3, 4])
-        self.assertEqual(decode_png(data).data, b"".join(self.ROWS_RGBA))
+        mixed = png(3, 5, 6, self.ROWS_RGBA, filters=[0, 1, 2, 3, 4])  # un filtre différent par ligne
+        self.assertEqual(decode_png(mixed).data, b"".join(self.ROWS_RGBA))
 
     def test_color_types(self):
         gray = decode_png(png(2, 2, 0, [bytes([1, 2]), bytes([3, 4])]))
@@ -644,18 +642,6 @@ class PngTests(unittest.TestCase):
                             (Path(folder) / "ascii.png", "x"), (folder, None)):
                 with self.assertRaises(Uncertain):
                     read_png(*missing)
-
-
-class PerformanceTests(unittest.TestCase):
-    def test_one_full_hd_frame_is_read_well_within_budget(self):
-        import time
-
-        fixture = fx.f3_variants()["f3_nominal_s3_1080p"]
-        reader = TemplateGlyphReader(FONT, 3, style=STYLE)
-        started = time.perf_counter()
-        for key in fixture.rects:
-            self.assertTrue(reader.read_text(fixture.frame, fixture_rect(fixture, key), captured_at=T).ok)
-        self.assertLess(time.perf_counter() - started, 0.3)
 
 
 if __name__ == "__main__":

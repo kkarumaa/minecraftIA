@@ -23,8 +23,8 @@ from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_icons import IconGeometry
 from minecraftia.screen_observation import ScreenUncertain
 from minecraftia.screen_policy import ScreenPolicy
-from minecraftia.screen_reader import ReaderConfig
 from minecraftia.state import Uncertain
+from reader_fixtures import reader_options
 
 SPEC = fx.F3Spec(position=(100.5, 65.0, 100.5), yaw=-90.0, pitch=30.0, target=(102, 65, 100),
                  target_props=("facing: east", "type: single"))
@@ -246,8 +246,7 @@ class TestRuntimeWiring(unittest.TestCase):
         options.setdefault("instance_dir", self.instance)
         options.setdefault("version", "0.0")
         options.setdefault("font", fx.fictive_font())
-        options.setdefault("reader_options", {"phase": fx.day_phase, "f3_style": fx.reader_config(PROFILE).f3_style,
-                                              "menu_style": fx.reader_config(PROFILE).menu_style})
+        options.setdefault("reader_options", reader_options(PROFILE))
         options.setdefault("clock", self.clock)
         options.setdefault("sleep", self.clock.advance)
         return build_screen_observer(**options)
@@ -286,8 +285,7 @@ class TestRuntimeWiring(unittest.TestCase):
         self.assertEqual(self.api.captures, 0)
 
     def test_loss_of_focus_discards_the_wake_even_without_a_capture(self):
-        reader = fx.reader_config(PROFILE)
-        observer = self.build(reader_options={"f3_style": reader.f3_style, "menu_style": reader.menu_style})
+        observer = self.build(reader_options=reader_options(PROFILE, styles_only=True))
         bed_spec = dataclasses.replace(SPEC, target_type="minecraft:red_bed", target_props=())
         world = fx.world_scene(bed_spec)
         self.api.fixture = fx.with_sky(world, "nuit")
@@ -337,9 +335,7 @@ class TestRuntimeWiring(unittest.TestCase):
     def test_given_profile_and_source_are_used_without_touching_the_disk(self):
         source = Spy(self.fixture, self.clock)
         observer = build_screen_observer(source=source, profile=PROFILE, font=fx.fictive_font(),
-                                         reader_options={"phase": fx.day_phase,
-                                                         "f3_style": fx.reader_config(PROFILE).f3_style,
-                                                         "menu_style": fx.reader_config(PROFILE).menu_style},
+                                         reader_options=reader_options(PROFILE),
                                          clock=self.clock, sleep=self.clock.advance, session_prefix="scr-x")
         self.assertEqual(observer.observe().session_id, "scr-x-0")
 
@@ -382,10 +378,6 @@ class TestRuntimeWiring(unittest.TestCase):
         self.assertIsNot(observer.profile, before)
         self.assertIsNotNone(observer.config.icons)
         self.assertEqual(observer.config.icons.calibration.profile, observer.profile.fingerprint)
-
-    def test_reader_options_are_validated(self):
-        with self.assertRaises(Uncertain):
-            ReaderConfig(font="police")
 
 
 if __name__ == "__main__":

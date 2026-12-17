@@ -234,22 +234,19 @@ class ProfileTests(unittest.TestCase):
 
 
 class GuiScaleTests(unittest.TestCase):
-    def test_auto_picks_largest_fitting_scale(self):
-        self.assertEqual(effective_gui_scale(0, 1280, 720, False), 3)
-        self.assertEqual(effective_gui_scale(0, 1920, 1080, False), 4)
-        self.assertEqual(effective_gui_scale(0, 640, 480, False), 2)
-        self.assertEqual(effective_gui_scale(0, 320, 240, False), 1)
-        self.assertEqual(effective_gui_scale(0, 100, 100, False), 1)
-
-    def test_explicit_scale_is_capped_by_window(self):
-        self.assertEqual(effective_gui_scale(2, 1920, 1080, False), 2)
-        self.assertEqual(effective_gui_scale(4, 1920, 1080, False), 4)
-        self.assertEqual(effective_gui_scale(4, 1280, 720, False), 3)
-        self.assertEqual(effective_gui_scale(4, 640, 480, False), 2)
-
-    def test_force_unicode_rounds_odd_up(self):
-        self.assertEqual(effective_gui_scale(0, 1280, 720, True), 4)
-        self.assertEqual(effective_gui_scale(2, 1280, 720, True), 2)
+    def test_effective_scale_automatic_explicit_and_unicode(self):
+        cases = {
+            "auto: la plus grande échelle qui tient": [((0, 1280, 720, False), 3), ((0, 1920, 1080, False), 4),
+                                                       ((0, 640, 480, False), 2), ((0, 320, 240, False), 1),
+                                                       ((0, 100, 100, False), 1)],
+            "explicite plafonnée par la fenêtre": [((2, 1920, 1080, False), 2), ((4, 1920, 1080, False), 4),
+                                                   ((4, 1280, 720, False), 3), ((4, 640, 480, False), 2)],
+            "unicode forcé: impair arrondi au pair": [((0, 1280, 720, True), 4), ((2, 1280, 720, True), 2)],
+        }
+        for name, table in cases.items():
+            for args, expected in table:
+                with self.subTest(name, args=args):
+                    self.assertEqual(effective_gui_scale(*args), expected)
 
     def test_invalid_inputs(self):
         for args in ((-1, 1280, 720, False), (True, 1280, 720, False), (2, 0, 720, False), (2, 1280, 720, None),

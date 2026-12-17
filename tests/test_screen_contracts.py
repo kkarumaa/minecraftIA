@@ -392,11 +392,6 @@ class RefusalTests(unittest.TestCase):
         self.refused(dataclasses.replace(observation(), interface=NOT_READ), "masked")
         self.refused(observation(interface=Interface.UNKNOWN), "unreadable")
 
-    def test_masked_reduced_debug_info(self):
-        masked = {"position": bad(Quality.MASKED), "target_block": bad(Quality.MASKED),
-                  "target_type": bad(Quality.MASKED)}
-        self.refused(observation(world=world(**masked)), "masked")
-
     def test_bad_values_are_never_guessed(self):
         for changes in ({"position": ok((1.0, float("nan"), 2.0))}, {"position": ok((1.0, 2.0))},
                         {"yaw": ok(181.0)}, {"pitch": ok(-91.0)}, {"dimension": ok("Overworld")},

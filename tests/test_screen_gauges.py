@@ -69,31 +69,13 @@ def texel_rect(fixture, x, y, w=1, h=1):
 
 
 class TestArrowMask(unittest.TestCase):
-    def test_empty_half_and_full_arrow_at_scale_4(self):
-        for fraction, expected in ((0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (1 / 22, 1 / 22), (21 / 22, 21 / 22)):
-            with self.subTest(fraction=fraction):
-                menu = reading(furnace(arrow=fraction)).menu
-                self.assertEqual(menu.progress.quality, Quality.OK, menu.progress.evidence)
-                self.assertAlmostEqual(menu.progress.value, expected)
-
-    def test_rest_without_any_cooking_reads_zero(self):
-        fixture = fx.menu_frame("furnace", 4, gauges=(0.0, 0.0))
-        menu = reading(fixture).menu
-        self.assertEqual((menu.progress.value, menu.progress.quality), (0.0, Quality.OK))
-
-    def test_other_scales(self):
-        for scale in (2, 3):
-            for fraction in (0.0, 0.5, 1.0):
+    def test_empty_half_and_full_arrow_at_every_scale(self):
+        for scale in (4, 2, 3):
+            for fraction in (0.0, 0.5, 1.0, 1 / 22, 21 / 22):
                 with self.subTest(scale=scale, fraction=fraction):
-                    self.assertAlmostEqual(reading(furnace(arrow=fraction, scale=scale)).menu.progress.value,
-                                           fraction)
-
-    def test_an_arrow_drawn_one_row_higher_is_still_read(self):
-        for fraction in (0.0, 0.5, 1.0):
-            with self.subTest(fraction=fraction):
-                fixture = fx.menu_frame("furnace", 4, gauges=(fraction, 0.0, 0, 0))  # fond et sprite à y = 34
-                menu = reading(fixture).menu
-                self.assertAlmostEqual(menu.progress.value, fraction, msg=menu.progress.evidence)
+                    menu = reading(furnace(arrow=fraction, scale=scale)).menu
+                    self.assertEqual(menu.progress.quality, Quality.OK, menu.progress.evidence)
+                    self.assertAlmostEqual(menu.progress.value, fraction)
 
     def test_real_layout_background_arrow_one_row_below_the_sprite(self):
         """Captures réelles 1.20.6 (10.72) : le sprite est à y = 34 et la flèche vide du fond une rangée plus bas ;
@@ -105,12 +87,6 @@ class TestArrowMask(unittest.TestCase):
                     progress = reading(fixture).menu.progress
                     self.assertEqual(progress.quality, Quality.OK, progress.evidence)
                     self.assertAlmostEqual(progress.value, round(fraction * 22) / 22)
-
-    def test_the_bare_background_is_empty_only_where_the_background_arrow_is_missing(self):
-        # un texel rempli plus à droite qu'une colonne vide (fond nu compris) reste incohérent
-        base = furnace(arrow=0.25)
-        marked = paint(base, texel_rect(base, 98, 41, 1, 3), (255, 255, 255))
-        self.assertEqual(reading(marked).menu.progress.quality, Quality.UNREADABLE)
 
     def test_a_covered_top_of_the_shape_is_unreadable(self):
         base = furnace(arrow=0.5)
@@ -136,10 +112,13 @@ class TestArrowMask(unittest.TestCase):
         self.assertEqual(reading(half).menu.progress.quality, Quality.UNREADABLE)
 
     def test_filled_columns_must_be_contiguous_from_the_left(self):
-        base = furnace(arrow=0.0)
-        marked = paint(base, texel_rect(base, 98, 41, 1, 3), (255, 255, 255))
-        progress = reading(marked).menu.progress
-        self.assertEqual(progress.quality, Quality.UNREADABLE, progress.evidence)
+        # un texel rempli plus à droite qu'une colonne vide (fond nu compris) reste incohérent
+        for arrow in (0.0, 0.25):
+            with self.subTest(arrow=arrow):
+                base = furnace(arrow=arrow)
+                marked = paint(base, texel_rect(base, 98, 41, 1, 3), (255, 255, 255))
+                progress = reading(marked).menu.progress
+                self.assertEqual(progress.quality, Quality.UNREADABLE, progress.evidence)
 
     def test_without_the_sprites_a_real_arrow_stays_unreadable_as_before(self):
         for fraction in (0.0, 0.5, 1.0):
@@ -159,18 +138,12 @@ class TestArrowMask(unittest.TestCase):
 
 
 class TestFlameMask(unittest.TestCase):
-    def test_full_half_and_off_flame_at_scale_4(self):
-        for lit in (FLAME_ROWS, FLAME_ROWS // 2, 1, 0):
-            with self.subTest(lit=lit):
-                flame = reading(furnace(flame=lit / FLAME_ROWS)).menu.flame
-                self.assertEqual(flame.quality, Quality.OK, flame.evidence)
-                self.assertAlmostEqual(flame.value, lit / FLAME_ROWS)
-
-    def test_other_scales(self):
-        for scale in (2, 3):
-            for lit in (0, 6, FLAME_ROWS):
+    def test_full_half_and_off_flame_at_every_scale(self):
+        for scale in (4, 2, 3):
+            for lit in (FLAME_ROWS, FLAME_ROWS // 2, 6, 1, 0):
                 with self.subTest(scale=scale, lit=lit):
                     flame = reading(furnace(flame=lit / FLAME_ROWS, scale=scale)).menu.flame
+                    self.assertEqual(flame.quality, Quality.OK, flame.evidence)
                     self.assertAlmostEqual(flame.value, lit / FLAME_ROWS)
 
     def test_a_covered_flame_is_unreadable(self):

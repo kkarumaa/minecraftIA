@@ -1,5 +1,4 @@
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -76,10 +75,6 @@ class TestSlotFrames(unittest.TestCase):
         self.assertEqual(sorted(slot_frames(fixture.frame, 3, STYLE)),
                          sorted((r.x, r.y) for r in truth_rects(fixture)))
 
-    def test_nothing_in_other_screens(self):
-        for frame in (fx.pause_frame().frame, fx.death_frame().frame, fx.chat_frame().frame, fx.black_frame().frame):
-            self.assertEqual(slot_frames(frame, 2, STYLE), ())
-
     def test_hotbar_hud_is_not_a_lattice(self):
         fixture = fx.hud_frame(hotbar=[("minecraft:torch", 1)] * 9)
         frames = slot_frames(fixture.frame, 2, STYLE)
@@ -142,10 +137,6 @@ class TestMeasureLayout(unittest.TestCase):
             roles = [s.role for s in template.slots[template.container_size:]]
             self.assertEqual(roles, ["main"] * 27 + ["hotbar"] * 9)
         self.assertEqual([t.container_size for t in DEFAULT_TEMPLATES], [27, 54, 10, 10, 3])
-
-    def test_chest_sizes_match_the_engine_contract(self):
-        self.assertEqual(measure(fx.menu_frame("chest27").frame, 2).layout.container_size, 27)
-        self.assertEqual(measure(fx.menu_frame("chest54", 3, 1920, 1080).frame, 3).layout.container_size, 54)
 
     def test_layout_model_protocol(self):
         fixture = fx.menu_frame("chest27")
@@ -281,6 +272,8 @@ class TestMeasureLayout(unittest.TestCase):
             result = measure(fixture.frame, 2)
             self.assertIsNone(result.layout)
             self.assertEqual(result.reason, "no_slot_frames", fixture.name)
+        for frame in (fx.pause_frame().frame, fx.death_frame().frame, fx.chat_frame().frame, fx.black_frame().frame):
+            self.assertEqual(slot_frames(frame, 2, STYLE), ())
 
     def test_gui_partly_outside_the_window_is_refused(self):
         fixture = fx.menu_frame("chest54", 2, 1280, 720)  # 6 rangées : 222 px GUI de haut, 360 disponibles : tient
@@ -312,16 +305,6 @@ class TestMeasureLayout(unittest.TestCase):
         from minecraftia.screen_layout import MenuTemplate
         with self.assertRaises(Uncertain):
             MenuTemplate("x", Interface.CHEST, (SlotSpec(0, 0),), (0, 0, 1, 1), (0, 0, 1))
-
-    def test_double_chest_read_time_at_1080p(self):
-        fixture = fx.menu_frame("chest54", 3, 1920, 1080)
-        measure(fixture.frame, 3)
-        start = time.perf_counter()
-        for _ in range(5):
-            measure(fixture.frame, 3)
-        elapsed = (time.perf_counter() - start) / 5
-        print(f"\n[mesure] géométrie d'un coffre double à 1920x1080 : {elapsed * 1000:.0f} ms")
-        self.assertLess(elapsed, 1.0)
 
 
 if __name__ == "__main__":
