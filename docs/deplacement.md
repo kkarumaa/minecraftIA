@@ -28,7 +28,8 @@ Mesures en jeu, vanilla 1.20.6 solo, détail en [10.83](execution-ecran.md#1083-
 - **DP2, contournement** ([10.88](execution-ecran.md#1088-contournement-dun-obstacle-par-itinéraire-sur-la-carte-dp2-du-déplacement)) : A* sur la carte (`route.next_column`), replanifié après chaque tronçon ; un mur inconnu est appris en marchant puis contourné. Essayé en jeu : coffre ouvert derrière un mur, deux passes.
 - **Balayage à l’arrêt** ([10.89](execution-ecran.md#1089-balayage-du-regard-à-larrêt-contre-un-obstacle-dp2-du-déplacement)) : six regards de part et d’autre après un heurt ; en jeu, heurts divisés par deux sur mur inconnu, aucun heurt avec la carte de la passe précédente. Correctif du classifieur : une paroi qui remplit la vue n’est plus prise pour un menu.
 - **Marche d’un bloc** ([10.90](execution-ecran.md#1090-marche-dun-bloc-montée-par-saut-et-descente-step_segment)) : capacité interne `step_segment` (montée par saut, descente relâchée avant le point de chute), itinéraire à plusieurs hauteurs ; descente seulement vers un sol connu. Essayé en jeu : montée et descente vers le coffre, deux passes chacune.
-- **Reste** : demi-blocs (dalle, lit : franchis par le jeu, lus comme une hauteur non entière), corrections de cap, plafond de cadence, carte enregistrée en mémoire pendant une session, balayage avant un tronçon inconnu, démarrage hors de l’origine (DP7), mission de la ferme à fer de bout en bout par la manageuse.
+- **Fait** : sous-missions de bout en bout avec déplacement ([10.91](execution-ecran.md)) ; demi-blocs franchis sur un même plancher (lit qualifié en jeu) ; obstacle appris par une visée refusée.
+- **Reste** : dalle à qualifier en jeu, corrections de cap, plafond de cadence, carte enregistrée en mémoire pendant une session, balayage avant un tronçon inconnu, démarrage hors de l’origine (DP7), mission de la ferme à fer complète par une manageuse MCP réelle (sommeil compris).
 
 ## Pourquoi maintenant
 

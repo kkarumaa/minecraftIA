@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from .interactions import near, plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, Action, bed_distance, check_state, verify_motion
 from .state import FocusLost, Reading, Uncertain, vector
+from .terrain import floor_level, same_floor
 from .transaction import transact
 
 VERSION = 1
@@ -466,7 +467,7 @@ def verify_walk(old, new, end):
     length = math.hypot(vx, vz)
     dx, dz = new.position[0] - start[0], new.position[2] - start[2]
     progress, lateral = (dx * vx + dz * vz) / length, abs(dx * vz - dz * vx) / length
-    if (new.screen != "jeu" or abs(new.position[1] - start[1]) > POSITION_ERROR
+    if (new.screen != "jeu" or not same_floor(new.position[1], floor_level(start[1]), tolerance=POSITION_ERROR)
             or not -POSITION_ERROR <= progress <= length + WALK_OVERSHOOT or lateral > WALK_LATERAL):
         raise Uncertain("Le déplacement observé ne correspond pas au tronçon prévu.")
 

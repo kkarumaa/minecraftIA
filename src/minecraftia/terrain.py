@@ -31,6 +31,20 @@ PLAYER_HALF_WIDTH = 0.3
 PROBE_RANGE = 20.0  # portée du bloc visé de F3, confirmée en jeu (10.83)
 MIN_SEGMENT = 0.1  # longueur minimale du rayon dans une case pour la dire vide (arrondi des angles de F3 : 0,1°)
 ON_GROUND = 1e-3  # pieds à une hauteur entière : le joueur repose sur la case du dessous
+PARTIAL_STEP = 0.6  # hauteur franchie sans saut (constante vanilla) : lit 9/16, dalle 1/2, tapis 1/16
+FLOOR_TOLERANCE = 0.05
+
+
+def floor_level(y):
+    """Plancher (hauteur entière) d'un joueur dont les pieds sont à ``y`` : sur le plancher lui-même ou sur un
+    demi-bloc posé dessus (lit, dalle), franchi sans saut."""
+    return math.floor(y + FLOOR_TOLERANCE)
+
+
+def same_floor(y, level, *, tolerance=FLOOR_TOLERANCE):
+    """Vrai si des pieds à ``y`` reposent sur le plancher ``level`` ou sur un demi-bloc posé dessus (au plus
+    ``PARTIAL_STEP``) : ni chute, ni montée d'un bloc."""
+    return level - tolerance <= y <= level + PARTIAL_STEP + tolerance
 MAX_COORD = 30_000_000
 
 

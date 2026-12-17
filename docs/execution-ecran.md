@@ -1582,3 +1582,27 @@ Livré : capacité **interne** `step_segment` (`to : [x, y, z]`, pieds à l’ar
 | Départ sur un plateau d’un bloc, coffre hors de portée | **ouvert** : arrêt accroupi au bord, balayage, **descente prouvée** (arrivée à 0,01 du centre), tronçon puis visée ; 19 s, deux fois |
 
 **Défaut de la carte trouvé et corrigé** : arrêté accroupi au bord, le corps chevauche deux colonnes et la marche marquait le sol des deux comme plein, alors qu’une seule porte le joueur (la colonne au-dessus du vide passait pour praticable ; seul le mode accroupi a évité la chute). Le sol n’est plus déduit de la marche que si le corps ne couvre qu’une colonne. Tests en simulation : `tests/test_step_segment.py`, `tests/test_terrain.py`.
+
+### 10.91 Sous-missions de bout en bout avec déplacement
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : Minecraft Java 1.20.6 vanilla, solo, FTB, 2752×1104, échelle 4, F3 affiché, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). Configuration locale (ignorée) : coffre source à portée de l’origine ; établi à environ 7 blocs, **derrière un mur de pierre de deux blocs de haut** posé par commande ; four à environ 7 blocs de l’autre côté ; coffre de dépôt à environ 7 blocs. Manageuse : script d’opérateur sur `mc.py json --screen` (même circuit que 10.76), deux `delegate` avec `criteria.goal`, sans aucune indication de trajet.
+
+**Défauts trouvés en jeu et corrigés** :
+
+1. **Station à portée mais masquée** : l’itinéraire passait par le mur, inconnu de la carte ; le tronçon s’arrêtait contre lui, puis la visée de l’établi était refusée (`target_obstructed`, un autre bloc visé). Correction : le refus `target_obstructed` inscrit le bloc visé par F3 comme plein sur la carte ; le but reprend l’approche quand la carte montre un bloc plein entre l’œil et la station (`route.visible`), et l’itinéraire ne s’arrête qu’à une colonne d’où la station est visible.
+2. **Demi-bloc sur le trajet** : le joueur monte de 0,5625 bloc sur un lit du monde (franchi par le jeu sans saut), le tronçon était déclaré incertain (`y_changed`) et la sous-mission arrêtée. Correction : sur un même plancher, la surveillance, la preuve du tronçon (`prove_segment`), l’effet du moteur (`verify_walk`) et l’itinéraire acceptent un demi-bloc jusqu’à 0,6 bloc (`terrain.same_floor`) ; une chute ou une montée d’un bloc arrête toujours le tronçon. Depuis un demi-bloc, l’itinéraire ne propose que des tronçons (pas de marche d’un bloc).
+
+Une attente restée incertaine (défaut 2) a été abandonnée par `mc.py abandon` dans la mémoire d’essai (copie locale, ignorée).
+
+Résultat de l’essai final :
+
+| Sous-mission | Résultat |
+| --- | --- |
+| Fabriquer 5 entonnoirs (coffre source, établi derrière le mur) | **`succeeded`**, 5 entonnoirs, 14 actions, 30,6 s : coffre, tronçon, visée refusée par le mur (appris), second tronçon autour du mur, visée, trois fabrications en lots |
+| Cuire 8 fer brut, dépôt dans le coffre éloigné | **`succeeded`**, 8 lingots déposés, 17 actions, 122,9 s (80 s de cuisson attendues par lectures sans entrée) : retour au coffre source, tronçon vers le four par-dessus le lit, cuisson, tronçon vers le coffre de dépôt, dépôt |
+
+Constats :
+
+- Les sous-missions sans choix enchaînent stations éloignées et déplacement sans aide de la manageuse ; le premier passage découvre le mur, la carte le garde pour la suite de la session.
+- La première visée bute encore sur un mur inconnu : la carte n’apprend un obstacle qu’en le heurtant ou en le visant.
+- Non mesurés : manageuse MCP réelle avec agent local sur cette scène, sommeil en cours de mission, départ hors de l’origine, dalle (seul le lit a été franchi).

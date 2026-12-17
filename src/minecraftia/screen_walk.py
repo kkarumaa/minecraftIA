@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass
 
 from .state import Uncertain
-from .terrain import PLAYER_HALF_WIDTH
+from .terrain import PLAYER_HALF_WIDTH, floor_level, same_floor
 
 STANDING, SNEAKING = "standing", "sneaking"
 SNEAK_EYE = 1.27
@@ -197,8 +197,8 @@ class WalkMonitor:
         self.last_seen = reading.captured_at
         position = reading.position.value
         self.last = reading
-        if abs(position[1] - segment.start[1]) > limits.y_tolerance:
-            return "y_changed"
+        if not same_floor(position[1], floor_level(segment.start[1]), tolerance=limits.y_tolerance):
+            return "y_changed"  # chute ou montée d'un bloc ; un demi-bloc (lit, dalle) franchi reste permis
         progress, lateral = segment.along(position)
         if lateral > limits.corridor:
             return "off_corridor"
@@ -274,7 +274,7 @@ def prove_segment(segment, released, final, *, limits=DEFAULT_WALK_LIMITS, zone_
     if final is None:
         return SegmentResult("uncertain", "unreadable", start, segment.end, None, segment.mode, released=released,
                              **extra)
-    level = abs(final[1] - start[1]) <= limits.y_tolerance
+    level = same_floor(final[1], floor_level(start[1]), tolerance=limits.y_tolerance)
     inside = zone_ok is None or zone_ok(final)
     if released == "arrived":
         near = math.dist((final[0], final[2]), segment.end) <= limits.end_tolerance

@@ -172,6 +172,16 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(prove_segment(seg, "path_blocked", (0.5, 60.0, 2.7)).status, "uncertain")
         self.assertEqual(prove_segment(seg, "arrived", None).status, "uncertain")
 
+    def test_a_half_block_on_the_same_floor_is_walked(self):
+        seg = self.segment
+        self.assertEqual(prove_segment(seg, "arrived", (0.5, 64.5625, 5.5)).status, "proven")  # sur un lit
+        self.assertEqual(prove_segment(seg, "arrived", (0.5, 65.0, 5.5)).reason, "y_changed")  # un bloc plus haut
+        monitor = WalkMonitor(seg, 0.0)
+        self.assertIsNone(monitor.step(reading((0.5, 64.5625, 2.0), at=1.0), 1.0))
+        self.assertEqual(monitor.step(reading((0.5, 65.1, 2.2), at=1.1), 1.1), "y_changed")
+        bed = Segment((0.5, 64.5625, 0.5), (0.5, 5.5), STANDING)  # départ sur le lit, retour au plancher
+        self.assertEqual(prove_segment(bed, "arrived", (0.5, 64.0, 5.5)).status, "proven")
+
 
 # ---------------------------------------------------------------------------------------------------
 # Marche simulée de bout en bout : touches tenues, physique simplifiée mesurée en N0/N1, lecture réduite simulée

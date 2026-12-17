@@ -14,7 +14,7 @@ from .approach import APPROACH_REACH, SEGMENT_MAX, SEGMENT_MIN
 from .interactions import near
 from .screen_walk import swept_columns
 from .state import Uncertain
-from .terrain import SOLID
+from .terrain import SOLID, STANDING_EYE, floor_level, same_floor, traversed
 
 STEP_COST = 2.0  # une marche d'un bloc : une action de plus, plus lente qu'un pas à plat
 UNKNOWN_COST = 1.5  # une colonne inconnue coûte plus qu'une colonne connue praticable (marche accroupie, découverte)
@@ -30,6 +30,24 @@ class _At:
 
 def _centre(node):
     return (node[0] + 0.5, node[1], node[2] + 0.5)
+
+
+def visible(terrain, position, block, *, eye=STANDING_EYE, graze=0.05):
+    """Vrai si aucune case connue pleine ne coupe la ligne de l'œil (pieds ``position`` + ``eye``) au centre de
+    ``block`` (la visée vise ce centre). Une case inconnue ne cache rien (la visée relira le bloc visé) ; une case
+    seulement effleurée (moins de ``graze`` bloc de rayon) est ignorée."""
+    origin = (position[0], position[1] + eye, position[2])
+    centre = tuple(value + 0.5 for value in block)
+    distance = math.dist(origin, centre)
+    if distance < 1e-6:
+        return True
+    ray = tuple((c - o) / distance for o, c in zip(origin, centre, strict=True))
+    for cell, length in traversed(origin, ray, distance):
+        if cell == tuple(block):
+            return True
+        if length >= graze and _solid(terrain, cell):
+            return False
+    return True
 
 
 def next_column(terrain, position, block, **options):
@@ -55,9 +73,11 @@ def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, 
     bool``, arrivées permises (zone de la session). ``Uncertain`` : départ hors d'une hauteur entière, aucun itinéraire
     sur la carte (``no_route``), ou aucun tronçon dégagé vers le premier point."""
     x, y, z = position
-    feet = round(y)
-    if abs(y - feet) > 1e-3:
-        raise Uncertain("unknown_ground: départ hors d'une hauteur entière (dalle, saut).")
+    feet = floor_level(y)
+    if not same_floor(y, feet):
+        raise Uncertain("unknown_ground: départ hors d'un plancher (saut, chute).")
+    if y - feet > 1e-3:
+        steps = False  # sur un demi-bloc (lit, dalle) : marche d'un bloc impossible d'ici, tronçons seulement
     station = (block[0], block[2])
     origin = (math.floor(x), feet, math.floor(z))
     states = {}
@@ -98,7 +118,8 @@ def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, 
 
     def goal(node):
         horizontal = math.dist((node[0] + 0.5, node[2] + 0.5), (block[0] + 0.5, block[2] + 0.5))
-        return (node[0], node[2]) != station and horizontal <= reach and near(_At(_centre(node)), block)
+        return ((node[0], node[2]) != station and horizontal <= reach and near(_At(_centre(node)), block)
+                and visible(terrain, _centre(node), block))
 
     def estimate(node):
         return max(0.0, math.hypot(node[0] - station[0], node[2] - station[1]) - reach)
@@ -150,4 +171,4 @@ def _astar(origin, neighbours, goal, estimate, max_nodes):
     return None
 
 
-__all__ = ["next_column", "next_move"]
+__all__ = ["next_column", "next_move", "visible"]

@@ -9,9 +9,9 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from minecraftia.goals import run_goal
+from minecraftia.goals import Outcome, run_goal
 from minecraftia.interactions import near
-from minecraftia.route import next_column
+from minecraftia.route import next_column, next_move, visible
 from minecraftia.screen_walk import swept_columns
 from minecraftia.state import Uncertain
 from minecraftia.terrain import EMPTY, SOLID, TerrainMap
@@ -87,9 +87,37 @@ class RouteTests(unittest.TestCase):
         column = next_column(terrain, start, self.BLOCK)
         self.assertTrue(clear(terrain, start, column))
 
-    def test_a_non_integer_height_is_refused(self):
+    def test_a_height_off_any_floor_is_refused(self):
         with self.assertRaises(Uncertain):
-            next_column(TerrainMap(), (100.5, FEET + 0.5, 100.5), self.BLOCK)
+            next_column(TerrainMap(), (100.5, FEET + 0.8, 100.5), self.BLOCK)  # saut en cours
+
+    def test_a_start_on_a_bed_walks_without_steps(self):
+        terrain = flat(range(95, 112), range(95, 106))
+        move = next_move(terrain, (100.5, FEET + 0.5625, 100.5), self.BLOCK)
+        self.assertEqual(move[0], "walk_segment")
+
+
+class VisibilityTests(unittest.TestCase):
+    BLOCK = (110, FEET, 100)
+
+    def test_a_known_wall_hides_the_station(self):
+        terrain = flat(range(100, 116), range(95, 106), walls={(108, 100), (108, 99), (108, 101)})
+        self.assertFalse(visible(terrain, (106.5, FEET, 100.5), self.BLOCK))
+        self.assertTrue(visible(terrain, (110.5, FEET, 103.5), self.BLOCK))
+        self.assertTrue(visible(TerrainMap(), (106.5, FEET, 100.5), self.BLOCK))  # inconnu : ne cache rien
+
+    def test_the_route_ends_where_the_station_is_visible(self):
+        walls = {(108, z) for z in range(97, 104)}
+        terrain = flat(range(100, 116), range(92, 109), walls=walls)
+        position = (106.5, FEET, 100.5)  # à portée, mais derrière le mur
+        for _ in range(6):
+            if near(SimpleNamespace(position=position), self.BLOCK) and visible(terrain, position, self.BLOCK):
+                break
+            column = next_column(terrain, position, self.BLOCK)
+            self.assertTrue(clear(terrain, position, column))
+            position = (column[0] + 0.5, FEET, column[1] + 0.5)
+        self.assertTrue(visible(terrain, position, self.BLOCK), position)
+        self.assertTrue(near(SimpleNamespace(position=position), self.BLOCK))
 
 
 class MapEnv(WalkingEnv):
@@ -126,6 +154,33 @@ class GoalRouteTests(unittest.TestCase):
         self.assertIn("open", names, report)
         self.assertGreaterEqual(names.count("walk_segment"), 2)
         self.assertTrue(near(SimpleNamespace(position=env.position), CHEST))
+
+    def test_a_station_in_reach_but_hidden_by_a_known_wall_is_approached(self):
+        cx, cy, cz = CHEST
+        env = MapEnv(chest=[(IRON, 5)], start=(cx - 2.5, float(cy), cz + 0.5))
+        for z in range(cz - 3, cz + 4):
+            for y in (cy, cy + 1):
+                env.terrain.observe((cx - 1, y, z), SOLID, None, 0.0, "probe")
+        run_goal(env, GOAL)
+        self.assertEqual(env.log[0][0], "walk_segment")
+
+    def test_an_obstructed_aim_teaches_the_wall_then_the_station_is_approached(self):
+        cx, cy, cz = CHEST
+        env = MapEnv(chest=[(IRON, 5)], start=(cx - 2.5, float(cy), cz + 0.5))
+        hidden = {(cx - 1, cz)}
+
+        def do_target(args):  # mur inconnu : la visée bute sur lui, le backend l'inscrit sur la carte
+            x, _, z = env.position
+            if math.floor(z) == cz and math.floor(x) < cx - 1:
+                for wx, wz in hidden:
+                    env.terrain.observe((wx, cy + 1, wz), SOLID, None, 0.0, "probe")
+                return Outcome("refused", "Un autre bloc est visé.", "target_obstructed")
+            return WalkingEnv.do_target(env, args)
+        env.do_target = do_target
+        report = run_goal(env, GOAL)
+        names = [name for name, _ in env.log]
+        self.assertEqual(names[:3], ["target", "walk_segment", "target"], report)
+        self.assertIn("open", names)
 
     def test_two_segments_without_progress_stop_the_goal(self):
         cx, cy, cz = CHEST

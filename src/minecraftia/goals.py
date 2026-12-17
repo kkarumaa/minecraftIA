@@ -57,7 +57,7 @@ from .day_clock import finishes_before_night, sleep_advice
 from .engine import ITEM, WALK_ZONE_MARGIN, Stopped
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
-from .route import next_move
+from .route import next_move, visible
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
 
@@ -709,13 +709,21 @@ class GoalRun:
         if aimed and near(reading, block):
             self.act("open", {})
             return True
-        if not near(reading, block) and self._walk_offered():
+        terrain = getattr(env, "terrain", None)
+        hidden = terrain is not None and not visible(terrain, reading.position, block)
+        if (not near(reading, block) or hidden) and self._walk_offered():
+            # Hors de portée, ou à portée mais la carte montre un bloc plein entre l'œil et la station : approcher.
             self._approach(reading, block, kind)
             return False
         name = "target" if near(reading, block) else "navigate"
         try:
             self.act(name, {"target": list(block)})
         except _Stop as stop:
+            if (name == "target" and stop.status == "blocked" and terrain is not None and self._walk_offered()
+                    and not visible(terrain, reading.position, block)):
+                # Visée refusée et la carte, complétée par ce refus, montre un bloc plein devant la station.
+                self._approach(reading, block, kind)
+                return False
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
                 raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
             raise

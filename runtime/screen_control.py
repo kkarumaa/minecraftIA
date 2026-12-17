@@ -134,7 +134,7 @@ from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import IdentityConfig, Uncertain
-from minecraftia.terrain import STANDING_EYE, TerrainMap
+from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -1177,10 +1177,34 @@ class ScreenControl:
 
         def journal(code, detail):
             self._journal("decision", "target", code, detail)
-        aimed = aim_at_block(action.target, action.kind, before, observe=self.observe, look_to=look_to,
-                             tolerance=limits.tolerance, journal=journal)
+        seen = []
+
+        def observe():
+            seen.append(self.observe())
+            return seen[-1]
+        try:
+            aimed = aim_at_block(action.target, action.kind, before, observe=observe, look_to=look_to,
+                                 tolerance=limits.tolerance, journal=journal)
+        except TargetRefused as refusal:
+            if refusal.code == "target_obstructed" and seen:
+                self._learn_obstruction(seen[-1].reading)
+            raise
+
         self._journal("verification", "target", "aimed",
                       f"Bloc visé relu par F3 après {aimed.impulses} mouvements et {aimed.adjustments} ajustements.")
+
+    def _learn_obstruction(self, reading):
+        """Visée refusée ``target_obstructed`` : le bloc que F3 désigne sur le rayon vers la station est plein (il
+        arrête le regard). La carte du terrain l'apprend, pour que l'itinéraire suivant le contourne."""
+        hit = reading.target
+        if hit is None:
+            return
+        try:
+            self.terrain.observe(tuple(hit), SOLID, None, time.time(), "probe")
+        except Uncertain:
+            return
+        self._journal("verification", "target", "obstruction",
+                      f"Bloc qui masque la station inscrit plein sur la carte : {list(hit)}.")
 
     # -- capacités internes de sous-mission (E8.5 lot 1) ------------------------------------------------
 

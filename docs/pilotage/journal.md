@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Sous-missions de bout en bout avec déplacement (worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : mission de bout en bout pilotée par la manageuse, avec déplacement.
+- **Réalisé** — Essai en jeu de deux sous-missions (fabrication, cuisson avec dépôt) vers des stations éloignées. Deux défauts corrigés : visée refusée par un mur inconnu (le bloc visé est appris, l’approche reprend jusqu’à une colonne d’où la station est visible : `route.visible`, `ScreenControl._learn_obstruction`, `GoalRun.station`) ; demi-bloc franchi pris pour une chute (`terrain.same_floor`, surveillance, `prove_segment`, `verify_walk`, itinéraire). Tests ajoutés dans `test_route.py` et `test_screen_walk.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2487 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés. Minecraft 1.20.6 vanilla, FTB, solo ([10.91](../execution-ecran.md#1091-sous-missions-de-bout-en-bout-avec-déplacement)) : 5 entonnoirs en 30,6 s et 8 lingots déposés en 122,9 s ; monde restauré IDENTIQUE.
+- **Décisions** — Un demi-bloc (≤ 0,6 bloc) sur un même plancher n’est ni une chute ni une montée ; depuis un demi-bloc, tronçons seulement.
+- **Non terminé / blocages** — Manageuse MCP réelle avec agent local sur cette scène, sommeil en mission, dalle, départ hors de l’origine ; branche non fusionnée ni poussée (main garde 4 fichiers non commités qui touchent `goals.py`).
+- **Passation** — Mission complète par une manageuse MCP réelle (claude -p + agent local), sommeil compris.
+
 ## 2026-12-17 — Marche d’un bloc : montée et descente (worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
