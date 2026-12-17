@@ -147,7 +147,8 @@ class OllamaChoiceTests(unittest.TestCase):
         payload = self.server.payload
         self.assertFalse(payload["stream"])
         self.assertEqual(payload["format"]["properties"]["option"], {"enum": ["minecraft:coal", "minecraft:oak_log"]})
-        self.assertEqual(payload["format"]["required"], ["option", "reason"])
+        self.assertEqual(payload["format"]["required"], ["reason", "option"])
+        self.assertEqual(list(payload["format"]["properties"]), ["reason", "option"])
         self.assertIs(payload["format"]["additionalProperties"], False)
         self.assertEqual(payload["options"]["temperature"], 0)
         self.assertEqual(payload["messages"][0], {"role": "system", "content": CHOICE_SYSTEM_PROMPT})

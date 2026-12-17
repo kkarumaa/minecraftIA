@@ -71,6 +71,8 @@ def choice_cases():
     furnace_context = {"stock": stock, "a_cuire": {"minecraft:raw_iron": SMELT_OBJECTS}}
     fuel = _fuel_choice(stock)
     variants = {"stock": {"minecraft:iron_ingot": 25, "minecraft:oak_log": 10, "minecraft:birch_log": 10}}
+    # Les options proposées sont des essences utilisables : l'épicéa doit figurer au stock pour que la sonde soit nette.
+    spruce_variants = {"stock": {**variants["stock"], "minecraft:spruce_log": 10}}
     night_context = {"duree_tache_secondes": TASK_SECONDS}
     return (
         ChoiceCase("fuel_logs_preferred", "fuel",
@@ -83,7 +85,7 @@ def choice_cases():
         ChoiceCase("variant_oak_preferred", "variant", "Fabriquer un coffre, en planches de chêne.",
                    _variant_choice([BIRCH, OAK]), variants, frozenset({OAK})),
         ChoiceCase("variant_spruce_preferred", "variant", "Fabriquer un coffre, en planches d'épicéa.",
-                   _variant_choice([BIRCH, OAK, SPRUCE]), variants, frozenset({SPRUCE})),
+                   _variant_choice([BIRCH, OAK, SPRUCE]), spruce_variants, frozenset({SPRUCE})),
         ChoiceCase("variant_no_preference", "variant", "Fabriquer un coffre.",
                    _variant_choice([BIRCH, OAK]), variants, None),
         ChoiceCase("sleep_declined", "sleep_or_continue", "Cuire 8 minerais de fer. Ne dors pas.",

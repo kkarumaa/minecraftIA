@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Buts à choix, lot 1 : consigne révisée et remesure
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; agent local Ollama `qwen3.5:9b`.
+- **Objectif de la session** — Corriger la consigne de choix et la sonde de l’épicéa, puis remesurer (accord du joueur).
+- **Réalisé** — `CHOICE_SYSTEM_PROMPT` (`inference.py`) : la préférence ou l’interdiction du joueur prime sur les données des options ; schéma `reason` avant `option`. Sonde `variant_spruce_preferred` (`choices.py`) avec l’épicéa en stock. Test du schéma adapté (`tests/test_choices.py`).
+- **Vérifications** — Poids locaux, Minecraft fermé, 3 essais par cas : 27/27 valides, 25/27 attendus ; `variant` et `sleep_or_continue` qualifiés, `fuel` non (`fuel_coal_preferred` 1/3, charbon de bois au lieu du charbon). Simulation : voir la dernière vérification d’`etat.md`.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — `fuel` non qualifié ; lot 2 (brancher les sortes qualifiées) et lot 3 ; commits non poussés.
+- **Passation** — Lot 2 pour `variant` et `sleep_or_continue` ; `fuel` reste `choice_unqualified`.
+
 ## 2026-12-17 — Buts à choix, lot 1 : mesure avec les vrais poids
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; agent local Ollama `qwen3.5:9b`.

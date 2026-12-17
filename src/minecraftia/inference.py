@@ -75,12 +75,16 @@ SYSTEM_PROMPT = (
 )
 PROMPT_DIGEST = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
 CHOICE_SYSTEM_PROMPT = (
-    "Tranche un seul choix parmi les options listées. "
-    "Réponds avec l'identifiant exact d'une option dans « option » et un motif court dans « reason ». "
-    "Si l'objectif exprime une préférence explicite (matériau, combustible, dormir ou non), "
-    "choisis l'option qui la respecte. "
-    "Sans préférence, choisis n'importe quelle option valide en t'appuyant sur les données fournies "
-    "(perte, compte, verdict, conseil). N'invente aucune option et ne propose rien d'autre."
+    "Tu tranches un seul choix pour le joueur parmi les options listées. "
+    "Écris d'abord dans « reason » un motif court qui cite la préférence du joueur s'il en exprime une, "
+    "puis l'identifiant exact de l'option retenue dans « option ». "
+    "Règle prioritaire : si l'objectif du joueur exprime une préférence ou une interdiction "
+    "(matériau, essence de bois, combustible à utiliser ou à garder, dormir ou ne pas dormir), "
+    "choisis l'option qui la respecte, même si les données des options (perte, compte, verdict, conseil) "
+    "suggèrent autre chose. Garder un objet pour plus tard veut dire ne pas le choisir ; "
+    "« ne dors pas » veut dire continuer. "
+    "Sans préférence, choisis une option valide en t'appuyant sur ces données. "
+    "N'invente aucune option et ne propose rien d'autre."
 )
 CHOICE_PROMPT_DIGEST = hashlib.sha256(CHOICE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()
 CHOICE_KINDS = ("fuel", "variant", "sleep_or_continue")
@@ -208,9 +212,10 @@ def validated_choice(reply, identifiers):
 
 def _choice_schema(identifiers):
     return {"type": "object",
-            "properties": {"option": {"enum": list(identifiers)},
-                           "reason": {"type": "string", "minLength": 1, "maxLength": 240}},
-            "required": ["option", "reason"], "additionalProperties": False}
+            # « reason » précède « option » : le modèle énonce la préférence avant de choisir.
+            "properties": {"reason": {"type": "string", "minLength": 1, "maxLength": 240},
+                           "option": {"enum": list(identifiers)}},
+            "required": ["reason", "option"], "additionalProperties": False}
 
 
 @dataclass(frozen=True)
