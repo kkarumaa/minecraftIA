@@ -1450,3 +1450,13 @@ Essai du 2026-12-17 autorisé par le joueur, sur `a7ecc29` : Minecraft Java 1.20
 3. `delegate` `smelt` avec `resume` sur le même serveur : 154 s et 11 actions annoncées, **`succeeded`** `goal_reached` en 60,5 s, 3 actions (ouverture du four, récupération, fermeture), **8 lingots** produits ; inventaire relu par l’opérateur : 8 lingots, aucune duplication. La cuisson a donc continué four fermé.
 
 Constat : la fermeture du menu à l’annulation est qualifiée pour le four en vanilla solo. Non mesurés : coffre et établi ouverts à l’annulation, pile portée.
+
+### 10.84 Choix de variante tranché par le modèle local (buts à choix, lot 3)
+
+Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après chaque essai (IDENTIQUE). Serveur `mc.py json --screen` avec `--agent-config reports/inference.local.json --profile gpu-standard` : Ollama 0.40.21, `qwen3.5:9b`, RTX 4090 partagée avec le jeu ; `choice_kinds` du profil : `variant`, `sleep_or_continue`. But `craft` d’un coffre, source avec 10 bûches de chêne et 10 d’épicéa, inventaire vide, objectif « Fabriquer un coffre en planches d’épicéa. ».
+
+Premier essai (`5e4af26`) : `blocked` / `engine_refused` en 12,2 s, 3 actions, rien pris. Trois questions au modèle (une fausse, bûche contre bois fabriqué depuis elle, répondue « chêne » en 7,5 s avec le chargement), plan juste (épicéa), puis `transfer_exact` refusé : sans lecture pendant ≈ 9,4 s, la mémoire d’identité du coffre ouvert a expiré (`max_open_gap` 5 s) et la capacité a été retirée. Coffre refermé par `close_on_block`.
+
+Deuxième essai (`1b653c3`, un seul vrai choix à la fois, relecture après le choix) : `succeeded` / `goal_reached` en 16,5 s, 8 actions. Une question, options planches de chêne ou d’épicéa, réponse `minecraft:spruce_planks` en 4,7 s (chargement des poids compris, génération ≈ 74 jetons/s jeu lancé contre ≈ 126 sans jeu), relecture puis replanification, prise de 10 bûches d’épicéa, 2 fabrications de planches, coffre. Inventaire relu par l’opérateur : 1 coffre et 8 bûches d’épicéa ; le chêne est resté dans la source. Le jeu est resté à 120 images/s.
+
+Constat : le choix de variante tranché par le modèle local est qualifié en vanilla solo pour ce cas. Non mesurés : choix de plus de 5 s (fermeture et réouverture de la source), `sleep_or_continue` en jeu, `max_open_gap` réel, moddé et serveur.

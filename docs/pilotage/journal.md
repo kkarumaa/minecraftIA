@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Buts à choix, lot 3 : choix de variante qualifié en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur ; agent local Ollama `qwen3.5:9b` (`gpu-standard`).
+- **Objectif de la session** — Rejouer l'essai du coffre en épicéa après `1b653c3` (accord du joueur).
+- **Réalisé** — Essai en jeu consigné en [10.84](../execution-ecran.md#1084-choix-de-variante-tranché-par-le-modèle-local-buts-à-choix-lot-3).
+- **Vérifications** — Minecraft 1.20.6 vanilla solo, FTB, monde restauré avant et après (IDENTIQUE) : `succeeded` en 16,5 s, 8 actions, une question (4,7 s, chargement compris), coffre et 8 bûches d'épicéa relus par l'opérateur, chêne intact. Jeu à 120 images/s pendant l'inférence.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Choix de plus de 5 s (réouverture de la source), `sleep_or_continue` en jeu, `max_open_gap` réel, `fuel` non qualifié, moddé et serveur.
+- **Passation** — Au choix du joueur : `sleep_or_continue` en jeu, ou la suite d'E8.
+
 ## 2026-12-17 — Buts à choix, lot 3 : premier essai en jeu et corrections
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur et chef de projet ; développement Sonnet ; agent local Ollama `qwen3.5:9b` (`gpu-standard`).
