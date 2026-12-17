@@ -54,6 +54,12 @@ class SimEnv:
         self.day_estimate, self.cook_ticks, self.modify = day, cook_ticks, modify
         self.furnace = None  # {"item", "count", "fuel", "end"}
         self.waited = 0.0
+        self.cursor_empty, self.menu_override = True, None  # curseur de l'inventaire ; menu d'un autre type (pause…)
+
+    def leave_open(self, kind, block):
+        """État de départ : un menu resté ouvert (arrêt d'urgence d'un essai précédent)."""
+        self.screen, self.station = "coffre" if kind == "chest" else "autre", (kind, block)
+        return self
 
     # -- interface GoalEnv ---------------------------------------------------------------------------------
 
@@ -78,7 +84,8 @@ class SimEnv:
         reading = SimpleNamespace(screen=self.screen, position=POSITION,
                                   target=None if self.aim is None else self.aim[1])
         open_chest = self.station[1] if self.station and self.station[0] == "chest" else None
-        return SimpleNamespace(reading=reading, target_type=kind, open_chest=open_chest, menu_kind=menu)
+        return SimpleNamespace(reading=reading, target_type=kind, open_chest=open_chest,
+                               menu_kind=self.menu_override or menu, cursor_empty=self.cursor_empty)
 
     def inventory(self):
         kind, block = self.station
@@ -466,6 +473,77 @@ class SmeltGoalTests(unittest.TestCase):
         report = run_goal(env, {**self.GOAL, "quantity": None})
         self.assertEqual(report.status, "succeeded", report.to_dict())
         self.assertEqual(env.stock()[IRON], 64)
+
+
+class LeftoverMenuTests(unittest.TestCase):
+    """Un menu resté ouvert au démarrage d'un but est fermé par le moteur (un ``close`` borné), sinon refus sans
+    entrée."""
+
+    SMELT = {"kind": "smelt", "item": RAW, "quantity": 8, "source": list(CHEST), "destination": "player"}
+    CRAFT = {"kind": "craft", "item": "hopper", "quantity": 5, "source": list(CHEST)}
+
+    def test_a_new_smelt_goal_closes_a_furnace_left_open_then_succeeds(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
+        report = run_goal(env, self.SMELT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(env.log[0][0], "close")
+        self.assertEqual(env.counts["smelt"], 1)
+        self.assertEqual(env.stock()[IRON], 8)
+        self.assertEqual(report.actions_used, sum(env.counts.values()))
+        self.assertIn("leftover_menu", [step["name"] for step in report.evidence["steps"]])
+
+    def test_a_new_craft_goal_closes_a_chest_left_open(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)]).leave_open("chest", CHEST)
+        report = run_goal(env, self.CRAFT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual([name for name, _ in env.log][:2], ["close", "target"])
+
+    def test_the_player_inventory_left_open_is_closed(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
+        env.menu_override = "inventory"
+        env.do_close = lambda args: (setattr(env, "menu_override", None), SimEnv.do_close(env, args))[1]
+        report = run_goal(env, self.SMELT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(env.log[0][0], "close")
+
+    def test_a_carried_stack_refuses_the_goal_without_any_input(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
+        env.cursor_empty = False
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "carried_stack"))
+        self.assertEqual((env.log, report.actions_used), ([], 0))
+
+    def test_an_unknown_or_pause_menu_is_refused_without_any_input(self):
+        for menu in ("pause", "other_screen", None):
+            with self.subTest(menu=menu):
+                env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
+                env.menu_override = menu or "inconnu"
+                report = run_goal(env, self.SMELT)
+                self.assertEqual((report.status, report.reason), ("blocked", "unexpected_screen"))
+                self.assertEqual((env.log, report.actions_used), ([], 0))
+
+    def test_a_failed_close_proof_ends_uncertain_without_a_second_attempt(self):
+        unproven = Outcome("uncertain", "Aucune observation distincte.", "",
+                           {"batch": {"reason": "close_unproven"}})
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], fail={("close", 1): unproven}).leave_open("furnace", FURNACE)
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("uncertain", "effect_unverified"))
+        self.assertEqual(env.counts["close"], 1)
+        self.assertEqual(len(env.log), 1)
+
+    def test_a_refused_close_blocks_without_a_second_attempt(self):
+        refusal = Outcome("refused", "La fermeture exige un curseur vide.", "precondition")
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], fail={("close", 1): refusal}).leave_open("furnace", FURNACE)
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "engine_refused"))
+        self.assertEqual(env.counts["close"], 1)
+
+    def test_the_closing_counts_in_the_action_budget(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
+        report = run_goal(env, self.SMELT, max_actions=1)
+        self.assertEqual((report.status, report.reason), ("blocked", "actions_budget_exhausted"))
+        self.assertEqual([name for name, _ in env.log], ["close"])
+        self.assertEqual(report.actions_used, 1)
 
 
 if __name__ == "__main__":

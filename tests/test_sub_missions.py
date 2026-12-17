@@ -4,6 +4,7 @@ four et horloge simulés (``goal_sim``). Aucune fenêtre Minecraft, aucune entr�
 réelle."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import sqlite3
@@ -585,6 +586,62 @@ class TestDirect(Fixture, unittest.TestCase):
         names = [name for name, _ in first.sim.executed]
         self.assertEqual((names.count("smelt"), names.count("collect")), (1, 1))
         self.assertEqual(first.sim.stock()[IRON], 8)
+
+    def test_resuming_closes_a_furnace_left_open_then_collects_exactly_once(self):
+        """Essai en jeu du 2026-12-17 : arrêt d'urgence pendant l'attente, menu du four resté ouvert (F3 recouvert)."""
+        first = self.interrupt_midway()
+        self.clock.advance(120)
+        first.sim.hide_f3 = True  # le menu du four est toujours ouvert : aucune opération de l'opérateur
+        self.assertIsNotNone(first.sim.station)
+        second = self.rig(sim=first.sim)
+        self.start(second, RESUME, "resumed")
+        for _ in range(60):
+            second.session.run_sub_mission_step()
+            if not second.session.busy():
+                break
+        final = second.session.request_status("resumed")
+        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("succeeded", "goal_reached"))
+        self.assertEqual(final["result"]["report"]["produced"], [{"item": IRON, "count": 8}])
+        names = [name for name, _ in first.sim.executed]
+        self.assertEqual((names.count("smelt"), names.count("collect")), (1, 1))
+        self.assertEqual(first.sim.stock()[IRON], 8)
+        steps = final["result"]["report"]["evidence"]["steps"]
+        self.assertIn("leftover_menu", [step["name"] for step in steps])
+        self.assertEqual(steps[[s["name"] for s in steps].index("leftover_menu") + 1]["name"], "close")
+
+    def test_a_new_goal_closes_a_chest_left_open(self):
+        rig = self.rig(chest=SMELT_STOCK)
+        rig.sim.open_chest = CHEST
+        rig.sim.reading = dataclasses.replace(rig.sim.reading, screen="coffre")
+        self.start(rig, SMELT)
+        for _ in range(400):
+            rig.session.run_sub_mission_step()
+            if not rig.session.busy():
+                break
+        self.assertEqual(rig.sim.executed[0][0], "close")
+        self.assertEqual(rig.session.request_status("sub")["result"]["report"]["reason"], "goal_reached")
+
+    def refused_leftover(self, reason, **change):
+        first = self.interrupt_midway()
+        first.sim.hide_f3 = True
+        for name, value in change.items():
+            setattr(first.sim, name, value)
+        executed = list(first.sim.executed)
+        second = self.rig(sim=first.sim)
+        self.start(second, RESUME, "resumed")
+        for _ in range(20):
+            second.session.run_sub_mission_step()
+            if not second.session.busy():
+                break
+        final = second.session.request_status("resumed")
+        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("blocked", reason))
+        self.assertEqual(first.sim.executed, executed)  # aucune entrée
+
+    def test_a_carried_stack_refuses_the_resume_without_input(self):
+        self.refused_leftover("carried_stack", cursor_empty=False)
+
+    def test_a_pause_or_unknown_menu_refuses_the_resume_without_input(self):
+        self.refused_leftover("observation_unavailable", menu_override="pause")
 
     def test_a_modified_furnace_is_never_collected_blindly_on_resume(self):
         first = self.interrupt_midway()

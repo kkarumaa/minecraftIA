@@ -114,6 +114,9 @@ class StationSimulation(Simulation):
         self.cook_factor = 1.0  # > 1 : le four réel est plus lent que la durée annoncée
         self.status_reads = []  # heure simulée de chaque lecture de la cuisson (sans entrée)
         self.inputs = SimpleNamespace(clock=clock.time, desktop=SimpleNamespace(check_stop=self.check_stop))
+        self.hide_f3 = False  # F3 recouvert par le panneau d'un établi ou d'un four (position inconnue)
+        self.cursor_empty = True  # ``False`` : une pile est portée par le curseur
+        self.menu_override = None  # type de menu lu à la place du vrai (« pause », « inconnu »…)
         self.executed = []  # (nom, arguments) de chaque entrée émise par le backend
         self.aimed = []  # (bloc visé, lacet, tangage, impulsions) de chaque ``target`` exécuté par ``aim_at_block``
 
@@ -158,10 +161,13 @@ class StationSimulation(Simulation):
             menu, chest_slots = "chest", tuple(self.chests[open_chest])
         elif self.station is not None:
             reading = replace(reading, screen="autre")
+            if self.hide_f3:
+                reading = replace(reading, position=None, yaw=None, pitch=None, dimension=None, stationary=None)
             menu = {"crafting_table": "crafting", "furnace": "furnace"}[self.station[0]]
+        menu = self.menu_override or menu
         return Observation(session_id=self.session_id, tick=self.tick, reading=reading, captured_at=monotonic(),
                            target_type=kind, open_chest=open_chest, chest_slots=chest_slots,
-                           player_slots=tuple(self.player), cursor_empty=True, menu_kind=menu)
+                           player_slots=tuple(self.player), cursor_empty=self.cursor_empty, menu_kind=menu)
 
     # -- exécution
     # -------------------------------------------------------------------------------------------------------

@@ -370,9 +370,11 @@ def plan_observed(config, state, name, args, opened=None):
     if name == "close" and not state.cursor_empty:
         raise Uncertain("La fermeture exige un curseur vide.")
     if name == "close" and reading.screen == "autre":
-        declared = {"crafting": config.crafting_tables, "furnace": config.furnaces}.get(state.menu_kind)
+        # L'inventaire du joueur n'est lié à aucun bloc : Échap suffit ; l'établi et le four doivent être déclarés.
+        declared = {"crafting": config.crafting_tables, "furnace": config.furnaces,
+                    "inventory": True}.get(state.menu_kind)
         if not declared:
-            raise Uncertain("Ce menu n'est ni un coffre, ni un établi ou un four déclarés.")
+            raise Uncertain("Ce menu n'est ni un coffre, ni l'inventaire, ni un établi ou un four déclarés.")
         return Action("close", keys=("esc",))
     line = " ".join((name, *(str(args[key]) for key in RULES[name][1])))
     action = plan(config, reading, line, state.size)
@@ -538,12 +540,27 @@ class Engine:
             self.opened = None  # le menu ouvert par le moteur n'est plus à l'écran
         if not self.started and self.capabilities():
             check_state(self.config, state.reading)
-            if (state.reading.screen not in ("jeu", "coffre")
-                    or math.dist(state.reading.position, self.config.zone.origin) > ORIGIN_ERROR):
+            leftover = self.closable_menu(state)
+            position = state.reading.position
+            # Menu d'établi ou de four resté ouvert : F3 est recouvert (position inconnue), l'origine se vérifie après
+            # sa fermeture par la sous-mission (``close``, même circuit de validation) ; le démarrage reste en attente.
+            if leftover and position is None:
+                return state
+            if (state.reading.screen not in ("jeu", "coffre") and not leftover
+                    or math.dist(position, self.config.zone.origin) > ORIGIN_ERROR):
                 raise Uncertain("Le démarrage exige la vue de jeu à l’origine configurée.")
             if state.reading.screen == "jeu":  # coffre déjà ouvert : lecture rendue, démarrage après le retour en jeu
                 self.started = True
         return state
+
+    def closable_menu(self, state):
+        """Menu resté ouvert que le moteur peut fermer lui-même (Échap) : inventaire du joueur, établi ou four déclarés.
+        Jamais la pause, le lit, le chat ni un écran inconnu. Le curseur n'est pas jugé ici : ``close`` l'exige prouvé
+        vide à la planification, et l'exécuteur de buts refuse (``carried_stack``) sans entrée."""
+        reading = state.reading
+        declared = {"crafting": bool(self.config.crafting_tables), "furnace": bool(self.config.furnaces),
+                    "inventory": True}.get(state.menu_kind, False)
+        return bool(reading.screen == "autre" and declared and self.permits("close"))
 
     def state(self):
         return {"observation": self.observe().public(), "suspended": self.pending is not None}

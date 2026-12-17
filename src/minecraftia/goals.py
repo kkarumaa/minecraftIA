@@ -68,6 +68,7 @@ MAX_QUANTITY = 2304
 STATUS_RETRIES = 3  # lectures illisibles consécutives de l'état du four avant d'arrêter
 EVIDENCE_STEPS = 60  # pas conservés au plus dans le compte rendu
 PREFERRED_FUEL = "minecraft:coal"
+LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 
 
@@ -531,6 +532,7 @@ class GoalRun:
         self.smelt_anomaly = None
         self.deposited = None
         self.notes = []
+        self.after_leftover = None  # phase qui suit la fermeture d'un menu resté ouvert au démarrage
 
     # -- mécanique commune -------------------------------------------------------------------------
 
@@ -654,11 +656,29 @@ class GoalRun:
         self.steps.append({"n": 0, "name": "goal", "kind": type(goal).__name__})
         if isinstance(goal, SmeltGoal) and goal.resume is not None:
             self._resume_plan()
-            self.phase = "open_furnace"
+            first = "open_furnace"
         elif isinstance(goal, CraftGoal):
-            self.phase = "open_source" if goal.source is not None else "open_table"
+            first = "open_source" if goal.source is not None else "open_table"
         else:
-            self.phase = "open_source"
+            first = "open_source"
+        self.phase = first
+        observation = self.read(self.env.observe)
+        if observation.reading.screen == "jeu":
+            return
+        # Menu resté ouvert (arrêt d'urgence, essai précédent) : fermé par le moteur, jamais deviné.
+        menu = observation.menu_kind
+        if menu not in LEFTOVER_MENUS:
+            raise _Stop("blocked", "unexpected_screen", screen=observation.reading.screen, menu=menu)
+        if getattr(observation, "cursor_empty", False) is not True:
+            raise _Stop("blocked", "carried_stack", menu=menu)
+        self.steps.append({"n": self.actions, "name": "leftover_menu", "menu": menu})
+        self.after_leftover, self.phase = first, "close_leftover_menu"
+
+    def _close_leftover_menu(self):
+        """Un seul ``close`` (même circuit de validation) ; sa preuve est le retour à la vue de jeu. Un échec de preuve
+        arrête le but (``uncertain``), sans seconde tentative."""
+        self.act("close", {})
+        self.phase = self.after_leftover
 
     def _resume_plan(self):
         """Reprise d'une cuisson mémorisée : le four est relu ouvert (``smelt_status``), jamais récupéré à l'aveugle."""

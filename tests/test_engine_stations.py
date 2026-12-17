@@ -156,6 +156,26 @@ class TestMenuMasksF3(StationCase):
         self.assertIsNone(self.engine.opened)
         self.assertIsNotNone(self.engine.observe().reading.position)
 
+    def test_a_fresh_engine_reads_a_left_open_menu_and_closes_it_through_the_same_circuit(self):
+        """Menu resté ouvert après un arrêt : un nouveau moteur le lit (démarrage en attente), le ferme par ``close``
+        (curseur prouvé vide), puis vérifie l'origine en vue de jeu."""
+        self.assertEqual(self.propose("open")["status"], "confirmed")
+        fresh = Engine(self.engine.config, self.control)
+        observation = fresh.observe()
+        self.assertEqual((observation.reading.screen, observation.menu_kind), ("autre", "crafting"))
+        self.assertFalse(fresh.started)
+        closed = fresh.propose("close", {}, observation)
+        self.assertEqual(closed["status"], "confirmed", closed)
+        self.assertEqual(fresh.observe().reading.screen, "jeu")
+        self.assertTrue(fresh.started)
+
+    def test_an_undeclared_menu_left_open_keeps_the_start_refusal(self):
+        from minecraftia.state import Uncertain
+        self.assertEqual(self.propose("open")["status"], "confirmed")
+        fresh = Engine(dataclasses.replace(self.engine.config, crafting_tables=()), self.control)
+        with self.assertRaises(Uncertain):
+            fresh.observe()
+
     def test_the_game_view_stays_strict_with_f3_masked(self):
         from minecraftia.state import Uncertain
         self.source.spec = dataclasses.replace(self.source.spec, cover=MASKED)  # vue de jeu : F3 recouvert
