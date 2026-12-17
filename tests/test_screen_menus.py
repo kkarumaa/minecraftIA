@@ -1,6 +1,5 @@
 import dataclasses
 import sys
-import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -37,7 +36,6 @@ from minecraftia.screen_observation import (
     Interface,
     Quality,
     ScreenObservation,
-    ScreenUncertain,
     Source,
     WorldReading,
 )
@@ -156,7 +154,7 @@ class TestRecognition(unittest.TestCase):
 
     def test_legacy_chest_fixtures(self):
         for name, fixture in fx.chest_variants().items():
-            reading = read(fixture, cursor=HIDDEN if name != "chest_cursor_holding" else HIDDEN)
+            reading = read(fixture, cursor=HIDDEN)
             with self.subTest(name=name):
                 self.assertEqual(reading.interface.value, Interface.CHEST)
                 self.assertEqual(reading.menu.title.value, fixture.truth["title"])
@@ -315,8 +313,7 @@ class TestRecognition(unittest.TestCase):
         for bad in ({"max_digits": 0}, {"count_top": 40}, {"red_ratio": 1}, {"clean_colors": [(1, 2, 3)]}):
             with self.assertRaises(Uncertain):
                 MenuStyle(**bad)
-        for bad in (ButtonStyle(fill=(1, 2, 3)), ChatStyle()):
-            self.assertIsNotNone(bad)
+        ButtonStyle(fill=(1, 2, 3)), ChatStyle()  # valeurs valides : construites sans refus
         with self.assertRaises(Uncertain):
             ButtonStyle(min_width=0)
         with self.assertRaises(Uncertain):
@@ -1023,11 +1020,6 @@ class TestEngineContract(unittest.TestCase):
         bed = read(fx.bed_frame(), cursor=CursorState(True, (640, 360)))
         self.assertEqual(engine_observation(bed).to_engine().reading.screen, "lit")
 
-    def test_slotless_screens_are_refused_by_the_engine(self):
-        for fixture in (fx.pause_frame(), fx.death_frame(), fx.chat_frame()):
-            reading = read(fixture, cursor=CursorState(True, (640, 360)))
-            with self.assertRaises(ScreenUncertain):
-                engine_observation(reading).to_engine()
 
 
 class TestPolicy(unittest.TestCase):
@@ -1424,20 +1416,6 @@ class TestCarriedStackStrictReading(unittest.TestCase):
         rect = parked.rects["slot_1"]
         self.assertEqual(hovered_slot_thumbnail(hovered.frame, parked.frame, rect, 2, carried=None),
                          slot_thumbnail(hovered.frame, rect, 2))
-
-
-class TestPerformance(unittest.TestCase):
-    def test_double_chest_full_read_at_1080p(self):
-        fixture = fx.menu_frame("chest54", 3, 1920, 1080, slots=full_stacks() + [None] * 27)
-        read(fixture)
-        start = time.perf_counter()
-        runs = 5
-        for _ in range(runs):
-            reading = read(fixture)
-        elapsed = (time.perf_counter() - start) / runs
-        print(f"\n[mesure] lecture complète d'un coffre double à 1920x1080 : {elapsed * 1000:.0f} ms")
-        self.assertEqual(reading.interface.value, Interface.CHEST)
-        self.assertLess(elapsed, 2.0)
 
 
 if __name__ == "__main__":

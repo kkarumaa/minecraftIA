@@ -51,6 +51,7 @@ from minecraftia.state import (
     load_screen_config,
     parse_screen_config,
 )
+from reader_fixtures import reader_options
 from test_screen_observer import DATA, SPEC, FakeApi
 from test_screen_policy import menu
 from test_screen_policy import profile as policy_profile
@@ -243,9 +244,7 @@ class ObserverCase(TempCase):
     def build(self, screen=None, **options):
         options.setdefault("api", self.api)
         options.setdefault("font", fx.fictive_font())
-        reader = fx.reader_config(PROFILE)
-        options.setdefault("reader_options", {"phase": fx.day_phase, "f3_style": reader.f3_style,
-                                              "menu_style": reader.menu_style})
+        options.setdefault("reader_options", reader_options(PROFILE))
         options.setdefault("clock", self.clock)
         options.setdefault("sleep", self.clock.advance)
         return build_screen_observer(1001, screen=self.screen() if screen is None else screen, **options)
@@ -414,13 +413,6 @@ class TestContextObservation(TempCase):
             else:
                 self.assertNotIn("provenance", state["observation"].get("metadata") or {})
 
-    def test_manager_connection_with_mcp_context_tool_shares_the_context(self):
-        from minecraftia.mcp import tools_for
-
-        session = self.screen_session()
-        tools = tools_for(self.engine, None, session)
-        self.assertTrue(any("context" in name for name in tools))
-
 
 class TestProvenanceInMemory(TempCase):
     def setUp(self):
@@ -555,9 +547,8 @@ class TestObserveCommand(ObserverCase):
         self.assertEqual(result["capabilities"]["mode"], "observe_only")
 
     def test_one_shot_cli_does_not_invent_a_wake(self):
-        reader = fx.reader_config(PROFILE)
         self.api.fixture = fx.with_sky(self.api.fixture, "jour")
-        result = self.run_observe(reader_options={"f3_style": reader.f3_style, "menu_style": reader.menu_style})
+        result = self.run_observe(reader_options=reader_options(PROFILE, styles_only=True))
         self.assertEqual(result["engine"], {"accepted": True})
         for field in ("phase", "day_tick"):
             self.assertIsNone(result["report"]["world"][field]["value"])

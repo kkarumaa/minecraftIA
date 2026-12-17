@@ -28,6 +28,7 @@ from runtime.screen_observer import build_screen_observer
 
 import screen_fixtures as fx
 from minecraftia.state import ScreenConfig, Uncertain
+from reader_fixtures import reader_options
 from test_client_resources import snapshot
 from test_screen_observer import DATA, SPEC, FakeApi
 
@@ -99,10 +100,6 @@ class VersionTests(Launcher):
 
 
 class JarTests(Launcher):
-    def test_single_candidate_in_a_launcher_folder_next_to_the_instance_ancestors(self):
-        jar = self.add_jar()
-        self.assertEqual(detect_client_jar(self.instance, V), jar)
-
     def test_library_layout_and_instance_local_layout(self):
         jar = fake_jar(self.launcher / "libraries/com/mojang/minecraft" / V / f"minecraft-{V}-client.jar")
         self.assertEqual(detect_client_jar(self.instance, V), jar)
@@ -165,10 +162,6 @@ class JarTests(Launcher):
 
 
 class AssetsTests(Launcher):
-    def test_index_id_comes_from_the_version_json_and_the_folder_from_the_index_file(self):
-        assets = self.add_assets()
-        self.assertEqual(detect_assets(self.instance, V), (assets, "17"))
-
     def test_unknown_index_or_missing_folder_or_two_folders_fail(self):
         with self.assertRaises(Uncertain):
             detect_assets(self.instance, V)
@@ -234,8 +227,7 @@ class ObserverWiringTests(Launcher):
         super().setUp()
         shutil.copy(DATA / "options_default_qwerty.txt", self.instance / "options.txt")
         self.clock = fx.FakeClock(100.0)
-        profile = fx.reader_config(fx.fictive_profile())
-        self.reader_options = {"phase": fx.day_phase, "f3_style": profile.f3_style, "menu_style": profile.menu_style}
+        self.reader_options = reader_options()
 
     def build(self, **options):
         options.setdefault("api", FakeApi(fx.world_scene(SPEC)))

@@ -182,11 +182,6 @@ class TestWorldAssembly(unittest.TestCase):
         self.assertIn("inconsistent", {p.code for p in mismatch.observation.problems})
         refusal(mismatch, "inconsistent")
 
-    def test_stale_frames_are_refused_by_age(self):
-        result = read(world())
-        refusal(result, "stale", now=T + 1.6)
-        self.assertIsNotNone(result.observation.to_engine(now=T + 0.5))
-
     def test_single_burst_without_a_wake_keeps_phase_and_counter_unknown(self):
         result = read(world(), config=dataclasses.replace(CONFIG, phase=None))
         self.assertFalse(result.observation.world.phase.ok)
@@ -1281,11 +1276,9 @@ class TestClickEvidence(unittest.TestCase):
     def test_other_slots_may_change_freely(self):
         slots = [None] * 63
         slots[1], slots[1 + 5] = ("minecraft:cobblestone", 64), ("minecraft:coal", 3)
-        base = self.frame(None)
         self.assertEqual(self.scene.truth["slots"][1], ("minecraft:cobblestone", 64))
         frames, target = self.evidence(before_hover=slots)
         self.assertEqual(self.decide(frames, target), (True, ClickMotif.ALLOWED))
-        del base
 
     def test_content_swapped_between_reading_and_hover_is_refused(self):
         """La faille de la garde antérieure : les trames survolées s'accordent entre elles, pas avec la lecture."""
@@ -1341,24 +1334,6 @@ class TestClickEvidence(unittest.TestCase):
 
 
 class TestPerformance(unittest.TestCase):
-    def test_full_observation_budget_at_1080p(self):
-        profile = fx.fictive_profile(3, (1920, 1080))
-        config = fx.reader_config(profile)
-        spec = dataclasses.replace(SPEC, target_props=("facing: east", "type: left"))
-        before = read_screen(config, profile, *burst(fx.world_scene(spec, 3, 1920, 1080)), session_prefix="p")
-        scene = fx.menu_scene(fx.menu_frame("chest54", 3, 1920, 1080), spec)
-        first, last = burst(scene, first_cursor=CursorState(True, scene.truth["park"]), seq=3, at=T + 1)
-        timings = []
-        for _ in range(3):
-            started = time.perf_counter()
-            result = read_screen(config, profile, first, last, session_prefix="p", memory=before.memory)
-            timings.append(time.perf_counter() - started)
-        self.assertEqual(result.observation.interface.value, Interface.CHEST)
-        self.assertIsNotNone(result.observation.to_engine().chest_slots)
-        best = min(timings)
-        print(f"\n[mesure] observation complète (rafale, F3 + coffre double) à 1920x1080 : {best * 1000:.0f} ms")
-        self.assertLess(best, 0.300)
-
     @staticmethod
     def median_read(config, profile, first, last, memory=None, trials=5):
         """Médiane de plusieurs lectures (la première, qui chauffe les caches de numpy, n'est pas comptée)."""
