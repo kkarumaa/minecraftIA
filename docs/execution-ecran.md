@@ -1440,3 +1440,13 @@ Essai du 2026-12-17 autorisé par le joueur, sur `3600a98` : Minecraft Java 1.20
 | Four (F3 lisible autour du menu) | `leftover_menu` `furnace`, `close` confirmé, puis **`blocked` `not_at_origin`** | 1 | 1,0 s |
 
 Captures suivantes : vue de jeu, menu fermé, position inchangée, aucun déplacement ni autre entrée. Constat : la fermeture d’un menu resté ouvert hors de l’origine est qualifiée pour le coffre et le four en vanilla solo. Non mesurés : établi, inventaire, F3 recouvert hors de l’origine, refus d’une action autre que `close` par la manageuse avant le démarrage (simulation seulement).
+
+### 10.83 Annulation d’une cuisson : four fermé, puis reprise
+
+Essai du 2026-12-17 autorisé par le joueur, sur `a7ecc29` : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), scène de 10.76 sans bûches dans le coffre, un seul serveur `mc.py json --screen`. Aucun fichier d’arrêt.
+
+1. `delegate` `smelt` 8 fer brut, suivi par `request_status` toutes les 5 s.
+2. `request_cancel` à 33,5 s, pendant l’attente de cuisson (`smelt_wait`, menu du four ouvert) : réponse en 1,0 s, **`cancelled`** `cancelled`, `close_on_cancel` = `{menu: furnace, status: closed}`, 8 actions au total (7 du but, une fermeture). `request_cancel` répété : même compte rendu, sans nouvelle entrée.
+3. `delegate` `smelt` avec `resume` sur le même serveur : 154 s et 11 actions annoncées, **`succeeded`** `goal_reached` en 60,5 s, 3 actions (ouverture du four, récupération, fermeture), **8 lingots** produits ; inventaire relu par l’opérateur : 8 lingots, aucune duplication. La cuisson a donc continué four fermé.
+
+Constat : la fermeture du menu à l’annulation est qualifiée pour le four en vanilla solo. Non mesurés : coffre et établi ouverts à l’annulation, pile portée.
