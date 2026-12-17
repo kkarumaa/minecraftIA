@@ -1,18 +1,23 @@
 """Séquenceur du clic de menu gardé (lot E6.3, Q7 et 3.7 de docs/execution-ecran.md).
 
 Logique pure, sans Windows : les trames, le déplacement du curseur et l'exécution du plan de clic sont **injectés**
-(``runtime/screen_control.py`` les fournit). Le séquenceur enchaîne la garde exigée par ``click_permission`` :
+(``runtime/screen_control.py`` les fournit). Le séquenceur enchaîne la garde exigée par ``click_permission`` en
+**un seul passage du pointeur** (10.77 de docs/execution-ecran.md) :
 
-    lecture complète curseur garé (``ScreenRead``) < déplacement vers la case < trame survolée
-    < déplacement vers le point de stationnement < trame garée < déplacement vers la case < trame survolée
+    lecture complète curseur garé (``ScreenRead``, trame de référence) < **un** déplacement vers la case
+    < trame survolée (surbrillance contre la référence, infobulle si exigée) < seconde trame survolée, sans déplacement
     < ``click_permission`` < plan de clic (appui tenu <= 80 ms, relâchement)
 
 Garanties, testées en simulation :
 
-- aucun clic n'est émis sans au moins 2 trames concordantes (la lecture et les confirmations), la dernière
-  datant de 250 ms au plus au moment de l'appui, montrant le même menu ouvert, la même case et la même vignette ;
+- aucun clic n'est émis sans la référence garée (la lecture elle-même, curseur hors de la case) et au moins deux
+  trames survolées concordantes, la dernière datant de 250 ms au plus au moment de l'appui, montrant le même menu
+  ouvert, la même case et la même vignette ; chaque trame survolée montre l'intérieur de la case de la référence sous
+  le voile mesuré (``hovered_slot_thumbnail``), donc la même pile, sans infobulle ni objet qui la recouvre ;
 - **aucun déplacement du curseur après la garde** : le plan de clic ne contient ni ``MOVE_TO`` ni ``MOVE_REL`` ;
   la trame que l'exécuteur prend lui-même juste avant l'appui est contrôlée à son tour (``confirm``) ;
+- l'infobulle, quand l'appelant l'exige (``tooltip``), est lue sur la première trame survolée du même passage ; absente,
+  elle est attendue sur de nouvelles trames **sans déplacer** le pointeur, dans une borne de temps et de trames ;
 - tout doute refuse sans entrée de clic (interface changée, trame trop ancienne, vignette modifiée, case
   différente, curseur hors de la case), avec un motif stable (``ClickMotif.value``) ;
 - le relâchement après échec est celui de l'exécuteur (``ScreenInputs.run``) ;
@@ -46,16 +51,22 @@ from .screen_menus import (
     hovered_slot_thumbnail,
     hovered_target,
     read_confirmation,
-    same_stack_rendering,
-)
+    )
 from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
 from .screen_observation import Interface
 from .screen_policy import ClickMotif, ScreenPolicy, click_permission, menu_acceptance
 from .screen_profile import ClientProfile
-from .screen_reader import ScreenRead, parked_confirmation
+from .screen_reader import ScreenRead, reference_confirmation
 from .state import Uncertain
 
 HOVER_SETTLE = 0.02  # s, entre la fin d'un déplacement et la trame qui doit montrer le survol (à qualifier)
+TOOLTIP_WAIT = 0.5  # s au plus d'attente d'une infobulle pas encore affichée, pointeur immobile (à qualifier en jeu)
+TOOLTIP_FRAMES = 6  # trames survolées supplémentaires au plus pendant cette attente
+
+
+class TooltipPending(Exception):
+    """Levée par le contrôle d'infobulle de ``ClickSequencer.click`` : aucune infobulle n'est encore visible sur la
+    trame survolée. Le séquenceur attend alors sur de nouvelles trames, sans déplacer le pointeur."""
 
 
 @dataclass(frozen=True)
@@ -69,7 +80,7 @@ class ClickAttempt:
     point: tuple
     shift: bool
     fingerprint: str
-    frames: int  # trames concordantes (lecture + confirmations) au moment de la garde
+    frames: int  # trames concordantes (lecture + trames survolées distinctes) au moment de la garde
     after_seq: int
     started_at: float
     ended_at: float
@@ -137,11 +148,14 @@ class ClickSequencer:
 
     def __init__(self, profile, policy, *, grab, move, press, clock=time.monotonic, limits=DEFAULT_LIMITS,
                  fixed=DEFAULT_FIXED_KEYS, style=DEFAULT_MENU_STYLE, templates=DEFAULT_TEMPLATES,
-                 hover_settle=HOVER_SETTLE, max_read_age=MAX_AGE):
+                 hover_settle=HOVER_SETTLE, max_read_age=MAX_AGE, tooltip_wait=TOOLTIP_WAIT,
+                 tooltip_frames=TOOLTIP_FRAMES):
         if (not isinstance(profile, ClientProfile) or not isinstance(policy, ScreenPolicy)
                 or not all(callable(item) for item in (grab, move, press, clock))
                 or type(hover_settle) not in (int, float) or not math.isfinite(hover_settle) or hover_settle < 0
-                or type(max_read_age) not in (int, float) or not 0 < max_read_age <= MAX_AGE):
+                or type(max_read_age) not in (int, float) or not 0 < max_read_age <= MAX_AGE
+                or type(tooltip_wait) not in (int, float) or not math.isfinite(tooltip_wait) or tooltip_wait < 0
+                or type(tooltip_frames) is not int or tooltip_frames < 0):
             raise InputRefused("invalid_click", "Séquenceur : profil, politique, collaborateurs ou bornes invalides.")
         if not policy.require_parked_recheck:
             raise InputRefused("policy_not_strict", "Le clic exige la relecture curseur garé (ScreenPolicy.strict).")
@@ -149,35 +163,57 @@ class ClickSequencer:
         self.grab, self.move, self.press, self.clock = grab, move, press, clock
         self.style, self.templates = style, templates
         self.hover_settle, self.max_read_age = hover_settle, max_read_age
+        self.tooltip_wait, self.tooltip_frames = tooltip_wait, tooltip_frames
         self._proof_failures = []
+        self._moved = False  # le pointeur a quitté sa position de départ pendant ``click``
 
     # -- API ---------------------------------------------------------------------------------------------
 
-    def click(self, read, index, *, shift=False, label=None, verify_carried=False):
+    def click(self, read, index, *, shift=False, label=None, verify_carried=False, tooltip=None):
         """Garde puis clic gauche (Maj + clic si ``shift``) sur la case ``index`` de la lecture ``read`` (lecture
         complète curseur garé). Rend un ``ClickOutcome`` ou lève ``InputRefused`` (``InputAborted`` après une entrée
-        interrompue, avec l'attribut ``attempt``) ; jamais de seconde tentative."""
+        interrompue, avec l'attribut ``attempt``) ; jamais de seconde tentative.
+
+        **Un seul passage du pointeur** : la trame de référence est celle de ``read`` (curseur hors de la case, déjà
+        prouvée par ``_precheck``) ; le pointeur va sur la case une fois et y reste jusqu'à l'appui. L'âge maximal
+        (``max_capture_age``) ne s'applique qu'aux trames de décision (la dernière trame survolée et la trame de
+        l'exécuteur) ; l'âge de la référence est borné par ``max_read_age`` au départ, et son lien avec chaque trame
+        survolée est la comparaison pixel à pixel de la case sous le voile mesuré (une case changée depuis la lecture
+        refuse sans clic).
+
+        ``tooltip(frame)`` (facultatif) contrôle l'infobulle de la case sur la première trame survolée : il rend s'il
+        confirme, lève ``TooltipPending`` si aucune infobulle n'est encore visible (attente bornée sur de nouvelles
+        trames, pointeur immobile) ou ``InputRefused`` pour refuser."""
         cell, center = self._precheck(read, index)
+        self._moved = False
+        try:
+            return self._click_pass(read, index, cell, center, shift=shift, label=label, verify_carried=verify_carried,
+                                    tooltip=tooltip)
+        except InputRefused as error:
+            # Un refus après le déplacement laisse le pointeur sur la case : l'appelant doit le regarer.
+            if self._moved or getattr(error, "emitted", False):
+                error.moved = True
+            raise
+
+    def _click_pass(self, read, index, cell, center, *, shift, label, verify_carried, tooltip):
         observation = read.observation
         self._proof_failures = []
         size = observation.window.size
+        reference = read.reference
+        parked = reference_confirmation(read, index)
+        carried = read.cursor.client_xy if self._carries_a_stack(observation) else None
         hovered = self._look_at(center, cell, size)
-        away = self._look_at(read.parking_point, cell, size, parked=True)
-        # Lecture stricte de la seule case survolée : son intérieur doit être celui de la trame garée sous le voile
-        # mesuré (voir ``hovered_slot_thumbnail``). Sinon la vignette reste vide et la garde refuse.
-        if cell.contains(away.cursor.client_xy):  # la référence ne doit jamais être une trame survolée
-            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "La trame de référence garée a le curseur sur la case.")
-        reference = away.frame
         if verify_carried:
-            self._verify_carried_reference(read, hovered, away)
+            self._verify_carried_reference(read, hovered)
+        first_confirmation, _ = self._hovered(hovered, reference, cell, index, carried)
+        if tooltip is not None:
+            hovered, first_confirmation = self._read_tooltip(tooltip, hovered, first_confirmation, read, cell, index,
+                                                             carried)
         # Tout le travail sur les trames antérieures précède la dernière capture : en direct, le faire après la
         # vieillissait au-delà de ``max_capture_age`` (312 ms mesurés) et la garde refusait toujours.
-        carried = away.cursor.client_xy if self._carries_a_stack(observation) else None
-        first_confirmation, _ = self._hovered(hovered, reference, cell, index, carried)
-        parked_conf = parked_confirmation(away, self.profile, index, style=self.style, templates=self.templates)
-        last = self._look_at(center, cell, size)
+        last = self._cursor_frame(cell, after_seq=hovered.seq, settle=False)
         last_confirmation, hovered_reading = self._hovered(last, reference, cell, index, carried)
-        confirmations = [first_confirmation, parked_conf, last_confirmation]
+        confirmations = [parked, first_confirmation, last_confirmation]
         try:
             target = self._target(hovered_reading, read, index, last_confirmation.thumbnail)
         except Uncertain as error:
@@ -191,7 +227,7 @@ class ClickSequencer:
         plan = (plan_shift_click(permission, self.fixed, hold, limits=self.limits) if shift
                 else plan_click(permission, hold, limits=self.limits))
         name = label or plan.label
-        frames = 1 + len(confirmations)
+        frames = len(confirmations)  # la lecture + les trames distinctes (la référence est la lecture elle-même)
 
         def confirm(frame):
             """Dernier contrôle, sur la trame que l'exécuteur prend lui-même juste avant l'appui."""
@@ -213,6 +249,27 @@ class ClickSequencer:
                 error.attempt = attempt(error=error)
             raise
         return ClickOutcome(attempt(report=report), report, permission)
+
+    def _read_tooltip(self, tooltip, hovered, confirmation, read, cell, index, carried):
+        """Contrôle d'infobulle sur la trame survolée ``hovered`` ; attend une infobulle absente sur de nouvelles
+        trames, **sans déplacer le pointeur**, au plus ``tooltip_wait`` s et ``tooltip_frames`` trames. Rend la trame et
+        la confirmation sur lesquelles l'infobulle est confirmée. Une trame survolée dont la case n'est pas prouvée
+        n'est pas lue : la garde refusera plus loin (``confirmation.thumbnail`` vide)."""
+        deadline = self.clock() + self.tooltip_wait
+        waited = 0
+        while True:
+            if confirmation.thumbnail is None:
+                return hovered, confirmation
+            try:
+                tooltip(hovered)
+                return hovered, confirmation
+            except TooltipPending as pending:
+                if waited >= self.tooltip_frames or self.clock() >= deadline:
+                    raise InputRefused("tooltip_unreadable",
+                                       f"Infobulle absente après attente : {pending}") from pending
+            waited += 1
+            hovered = self._cursor_frame(cell, after_seq=hovered.seq, settle=False)
+            confirmation, _ = self._hovered(hovered, read.reference, cell, index, carried)
 
     def hover(self, read, index, *, covered_name=None):
         """Survole la case ``index`` de ``read`` (lecture complète curseur garé) : **un seul** déplacement du pointeur,
@@ -297,6 +354,8 @@ class ClickSequencer:
         cell = layout.slots[index]
         if read.interface.thumbnails.get(index) is None:
             raise InputRefused("slot_unverified", "Vignette de la case non lue : aucun clic.")
+        if read.reference is None:
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Trame de référence garée absente de la lecture.")
         cursor = read.cursor
         if not cursor.showing or cursor.client_xy is None or cell.contains(cursor.client_xy):
             raise _refuse(ClickMotif.PARKED_RECHECK_MISSING,
@@ -315,20 +374,16 @@ class ClickSequencer:
         field = observation.menu.cursor_empty
         return bool(field.ok and field.value is False)
 
-    def _verify_carried_reference(self, read, hovered, away):
-        """Lie la pile anonyme préparée à la référence garée utilisée par les confirmations Q7."""
+    def _verify_carried_reference(self, read, hovered):
+        """Pile portée à poser : la référence est la lecture préparée elle-même ; le pointeur survolant la case ne doit
+        pas recouvrir le fond de la pile garée sur cette référence (sinon le fond serait celui du survol)."""
         scale = read.interface.layout.scale
         expected = carried_zone(read.cursor.client_xy, scale)
-        current = carried_zone(away.cursor.client_xy, scale)
         hover = carried_zone(hovered.cursor.client_xy, scale)
         margin = CARRIED_TOLERANCE * scale
-        for park in (expected, current):
-            if (park.x < hover.right + margin and hover.x - margin < park.right
-                    and park.y < hover.bottom + margin and hover.y - margin < park.bottom):
-                raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Fond de la pile garée recouvert pendant le survol.")
-        if read.reference is None or not same_stack_rendering((read.reference, hovered.frame, expected),
-                                                              (away.frame, hovered.frame, current), scale):
-            raise _refuse(ClickMotif.CONTENT_CHANGED, "La pile portée a changé depuis la préparation de la pose.")
+        if (expected.x < hover.right + margin and hover.x - margin < expected.right
+                and expected.y < hover.bottom + margin and hover.y - margin < expected.bottom):
+            raise _refuse(ClickMotif.PARKED_RECHECK_MISSING, "Fond de la pile garée recouvert pendant le survol.")
 
     def _hovered(self, captured, reference, cell, index, carried=None):
         """Confirmation et géométrie d'une trame survolée. La vignette est celle de la case **vérifiée** sous le voile
@@ -371,6 +426,7 @@ class ClickSequencer:
         """Déplace le curseur au point demandé, puis prend une trame postérieure au déplacement ; refuse si le curseur
         n'est pas là où il doit être (sur la case, ou hors d'elle pour la relecture garée)."""
         self.move(plan_move_to(tuple(point), size, label="click_move", limits=self.limits))
+        self._moved = True
         return self._cursor_frame(cell, parked=parked)
 
     def _move_in_menu(self, read, index, point, *, leaving=False):
@@ -430,8 +486,10 @@ class ClickSequencer:
             return False
         return has_tooltip_frame(frame.frame, tuple(cursor.client_xy), layout.scale)
 
-    def _cursor_frame(self, cell, *, parked=False, after_seq=None):
-        not_before = self.clock() + self.hover_settle
+    def _cursor_frame(self, cell, *, parked=False, after_seq=None, settle=True):
+        """Trame distincte prise après un déplacement (``settle`` : délai de stabilisation du survol) ou, pointeur
+        immobile (``settle=False``), une trame plus récente que ``after_seq`` prise à partir de maintenant."""
+        not_before = self.clock() + (self.hover_settle if settle else 0.0)
         frame = self.grab(not_before=not_before)
         if not isinstance(frame, CapturedFrame):
             raise InputRefused("frames_insufficient", "Trame de confirmation invalide.")
@@ -451,4 +509,5 @@ def observation_fingerprint(read):
     return menu.fingerprint if menu is not None else ""
 
 
-__all__ = ["HOVER_SETTLE", "ClickAttempt", "ClickOutcome", "ClickSequencer", "HoverFrame", "proof_is_distinct"]
+__all__ = ["HOVER_SETTLE", "TOOLTIP_FRAMES", "TOOLTIP_WAIT", "ClickAttempt", "ClickOutcome", "ClickSequencer",
+           "HoverFrame", "TooltipPending", "proof_is_distinct"]

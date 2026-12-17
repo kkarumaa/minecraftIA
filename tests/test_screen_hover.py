@@ -857,7 +857,7 @@ class ConfirmationTests(HoverCase):
         events = self.log[start:]
         first_press = next(i for i, e in enumerate(events) if e[0] in ("button", "key"))
         moves = [e for e in events[:first_press] if e[0] == "point"]
-        self.assertEqual(moves[:2], [("point", *self.center(1)), ("point", *self.source.park)])  # survol puis regarage
+        self.assertEqual(moves, [("point", *self.center(1))])  # un seul passage : l'infobulle est lue au même survol
         # tout ce qui précède le premier appui (touche ou bouton) est un déplacement ou une capture : jamais d'entrée
         self.assertTrue(all(e[0] in ("point", "grab", "focus") for e in events[:first_press]), events[:first_press])
         self.assertEqual(len(self.clicks()), 1)
@@ -888,33 +888,32 @@ class ConfirmationTests(HoverCase):
         self.assertEqual(self.hover_entries(), [])
         self.assertIsNone(self.engine.pending)
 
-    def test_the_catalogue_refuses_an_inventory_change_after_the_hover(self):
+    def test_an_inventory_change_between_the_read_and_the_click_is_never_concluded_on_nor_resent(self):
+        # Une seule lecture complète précède le clic (10.77) : le changement d'une autre case pendant le survol n'est
+        # plus relevé avant l'appui, comme pour un transfert sans confirmation. La preuve distincte ne conclut pas.
         state = self.open_parked()
 
         def add_stack(event):
             self.game(event)
-            if event == ("point", *self.source.park):
+            if event == ("point", *self.center(1)):
                 self.source.slots[2] = (IRON, 5)
 
         self.desktop.on_input = add_stack
         outcome = self.engine.propose("transfer_exact", TAKE, state)
-        self.assertEqual((outcome["status"], outcome["code"]), ("refused", "precondition"), outcome)
-        self.assertIn("transfer_context_changed", outcome["reason"])
-        self.assertEqual(self.clicks(), [])
-        self.assertIsNone(self.engine.pending)
+        self.assertEqual((outcome["status"], outcome["code"]), ("uncertain", "effect_unverified"), outcome)
+        self.assertEqual(len(self.clicks()), 1)  # jamais de renvoi
 
-    def test_the_operator_transfer_proves_the_effect_from_the_read_after_the_hover(self):
+    def test_the_operator_transfer_does_not_conclude_after_an_outside_change_during_the_hover(self):
         self.open_parked()
 
         def add_stack(event):
             self.game(event)
-            if event == ("point", *self.source.park):
+            if event == ("point", *self.center(1)):
                 self.source.slots[2] = (IRON, 5)
 
         self.desktop.on_input = add_stack
         result = self.control.transfer_slot(1)
-        self.assertEqual((result.status, result.reason), ("done", "transfer_done"), result)
-        self.assertEqual(self.source.slots[2], (IRON, 5))
+        self.assertEqual((result.status, result.effect), ("suspended", "ambiguous"), result)
         self.assertEqual(len(self.clicks()), 1)
 
     def refused(self, reason, *, setup=None):
@@ -932,8 +931,11 @@ class ConfirmationTests(HoverCase):
 
     def test_a_tooltip_naming_another_item_refuses_before_any_click(self):
         start = self.refused("tooltip_mismatch", setup=lambda: self.source.names.update({1: "Iron Ingot"}))
-        self.assertTrue(any(e[0] == "point" for e in self.log[start:]))  # il y a bien eu un survol
-        self.assertEqual(self.points()[-1], ("point", *self.source.park))  # puis le pointeur est regardé
+        # Un seul survol, puis un seul regarage après le refus (la case sous le pointeur n'est pas lisible).
+        self.assertEqual([e for e in self.log[start:] if e[0] == "point"],
+                         [("point", *self.center(1)), ("point", *self.source.park)])
+        read, why = self.control._parked_read()
+        self.assertIsNotNone(read, why)
 
     def test_an_ambiguous_name_refuses(self):
         names = {"item.minecraft.cobblestone": "Cobblestone", "item.minecraft.stone": "Cobblestone"}
@@ -963,14 +965,55 @@ class ConfirmationTests(HoverCase):
     def test_a_slot_that_changes_during_the_hover_is_refused(self):
         def swap(event):
             self.game(event)
-            if event == ("point", *self.source.park) and self.source.slots[1] == (COBBLE, 64):
+            if event == ("point", *self.center(1)) and self.source.slots[1] == (COBBLE, 64):
                 self.source.slots[1] = (COBBLE, 32)
         self.open_parked()
         self.desktop.on_input = swap
         result = self.control.transfer_slot(1)
-        self.assertEqual(result.status, "refused", result)
-        self.assertIn(result.reason, ("hover_slot_changed", "stack_precondition"))
+        self.assertEqual((result.status, result.reason), ("refused", "frames_discordant"), result)
         self.assertEqual(self.clicks(), [])
+
+    def test_a_tooltip_that_appears_late_is_waited_for_without_moving_the_pointer(self):
+        self.open_parked()
+        self.source.tooltips = False
+        real, seen = self.source.grab, []
+
+        def late(*, not_before=0.0):
+            at_cell = self.source.hovered() == 1
+            seen.append(at_cell)
+            if at_cell and seen.count(True) >= 3:  # absente sur les deux premières trames survolées
+                self.source.tooltips = True
+            return real(not_before=not_before)
+
+        self.source.grab = late
+        start = len(self.log)
+        result = self.control.transfer_slot(1)
+        self.assertEqual((result.status, result.reason), ("done", "transfer_done"), result)
+        self.assertEqual([e for e in self.log[start:] if e[0] == "point"][:1], [("point", *self.center(1))])
+        self.assertGreaterEqual(seen.count(True), 3)  # plusieurs trames survolées, sans déplacement
+        first_press = next(i for i, e in enumerate(self.log[start:]) if e[0] in ("button", "key"))
+        self.assertEqual(len([e for e in self.log[start:][:first_press] if e[0] == "point"]), 1)
+        self.assertEqual(len(self.clicks()), 1)
+        self.assertIn("tooltip_confirmed", [e.reason for e in self.hover_entries()])
+
+    def test_the_tooltip_is_read_on_the_hovered_frame_of_the_single_pass(self):
+        self.open_parked()
+        start = len(self.log)
+        self.assertEqual(self.control.transfer_slot(1).status, "done")
+        moves = [e for e in self.log[start:] if e[0] == "point"]
+        self.assertEqual(moves[0], ("point", *self.center(1)))  # aucun point de stationnement avant le clic
+        self.assertNotIn(("point", *self.source.park), moves[:1])
+        entries = [e for e in self.hover_entries() if e.reason == "tooltip_confirmed"]
+        self.assertEqual(len(entries), 1)
+
+    def test_a_focus_lost_during_the_single_pass_refuses_without_click_and_releases(self):
+        self.open_parked()
+        self.desktop.lost_focus_at = time.monotonic()
+        result = self.control.transfer_slot(1)
+        self.assertEqual(result.status, "refused", result)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.desktop.down, set())
+        self.assertIsNone(self.control.stack_pending)
 
     def test_never_skips_the_hover_and_the_click_still_happens_once(self):
         self.build(TemplateLike(self.profile), identity=IdentityConfig(confirm_by_tooltip="never"))
@@ -1457,8 +1500,12 @@ class HoverGuardTests(HoverCase):
     def test_the_emergency_stop_during_a_confirmation_never_clicks(self):
         self.open_parked()
         self.desktop.stop_at = time.monotonic()
-        with self.assertRaises(Stopped):
-            self.control.transfer_slot(1)
+        try:  # l'arrêt levé pendant le déplacement du survol est un refus « stopped » (aucune entrée émise)
+            result = self.control.transfer_slot(1)
+        except Stopped:
+            pass
+        else:
+            self.assertEqual((result.status, result.reason), ("refused", "stopped"), result)
         self.assertEqual(self.clicks(), [])
         self.assertEqual(self.desktop.down, set())
 

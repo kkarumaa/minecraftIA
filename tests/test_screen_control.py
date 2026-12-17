@@ -1044,7 +1044,7 @@ OTHER_SLOTS = [None, ("minecraft:coal", 9)] + [None] * 61
 
 class ClickCase(unittest.TestCase):
     """Clic de menu gardé de bout en bout : ``ScreenControl.click_slot`` sur un coffre qui suit le curseur simulé.
-    Grabs de la source : 1 (plan de déplacement 1), 2 (survol), 3, 4 (garée), 5, 6 (survol), 7 (trame de l'appui)."""
+    Grabs de la source : 1 (plan de déplacement), 2 et 3 (trames survolées), 4 (trame de l'appui)."""
 
     def build(self, *, slots=None, title=None, **source_options):
         scene = fx.menu_scene(fx.menu_frame("chest27", slots=slots, title=title), SPEC)
@@ -1080,40 +1080,39 @@ class ClickCase(unittest.TestCase):
 
 
 class TestClickSlot(ClickCase):
-    def test_the_guarded_click_moves_then_presses_once_without_moving_the_cursor_after_the_guard(self):
+    def test_the_guarded_click_moves_once_then_presses_once_without_moving_the_cursor_after_the_guard(self):
         self.build()
         center = self.read.interface.layout.slots[CLICK_SLOT].center
         outcome = self.control.click_slot(self.read, CLICK_SLOT)
-        self.assertEqual([e[1:] for e in self.log if e[0] == "point"],
-                         [center, self.read.parking_point, center])
+        self.assertEqual([e[1:] for e in self.log if e[0] == "point"], [center])  # un seul passage du pointeur
         self.assertEqual(self.buttons(), [("button", LEFT_BUTTON, True), ("button", LEFT_BUTTON, False)])
         self.assertEqual({event[0] for event in self.after_the_last_move()}, {"grab", "button"})
         self.assertEqual(self.desktop.down, set())
         self.assertEqual(self.control.inputs.holds.owned(), ())
         record = self.control.last_click
         self.assertTrue(record.completed)
-        self.assertEqual((record.attempt.slot, record.attempt.frames), (CLICK_SLOT, 4))
+        self.assertEqual((record.attempt.slot, record.attempt.frames), (CLICK_SLOT, 3))
         self.assertIs(self.control.last_input, outcome.report)
         # Le séquenceur ne conclut pas : la preuve exige une lecture postérieure à l'appui (``Expectation``).
         self.assertGreater(record.attempt.expectation().not_before, outcome.report.started_at)
 
     def test_interface_closed_between_the_reading_and_the_click_sends_no_button(self):
         self.build()
-        self.source.on_grab = lambda source, n: setattr(source, "world", n >= 6)
+        self.source.on_grab = lambda source, n: setattr(source, "world", n >= 3)
         self.refused("interface_closed")
         self.assertEqual(self.buttons(), [])
         self.assertIsNone(self.control.last_click)
 
     def test_interface_closed_on_the_executors_own_frame_sends_no_button(self):
         self.build()
-        self.source.on_grab = lambda source, n: setattr(source, "world", n >= 7)
+        self.source.on_grab = lambda source, n: setattr(source, "world", n >= 4)
         self.refused("interface_closed")
         self.assertEqual(self.buttons(), [])
         self.assertEqual(self.desktop.down, set())
         self.assertIsNone(self.control.last_click)
 
     def test_a_confirmation_frame_that_is_too_old_sends_no_button(self):
-        for late in ({6: 0.3}, {7: 0.3}):
+        for late in ({3: 0.3}, {4: 0.3}):
             with self.subTest(late=late):
                 self.build()
                 self.source.late = late
@@ -1123,9 +1122,9 @@ class TestClickSlot(ClickCase):
     def test_a_modified_thumbnail_sends_no_button(self):
         self.build()
         self.source.on_grab = lambda source, n: setattr(source, "slots", OTHER_SLOTS if n >= 2 else None)
-        self.refused("content_changed")
+        self.refused("frames_discordant")  # intérieur différent de la référence garée sous le voile
         self.build()
-        self.source.on_grab = lambda source, n: setattr(source, "slots", OTHER_SLOTS if n >= 7 else None)
+        self.source.on_grab = lambda source, n: setattr(source, "slots", OTHER_SLOTS if n >= 4 else None)
         self.refused("frames_discordant")
         self.assertEqual(self.buttons(), [])
 
@@ -1139,7 +1138,7 @@ class TestClickSlot(ClickCase):
 
     def test_release_after_a_failed_button_up_and_no_second_click(self):
         self.build()
-        self.desktop.fail_on, self.desktop.fail_mode = 4, "before"  # 3 déplacements, puis appui (3) et relâchement (4)
+        self.desktop.fail_on, self.desktop.fail_mode = 2, "before"  # 1 déplacement, puis appui (1) et relâchement (2)
         error = self.refused("send_failed", emitted=True)
         self.assertEqual(error.release_errors, ())
         self.assertEqual(self.desktop.down, set())
@@ -1261,9 +1260,9 @@ class TestStack(StackCase):
     def test_the_guard_refusal_is_a_result_without_input_and_leaves_nothing_pending(self):
         self.build()
         self.source.hide_in_world = False  # le curseur reste visible : seul le motif « interface fermée » est testé
-        # le menu se ferme après le stationnement de la garde, avant la dernière trame de survol
+        # le menu se ferme dès le déplacement vers la case : la trame survolée le montre fermé
         self.source.on_grab = lambda source, n: setattr(
-            source, "world", len([e for e in self.log if e[0] == "point"]) >= 3)
+            source, "world", len([e for e in self.log if e[0] == "point"]) >= 1)
         result = self.control.pickup_slot(1)
         self.assertEqual((result.status, result.reason), ("refused", "interface_closed"))
         self.assertEqual(self.left_presses(), [])
@@ -1440,7 +1439,7 @@ class TestTransfer(StackCase):
         self.build()
         self.source.hide_in_world = False
         self.source.on_grab = lambda source, n: setattr(
-            source, "world", len([e for e in self.log if e[0] == "point"]) >= 3)
+            source, "world", len([e for e in self.log if e[0] == "point"]) >= 1)
         result = self.control.transfer_slot(1)
         self.assertEqual((result.status, result.reason), ("refused", "interface_closed"))
         self.assertEqual(self.inputs(), [])  # ni Maj ni bouton
@@ -1452,7 +1451,7 @@ class TestTransfer(StackCase):
 
         def slow(*, not_before=0.0):
             frame = real(not_before=not_before)
-            if len([e for e in self.log if e[0] == "point"]) >= 3:
+            if len([e for e in self.log if e[0] == "point"]) >= 1:
                 self.clock.advance(0.3)
             return frame
         self.source.grab = slow

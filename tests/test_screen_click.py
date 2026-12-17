@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import screen_fixtures as fx
 from minecraftia import screen_menus
-from minecraftia.screen_click import ClickAttempt, ClickSequencer, proof_is_distinct
+from minecraftia.screen_click import ClickAttempt, ClickSequencer, TooltipPending, proof_is_distinct
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import (
     LEFT_BUTTON,
@@ -90,20 +90,19 @@ class Rig:
 
 
 class TestNominalClick(unittest.TestCase):
-    def test_the_guard_is_hover_park_hover_then_one_held_click(self):
+    def test_the_guard_is_one_pass_of_the_pointer_then_one_held_click(self):
         rig = Rig()
         center = rig.read.interface.layout.slots[SLOT].center
         outcome = rig.sequencer.click(rig.read, SLOT)
-        self.assertEqual([e for e in rig.events if e[0] == "point"],
-                         [("point", *center), ("point", *rig.read.parking_point), ("point", *center)])
-        self.assertEqual(rig.kinds(), ["point", "grab", "point", "grab", "point", "grab", "grab", "button_down",
-                                       "button_up"])
+        # Un seul aller sur la case : ni retour au point de stationnement, ni second survol (10.77).
+        self.assertEqual([e for e in rig.events if e[0] == "point"], [("point", *center)])
+        self.assertEqual(rig.kinds(), ["point", "grab", "grab", "grab", "button_down", "button_up"])
         plan, frames = rig.plans[0]
-        self.assertEqual(frames, 4)  # lecture + trois confirmations, avant la trame de l'exécuteur
+        self.assertEqual(frames, 3)  # lecture (référence garée) + deux trames survolées, avant la trame de l'exécuteur
         self.assertEqual((plan.label, plan.scope.value), ("click", "menu"))
         self.assertEqual(rig.buttons(), [("button_down", LEFT_BUTTON), ("button_up", LEFT_BUTTON)])
         self.assertLessEqual(analyze_holds(plan.steps).max_hold[0][1], 0.08)
-        self.assertEqual((outcome.attempt.slot, outcome.attempt.frames, outcome.permission[0]), (SLOT, 4, True))
+        self.assertEqual((outcome.attempt.slot, outcome.attempt.frames, outcome.permission[0]), (SLOT, 3, True))
 
     def test_no_cursor_move_exists_in_the_click_plan_or_after_the_guard(self):
         rig = Rig()
@@ -119,18 +118,12 @@ class TestNominalClick(unittest.TestCase):
         rig = Rig()
         rig.sequencer.click(rig.read, SLOT)
         self.assertGreaterEqual(rig.plans[0][1], 2)
-        # Sans relecture garée (une seule confirmation), la garde stricte refuse : jamais de plan, jamais de bouton.
+        # Sans trame de référence garée dans la lecture, la garde stricte refuse avant tout déplacement.
         lax = Rig()
-        original = lax.sequencer._look_at
-
-        def skip_parked(point, cell, size, *, parked=False):
-            return original(point, cell, size, parked=False) if not parked else original(
-                lax.read.interface.layout.slots[SLOT].center, cell, size, parked=False)
-        lax.sequencer._look_at = skip_parked
         with self.assertRaises(InputRefused) as caught:
-            lax.sequencer.click(lax.read, SLOT)
+            lax.sequencer.click(dataclasses.replace(lax.read, reference=None), SLOT)
         self.assertEqual(caught.exception.code, "parked_recheck_missing")
-        self.assertEqual(lax.buttons(), [])
+        self.assertEqual((lax.events, lax.buttons()), ([], []))
 
     def test_shift_click_wraps_the_click_with_shift(self):
         rig = Rig()
@@ -172,37 +165,38 @@ class TestRefusalsWithoutAnyClick(unittest.TestCase):
 
     def test_interface_closed_between_the_reading_and_the_last_hover(self):
         rig = Rig()
-        rig.source.on_grab = lambda source, n: setattr(source, "world", n >= 3)
+        rig.source.on_grab = lambda source, n: setattr(source, "world", n >= 2)
         self.refused(rig, "interface_closed")
 
     def test_interface_closed_on_the_frame_the_executor_takes_just_before_the_press(self):
         rig = Rig()
-        rig.source.on_grab = lambda source, n: setattr(source, "world", n >= 4)
+        rig.source.on_grab = lambda source, n: setattr(source, "world", n >= 3)
         self.refused(rig, "interface_closed", at_press=True)
 
     def test_a_stale_confirmation_frame_is_refused(self):
         rig = Rig()
-        rig.source.late = {3: 0.3}  # la dernière trame survolée vieillit de 300 ms avant la décision
+        rig.source.late = {2: 0.3}  # la dernière trame survolée vieillit de 300 ms avant la décision
         self.refused(rig, "stale_capture")
 
     def test_a_frame_that_ages_between_the_guard_and_the_press_is_refused(self):
         rig = Rig()
-        rig.source.late = {4: 0.3}
+        rig.source.late = {3: 0.3}
         self.refused(rig, "stale_capture", at_press=True)
 
-    def test_thumbnail_changed_between_the_parked_reading_and_the_hover(self):
+    def test_slot_changed_between_the_parked_reference_and_the_hover(self):
         rig = Rig()
         rig.source.on_grab = lambda source, n: setattr(source, "slots", OTHER if n >= 1 else None)
-        self.refused(rig, "content_changed")
+        error = self.refused(rig, "frames_discordant")  # intérieur différent de la référence sous le voile
+        self.assertIn("intérieur différent", str(error))
 
-    def test_thumbnail_changed_after_the_parked_recheck(self):
+    def test_thumbnail_changed_after_the_first_hover(self):
         rig = Rig()
-        rig.source.on_grab = lambda source, n: setattr(source, "slots", OTHER if n >= 3 else None)
+        rig.source.on_grab = lambda source, n: setattr(source, "slots", OTHER if n >= 2 else None)
         self.refused(rig, "frames_discordant")
 
     def test_thumbnail_changed_on_the_press_frame(self):
         rig = Rig()
-        rig.source.on_grab = lambda source, n: setattr(source, "slots", OTHER if n >= 4 else None)
+        rig.source.on_grab = lambda source, n: setattr(source, "slots", OTHER if n >= 3 else None)
         self.refused(rig, "frames_discordant", at_press=True)
 
     def test_cursor_that_does_not_reach_the_cell_is_refused_before_anything_else(self):
@@ -268,8 +262,7 @@ class TestStrictHoveredSlot(unittest.TestCase):
         outcome = rig.sequencer.click(rig.read, SLOT)
         self.assertEqual(rig.buttons(), [("button_down", LEFT_BUTTON), ("button_up", LEFT_BUTTON)])
         self.assertEqual((len(rig.plans), outcome.attempt.slot, outcome.permission[0]), (1, SLOT, True))
-        self.assertEqual(rig.kinds(), ["point", "grab", "point", "grab", "point", "grab", "grab", "button_down",
-                                       "button_up"])
+        self.assertEqual(rig.kinds(), ["point", "grab", "grab", "grab", "button_down", "button_up"])
 
     def test_empty_slot_hovered_is_accepted(self):
         rig = Rig()
@@ -291,7 +284,7 @@ class TestStrictHoveredSlot(unittest.TestCase):
             rig = Rig(slots=self.FULL, tooltip=True)
             changed = [None, other] + [None] * 61
             rig.source.on_grab = lambda source, n, changed=changed: setattr(
-                source, "slots", changed if n in (1, 3) else self.FULL)
+                source, "slots", changed if n in (1, 2) else self.FULL)
             self.refused(rig, ("frames_discordant", "content_changed"))
 
     def test_tooltip_over_the_hovered_slot_is_refused(self):
@@ -307,7 +300,7 @@ class TestStrictHoveredSlot(unittest.TestCase):
 
     def test_veil_lost_on_the_press_frame_is_refused_without_a_click(self):
         rig = Rig(slots=self.FULL, tooltip=True)
-        rig.source.on_grab = lambda source, n: setattr(source, "veil", n < 4)
+        rig.source.on_grab = lambda source, n: setattr(source, "veil", n < 3)
         self.refused(rig, ("frames_discordant",))
         self.assertEqual(len(rig.plans), 1)  # refus sur la trame de l'exécuteur : rien n'est émis
 
@@ -315,12 +308,14 @@ class TestStrictHoveredSlot(unittest.TestCase):
         rig = Rig(slots=self.FULL, tooltip=True, land=False)
         self.refused(rig, ("cursor_outside_cell",))
 
-    def test_a_parked_reference_frame_with_the_cursor_on_the_cell_is_refused(self):
+    def test_a_reference_that_is_not_parked_is_refused_before_the_pointer_moves(self):
         rig = Rig(slots=self.FULL)
         center = rig.read.interface.layout.slots[SLOT].center
-        rig.sequencer._look_at = lambda point, cell, size, *, parked=False: rig.source.grab() if rig.source.__setattr__(
-            "cursor", CursorState(True, center)) is None else None
-        self.refused(rig, ("parked_recheck_missing",))
+        on_cell = dataclasses.replace(rig.read, cursor=CursorState(True, center))
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(on_cell, SLOT)
+        self.assertEqual(caught.exception.code, "parked_recheck_missing")
+        self.assertEqual((rig.events, rig.buttons()), ([], []))
 
 
 class TestCarriedStackPose(unittest.TestCase):
@@ -347,9 +342,8 @@ class TestCarriedStackPose(unittest.TestCase):
         outcome = rig.sequencer.click(rig.read, self.TARGET)
         self.assertEqual(rig.buttons(), [("button_down", LEFT_BUTTON), ("button_up", LEFT_BUTTON)])
         self.assertEqual(len(rig.plans), 1)
-        self.assertEqual([e for e in rig.events if e[0] == "point"],
-                         [("point", *center), ("point", *rig.read.parking_point), ("point", *center)])
-        self.assertEqual((outcome.attempt.slot, outcome.attempt.frames, outcome.permission[0]), (self.TARGET, 4, True))
+        self.assertEqual([e for e in rig.events if e[0] == "point"], [("point", *center)])
+        self.assertEqual((outcome.attempt.slot, outcome.attempt.frames, outcome.permission[0]), (self.TARGET, 3, True))
         last_move = max(index for index, event in enumerate(rig.events) if event[0] == "point")
         self.assertEqual({event[0] for event in rig.events[last_move + 1:]}, {"grab", "button_down", "button_up"})
 
@@ -369,7 +363,7 @@ class TestCarriedStackPose(unittest.TestCase):
         with mock.patch.object(screen_menus, "measure_layout", wraps=screen_menus.measure_layout) as measure:
             rig.sequencer.click(rig.read, self.TARGET)
 
-        self.assertEqual(len(frames), 4)
+        self.assertEqual(len(frames), 3)
         self.assertEqual([id(call.args[0]) for call in measure.call_args_list], [id(frame) for frame in frames])
 
     def test_a_pose_on_an_occupied_slot_is_refused_without_a_click(self):
@@ -383,12 +377,12 @@ class TestCarriedStackPose(unittest.TestCase):
         for other in (("minecraft:coal", 15), ("minecraft:iron_ingot", 16)):
             rig = Rig(carried=self.COAL)
             rig.source.on_grab = lambda source, n, other=other: setattr(
-                source, "carried", other if n in (1, 3) else self.COAL)
+                source, "carried", other if n in (1, 2) else self.COAL)
             self.refused(rig, ("frames_discordant", "content_changed"))
 
     def test_the_stack_changing_on_the_press_frame_is_refused_without_an_emission(self):
         rig = Rig(carried=self.COAL)
-        rig.source.on_grab = lambda source, n: setattr(source, "carried", ("minecraft:coal", 15) if n >= 4
+        rig.source.on_grab = lambda source, n: setattr(source, "carried", ("minecraft:coal", 15) if n >= 3
                                                        else self.COAL)
         self.refused(rig, ("frames_discordant",))
         self.assertEqual(len(rig.plans), 1)  # refus sur la trame de l'exécuteur : rien n'est émis
@@ -400,7 +394,7 @@ class TestCarriedStackPose(unittest.TestCase):
     def test_the_stack_not_following_the_pointer_is_refused(self):
         rig = Rig(carried=self.COAL)
         center = rig.read.interface.layout.slots[self.TARGET].center
-        rig.source.on_grab = lambda source, n: setattr(source, "carried", None) if n >= 3 else None
+        rig.source.on_grab = lambda source, n: setattr(source, "carried", None) if n >= 2 else None
         self.refused(rig, ("frames_discordant",))
         self.assertEqual(rig.events[0], ("point", *center))
 
@@ -419,19 +413,133 @@ class TestCarriedStackPose(unittest.TestCase):
         self.refused(rig, ("frames_discordant",), slot=self.TARGET)
 
 
+class TestOnePassTooltip(unittest.TestCase):
+    """Infobulle lue sur la trame survolée du passage unique (10.77) ; attente sans déplacement ; refus sans clic."""
+
+    FULL = [None, ("minecraft:coal", 16)] + [None] * 61
+
+    def rig(self, **options):
+        return Rig(slots=self.FULL, tooltip=True, **options)
+
+    def points(self, rig):
+        return [event for event in rig.events if event[0] == "point"]
+
+    def test_the_tooltip_is_checked_on_the_first_hovered_frame_of_the_same_pass(self):
+        rig = self.rig()
+        seen = []
+        rig.sequencer.click(rig.read, SLOT, tooltip=lambda frame: seen.append(
+            (frame.seq, rig.read.interface.layout.slots[SLOT].contains(frame.cursor.client_xy))))
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0][1])  # le curseur est sur la case : c'est la trame survolée
+        self.assertEqual(len(self.points(rig)), 1)  # aucun passage séparé pour l'infobulle
+        self.assertEqual(len(rig.buttons()), 2)
+        self.assertEqual(rig.kinds(), ["point", "grab", "grab", "grab", "button_down", "button_up"])
+
+    def test_a_wrong_tooltip_refuses_without_a_click_and_flags_the_moved_pointer(self):
+        rig = self.rig()
+
+        def wrong(frame):
+            raise InputRefused("tooltip_mismatch", "l'infobulle nomme un autre objet")
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(rig.read, SLOT, tooltip=wrong)
+        self.assertEqual(caught.exception.code, "tooltip_mismatch")
+        self.assertTrue(caught.exception.moved)  # l'appelant doit regarer ; aucun bouton n'a été émis
+        self.assertEqual((rig.buttons(), rig.plans), ([], []))
+        self.assertFalse(hasattr(caught.exception, "attempt"))
+
+    def test_an_absent_tooltip_is_waited_for_on_new_frames_without_moving_the_pointer(self):
+        rig = self.rig()
+        calls = []
+
+        def late(frame):
+            calls.append(frame.seq)
+            if len(calls) < 3:
+                raise TooltipPending("pas encore affichée")
+        rig.sequencer.click(rig.read, SLOT, tooltip=late)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(set(calls)), 3)  # trois trames distinctes
+        self.assertEqual(len(self.points(rig)), 1)  # le pointeur n'a pas bougé pendant l'attente
+        self.assertEqual(len(rig.buttons()), 2)
+
+    def test_a_tooltip_that_never_appears_refuses_after_a_bounded_wait(self):
+        rig = self.rig()
+        calls = []
+
+        def never(frame):
+            calls.append(frame.seq)
+            raise TooltipPending("absente")
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(rig.read, SLOT, tooltip=never)
+        self.assertEqual(caught.exception.code, "tooltip_unreadable")
+        self.assertEqual(len(calls), 1 + rig.sequencer.tooltip_frames)
+        self.assertEqual((len(self.points(rig)), rig.buttons()), (1, []))
+
+    def test_the_wait_is_bounded_in_time_too(self):
+        rig = Rig(slots=self.FULL, tooltip=True)
+        rig.sequencer.tooltip_wait = 0.0
+        calls = []
+
+        def never(frame):
+            calls.append(frame.seq)
+            raise TooltipPending("absente")
+        with self.assertRaises(InputRefused):
+            rig.sequencer.click(rig.read, SLOT, tooltip=never)
+        self.assertEqual(len(calls), 1)
+
+    def test_no_tooltip_check_is_made_when_none_is_requested(self):
+        rig = self.rig()
+        rig.sequencer.click(rig.read, SLOT)
+        self.assertEqual(len(rig.buttons()), 2)
+
+    def test_an_emergency_stop_or_a_lost_focus_during_the_pass_sends_no_click(self):
+        for code in ("stopped", "focus_lost"):
+            with self.subTest(code=code):
+                rig = self.rig()
+
+                def failing_move(plan, code=code, rig=rig):
+                    rig.events.append(("point", *plan.steps[0].point))
+                    error = InputRefused(code, "interrompu")
+                    error.emitted = False
+                    raise error
+                rig.sequencer.move = failing_move
+                with self.assertRaises(InputRefused) as caught:
+                    rig.sequencer.click(rig.read, SLOT, tooltip=lambda frame: None)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual((rig.buttons(), rig.plans), ([], []))
+                self.assertFalse(hasattr(caught.exception, "attempt"))
+
+    def test_an_interrupted_move_flags_the_pointer_as_possibly_moved(self):
+        rig = self.rig()
+
+        def interrupted(plan):
+            rig.events.append(("point", *plan.steps[0].point))
+            raise EmittedAbort("stopped", rig.clock())
+        rig.sequencer.move = interrupted
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(rig.read, SLOT)
+        self.assertTrue(caught.exception.moved)
+        self.assertEqual(rig.buttons(), [])
+
+    def test_a_refusal_before_the_move_does_not_flag_the_pointer(self):
+        rig = self.rig()
+        with self.assertRaises(InputRefused) as caught:
+            rig.sequencer.click(dataclasses.replace(rig.read, reference=None), SLOT)
+        self.assertFalse(getattr(caught.exception, "moved", False))
+
+
 class TestFailureAfterTheClick(unittest.TestCase):
     def test_an_interrupted_press_carries_the_consumed_attempt_and_is_never_repeated(self):
         rig = Rig(press_fails="stopped")
         with self.assertRaises(InputRefused) as caught:
             rig.sequencer.click(rig.read, SLOT)
         attempt = caught.exception.attempt
-        self.assertEqual((caught.exception.code, attempt.slot, attempt.frames), ("stopped", SLOT, 4))
+        self.assertEqual((caught.exception.code, attempt.slot, attempt.frames), ("stopped", SLOT, 3))
         self.assertEqual(len(rig.plans), 1)  # un seul appui tenté, aucune relance
         self.assertEqual(attempt.ended_at, rig.clock())  # fin réelle de l'entrée interrompue
 
     def test_a_refusal_before_any_input_carries_no_attempt(self):
         rig = Rig()
-        rig.source.on_grab = lambda source, n: setattr(source, "world", n >= 4)
+        rig.source.on_grab = lambda source, n: setattr(source, "world", n >= 3)
         with self.assertRaises(InputRefused) as caught:
             rig.sequencer.click(rig.read, SLOT)
         self.assertFalse(hasattr(caught.exception, "attempt"))

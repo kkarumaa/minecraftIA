@@ -377,6 +377,83 @@ class TestParkedRecheck(ClickCase):
         self.assertRefused(self.go(frames), ClickMotif.AMBIGUOUS)
 
 
+def reference_frame(seq=1, at=T, thumbnail=PARKED_THUMB, cursor_xy=AWAY):
+    """Trame de référence d'une garde en un passage : la lecture curseur garé elle-même (10.77)."""
+    return dataclasses.replace(parked_frame(seq, at, thumbnail, cursor_xy), reference=True)
+
+
+def one_pass():
+    """Séquence attendue en un passage : référence garée (la lecture), puis deux survols, postérieurs à la lecture."""
+    return [reference_frame(), hover_frame(2, T + 0.10), hover_frame(3, T + 0.15)]
+
+
+class TestOnePassGuard(ClickCase):
+    """Garde du clic en un seul passage du pointeur : référence garée (la lecture) < survol < survol (10.77)."""
+
+    policy = ScreenPolicy.strict()
+
+    def go(self, frames=None, tgt=None, **options):
+        options.setdefault("now", T + 0.2)
+        return self.decide(confirmations=one_pass() if frames is None else frames,
+                           tgt=parked_target() if tgt is None else tgt, **options)
+
+    def test_the_nominal_one_pass_click_is_allowed(self):
+        self.assertEqual(self.go(), (True, ClickMotif.ALLOWED))
+
+    def test_the_reference_is_not_a_distinct_frame_but_two_hovered_frames_are_still_required(self):
+        self.assertRefused(self.go(one_pass()[:2]), ClickMotif.PARKED_RECHECK_MISSING)  # un seul survol
+        self.assertRefused(self.go(one_pass()[:1]), ClickMotif.FRAMES_INSUFFICIENT)  # la référence seule ne compte pas
+        wider = ScreenPolicy.strict(min_frames=3)
+        self.assertEqual(self.go(policy=wider), (True, ClickMotif.ALLOWED))  # lecture + deux trames survolées
+        self.assertRefused(self.go(one_pass()[:2], policy=wider), ClickMotif.FRAMES_INSUFFICIENT)
+
+    def test_the_reference_must_be_the_reading_frame_itself(self):
+        for name, ref in {"autre trame": reference_frame(seq=2), "autre instant": reference_frame(at=T + 0.01),
+                          "non garée": dataclasses.replace(reference_frame(), parked=False)}.items():
+            with self.subTest(name):
+                self.assertRefused(self.go([ref, *one_pass()[1:]]), ClickMotif.FRAMES_INSUFFICIENT)
+
+    def test_the_reference_must_come_first_and_only_once(self):
+        self.assertRefused(self.go([one_pass()[1], reference_frame(), one_pass()[2]]), ClickMotif.FRAMES_INSUFFICIENT)
+        self.assertRefused(self.go([reference_frame(), reference_frame(), *one_pass()[1:]]),
+                           ClickMotif.FRAMES_INSUFFICIENT)
+
+    def test_a_reference_with_the_cursor_on_the_cell_or_unknown_is_refused(self):
+        for xy in (None, CENTERS[0], (CENTERS[0][0] + 5, CENTERS[0][1])):
+            with self.subTest(xy=xy):
+                self.assertRefused(self.go([reference_frame(cursor_xy=xy), *one_pass()[1:]]),
+                                   ClickMotif.PARKED_RECHECK_MISSING)
+
+    def test_a_slot_changed_since_the_reference_is_refused(self):
+        self.assertRefused(self.go([reference_frame(thumbnail="coal-parked"), *one_pass()[1:]]),
+                           ClickMotif.CONTENT_CHANGED)
+        late = [*one_pass()[:2], hover_frame(3, T + 0.15, "coal-hover")]
+        self.assertRefused(self.go(late), ClickMotif.FRAMES_DISCORDANT)
+
+    def test_a_vacuous_proof_or_a_missing_parked_thumbnail_is_refused(self):
+        self.assertRefused(self.go(tgt=target()), ClickMotif.PARKED_RECHECK_MISSING)
+        self.assertRefused(self.go(tgt=dataclasses.replace(target(), parked_thumbnail=THUMB)),
+                           ClickMotif.FRAMES_DISCORDANT)
+
+    def test_the_age_limit_applies_to_the_last_hovered_frame_only_not_to_the_reference(self):
+        # La référence date de T (0,25 s avant la dernière trame) : seule la trame de décision est âgée-bornée.
+        self.assertEqual(self.go(now=T + 0.15 + 0.25), (True, ClickMotif.ALLOWED))
+        self.assertRefused(self.go(now=T + 0.15 + 0.251), ClickMotif.STALE_CAPTURE)
+
+    def test_other_guards_still_apply_to_the_one_pass_flow(self):
+        self.assertRefused(self.go(cursor=cursor_at(1)), ClickMotif.CURSOR_OUTSIDE_CELL)
+        self.assertRefused(self.go(cursor=CursorState(False, None)), ClickMotif.CURSOR_HIDDEN)
+        closed = one_pass()
+        closed[1] = dataclasses.replace(closed[1], interface=Interface.PAUSE)
+        self.assertRefused(self.go(closed), ClickMotif.INTERFACE_CLOSED)
+        shifted = one_pass()
+        shifted[2] = dataclasses.replace(shifted[2], menu_fingerprint="chest-27-s3")
+        self.assertRefused(self.go(shifted), ClickMotif.FRAMES_DISCORDANT)
+        elsewhere = one_pass()
+        elsewhere[1] = dataclasses.replace(elsewhere[1], cursor_xy=AWAY)
+        self.assertRefused(self.go(elsewhere), ClickMotif.CURSOR_OUTSIDE_CELL)
+
+
 class TestPluginMenus(ClickCase):
     def test_unknown_title_refused_by_default(self):
         self.assertRefused(self.decide(obs=observation(menu_reading=menu(title="Shop"))),

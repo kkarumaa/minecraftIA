@@ -356,6 +356,10 @@ class ClickConfirmation:
     # survolées. ``thumbnail`` est alors l'empreinte de la case non survolée, à comparer à celle de la lecture.
     parked: bool = False
     cursor_xy: tuple[int, int] | None = None  # curseur système sur cette trame (pixels client)
+    # Garde en un passage (10.77) : la référence garée est la trame de la lecture elle-même (``seq`` et ``captured_at``
+    # de l'observation, curseur hors de la case). Elle ouvre la liste des confirmations et ne compte pas comme une
+    # trame distincte ; les trames survolées qui la suivent sont vérifiées contre ses pixels sous le voile mesuré.
+    reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -430,11 +434,17 @@ def _decide(observation, cursor, now, policy, profile, current_window, confirmat
         if candidate.minimized or not candidate.foreground:
             return _refuse(ClickMotif.WINDOW_NOT_FOREGROUND)
 
-    if len(confirmations) + 1 < policy.min_frames:
+    if not all(isinstance(item, ClickConfirmation) for item in confirmations):
+        return _refuse(ClickMotif.FRAMES_INSUFFICIENT)
+    distinct = sum(1 for item in confirmations if not item.reference)  # la référence est la lecture elle-même
+    if distinct + 1 < policy.min_frames:
         return _refuse(ClickMotif.FRAMES_INSUFFICIENT)
     previous_seq, previous_at = observation.seq, observation.captured_at
-    for item in confirmations:
-        if not isinstance(item, ClickConfirmation) or item.seq <= previous_seq or item.captured_at < previous_at:
+    for position, item in enumerate(confirmations):
+        if item.reference:
+            if (position != 0 or not item.parked or item.seq != previous_seq or item.captured_at != previous_at):
+                return _refuse(ClickMotif.FRAMES_INSUFFICIENT)  # référence hors de sa place ou autre que la lecture
+        elif item.seq <= previous_seq or item.captured_at < previous_at:
             return _refuse(ClickMotif.FRAMES_INSUFFICIENT)  # trame non distincte ou antérieure
         previous_seq, previous_at = item.seq, item.captured_at
         if not item.window.same_window(window) or item.window.minimized or not item.window.foreground:
@@ -493,6 +503,8 @@ def _content_motif(policy, target, confirmations):
     """
     if target.thumbnail is None:
         return ClickMotif.FRAMES_DISCORDANT
+    if confirmations and confirmations[0].reference:
+        return _reference_motif(target, confirmations)
     flags = [item.parked for item in confirmations]
     if any(type(flag) is not bool for flag in flags):
         return ClickMotif.AMBIGUOUS
@@ -517,6 +529,31 @@ def _content_motif(policy, target, confirmations):
             return ClickMotif.PARKED_RECHECK_MISSING  # la trame « garée » n'a pas le curseur hors de la case
         if item.thumbnail != target.parked_thumbnail:
             return ClickMotif.CONTENT_CHANGED
+    return None
+
+
+def _reference_motif(target, confirmations):
+    """Garde en un passage (10.77) : ``référence garée (la lecture) < survol < survol < appui``. Remplace le couple
+    (survol, relecture garée) de la séquence à trois passages par (référence, survol) : la lecture curseur garé joue le
+    rôle de la relecture garée, et le contenu de la case n'est plus comparé par empreintes mais pixel à pixel (chaque
+    trame survolée doit montrer l'intérieur de la case de la référence sous le voile mesuré, voir
+    ``screen_menus.hovered_slot_thumbnail``). Au moins deux trames survolées distinctes restent exigées, comme les deux
+    survols de la séquence d'origine ; aucun seuil n'est modifié."""
+    reference, hovered = confirmations[0], confirmations[1:]
+    if (not reference.parked or len(hovered) < 2 or target.parked_thumbnail is None
+            or any(item.parked or item.reference for item in hovered)):
+        return ClickMotif.PARKED_RECHECK_MISSING
+    if reference.cursor_xy is None or target.cell.contains(tuple(reference.cursor_xy)):
+        return ClickMotif.PARKED_RECHECK_MISSING  # la référence n'a pas le curseur hors de la case
+    for item in hovered:
+        if item.thumbnail != target.thumbnail:
+            return ClickMotif.FRAMES_DISCORDANT
+        if item.cursor_xy is not None and not target.cell.contains(tuple(item.cursor_xy)):
+            return ClickMotif.CURSOR_OUTSIDE_CELL
+    if target.parked_thumbnail == target.thumbnail:
+        return ClickMotif.FRAMES_DISCORDANT  # le survol ne change pas la vignette : la preuve serait vide
+    if reference.thumbnail != target.parked_thumbnail:
+        return ClickMotif.CONTENT_CHANGED
     return None
 
 

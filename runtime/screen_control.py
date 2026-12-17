@@ -98,12 +98,13 @@ from minecraftia.screen_aim import (
     verify_look,
     wrap_yaw,
 )
-from minecraftia.screen_click import ClickSequencer
+from minecraftia.screen_click import ClickSequencer, TooltipPending
 from minecraftia.screen_contracts import Rect
 from minecraftia.screen_icons import (
     TOOLTIP_STYLE,
     ConfirmStatus,
     confirm_item_name,
+    has_tooltip_frame,
     learn_from_hover,
     read_hover_tooltip,
     select_hovers,
@@ -1425,14 +1426,16 @@ class ScreenControl:
 
     # -- clic de menu gardé (E6.3) -----------------------------------------------------------------------
 
-    def click_slot(self, read, index, *, shift=False, verify_carried=False):
+    def click_slot(self, read, index, *, shift=False, verify_carried=False, tooltip=None):
         """Garde puis clic gauche (Maj + clic si ``shift``) sur la case ``index`` de ``read`` (lecture complète curseur
         garé), par ``ClickSequencer`` : refus fermé sans clic si la garde échoue, relâchement après tout échec. Rend le
         ``ClickOutcome`` ; **ne conclut pas** sur l'effet : l'appelant le prouve par une lecture distincte
         (``outcome.attempt.expectation``). Une entrée émise, même partielle, consomme la tentative (``last_click``) et
-        interdit tout second clic automatique."""
+        interdit tout second clic automatique. ``tooltip`` : contrôle d'infobulle lu sur la trame survolée du même
+        passage (voir ``ClickSequencer.click``)."""
         try:
-            outcome = self._sequencer().click(read, index, shift=shift, verify_carried=verify_carried)
+            outcome = self._sequencer().click(read, index, shift=shift, verify_carried=verify_carried,
+                                              tooltip=tooltip)
         except InputRefused as error:
             attempt = getattr(error, "attempt", None)
             if attempt is not None:
@@ -1535,6 +1538,7 @@ class ScreenControl:
 
     def _stack(self, name, index, carried=None, *, catalogue=None):
         self.last_refusal_detail = ""
+        tooltip = None
         if self.suspended is not None:
             return self._stacked(StackResult("suspended", self.suspended, name, index))
         if self.stack_pending is not None or self.batch_pending is not None:
@@ -1551,11 +1555,7 @@ class ScreenControl:
                                        f"{prepared.count} entreraient dans l'autre inventaire : aucun clic.")
                 if catalogue is not None:
                     self._check_transfer_request(read, prepared, *catalogue)
-                if prepared.item is not None:
-                    parked, confirmed = self._confirm_source(read, prepared)
-                    if parked is not read and catalogue is not None:
-                        self._check_transfer_request(parked, confirmed, *catalogue)
-                    read, prepared = parked, confirmed
+                tooltip = self._source_tooltip(read, prepared)
             else:
                 prepared = prepare_stack(name, read, index, carried=carried, fallback=self.carried)
         except Stopped:
@@ -1569,7 +1569,8 @@ class ScreenControl:
                       read_seq=read.observation.seq)
         try:
             outcome = self.click_slot(read, index, shift=name == "transfer_exact",
-                                      verify_carried=name == "place_stack" and prepared.item is None)
+                                      verify_carried=name == "place_stack" and prepared.item is None,
+                                      tooltip=tooltip)
         except InputRefused as error:
             attempt = getattr(error, "attempt", None)
             if getattr(error, "emitted", False) and attempt is not None:  # entrée émise : preuve en attente
@@ -1577,7 +1578,10 @@ class ScreenControl:
                                                   read.observation)
                 self._journal("aborted", name, error.code, f"entrée émise : True ; {error}")
                 raise
+            self.last_refusal_detail = str(error)
             self._journal("aborted", name, error.code, f"entrée émise : False ; {error}")
+            if getattr(error, "moved", False):
+                self._leave_after_refusal(read, index)
             return self._stacked(StackResult("refused", error.code, name, index))
         self.stack_pending = StackPending(arm_stack(prepared, outcome.attempt.expectation(self.settle)),
                                           read.observation)
@@ -1586,6 +1590,17 @@ class ScreenControl:
         if why is not None:
             return self._stacked(StackResult("unresolved", why, name, index))
         return self._prove_stack()
+
+    def _leave_after_refusal(self, read, index):
+        """Garde refusée après le passage du pointeur sur la case (10.77) : une seule tentative de regarage, sans
+        bouton ni touche ; la case sous le pointeur n'est pas lisible, la lecture suivante exige le pointeur garé. Un
+        échec est journalisé (la lecture suivante le constate) ; l'arrêt d'urgence remonte."""
+        try:
+            self._sequencer().leave(read, index)
+        except Stopped:
+            raise
+        except (InputRefused, Uncertain) as error:
+            self._journal("aborted", "park", getattr(error, "code", "park_failed"), f"regarage après refus : {error}")
 
     def _check_transfer_request(self, read, prepared, action, before):
         if (prepared.item, prepared.count) != (action.item, action.quantity):
@@ -1890,38 +1905,45 @@ class ScreenControl:
             raise Uncertain("aucune table de noms d'objets (fichier de langue) pour comparer l'infobulle")
         return loader()
 
-    def _confirm_source(self, read, prepared):
-        """Confirme la pile source par l'infobulle (I4), puis prépare la preuve sur la lecture garée obtenue."""
+    def _source_tooltip(self, read, prepared):
+        """Contrôle d'infobulle (I4) de la pile source, à lire sur la trame survolée du passage unique du clic (10.77),
+        ou ``None`` si l'identité n'exige pas de confirmation. Les refus qui ne dépendent d'aucune trame (aucune table
+        de noms, lecteur de texte indisponible) sont levés ici, avant tout déplacement."""
         index = prepared.slot
         identity = read.observation.menu.slots[index].item
-        if not needs_tooltip_confirmation(identity, self.identity_config.confirm_by_tooltip):
-            return read, prepared
+        if prepared.item is None or not needs_tooltip_confirmation(identity, self.identity_config.confirm_by_tooltip):
+            return None
         try:
             names = self._item_names()
         except Stopped:
             raise
         except Uncertain as error:
             raise InputRefused("confirmation_unavailable", str(error)) from error
-        result = self.hover_slot(index, read=read)
-        if result.status != "done":
-            reason = result.reason if result.reason.startswith(("tooltip", "hover", "cursor")) else (
-                f"hover_{result.reason}")
-            raise InputRefused(reason, result.detail)
-        verdict = confirm_item_name(prepared.item, result.tooltip, names)
-        reason = "tooltip_confirmed" if verdict.confirmed else CONFIRM_REASONS[verdict.status]
-        self._journal("verification", "hover", reason, f"{prepared.item} : {verdict.detail}",
-                      read_seq=result.read.observation.seq)
-        if not verdict.confirmed:
-            raise InputRefused(reason, verdict.detail)
         try:
-            again = prepare_transfer(result.read, index, version=self._client_version(), stacks=self.stacks)
-        except InputRefused as error:
-            raise InputRefused("hover_slot_changed", f"Après le survol : {error}") from error
-        thumbnail = read.interface.thumbnails.get(index)
-        if ((again.item, again.count) != (prepared.item, prepared.count)
-                or thumbnail is None or thumbnail != result.read.interface.thumbnails.get(index)):
-            raise InputRefused("hover_slot_changed", "La case n'est plus la pile confirmée après le survol.")
-        return result.read, again
+            readers = self._tooltip_readers()
+        except Stopped:
+            raise
+        except Uncertain as error:
+            raise InputRefused("tooltip_reader_unavailable", str(error)) from error
+        scale = self.observer.profile.gui_scale.value
+
+        def check(frame):
+            xy = frame.cursor.client_xy
+            try:
+                name = read_hover_tooltip(frame.frame, xy, readers, captured_at=frame.captured_at)
+            except Stopped:
+                raise
+            except Uncertain as error:
+                raise InputRefused("tooltip_unreadable", str(error)) from error
+            if not name.ok and not has_tooltip_frame(frame.frame, tuple(xy), scale):
+                raise TooltipPending(name.evidence or "aucun cadre d'infobulle")  # pas encore affichée : attendre
+            verdict = confirm_item_name(prepared.item, name, names)
+            reason = "tooltip_confirmed" if verdict.confirmed else CONFIRM_REASONS[verdict.status]
+            self._journal("verification", "hover", reason, f"{prepared.item} : {verdict.detail}",
+                          at=frame.captured_at)
+            if not verdict.confirmed:
+                raise InputRefused(reason, verdict.detail)
+        return check
 
     @staticmethod
     def _chest_open(read):

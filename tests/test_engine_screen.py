@@ -692,7 +692,8 @@ class TestExecutionEndToEnd(ExecutionCase):
 
         self.desktop.on_input = substitute_at_hover
         placed = self.control.place_slot(0)
-        self.assertEqual((placed.status, placed.reason), ("refused", "content_changed"), placed)
+        # La pile portée lue à la préparation est la référence : une autre pile au survol n'a pas son rendu exact.
+        self.assertEqual((placed.status, placed.reason), ("refused", "frames_discordant"), placed)
         self.assertEqual(self.presses(LEFT_BUTTON), [])
         self.assertIsNone(self.control.stack_pending)
 

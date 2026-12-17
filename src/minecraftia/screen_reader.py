@@ -919,6 +919,23 @@ def parked_confirmation(captured, profile, index, *, style=DEFAULT_MENU_STYLE,
     return dataclasses.replace(item, parked=True, cursor_xy=captured.cursor.client_xy)
 
 
+def reference_confirmation(read, index) -> ClickConfirmation:
+    """Confirmation de la **trame de référence** d'une garde en un passage (10.77) : la trame de la lecture complète
+    curseur garé elle-même (``seq`` et ``captured_at`` de l'observation), sans nouvelle capture ni nouvelle lecture.
+    Interface, empreinte et centres viennent de l'observation, la vignette de ``read.interface`` ; le curseur est celui
+    de la lecture. ``Uncertain`` si la lecture ne porte pas ces éléments."""
+    observation, menu = read.observation, read.observation.menu
+    thumbnail = read.interface.thumbnails.get(index) if type(index) is int else None
+    cursor = read.cursor
+    if (menu is None or not observation.interface.ok or not menu.fingerprint or thumbnail is None
+            or not cursor.showing or cursor.client_xy is None):
+        raise Uncertain("Référence garée : menu, vignette ou curseur de la lecture indisponibles.")
+    return ClickConfirmation(seq=observation.seq, captured_at=observation.captured_at, window=observation.window,
+                             interface=observation.interface.value, menu_fingerprint=menu.fingerprint,
+                             slot_centers=tuple(tuple(slot.center) for slot in menu.slots), thumbnail=thumbnail,
+                             parked=True, cursor_xy=tuple(cursor.client_xy), reference=True)
+
+
 def click_target_with_parked(hovered: InterfaceReading, parked: InterfaceReading, parked_cursor: CursorState,
                              index) -> ClickTarget:
     """``ClickTarget`` de la case ``index`` : vignette survolée (trame survolée) et vignette de la même case sur
@@ -943,5 +960,5 @@ def click_target_with_parked(hovered: InterfaceReading, parked: InterfaceReading
 __all__ = [
     "ChestStateFormat", "HudReading", "HudStyle", "Memory", "PhaseSource", "ReaderConfig", "ScreenRead",
     "chest_partner", "click_target_with_parked", "hovered_confirmation", "needs_parking", "parked_confirmation",
-    "read_hud", "read_screen", "stationary_field",
+    "read_hud", "read_screen", "reference_confirmation", "stationary_field",
 ]
