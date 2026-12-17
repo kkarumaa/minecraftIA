@@ -17,7 +17,7 @@ La cuisson mémorisée vit dans la session opérateur : ni mémoire SQLite, ni p
 
 from __future__ import annotations
 
-from runtime.screen_batch import Batch, BatchPending, _gate, run_split
+from runtime.screen_batch import Batch, BatchPending, _gate, learn_overflow, run_split
 
 from minecraftia.crafting_actions import BatchResult, stock_of
 from minecraftia.engine import Stopped
@@ -56,7 +56,7 @@ def run_smelt(control, item, count, *, book, fuel=None):
                                                               "ou smelt_forget.", job=control.smelt_job.to_dict())
     try:
         read, view = batch.read_parked()
-        plan = plan_smelt(view, item, count, book=book, fuel=fuel)
+        plan = plan_smelt(view, item, count, book=book, fuel=fuel, stacks=control.stacks)
     except Stopped:
         raise
     except InputRefused as error:
@@ -177,7 +177,7 @@ def run_collect(control):
     try:
         read, view = batch.read_parked()
         state = assess_smelt(job, view, _now(control))
-        plan = plan_collect(job, view, state)
+        plan = plan_collect(job, view, state, stacks=control.stacks)
     except Stopped:
         raise
     except InputRefused as error:
@@ -204,6 +204,7 @@ def run_collect(control):
     if verdict.effect is Effect.EXPECTED:
         control.batch_pending = None
         gained = apply_collect(control, plan, view)
+        learn_overflow(control, plan.kind, plan.before, view.contents)
         left = control.smelt_job is not None
         data = {"collected": gained, "item": plan.product, "interrupted": interrupted, "state": state.to_dict(),
                 "job": control.smelt_job.to_dict(_now(control)) if left else None}

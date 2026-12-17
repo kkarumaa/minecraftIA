@@ -374,18 +374,25 @@ class StackSizeUnknown(Uncertain):
         self.items = tuple(sorted(items))
 
 
-def slots_needed(counts, version, *, partial=None):
+def slots_needed(counts, version, *, partial=None, stacks=None):
     """Cases à occuper pour recevoir ``counts`` (``{objet: quantité}``) ; ``partial`` : ``{objet: [quantités des
-    piles déjà présentes dans la destination]}`` dont la place restante est d'abord remplie (même objet). Lève
-    ``StackSizeUnknown`` si une taille n'est pas connue pour ``version`` (``stack_sizes.stack_limit``)."""
+    piles déjà présentes dans la destination]}`` dont la place restante est d'abord remplie (même objet).
+
+    Sans ``stacks``, lève ``StackSizeUnknown`` si une taille n'est pas connue pour ``version`` (``stack_sizes.
+    stack_limit`` : qualifiée en jeu). Avec ``stacks`` (``StackKnowledge`` de la session), la taille vient du maximum
+    prouvé, de ``QUALIFIED``, sinon de la borne basse observée (``1`` sans observation) : une hypothèse prudente, qui
+    ne peut que surestimer les cases nécessaires, jamais une exception."""
     if not hasattr(counts, "items") or any(not isinstance(i, str) or type(n) is not int or n < 0
                                            for i, n in counts.items()):
         raise Uncertain("Place libre : quantités entières positives ou nulles attendues.")
     partial = partial or {}
-    limits = {item: stack_limit(item, version) for item, n in counts.items() if n > 0}
-    unknown = [item for item, limit in limits.items() if limit is None]
-    if unknown:
-        raise StackSizeUnknown(unknown)
+    if stacks is None:
+        limits = {item: stack_limit(item, version) for item, n in counts.items() if n > 0}
+        unknown = [item for item, limit in limits.items() if limit is None]
+        if unknown:
+            raise StackSizeUnknown(unknown)
+    else:
+        limits = {item: stacks.assumed(item, version) for item, n in counts.items() if n > 0}
     total = 0
     for item, count in counts.items():
         if count <= 0:
@@ -398,20 +405,27 @@ def slots_needed(counts, version, *, partial=None):
 
 @dataclass(frozen=True)
 class RoomCheck:
+    """``fits`` : tient ; ``slots_needed`` : cases nécessaires (``None`` : taille inconnue, refus prudent) ;
+    ``assumed`` : objets dont la taille de pile est une hypothèse prudente (borne basse), pas une valeur prouvée."""
+
     fits: bool
     slots_needed: int | None
     free_slots: int
     reason: str = ""
+    assumed: tuple = ()
 
 
-def room_for(counts, version, free_slots, *, partial=None):
+def room_for(counts, version, free_slots, *, partial=None, stacks=None):
     """``RoomCheck`` : les ``counts`` tiennent-ils dans ``free_slots`` cases vides (et les piles partielles de
-    ``partial``) ? Refus prudent (``fits`` faux, ``slots_needed`` ``None``) si une taille de pile est inconnue."""
+    ``partial``) ? Sans ``stacks`` : refus prudent (``fits`` faux, ``slots_needed`` ``None``) si une taille de pile est
+    inconnue. Avec ``stacks`` : hypothèse prudente pour les tailles inconnues (``RoomCheck.assumed`` les nomme)."""
     if type(free_slots) is not int or free_slots < 0:
         raise Uncertain("Place libre : nombre de cases vides invalide.")
     try:
-        needed = slots_needed(counts, version, partial=partial)
+        needed = slots_needed(counts, version, partial=partial, stacks=stacks)
     except StackSizeUnknown as unknown:
         return RoomCheck(False, None, free_slots, str(unknown))
+    assumed = () if stacks is None else tuple(sorted(
+        item for item, n in counts.items() if n > 0 and stacks.limit(item, version) is None))
     return RoomCheck(needed <= free_slots, needed, free_slots,
-                     "" if needed <= free_slots else f"{needed} cases nécessaires, {free_slots} libres")
+                     "" if needed <= free_slots else f"{needed} cases nécessaires, {free_slots} libres", assumed)

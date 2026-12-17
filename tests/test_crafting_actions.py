@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import crafting_fixtures as cf
 from crafting_fixtures import CHEST, CHEST_RECIPE, HOPPER, HOPPER_RECIPE, IRON, LOG, PLANKS, PLANKS_RECIPE
 from minecraftia import crafting_actions as ca
+from minecraftia import stack_sizes
 from minecraftia.recipes import Ingredient, Recipe, RecipeBook
 from minecraftia.screen_actions import Effect, Next
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON, InputRefused, StepKind
@@ -295,6 +296,55 @@ class TestCraftPlan(unittest.TestCase):
         self.assertEqual(refusal(ca.plan_craft, tight, smelt, 1), "room_insufficient")
         free = view(stacks={10: (LOG, 5), 11: (IRON, 60), **{i: c for i, c in full.items() if i != 20}})
         self.assertEqual(ca.plan_craft(free, smelt, 1).produced, (IRON, 9))
+
+
+class TestLearnedSizes(unittest.TestCase):
+    """Place des produits avec les tailles de pile apprises (décision du 2026-12-17)."""
+
+    @staticmethod
+    def forty_planks_menu(free=35):
+        # 10 bûches dans une case, le reste des cases rempli de cobblestone pour ne laisser que ``free`` cases libres
+        # une fois les bûches posées dans la grille
+        filler = {i: ("minecraft:cobblestone", 64) for i in range(11, 46 - free + 1)}
+        return view(stacks={10: (LOG, 10), **filler})
+
+    def test_40_planks_for_35_free_cells_are_refused_without_knowledge_with_the_largest_lot_that_fits(self):
+        menu = self.forty_planks_menu()
+        self.assertEqual(refusal(ca.plan_craft, menu, PLANKS_RECIPE, 10), "room_insufficient")  # sans connaissance
+        stacks = stack_sizes.StackKnowledge()
+        with self.assertRaises(InputRefused) as caught:
+            ca.plan_craft(menu, PLANKS_RECIPE, 10, stacks=stacks)
+        self.assertEqual((caught.exception.code, caught.exception.room_cap), ("room_insufficient", 8))
+        plan = ca.plan_craft(menu, PLANKS_RECIPE, 8, stacks=stacks)
+        self.assertEqual(plan.produced, (PLANKS, 32))  # 32 planches, 34 cases libres : tient même à une par case
+
+    def test_after_a_lot_the_lower_bound_lets_the_rest_fit_in_one_cell(self):
+        stacks = stack_sizes.StackKnowledge()
+        stacks.observe(VERSION, [(PLANKS, 32)])
+        filler = {i: ("minecraft:cobblestone", 64) for i in range(12, 45)}
+        menu = view(stacks={10: (LOG, 2), 11: (PLANKS, 32), **filler})
+        self.assertEqual(ca.plan_craft(menu, PLANKS_RECIPE, 2, stacks=stacks).produced, (PLANKS, 8))
+
+    def test_a_known_size_makes_the_whole_batch_fit(self):
+        stacks = stack_sizes.StackKnowledge()
+        stacks.observe_change(VERSION, [None] * 3, [(PLANKS, 64), (PLANKS, 5), None])
+        self.assertEqual(ca.plan_craft(self.forty_planks_menu(), PLANKS_RECIPE, 10, stacks=stacks).produced,
+                         (PLANKS, 40))
+
+    def test_a_cap_of_zero_is_reported_when_even_one_craft_is_too_much(self):
+        full = {i: ("minecraft:cobblestone", 64) for i in range(12, 46)}
+        menu = view(stacks={10: (LOG, 3), 11: ("minecraft:torch", 5), **full})  # une case libre pour 4 planches
+        with self.assertRaises(InputRefused) as caught:
+            ca.plan_craft(menu, PLANKS_RECIPE, 3, stacks=stack_sizes.StackKnowledge())
+        self.assertEqual(caught.exception.room_cap, 0)
+
+    def test_a_proven_small_size_takes_the_batch_out_of_the_hypothesis_cap(self):
+        stacks = stack_sizes.StackKnowledge()
+        stacks.observe_change(VERSION, [None] * 3, [(PLANKS, 1), (PLANKS, 1), None])  # maximum 1 prouvé
+        menu = self.forty_planks_menu()
+        with self.assertRaises(InputRefused) as caught:
+            ca.plan_craft(menu, PLANKS_RECIPE, 10, stacks=stacks)
+        self.assertEqual(caught.exception.room_cap, 8)  # 8 crafts = 32 planches ; 34 cases
 
 
 class TestCraftProofs(unittest.TestCase):

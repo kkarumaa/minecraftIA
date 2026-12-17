@@ -96,8 +96,8 @@ class Batch:
     def refused(self, error):
         self.control.last_refusal_detail = str(error)
         self.control._journal("decision", self.action, error.code, str(error), act=False)
-        cap = getattr(error, "cap", None)
-        return self.result("refused", error.code, detail=str(error), **({"cap": cap} if cap is not None else {}))
+        data = {name: value for name in ("cap", "room_cap") if (value := getattr(error, name, None)) is not None}
+        return self.result("refused", error.code, detail=str(error), **data)
 
     # -- lecture -----------------------------------------------------------------------------------------
 
@@ -169,7 +169,9 @@ class Batch:
             if layout is None or needs_parking(read.interface, read.cursor, layout.scale):
                 raise InputRefused("not_parked", "Le pointeur n'est pas garé : aucun clic.")
         self.hint = read
-        return read, menu_view(read, control._client_version())
+        view = menu_view(read, control._client_version())
+        control.stacks.observe(view.version, view.contents)  # borne basse des tailles de pile (E8.5)
+        return read, view
 
     # -- garde légère d'une visite -----------------------------------------------------------------------
 
@@ -420,6 +422,14 @@ def run_split(control, source, quantity, destinations, *, furnace=False):
     return batch.result(status, reason, effect=verdict.effect.value, detail=verdict.detail)
 
 
+def learn_overflow(control, kind, before, after, *, vacated=()):
+    """Maximum de pile prouvé par un débordement entre deux lectures exactes des cases du joueur (voir
+    ``stack_sizes.StackKnowledge.observe_change``) ; rien n'est conclu sans preuve."""
+    mine = player_slots(kind, len(after))
+    return control.stacks.observe_change(control._client_version(), [before[i] for i in mine],
+                                         [after[i] for i in mine], vacated=vacated)
+
+
 def run_craft(control, recipe, quantity, *, book=None, prefer=(), assignment=None):
     """Un lot de ``quantity`` fabrications de ``recipe`` : remplissage par prises partielles, vérification de la case
     résultat lue (objet et quantité de la recette : refus avant prise sinon), prise par Maj + clic gauche (au plus
@@ -434,7 +444,8 @@ def run_craft(control, recipe, quantity, *, book=None, prefer=(), assignment=Non
         plan, first = None, None
         for candidate in candidates:  # la première recette réalisable avec le stock lu
             try:
-                plan = plan_craft(view, candidate, quantity, book=book, prefer=prefer, assignment=assignment)
+                plan = plan_craft(view, candidate, quantity, book=book, prefer=prefer, assignment=assignment,
+                                  stacks=control.stacks)
                 break
             except InputRefused as error:
                 first = first or error
@@ -479,6 +490,7 @@ def run_craft(control, recipe, quantity, *, book=None, prefer=(), assignment=Non
             break
     if verdict.effect is Effect.EXPECTED:
         control.batch_pending = None
+        learn_overflow(control, plan.kind, plan.before, view.contents, vacated=plan.consumed)
         return batch.result("done", verdict.code, effect=verdict.effect.value, detail=verdict.detail,
                             crafted=plan.quantity, produced=plan.produced[1], item=plan.produced[0],
                             consumed=plan.consumed, takes=taken, interrupted=interrupted)
@@ -532,23 +544,34 @@ def _take_failed(control, batch, plan, verdict, read, view, taken):
     return batch.result("suspended", verdict.code, effect=verdict.effect.value, detail=verdict.detail, takes=taken)
 
 
-def craft(control, recipe, total, *, book=None, prefer=(), assignment=None):
-    """``total`` fabrications en un ou plusieurs lots enchaînés, chacun prouvé : un lot ne dépasse pas la taille de
-    pile d'un ingrédient (le premier refus ``batch_too_large`` donne la borne, sans aucune entrée, puis les lots
-    sont enchaînés). S'arrête au premier lot qui n'est pas ``done``. Le compte rendu cumule clics, plans et lectures ;
-    ``data['lots']`` liste les lots. ``recipe`` : une recette ou plusieurs candidates (la première réalisable)."""
-    if type(total) is not int or total < 1:
-        return BatchResult("refused", "invalid_quantity", "craft", detail="Quantité entière positive attendue.")
+def chain_lots(total, run_lot):
+    """Enchaîne les lots d'une fabrication de ``total`` : ``run_lot(taille)`` rend le ``BatchResult`` d'un lot (une
+    lecture, au plus un lot joué et prouvé). Deux refus **sans entrée** redimensionnent le lot :
+
+    - ``batch_too_large`` (``cap``) : la pile d'un ingrédient ne tient pas ; les lots suivants ne la dépassent plus ;
+    - ``room_insufficient`` (``room_cap``) : les produits ne tiennent pas avec l'hypothèse prudente des tailles de pile
+      (``stack_sizes.StackKnowledge.assumed``) ; un premier lot dont les produits tiennent de toute façon est joué,
+      puis la lecture qui le prouve met à jour les bornes apprises et les lots suivants repartent de ce qui reste.
+      Sans ``room_cap`` (``0`` : même une seule fabrication ne tient pas), le refus est final.
+
+    S'arrête au premier lot qui n'est pas ``done``. Rend ``(dernier résultat, lots, fabriqués, [clics, plans, lectures],
+    reste)``."""
     lots, crafted, sums = [], 0, [0, 0, 0]
-    remaining, size, last = total, total, None
+    remaining, limit, size, last = total, total, total, None  # ``limit`` : lot maximal selon la pile d'un ingrédient
     while remaining > 0:
-        size = min(size, remaining)
-        last = run_craft(control, recipe, size, book=book, prefer=prefer, assignment=assignment)
-        cap = last.data.get("cap")
-        if last.status == "refused" and last.reason == "batch_too_large" and cap and cap < size:
+        size = min(size, limit, remaining)
+        last = run_lot(size)
+        cap, fit = last.data.get("cap"), last.data.get("room_cap")
+        refused = last.status == "refused"
+        resized = None
+        if refused and last.reason == "batch_too_large" and cap and cap < size:
+            resized = limit = cap  # aucune entrée n'a eu lieu : enchaîner des lots de cette taille
+        elif refused and last.reason == "room_insufficient" and fit and fit < size:
+            resized = fit
+        if resized is not None:
             for index, value in enumerate((last.clicks, last.plans, last.reads)):
                 sums[index] += value
-            size = cap  # aucune entrée n'a eu lieu : enchaîner des lots de cette taille
+            size = resized
             continue
         lots.append({"quantity": size, "status": last.status, "reason": last.reason, "clicks": last.clicks})
         for index, value in enumerate((last.clicks, last.plans, last.reads)):
@@ -558,6 +581,20 @@ def craft(control, recipe, total, *, book=None, prefer=(), assignment=None):
             break
         crafted += size
         remaining -= size
+        size = remaining  # les tailles apprises par la lecture peuvent permettre un lot plus grand
+    return last, lots, crafted, sums, remaining
+
+
+def craft(control, recipe, total, *, book=None, prefer=(), assignment=None):
+    """``total`` fabrications en un ou plusieurs lots enchaînés (``chain_lots``), chacun prouvé : un lot ne dépasse ni
+    la taille de pile d'un ingrédient ni ce dont les produits peuvent tenir dans l'inventaire (tailles de pile connues
+    ou hypothèse prudente de la session, ``control.stacks``). S'arrête au premier lot qui n'est pas ``done``. Le compte
+    rendu cumule clics, plans et lectures ; ``data['lots']`` liste les lots. ``recipe`` : une recette ou plusieurs
+    candidates (la première réalisable)."""
+    if type(total) is not int or total < 1:
+        return BatchResult("refused", "invalid_quantity", "craft", detail="Quantité entière positive attendue.")
+    last, lots, crafted, sums, remaining = chain_lots(
+        total, lambda size: run_craft(control, recipe, size, book=book, prefer=prefer, assignment=assignment))
     status = "done" if remaining == 0 else last.status
     result = BatchResult(status, last.reason, "craft", last.effect, sums[0], sums[1], sums[2], last.detail,
                          {**last.data, "lots": lots, "crafted": crafted, "requested": total})
@@ -610,4 +647,5 @@ def reconcile_batch(control):
     return batch.result("suspended", verdict.code, effect=verdict.effect.value, detail=verdict.detail)
 
 
-__all__ = ["Batch", "BatchPending", "craft", "reconcile_batch", "run_craft", "run_split"]
+__all__ = ["Batch", "BatchPending", "chain_lots", "craft", "learn_overflow", "reconcile_batch", "run_craft",
+           "run_split"]

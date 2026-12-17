@@ -79,6 +79,7 @@ from minecraftia.screen_actions import (
     prepare_transfer,
     reconcile,
     resolve_transfer_source,
+    slot_contents,
     verify_f3_open,
     verify_parked,
     verify_pause_exit,
@@ -129,6 +130,7 @@ from minecraftia.screen_target import (
     aim_at_block,
 )
 from minecraftia.screen_text import TemplateGlyphReader
+from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import IdentityConfig, Uncertain
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
@@ -843,6 +845,7 @@ class ScreenControl:
         self.last_stack = None  # ``StackResult`` de la dernière prise ou pose
         self.batch_pending = None  # ``screen_batch.BatchPending`` : lot de clics (E8.2) émis, effet non encore prouvé
         self.last_batch = None  # ``BatchResult`` du dernier lot (prise partielle ou fabrication)
+        self.stacks = StackKnowledge()  # tailles de pile apprises par l'observation du jeu (processus, E8.5)
         self.smelt_job = None  # ``smelting.SmeltJob`` : cuisson en cours (E8.3), mémorisée dans la session seulement
         self.auto_park = False  # stationnement d'entretien avant la lecture d'un coffre ouvert (observe_idle)
         self.trace_dir = None  # dossier ignoré des PNG d'un refus de stationnement ; aucun par défaut
@@ -1542,9 +1545,10 @@ class ScreenControl:
         read, why = self._parked_read()
         if read is None:
             return self._stacked(StackResult("refused", why, name, index))
+        self._learn_stacks(read)
         try:
             if name == "transfer_exact":
-                prepared = prepare_transfer(read, index, version=self._client_version())
+                prepared = prepare_transfer(read, index, version=self._client_version(), stacks=self.stacks)
                 if prepared.remainder:  # la pile entière n'entrerait pas : jamais un transfert exact
                     raise InputRefused("destination_full", f"Seuls {prepared.count - prepared.remainder} sur "
                                        f"{prepared.count} entreraient dans l'autre inventaire : aucun clic.")
@@ -1599,6 +1603,12 @@ class ScreenControl:
             if not same_evidence(before, fresh):
                 raise InputRefused("transfer_context_changed",
                                    "Le contexte du transfert a changé depuis la proposition.")
+
+    def _learn_stacks(self, read):
+        """Borne basse des tailles de pile d'après les cases identifiées d'une lecture complète (coffre et joueur)."""
+        menu = read.observation.menu
+        if menu is not None:
+            self.stacks.observe(self._client_version(), slot_contents(menu, read.interface.thumbnails))
 
     def _client_version(self):
         """Version du client lue dans le profil (pour la table qualifiée des tailles de pile), sinon None."""
@@ -1907,7 +1917,7 @@ class ScreenControl:
         if not verdict.confirmed:
             raise InputRefused(reason, verdict.detail)
         try:
-            again = prepare_transfer(result.read, index, version=self._client_version())
+            again = prepare_transfer(result.read, index, version=self._client_version(), stacks=self.stacks)
         except InputRefused as error:
             raise InputRefused("hover_slot_changed", f"Après le survol : {error}") from error
         thumbnail = read.interface.thumbnails.get(index)

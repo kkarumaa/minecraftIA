@@ -15,13 +15,16 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from runtime.screen_batch import Batch
 from runtime.screen_control import ARM_WORD, InputAborted, InputStopped, screen_session
 
 import crafting_fixtures as cf
 from crafting_fixtures import CHEST, CHEST_RECIPE, HOPPER, HOPPER_RECIPE, IRON, LOG, PLANKS, PLANKS_RECIPE
+from minecraftia.crafting_actions import plan_craft
 from minecraftia.recipes import Recipe
 from minecraftia.screen_contracts import CursorState
-from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
+from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON, InputRefused
+from minecraftia.stack_sizes import stack_limit
 from minecraftia.state import Config
 
 SHIFT = cf.SHIFT
@@ -646,6 +649,69 @@ class TestCraft(BatchCase):
         # sûre) — avec 4 planches pour 1 case libre, le refus est prudent
         self.assertEqual((result.status, result.reason), ("refused", "room_insufficient"))
         self.assertNoClick()
+
+    # -- tailles de pile apprises par l'observation (décision du 2026-12-17) ------------------------------
+
+    def crowded_logs(self, **options):
+        """10 bûches et une cobblestone : 35 cases libres une fois les bûches posées dans la grille."""
+        self.build(inventory={10: (LOG, 10), 11: ("minecraft:cobblestone", 1)}, **options)
+        return self.control
+
+    def test_an_unknown_stack_size_splits_the_fabrication_into_lots_whose_products_fit_anyway(self):
+        control = self.crowded_logs()
+        self.assertIsNone(stack_limit(PLANKS, "1.20.6"))  # la table ne qualifie pas les planches
+        result = control.craft_items(PLANKS_RECIPE, 10)  # 40 planches pour 35 cases libres
+        self.assertEqual((result.status, result.reason), ("done", "craft_done"), result)
+        self.assertEqual([lot["quantity"] for lot in result.data["lots"]], [8, 2])  # 32 planches d'abord
+        self.assertEqual({lot["status"] for lot in result.data["lots"]}, {"done"})
+        self.assertEqual((result.data["crafted"], self.total(PLANKS), self.total(LOG)), (10, 40, 0))
+        self.assertNotEqual(result.reason, "room_insufficient")
+        self.assertEqual(len(self.shift_presses()), 2)  # un lot, une prise : le refus du lot de 10 n'a rien émis
+        self.assertEqual(control.stacks.lower(PLANKS, control._client_version()), 40)  # lu : au moins 40
+        # aucun débordement lu : pas de maximum
+        self.assertIsNone(control.stacks.proven(PLANKS, control._client_version()))
+        self.assertReleased()
+
+    def test_the_first_lot_is_the_largest_whose_products_fit_with_the_cautious_hypothesis(self):
+        control = self.crowded_logs()
+        _, menu = Batch(control, "craft").read_parked()
+        with self.assertRaises(InputRefused) as caught:
+            plan_craft(menu, PLANKS_RECIPE, 10, stacks=control.stacks)
+        self.assertEqual((caught.exception.code, caught.exception.room_cap), ("room_insufficient", 8))
+        self.assertEqual(plan_craft(menu, PLANKS_RECIPE, 8, stacks=control.stacks).produced, (PLANKS, 32))
+
+    def test_a_batch_whose_first_minimal_lot_does_not_fit_is_still_refused(self):
+        full = {i: ("minecraft:cobblestone", 64) for i in range(12, 46)}
+        self.build(inventory={10: (LOG, 1), 11: ("minecraft:torch", 5), **full})
+        result = self.control.craft_items(PLANKS_RECIPE, 1)
+        self.assertEqual((result.status, result.reason), ("refused", "room_insufficient"))
+        self.assertEqual(result.data.get("room_cap"), 0)
+        self.assertNoClick()
+
+    def test_an_overflow_read_after_a_lot_proves_the_maximum_and_sizes_the_next_lots(self):
+        control = self.crowded_logs(stack_limit={PLANKS: 16})
+        result = control.craft_items(PLANKS_RECIPE, 10)
+        self.assertEqual((result.status, result.data["crafted"], self.total(PLANKS)), ("done", 10, 40), result)
+        # 32 planches arrivent en deux cases de 16 : la première est pleine avant que la seconde s'ouvre
+        self.assertEqual(control.stacks.proven(PLANKS, control._client_version()), 16)
+        self.assertEqual(control.stacks.limit(PLANKS, control._client_version()), 16)
+
+    def test_a_reading_above_the_proven_maximum_forgets_it(self):
+        control = self.crowded_logs()
+        version = control._client_version()
+        control.stacks.observe_change(version, [None] * 3, [(PLANKS, 16), (PLANKS, 4), None])
+        self.assertEqual(control.stacks.limit(PLANKS, version), 16)
+        result = control.craft_items(PLANKS_RECIPE, 10)  # le jeu empile 40 planches dans une case : 40 > 16
+        self.assertEqual(result.status, "done", result)
+        self.assertIsNone(control.stacks.proven(PLANKS, version))
+        self.assertEqual(control.stacks.assumed(PLANKS, version), 40)  # prudence : la borne basse
+
+    def test_the_session_knowledge_never_comes_from_a_previous_session(self):
+        first = self.crowded_logs()
+        first.craft_items(PLANKS_RECIPE, 10)
+        self.assertEqual(first.stacks.lower(PLANKS, first._client_version()), 40)
+        second = self.crowded_logs()
+        self.assertEqual(second.stacks.lower(PLANKS, second._client_version()), 0)
 
     def test_a_batch_larger_than_a_stack_is_split_into_proven_lots(self):
         planks = {i: (PLANKS, 4) for i in range(10, 22)}

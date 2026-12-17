@@ -217,6 +217,23 @@ class RoomTests(unittest.TestCase):
         self.assertIn("mod:thing", check.reason)
         self.assertFalse(cp.room_for({IRON: 1}, "9.9", 36).fits)
 
+    def test_with_session_knowledge_an_unknown_size_is_a_cautious_hypothesis_not_a_refusal(self):
+        stacks = stack_sizes.StackKnowledge()
+        self.assertEqual(cp.slots_needed({"mod:thing": 5}, self.VERSION, stacks=stacks), 5)  # sans observation : 1
+        stacks.observe(self.VERSION, [("mod:thing", 3)])
+        self.assertEqual(cp.slots_needed({"mod:thing": 5}, self.VERSION, stacks=stacks), 2)  # borne basse 3
+        self.assertEqual(cp.slots_needed({"mod:thing": 5}, self.VERSION, partial={"mod:thing": [3]}, stacks=stacks), 2)
+        check = cp.room_for({"mod:thing": 5, IRON: 64}, self.VERSION, 2, stacks=stacks)
+        self.assertEqual((check.fits, check.slots_needed, check.assumed), (False, 3, ("mod:thing",)))
+        self.assertEqual(cp.room_for({IRON: 64}, self.VERSION, 1, stacks=stacks).assumed, ())  # qualifié : sûr
+
+    def test_a_proven_maximum_and_the_qualified_value_come_before_the_lower_bound(self):
+        stacks = stack_sizes.StackKnowledge()
+        stacks.observe(self.VERSION, [("mod:thing", 3), (IRON, 10)])
+        stacks.observe_change(self.VERSION, [None] * 3, [("mod:thing", 16), ("mod:thing", 2), None])
+        self.assertEqual(cp.slots_needed({"mod:thing": 33, IRON: 65}, self.VERSION, stacks=stacks), 3 + 2)
+        self.assertEqual(cp.room_for({"mod:thing": 33}, self.VERSION, 3, stacks=stacks).assumed, ())
+
     def test_room_for(self):
         self.assertTrue(cp.room_for({IRON: 128}, self.VERSION, 2).fits)
         short = cp.room_for({IRON: 129}, self.VERSION, 2)

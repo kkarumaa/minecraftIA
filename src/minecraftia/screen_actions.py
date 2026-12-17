@@ -608,7 +608,7 @@ def _may_receive(menu, source, item, slot):
     return not (proven and candidates is not None and item not in candidates)
 
 
-def _predict_transfer(menu, before, source, item, count, order, limit):
+def _predict_transfer(menu, before, source, item, count, order, limit, floor=0):
     """Effet prédit d'un Maj + clic de la pile identifiée ``(item, count)`` : ``({case: (objet, quantité)}, reste)``.
     Règle vanilla : la pile remplit d'abord, dans l'ordre ``order``, les piles identiques non pleines (jusqu'à la taille
     maximale), puis va **tout entière** dans la première case vide ; sans case vide le reste demeure dans la source.
@@ -620,6 +620,7 @@ def _predict_transfer(menu, before, source, item, count, order, limit):
     seen = max((c[1] for c in before if isinstance(c, tuple) and c[0] == item and type(c[1]) is int), default=count)
     if limit is not None and seen > limit:
         raise InputRefused("stack_precondition", "Taille de pile fournie inférieure à une pile lue du même objet.")
+    seen = max(seen, floor)  # ``floor`` : plus grande pile vue plus tôt dans la session (borne basse apprise)
     changes, remaining = {}, count
     for target in order:  # première passe : piles identiques de toute la destination
         if remaining == 0:
@@ -661,7 +662,7 @@ def _predict_transfer(menu, before, source, item, count, order, limit):
     return changes, remaining
 
 
-def prepare_transfer(read, index, *, stack_limit=None, version=None):
+def prepare_transfer(read, index, *, stack_limit=None, version=None, stacks=None):
     """Préconditions d'un transfert Maj + clic de la pile entière de la case ``index`` (lecture complète curseur
     garé). Rend la ``TransferExpectation`` **non armée** (``arm_stack``). Refus sans entrée (``InputRefused``) :
 
@@ -677,7 +678,9 @@ def prepare_transfer(read, index, *, stack_limit=None, version=None):
     prédit. ``stack_limit`` : taille maximale de pile de l'objet, à ne fournir que si elle est connue de façon fiable
     (sans elle, seules les arrivées indépendantes de cette taille sont acceptées). ``version`` : version du client ;
     si ``stack_limit`` est omis, la taille vient de la table vanilla de ``stack_sizes`` quand l'objet y est couvert
-    **et** la valeur qualifiée en jeu, sinon elle reste inconnue (règle ci-dessus).
+    **et** la valeur qualifiée en jeu, sinon elle reste inconnue (règle ci-dessus). ``stacks`` (``StackKnowledge`` de
+    la session) : la taille vient d'abord du maximum prouvé en jeu, puis de la valeur qualifiée ; sa borne basse (plus
+    grande pile vue dans la session) étend ``seen`` pour les fusions.
     Pile source anonyme (sans identifiant) : une case vide lue est exigée, l'arrivée exacte dans une case vide est
     prouvée visuellement, toute fusion reste non prouvable."""
     observation = read.observation
@@ -708,11 +711,14 @@ def prepare_transfer(read, index, *, stack_limit=None, version=None):
     predicted, remainder = (), 0
     if item is not None:
         if stack_limit is None and version is not None:
-            stack_limit = qualified_stack_limit(item, version)
+            stack_limit = stacks.proven(item, version) if stacks is not None else None
+            if stack_limit is None and not (stacks is not None and stacks.doubted(item, version)):
+                stack_limit = qualified_stack_limit(item, version)
         if stack_limit is not None and count > stack_limit:
             raise InputRefused("stack_precondition", "La pile source dépasse la taille maximale fournie.")
         changes, remainder = _predict_transfer(menu, before, index, item, count,
-                                               fill_order(len(menu.slots), index), stack_limit)
+                                               fill_order(len(menu.slots), index), stack_limit,
+                                               0 if stacks is None else stacks.lower(item, version))
         predicted = tuple(sorted(changes.items()))
     return TransferExpectation("transfer_exact", -1, 0.0, fingerprint=menu.fingerprint, slot=index, item=item,
                                count=count, before=before, visual_before=read if item is None else None,

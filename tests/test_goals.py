@@ -198,6 +198,37 @@ def crafted(env):
     return env.stock()
 
 
+class LearnedSizesTests(unittest.TestCase):
+    """Place des piles à prendre avec les tailles de pile apprises (décision du 2026-12-17)."""
+
+    ITEM = "mymod:gear"
+
+    def player(self, free):
+        return Inventory("chest", (), tuple([None] * free + [("minecraft:dirt", 64)] * (36 - free)))
+
+    def test_without_knowledge_the_rule_is_one_free_cell_per_taken_stack(self):
+        takes = ((self.ITEM, 10), (self.ITEM, 5))
+        self.assertFalse(goals._room(takes, self.player(1), VERSION))
+        self.assertTrue(goals._room(takes, self.player(2), VERSION))
+
+    def test_a_proven_maximum_lets_the_stacks_share_a_cell(self):
+        from minecraftia.stack_sizes import StackKnowledge
+        takes = ((self.ITEM, 10), (self.ITEM, 5))
+        stacks = StackKnowledge()
+        self.assertFalse(goals._room(takes, self.player(1), VERSION, stacks))  # borne basse 10 seulement : 15 > 10
+        self.assertEqual(stacks.lower(self.ITEM, VERSION), 10)  # les piles lues minorent la taille, rien de plus
+        stacks.observe_change(VERSION, [None] * 3, [(self.ITEM, 64), (self.ITEM, 2), None])
+        self.assertTrue(goals._room(takes, self.player(1), VERSION, stacks))
+
+    def test_a_hypothetical_size_never_refuses_a_smelt_goal_in_advance(self):
+        from minecraftia.stack_sizes import StackKnowledge
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)])
+        env.stacks = StackKnowledge()
+        report = run_goal(env, {"kind": "smelt", "item": RAW, "quantity": 8, "source": list(CHEST),
+                                "destination": "player"})
+        self.assertNotEqual(report.reason, "room_insufficient", report)
+
+
 class ParsingTests(unittest.TestCase):
     def setUp(self):
         self.config = SimEnv().config

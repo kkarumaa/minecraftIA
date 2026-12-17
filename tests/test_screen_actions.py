@@ -1045,6 +1045,27 @@ class TestTransferProof(Bench):
                     refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6")
         refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6")  # qualification retirée
 
+    def test_learned_sizes_drive_the_spread_and_existing_transfers_are_unchanged_without_them(self):
+        from minecraftia.stack_sizes import StackKnowledge
+        cobble = "minecraft:cobblestone"
+        start = slots_with(s30=(cobble, 40), s31=(cobble, 50))
+        bench, read = self.before(start)
+        refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6")  # sans connaissance : refus
+        refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6", stacks=StackKnowledge())
+        # un maximum prouvé en jeu sert de limite
+        proven = StackKnowledge()
+        proven.observe_change("1.20.6", [None] * 3, [(cobble, 64), (cobble, 3), None])
+        expectation = self.armed(bench, read, 1, version="1.20.6", stacks=proven)
+        self.assertEqual((expectation.limit, expectation.remainder), (64, 0))
+        self.assertEqual(expectation.predicted, ((30, (cobble, 64)), (31, (cobble, 64)), (62, (cobble, 26))))
+        # une borne basse apprise plus tôt dans la session étend ``seen`` : la pile entière tient avec certitude
+        bench, read = self.before(slots_with(s30=(cobble, 10)))
+        refused(self, "stack_precondition", prepare_transfer, read, 1, version="1.20.6")
+        lower = StackKnowledge()
+        lower.observe("1.20.6", [(cobble, 128)])
+        expectation = self.armed(bench, read, 1, version="1.20.6", stacks=lower)
+        self.assertEqual((expectation.limit, expectation.predicted), (None, ((30, (cobble, 74)),)))
+
     def test_a_destination_without_an_empty_slot_leaves_the_predicted_remainder_in_the_source(self):
         cobble = "minecraft:cobblestone"
         full = {f"s{i}": ("minecraft:stick", 7) for i in range(27, 63)} | {"s30": (cobble, 40)}

@@ -196,6 +196,28 @@ class Scenarios(Fixture):
         self.assertEqual(self.record(rig, ids[-1])["result"]["status"], "confirmed")  # chaque pas est durable
         self.assertEqual(rig.session.mission_status("m")["requests"][0]["request_id"], "sub")
 
+    def test_a_craft_goal_whose_planks_do_not_fit_one_per_cell_is_cut_into_lots_by_the_learned_sizes(self):
+        # 5 entonnoirs : 40 planches (10 bûches) pour 35 cases libres, taille de pile des planches inconnue du moteur
+        rig = self.rig(chest=CRAFT_STOCK)
+        replies = self.serve(rig, [delegate(), *statuses(80), Item("state", when=lambda: False)])
+        final = replies[-2].value
+        self.assertEqual((final["status"], final["result"]["status"]), ("succeeded", "succeeded"), final["result"])
+        self.assertEqual(final["result"]["report"]["produced"], [{"item": HOPPER, "count": 5}])
+        self.assertEqual(rig.sim.stock()[HOPPER], 5)
+        planks = "minecraft:oak_planks"
+        self.assertEqual([size for item, size in rig.sim.lots if item == planks], [8, 2])  # 32 planches, puis 8
+        self.assertNotIn("room_insufficient", json.dumps(final["result"]))
+        self.assertEqual(rig.sim.stacks.lower(planks, "1.20.6"), 40)  # appris par la lecture, jamais supposé
+        self.assertIsNone(rig.sim.stacks.proven(planks, "1.20.6"))  # aucun débordement : pas de maximum
+
+    def test_a_craft_goal_learns_a_proven_maximum_from_an_overflow(self):
+        rig = self.rig(chest=CRAFT_STOCK, caps={"minecraft:oak_planks": 16})
+        replies = self.serve(rig, [delegate(), *statuses(80), Item("state", when=lambda: False)])
+        final = replies[-2].value
+        self.assertEqual(final["result"]["status"], "succeeded", final["result"])
+        self.assertEqual(rig.sim.stock()[HOPPER], 5)
+        self.assertEqual(rig.sim.stacks.proven("minecraft:oak_planks", "1.20.6"), 16)
+
     def test_a_smelt_goal_waits_by_spaced_reads_without_any_input(self):
         rig = self.rig(chest=SMELT_STOCK)
         replies = self.serve(rig, [delegate("sub", SMELT), *statuses(400)])

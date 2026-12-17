@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from minecraftia import stack_sizes
-from minecraftia.stack_sizes import QUALIFIED, confirms_table, stack_limit, table_value
+from minecraftia.stack_sizes import QUALIFIED, StackKnowledge, confirms_table, stack_limit, table_value
 
 
 class TestStackSizes(unittest.TestCase):
@@ -74,6 +74,105 @@ class TestStackSizes(unittest.TestCase):
         self.assertFalse(confirms_table("minecraft:egg", "1.20.6", 64))
         self.assertFalse(confirms_table("minecraft:egg", "1.20.6", "16"))
         self.assertFalse(confirms_table("minecraft:unknown", "1.20.6", 64))
+
+
+PLANKS, MODDED, IRON, ODD = "minecraft:oak_planks", "mymod:gear", "minecraft:iron_ingot", "minecraft:hopper"
+V = "1.20.6"
+
+
+class TestLearnedStackSizes(unittest.TestCase):
+    """Tailles de pile apprises par l'observation du jeu (décision du 2026-12-17)."""
+
+    def test_a_cell_read_with_n_items_proves_a_lower_bound(self):
+        stacks = StackKnowledge()
+        self.assertEqual((stacks.lower(PLANKS, V), stacks.limit(PLANKS, V), stacks.assumed(PLANKS, V)), (0, None, 1))
+        stacks.observe(V, [(PLANKS, 12), None, False, (PLANKS, 40), (None, 7), (MODDED, 3)])
+        self.assertEqual((stacks.lower(PLANKS, V), stacks.lower(MODDED, V)), (40, 3))
+        self.assertIsNone(stacks.limit(PLANKS, V))  # une borne basse n'est jamais un maximum
+        self.assertEqual((stacks.assumed(PLANKS, V), stacks.assumed(MODDED, V)), (40, 3))
+        stacks.observe(V, [(PLANKS, 5)])
+        self.assertEqual(stacks.lower(PLANKS, V), 40)  # la borne ne baisse pas
+
+    def test_knowledge_is_per_version_and_per_object(self):
+        stacks = StackKnowledge()
+        stacks.observe(V, [(PLANKS, 40)])
+        self.assertEqual((stacks.lower(PLANKS, "1.20.1"), stacks.lower(IRON, V)), (0, 0))
+        self.assertEqual(StackKnowledge().lower(PLANKS, V), 0)  # une nouvelle session repart de zéro
+
+    def test_the_qualified_value_is_a_shortcut_and_a_proof_wins_over_it(self):
+        stacks = StackKnowledge()
+        self.assertEqual((stacks.limit(IRON, V), stacks.assumed(IRON, V)), (64, 64))
+        self.assertIsNone(stacks.limit(ODD, V))  # dans la table, pas qualifié
+
+    def test_an_overflow_next_to_a_full_pile_proves_the_maximum(self):
+        stacks = StackKnowledge()
+        before = [(PLANKS, 3), None, None, (IRON, 1)]
+        after = [(PLANKS, 16), (PLANKS, 7), None, (IRON, 1)]  # 20 planches ajoutées : 16 pleine, 7 dans une autre case
+        self.assertEqual(stacks.observe_change(V, before, after), {PLANKS: 16})
+        self.assertEqual((stacks.proven(PLANKS, V), stacks.limit(PLANKS, V), stacks.assumed(PLANKS, V)), (16, 16, 16))
+
+    def test_two_new_cells_prove_the_maximum_from_the_full_one(self):
+        stacks = StackKnowledge()
+        self.assertEqual(stacks.observe_change(V, [None] * 3, [(MODDED, 99), (MODDED, 20), None]), {MODDED: 99})
+        self.assertEqual(stacks.limit(MODDED, V), 99)
+
+    def test_a_cell_vacated_by_a_consumed_ingredient_may_receive_the_product(self):
+        stacks = StackKnowledge()
+        before, after = [(PLANKS, 4), ("minecraft:oak_log", 1), None], [(PLANKS, 4), (PLANKS, 2), None]
+        self.assertEqual(stacks.observe_change(V, before, after), {})  # case d'un autre objet : pas vacated
+        self.assertEqual(stacks.observe_change(V, before, after, vacated={"minecraft:oak_log"}), {PLANKS: 4})
+
+    def test_no_maximum_without_proof(self):
+        cases = {
+            "one cell only": ([None, None], [(PLANKS, 40), None]),
+            "no new cell": ([(PLANKS, 3), None], [(PLANKS, 40), None]),
+            "unread cell": ([None, False], [(PLANKS, 9), (PLANKS, 9)]),
+            "unread after": ([None, None], [(PLANKS, 9), False]),
+            "an existing pile that did not grow": ([(PLANKS, 5), None, None], [(PLANKS, 5), (PLANKS, 9), (PLANKS, 9)]),
+            "two partial piles": ([None, None, None], [(PLANKS, 9), (PLANKS, 5), (PLANKS, 5)]),
+            "the short pile is the old one": ([(PLANKS, 3), None, None], [(PLANKS, 9), (PLANKS, 20), None]),
+            "a pile decreased": ([(PLANKS, 30), None], [(PLANKS, 10), (PLANKS, 10)]),
+            "other object took the cell": ([(IRON, 1), None], [(PLANKS, 9), (PLANKS, 9)]),
+            "unidentified cell": ([None, None], [(None, 9), (PLANKS, 9)]),
+        }
+        for name, (before, after) in cases.items():
+            with self.subTest(name):
+                stacks = StackKnowledge()
+                self.assertEqual(stacks.observe_change(V, before, after), {})
+                self.assertIsNone(stacks.proven(PLANKS, V))
+
+    def test_a_lower_bound_alone_never_becomes_a_maximum(self):
+        stacks = StackKnowledge()
+        for _ in range(3):
+            stacks.observe(V, [(PLANKS, 40)])
+            stacks.observe_change(V, [None, None], [(PLANKS, 40), None])
+        self.assertIsNone(stacks.proven(PLANKS, V))
+
+    def test_a_cell_above_the_proven_maximum_forgets_it(self):
+        stacks = StackKnowledge()
+        stacks.observe_change(V, [None] * 3, [(MODDED, 16), (MODDED, 4), None])
+        self.assertEqual(stacks.limit(MODDED, V), 16)
+        stacks.observe(V, [(MODDED, 17)])
+        self.assertIsNone(stacks.proven(MODDED, V))
+        self.assertIsNone(stacks.limit(MODDED, V))  # prudence : la borne basse décide
+        self.assertEqual(stacks.assumed(MODDED, V), 17)
+
+    def test_a_cell_above_the_qualified_value_drops_the_shortcut(self):
+        stacks = StackKnowledge()
+        stacks.observe(V, [(IRON, 100)])
+        self.assertIsNone(stacks.limit(IRON, V))
+        self.assertEqual(stacks.assumed(IRON, V), 100)
+        self.assertEqual(stack_limit(IRON, V), 64)  # la table elle-même ne bouge pas
+
+    def test_a_proof_contradicting_a_known_value_is_not_recorded(self):
+        stacks = StackKnowledge()
+        self.assertEqual(stacks.observe_change(V, [None] * 3, [(IRON, 32), (IRON, 5), None]), {})  # qualifié 64
+        self.assertIsNone(stacks.proven(IRON, V))
+        self.assertIsNone(stacks.limit(IRON, V))
+        stacks = StackKnowledge()
+        stacks.observe(V, [(MODDED, 50)])  # borne basse 50 puis débordement à 16 : contradiction
+        self.assertEqual(stacks.observe_change(V, [None] * 3, [(MODDED, 16), (MODDED, 4), None]), {})
+        self.assertIsNone(stacks.proven(MODDED, V))
 
 
 if __name__ == "__main__":

@@ -111,7 +111,7 @@ def _recipe_for(book, item, count, contents, kind):
     return best[1], best[2], best[3]
 
 
-def plan_smelt(view, item, count, *, book, fuel=None):
+def plan_smelt(view, item, count, *, book, fuel=None, stacks=None):
     """Préparer la cuisson de ``count`` exemplaires de ``item`` dans le four ouvert (``view`` : ``MenuView`` garée).
 
     ``item`` est l'objet **à cuire** (fer brut) ; à défaut de recette qui le cuise, l'objet **produit** (lingot de fer)
@@ -151,7 +151,7 @@ def plan_smelt(view, item, count, *, book, fuel=None):
         raise refuse("ingredient_unidentified" if unknown else "ingredients_insufficient",
                      f"{source} : {need} nécessaires, {stock[source]} lus"
                      + (f" ({unknown} case(s) du joueur non lue(s))." if unknown else "."))
-    cap = stack_cap(source, contents, view.version)
+    cap = stack_cap(source, contents, view.version, stacks)
     if cap is None or input_before + need > min(cap, SMELT_MAX):
         error = refuse("batch_too_large", f"{input_before + need} objets en entrée : au-delà d'une pile "
                                           f"({cap if cap is not None else 'taille inconnue'}).")
@@ -170,15 +170,16 @@ def plan_smelt(view, item, count, *, book, fuel=None):
             if not left:
                 break
             take = min(state[src][1], left)
-            step = plan_split(state, src, take, (slot,), kind=kind, version=view.version)
+            step = plan_split(state, src, take, (slot,), kind=kind, version=view.version, stacks=stacks)
             steps.append(step)
             state, left = step.expected, left - take
         if left:
             raise refuse("ingredients_insufficient", f"Stock insuffisant pour {wanted} (piles trop morcelées).")
     expected_output = output_before + total * recipe.result_count
     free, partial = _free(state, kind), _partial(state, kind)
-    room = room_for({product: expected_output}, view.version, free, partial=partial)
-    if not room.fits and room.slots_needed is None:  # taille de pile non qualifiée : borne sûre (une case par objet)
+    room = room_for({product: expected_output}, view.version, free, partial=partial, stacks=stacks)
+    if stacks is None and not room.fits and room.slots_needed is None:
+        # taille de pile non qualifiée : borne sûre (une case par objet)
         room = type(room)(expected_output <= free, expected_output, free,
                           "" if expected_output <= free else f"{expected_output} cases au plus nécessaires (taille "
                                                              f"de pile inconnue), {free} libres")
@@ -497,7 +498,7 @@ class CollectPlan:
     kind: Interface = Interface.FURNACE
 
 
-def plan_collect(job, view, state):
+def plan_collect(job, view, state, *, stacks=None):
     """Préparer la prise de la sortie. Refus sans clic (``InputRefused``) : cuisson non récupérable maintenant
     (``not_ready`` avec le temps restant, ``modified``…), curseur non vide, place insuffisante."""
     if view.cursor_empty is not True:
@@ -511,8 +512,8 @@ def plan_collect(job, view, state):
     if state.take < 1:
         raise refuse("output_empty", "La sortie est vide : rien à récupérer.")
     free, partial = _free(view.contents, view.kind), _partial(view.contents, view.kind)
-    room = room_for({job.product: state.output}, view.version, free, partial=partial)
-    if not room.fits and room.slots_needed is None:
+    room = room_for({job.product: state.output}, view.version, free, partial=partial, stacks=stacks)
+    if stacks is None and not room.fits and room.slots_needed is None:
         room = type(room)(state.output <= free, state.output, free,
                           "" if state.output <= free else f"{state.output} cases au plus nécessaires (taille de pile "
                                                           f"inconnue), {free} libres")

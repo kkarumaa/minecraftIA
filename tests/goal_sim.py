@@ -19,16 +19,21 @@ for folder in (ROOT / "src", ROOT, ROOT / "tests"):
         sys.path.insert(0, str(folder))
 
 from runtime.minecraft_control import ControlError
+from runtime.screen_batch import chain_lots
 from runtime.screen_goals import ScreenGoalEnv
 
 import recipe_fixtures as rf
+from minecraftia.crafting_actions import BatchResult, MenuView, plan_craft
 from minecraftia.engine import Engine, Observation, Stopped, station_kind
 from minecraftia.manager import ManagedSession
 from minecraftia.memory import WorldMemory
 from minecraftia.recipes import RecipeBook
+from minecraftia.screen_input import InputRefused
+from minecraftia.screen_observation import Interface
 from minecraftia.screen_target import aim_at_block
 from minecraftia.simulation import Simulation
 from minecraftia.smelting import SmeltJob
+from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import Config, Uncertain
 from target_fixtures import ray_hit
 
@@ -88,8 +93,11 @@ class StationSimulation(Simulation):
     internal_capabilities = ("craft", "smelt", "collect", "smelt_status")
     internal = frozenset(internal_capabilities)
 
-    def __init__(self, config, clock, *, chest=(), depot=(), player=(), stop_requested=lambda: False):
+    def __init__(self, config, clock, *, chest=(), depot=(), player=(), caps=None, stop_requested=lambda: False):
         super().__init__(config, "normal", stop_requested)
+        self.caps = dict(caps or {})  # tailles de pile **réelles** du jeu simulé (64 par défaut) ; ignorées du moteur
+        self.stacks = StackKnowledge()  # ce que le moteur en a appris par la lecture (``ScreenControl.stacks``)
+        self.lots = []  # ``(objet produit, fabrications)`` de chaque lot de fabrication joué
         self.clock, self.book = clock, recipe_book()
         self.chests = {block: cells() for block in config.chests}
         self.chests[CHEST] = cells(*chest)
@@ -212,24 +220,58 @@ class StationSimulation(Simulation):
         assert count == 0, "stock insuffisant dans la simulation"
 
     def add(self, item, count):
+        """Range ``count`` ``item`` comme le jeu : d'abord les piles partielles, puis les cases vides, selon la taille
+        de pile **réelle** (``caps``)."""
+        cap = self.caps.get(item, 64)
         for index, cell in enumerate(self.player):
-            if cell is None:
-                self.player[index] = (item, count)
-                return
-        raise AssertionError("inventaire plein")
+            if count and cell is not None and cell[0] == item and cell[1] < cap:
+                moved = min(cap - cell[1], count)
+                self.player[index], count = (item, cell[1] + moved), count - moved
+        for index, cell in enumerate(self.player):
+            if count and cell is None:
+                moved = min(cap, count)
+                self.player[index], count = (item, moved), count - moved
+        if count:
+            raise AssertionError("inventaire plein")
+
+    def table_view(self):
+        """Ce que la lecture complète de l'établi dirait : résultat et grille vides, cases du joueur."""
+        contents = (None,) * 10 + tuple(self.player)
+        self.stacks.observe(self._client_version(), contents)
+        return MenuView(Interface.CRAFTING, contents, True, self._client_version())
+
+    def craft_lots(self, action):
+        """Fabrication par les **vrais** ``plan_craft`` (tailles de pile apprises, place des produits) et
+        ``chain_lots`` (lots redimensionnés) ; seul l'effet sur l'inventaire est simulé."""
+        recipe, version = self.book.recipes[action.recipe], self._client_version()
+
+        def run_lot(size):
+            try:
+                plan = plan_craft(self.table_view(), recipe, size, book=self.book, prefer=tuple(action.prefer),
+                                  stacks=self.stacks)
+            except InputRefused as error:
+                data = {name: getattr(error, name) for name in ("cap", "room_cap") if getattr(error, name, None)}
+                return BatchResult("refused", error.code, "craft", detail=str(error), data=data)
+            before = tuple(self.player)
+            for item, count in plan.consumed.items():
+                self.remove(item, count)
+            self.add(plan.produced[0], plan.produced[1])
+            self.stacks.observe(version, self.player)
+            self.stacks.observe_change(version, before, tuple(self.player), vacated=tuple(plan.consumed))
+            self.lots.append((plan.produced[0], size))
+            return BatchResult("done", "craft_done", "craft", data={"crafted": size})
+
+        last, lots, crafted, _, remaining = chain_lots(action.quantity, run_lot)
+        status = "done" if remaining == 0 else last.status
+        self.last_batch = Batch("craft", status, last.reason, {"crafted": crafted, "lots": lots})
+        if status != "done":  # comme ``ScreenControl._execute_internal``
+            if last.status == "refused" and not crafted:
+                raise InputRefused(last.reason, last.detail)
+            raise Uncertain(f"craft non prouvé ({status} : {last.reason}).")
 
     def internal_action(self, action):
         if action.label == "craft":
-            recipe, times = self.book.recipes[action.recipe], action.quantity
-            for ingredient, per in recipe.requirements():
-                options = self.book.alternatives(ingredient)
-                have = self.stock()
-                wanted = ([o for o in action.prefer if o in options and have[o] >= per * times]
-                          or [o for o in options if have[o] >= per * times])
-                assert wanted, "matériaux absents dans la simulation"
-                self.remove(wanted[0], per * times)
-            self.add(recipe.result, recipe.result_count * times)
-            self.last_batch = Batch("craft", "done", data={"crafted": times})
+            self.craft_lots(action)
         elif action.label == "smelt":
             self.remove(action.item, action.quantity)
             self.remove(action.fuel, 1)
@@ -272,6 +314,7 @@ class SimGoalEnv(ScreenGoalEnv):
             return super().inventory()
         from minecraftia.goals import Inventory
 
+        self.learn(tuple(sim.player))
         return Inventory(sim.station[0], (), tuple(sim.player))
 
 

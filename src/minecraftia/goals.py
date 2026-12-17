@@ -312,15 +312,18 @@ def find_choices(book, bom, stock):
     return choices
 
 
-def _room(takes, inventory, version):
+def _room(takes, inventory, version, stacks=None):
     """Les piles ``takes`` (``((objet, quantité), ...)``) tiennent-elles dans l'inventaire du joueur ? Taille de pile
-    non qualifiée : une case libre par pile déplacée (borne sûre)."""
+    inconnue : sans ``stacks``, une case libre par pile déplacée (borne sûre) ; avec ``stacks`` (``StackKnowledge`` de
+    la session), l'hypothèse prudente de la borne basse apprise (au moins la plus grande pile à prendre)."""
     counts = Counter()
     for item, count in takes:
         counts[item] += count
     free = inventory.free_slots("player")
+    if stacks is not None:
+        stacks.observe(version, takes)  # chaque pile à prendre a été lue : elle minore la taille de pile
     try:
-        return slots_needed(counts, version, partial=inventory.partial("player")) <= free
+        return slots_needed(counts, version, partial=inventory.partial("player"), stacks=stacks) <= free
     except StackSizeUnknown:
         return len(takes) <= free
 
@@ -350,7 +353,7 @@ class CraftPlan:
     bom: object
 
 
-def plan_craft(book, goal, player, source, version):
+def plan_craft(book, goal, player, source, version, stacks=None):
     """``CraftPlan`` d'un but ``craft`` d'après les inventaires lus (``player`` : ``Inventory`` du joueur ; ``source`` :
     ``Inventory`` du coffre ou ``None``), ou ``_Stop`` ``blocked`` : recette inconnue, matériaux manquants, case non
     lue qui pourrait les porter, choix de variante (``choice_unqualified``), place insuffisante."""
@@ -383,7 +386,7 @@ def plan_craft(book, goal, player, source, version):
         takes, missing = _takes(held, shortfall)
         if missing:
             raise _Stop("blocked", "missing_materials", missing=_items(missing))
-        if not _room(takes, player, version):
+        if not _room(takes, player, version, stacks):
             raise _Stop("blocked", "room_insufficient", moving=[{"item": i, "count": n} for i, n in takes],
                         free_slots=player.free_slots("player"))
     crafts = tuple((step.item, step.times, step.recipe_id, tuple(item for item, _ in step.inputs))
@@ -426,7 +429,7 @@ def _smelting_recipe(book, item, quantity, stock):
     return best[1], best[2]
 
 
-def plan_smelt(book, goal, player, source, version):
+def plan_smelt(book, goal, player, source, version, stacks=None):
     """``SmeltPlan`` d'un but ``smelt`` d'après les inventaires lus (le coffre ``source`` et le joueur), ou ``_Stop``
     ``blocked`` : recette inconnue, rien ou trop peu à cuire, combustible manquant (``missing_fuel``), plusieurs
     combustibles possibles (``choice_unqualified``), place insuffisante."""
@@ -470,12 +473,12 @@ def plan_smelt(book, goal, player, source, version):
     takes, missing = _takes({item: source.stacks("container", item) for item in shortfall}, shortfall)
     if missing:
         raise _Stop("blocked", "missing_materials", missing=_items(missing))
-    if takes and not _room(takes, player, version):
+    if takes and not _room(takes, player, version, stacks):
         raise _Stop("blocked", "room_insufficient", moving=[{"item": i, "count": n} for i, n in takes],
                     free_slots=player.free_slots("player"))
     room = room_for(Counter({product: wanted * recipe.result_count}), version, player.free_slots("player"),
-                    partial=player.partial("player"))
-    if not room.fits and room.slots_needed is not None:
+                    partial=player.partial("player"), stacks=stacks)
+    if not room.fits and room.slots_needed is not None and not room.assumed:  # une taille hypothétique ne refuse pas
         raise _Stop("blocked", "room_insufficient", detail=room.reason)
     duration = cook_duration(wanted, 1, cooking).seconds
     return SmeltPlan(raw, product, wanted, fuel.item, fuel.count, takes, cooking, duration, note)
@@ -694,7 +697,8 @@ class GoalRun:
 
     def _plan_craft(self, inventory):
         goal = self.goal
-        self.plan = plan_craft(self.env.book, goal, inventory, inventory, self.env.version)
+        self.plan = plan_craft(self.env.book, goal, inventory, inventory, self.env.version,
+                              getattr(self.env, "stacks", None))
         choice = night_choice(self.env.day(), self.plan.seconds)
         if choice is not None:
             raise _Stop("blocked", "choice_unqualified", choices=[choice])
@@ -738,7 +742,8 @@ class GoalRun:
         self.phase = "craft"
 
     def _plan_craft_without_source(self, inventory):
-        self.plan = plan_craft(self.env.book, self.goal, inventory, None, self.env.version)
+        self.plan = plan_craft(self.env.book, self.goal, inventory, None, self.env.version,
+                              getattr(self.env, "stacks", None))
         choice = night_choice(self.env.day(), self.plan.seconds)
         if choice is not None:
             raise _Stop("blocked", "choice_unqualified", choices=[choice])
@@ -783,7 +788,8 @@ class GoalRun:
     # -- phases : ``smelt`` ------------------------------------------------------------------------
 
     def _plan_smelt(self, inventory):
-        self.plan = plan_smelt(self.env.book, self.goal, inventory, inventory, self.env.version)
+        self.plan = plan_smelt(self.env.book, self.goal, inventory, inventory, self.env.version,
+                              getattr(self.env, "stacks", None))
         if self.plan.note:
             self.notes.append(self.plan.note)
         choice = night_choice(self.env.day(), self.plan.duration + 60.0)

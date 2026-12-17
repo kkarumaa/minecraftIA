@@ -44,7 +44,7 @@ from .screen_input import (
     wait,
 )
 from .screen_observation import BLOCKING_PROBLEMS, Interface
-from .stack_sizes import stack_limit
+from .stack_sizes import known_limit
 
 BATCH_MOVE_SETTLE = 0.010  # s, attente après le déplacement du pointeur avant le premier appui (10.66 : 5 ms fiable)
 BATCH_CLICK_GAP = 0.005  # s, entre deux clics sur une même case (10.66 : aucun clic perdu jusqu'à 1 ms)
@@ -174,13 +174,16 @@ def player_slots(kind, size):
     return tuple(i for i in range(size) if slot_role(kind, size, i) in ("player_main", "player_hotbar"))
 
 
-def stack_cap(item, contents, version):
-    """Taille de pile connue de ``item`` : valeur qualifiée (``stack_sizes``) sinon la plus grande pile vue à l'écran
-    (preuve qu'elle admet au moins cette quantité) ; ``None`` si ni l'une ni l'autre."""
-    qualified = stack_limit(item, version)
-    if qualified is not None:
-        return qualified
+def stack_cap(item, contents, version, stacks=None):
+    """Taille de pile connue de ``item`` : maximum prouvé ou valeur qualifiée (``stack_sizes``) sinon la plus grande
+    pile vue à l'écran (preuve qu'elle admet au moins cette quantité ; avec ``stacks``, la plus grande vue depuis le
+    début de la session) ; ``None`` si aucune."""
+    known = known_limit(stacks, item, version)
+    if known is not None:
+        return known
     seen = max((c[1] for c in contents if c and c[0] == item), default=0)
+    if stacks is not None:
+        seen = max(seen, stacks.lower(item, version))
     return seen or None
 
 
@@ -246,7 +249,7 @@ class SplitPlan:
     ignored: tuple = ()  # cases que le plan ne contrôle pas : le résultat, quand une case de grille est touchée
 
 
-def plan_split(view_or_contents, source, quantity, destinations, *, kind=None, version=None):
+def plan_split(view_or_contents, source, quantity, destinations, *, kind=None, version=None, stacks=None):
     """Déplacer ``quantity`` objets **par destination** de la case ``source`` vers chaque case de ``destinations``
     (au moins une, distinctes, différentes de la source). Accepte une ``MenuView`` ou ``(contenu, kind)``.
 
@@ -293,7 +296,7 @@ def plan_split(view_or_contents, source, quantity, destinations, *, kind=None, v
             continue
         if cell[0] != item:
             raise refuse("destination_other_item", f"La case {d} contient un autre objet : aucun échange.")
-        cap = stack_cap(item, contents, version)
+        cap = stack_cap(item, contents, version, stacks)
         if cap is None or cell[1] + quantity > cap:
             raise refuse("destination_full" if cap is not None else "stack_size_unknown",
                          f"La case {d} ne peut pas recevoir {quantity} objets de plus.")
@@ -309,7 +312,7 @@ def plan_split(view_or_contents, source, quantity, destinations, *, kind=None, v
         clicks.append(Click(source))  # la case source est vide : le reste y est reposé
     if len(clicks) > MAX_PLAN_CLICKS:
         raise refuse("too_many_clicks", f"{len(clicks)} clics : au-delà de la borne {MAX_PLAN_CLICKS}.")
-    model, left = apply_clicks(contents, clicks, lambda it: stack_cap(it, contents, version) or 64)
+    model, left = apply_clicks(contents, clicks, lambda it: stack_cap(it, contents, version, stacks) or 64)
     if left is not None or model != tuple(expected):
         raise refuse("plan_inconsistent", "Le plan de clics ne produit pas l'état attendu : refusé.")
     # La case résultat d'une grille de fabrication change avec le contenu de la grille : elle n'est jamais cliquée ni
@@ -447,11 +450,16 @@ class CraftPlan:
     result_slot: int = 0
 
 
-def plan_craft(view, recipe, quantity, *, book=None, prefer=(), assignment=None):
+def plan_craft(view, recipe, quantity, *, book=None, prefer=(), assignment=None, stacks=None, _fit=True):
     """Préparer ``quantity`` fabrications de ``recipe`` (``recipes.Recipe`` façonnée ou sans forme) dans l'établi ou la
     grille 2 x 2 de l'inventaire. Refus sans entrée : interface non confirmée ou autre, curseur non vide, grille ou
     résultat non vides ou illisibles, ingrédients insuffisants ou non identifiés, quantité au-dessus de la taille de
-    pile d'un ingrédient, place insuffisante pour les produits (``crafting_plan.room_for``)."""
+    pile d'un ingrédient, place insuffisante pour les produits (``crafting_plan.room_for``).
+
+    ``stacks`` (``StackKnowledge`` de la session) : les tailles de pile viennent du maximum prouvé, de ``QUALIFIED``,
+    sinon de la borne basse observée (hypothèse prudente). Si les produits ne tiennent pas, le refus
+    ``room_insufficient`` porte ``room_cap`` : le plus grand nombre de fabrications ``< quantity`` dont les produits
+    tiennent avec cette hypothèse (``0`` : même une seule fabrication ne tient pas). """
     kind, contents = view.kind, view.contents
     if kind not in CRAFT_INTERFACES:
         raise refuse("interface_not_crafting", "La fabrication exige l'établi ou la grille 2 x 2 de l'inventaire.")
@@ -483,7 +491,7 @@ def plan_craft(view, recipe, quantity, *, book=None, prefer=(), assignment=None)
         raise refuse("ingredient_unidentified" if unknown else "ingredients_insufficient",
                      "Ingrédients insuffisants : " + "; ".join(short) + ".")
     for item in need:
-        cap = stack_cap(item, contents, view.version)
+        cap = stack_cap(item, contents, view.version, stacks)
         if cap is None or quantity > cap:
             error = refuse("batch_too_large", f"{quantity} fabrications : {item} ne tient pas par pile "
                                               f"(taille {cap if cap is not None else 'inconnue'}) : fractionner en "
@@ -509,7 +517,7 @@ def plan_craft(view, recipe, quantity, *, book=None, prefer=(), assignment=None)
                 else:
                     targets = [next(c for c, left in remaining.items() if left)]
                     amount = min(available, remaining[targets[0]])
-                step = plan_split(state, source, amount, targets, kind=kind, version=view.version)
+                step = plan_split(state, source, amount, targets, kind=kind, version=view.version, stacks=stacks)
                 fills.append(step)
                 state = step.expected
                 for target in targets:
@@ -526,14 +534,17 @@ def plan_craft(view, recipe, quantity, *, book=None, prefer=(), assignment=None)
     for i in player_slots(kind, len(state)):
         if state[i]:
             partial.setdefault(state[i][0], []).append(state[i][1])
-    room = room_for({produced[0]: produced[1]}, view.version, free, partial=partial)
-    if not room.fits and room.slots_needed is None:
+    room = room_for({produced[0]: produced[1]}, view.version, free, partial=partial, stacks=stacks)
+    if stacks is None and not room.fits and room.slots_needed is None:
         # Taille de pile non qualifiée : borne sûre (une case par objet produit, comme une pile de 1).
         room = type(room)(produced[1] <= free, produced[1], free,
                           "" if produced[1] <= free else f"{produced[1]} cases au plus nécessaires (taille de pile "
                                                          f"inconnue), {free} libres")
     if not room.fits:
-        raise refuse("room_insufficient", "Place insuffisante pour les produits : " + room.reason + ".")
+        error = refuse("room_insufficient", "Place insuffisante pour les produits : " + room.reason + ".")
+        if stacks is not None and _fit:
+            error.room_cap = _fitting_quantity(view, recipe, quantity, book, prefer, assignment, stacks)
+        raise error
     after = list(state)
     for slot in grid:
         after[slot] = None
@@ -542,6 +553,18 @@ def plan_craft(view, recipe, quantity, *, book=None, prefer=(), assignment=None)
     after[result] = (recipe.result, recipe.result_count)
     return CraftPlan(kind, recipe, quantity, items, tuple(fills), clicks, contents, tuple(after),
                      tuple(slot for slot, _ in cells), dict(need), produced, Click(result, LEFT, True), result)
+
+
+def _fitting_quantity(view, recipe, quantity, book, prefer, assignment, stacks):
+    """Plus grand nombre de fabrications ``< quantity`` dont les produits tiennent (hypothèse prudente de ``stacks``),
+    ``0`` si aucun : un lot dont les produits tiennent de toute façon, quelle que soit la taille réelle de pile."""
+    for size in range(quantity - 1, 0, -1):
+        try:
+            plan_craft(view, recipe, size, book=book, prefer=prefer, assignment=assignment, stacks=stacks, _fit=False)
+        except InputRefused:
+            continue
+        return size
+    return 0
 
 
 def verify_fill(plan, actual, cursor_empty):

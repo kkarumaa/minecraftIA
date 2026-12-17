@@ -55,6 +55,11 @@ class ScreenGoalEnv:
         return self.control._client_version()
 
     @property
+    def stacks(self):
+        """Tailles de pile apprises de la session (``StackKnowledge``), ou ``None`` si le backend n'en porte pas."""
+        return getattr(self.control, "stacks", None)
+
+    @property
     def opened(self):
         return self.engine.opened
 
@@ -97,8 +102,10 @@ class ScreenGoalEnv:
         """Contenu du menu ouvert : coffre (observation du moteur), établi ou four (lecture complète garée)."""
         state = self.engine.observe()
         if state.menu_kind == "chest":
-            return Inventory("chest", tuple(_cell(slot) for slot in inventory_view(state, "chest")),
-                             tuple(_cell(slot) for slot in inventory_view(state, "player")))
+            chest = tuple(_cell(slot) for slot in inventory_view(state, "chest"))
+            player = tuple(_cell(slot) for slot in inventory_view(state, "player"))
+            self.learn(chest + player)
+            return Inventory("chest", chest, player)
         if state.menu_kind not in ("crafting", "furnace"):
             raise Uncertain("Aucun coffre, établi ou four ouvert : inventaire illisible.")
         try:
@@ -109,6 +116,12 @@ class ScreenGoalEnv:
         mine = set(player_slots(view.kind, size))
         return Inventory(view.kind.value, tuple(_cell(view.contents[i]) for i in range(size) if i not in mine),
                          tuple(_cell(view.contents[i]) for i in sorted(mine)))
+
+    def learn(self, cells):
+        """Borne basse des tailles de pile d'après des cases lues (le coffre lu par le moteur ; les menus d'établi et de
+        four sont appris par ``Batch.read_parked``)."""
+        if self.stacks is not None:
+            self.stacks.observe(self.version, cells)
 
     def query(self, name):
         try:
