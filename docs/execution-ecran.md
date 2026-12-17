@@ -1642,3 +1642,14 @@ Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualificat
 | Reprise 20 s, puis pause | 9791 (+423 ticks pour ≈ 21 s) | dans la seconde ; inchangé 5 s plus tard |
 
 Constat : en solo, la mise en pause enregistre le monde et `DayTime` dans la seconde, puis le temps du jeu reste figé tant que le menu de pause est ouvert : lu pendant la pause, `DayTime` est l’heure exacte du moment. Une commande ne déclenche aucune écriture. Il n’est donc pas nécessaire de quitter et relancer la partie : une pause, la lecture du fichier et la reprise suffisent. Non mesurés : autres versions, moddé, sauvegarde automatique, grande sauvegarde (temps d’écriture).
+
+### 10.95 Heure lue au démarrage d’un but et nuit réglée par la mission
+
+Minecraft 1.20.6 vanilla en solo (FTB), monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). Manageuse simulée par un script d’opérateur sur `mc.py json --screen` avec `pause_stops_time: true` ; mémoire du monde sans heure enregistrée. But : coffre en chêne (10 bûches dans le coffre source, établi voisin), sans modèle local.
+
+| Essai | Heure posée | Préférence `night` | Pas `day_sync` | Choix de nuit | Résultat |
+|---|---|---|---|---|---|
+| 1 | `/time set 1000` ≈ 30 s avant | absente | `synced`, tick 1659 ±10, `paused` faux | aucun (fin avant la nuit) | `succeeded`, 9 actions, 13,2 s |
+| 2 | `/time set 12300` ≈ 26 s avant, plus de 2 min après l’essai 1 | `continue` | `synced`, tick 12868 ±10, nuit | `continue`, `by: mission_preference`, 0 s | `succeeded`, 9 actions, 13,1 s |
+
+Constat : la pause, la lecture de `level.dat` et la reprise se font avant toute ouverture de menu, et la partie reprend sans pause restée ouverte. Dans l’essai 2, la base enregistrée par l’essai 1 avait expiré (reprise bornée à environ 2 min) : l’heure a été relue et vaut bien celle posée par la commande. La préférence de mission règle la nuit sans question. Non mesurés : `night` à `ask` et `sleep` en jeu, serveur, moddé, `pause_left_open` réel.
