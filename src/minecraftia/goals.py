@@ -563,13 +563,17 @@ class GoalRun:
             return self._finish(_Stop("blocked", reason, detail=str(error)))
         return None
 
-    def _close_on_block(self, stop):
+    def _close_on_block(self, stop, key="close_on_block", cancelled=False):
         """Un but ``blocked`` qui laisse un menu connu ouvert (coffre, établi, four, inventaire) le ferme lui-même par
         **un seul** ``close`` (même circuit de validation), sur une lecture neuve, curseur prouvé vide. Jamais après
         un arrêt, une perte de focus, un délai mural épuisé ou un état illisible ; jamais après ``uncertain``. Un
         ``close`` qui a lui-même échoué n'est pas retenté. La fermeture dépasse ``max_actions`` d'une action au
         plus (action réservée, comptée par ``announce_goal``). Le motif d'origine est conservé ; le compte rendu porte
-        ``close_on_block`` (issue) et, si le menu reste ouvert, ``menu_left_open``."""
+        ``close_on_block`` (issue) et, si le menu reste ouvert, ``menu_left_open``.
+
+        Le même chemin sert l'annulation par la manageuse (``abort(..., close_menu=True)``) : ``key`` vaut alors
+        ``close_on_cancel`` et ``cancelled`` garde le statut et le motif d'annulation quand la fermeture est
+        interrompue (arrêt, perte de focus) ; seule une preuve manquante la rend ``uncertain``."""
         if (stop.status != "blocked" or stop.reason in NO_CLOSE_REASONS or self.phase in CLOSED_PHASES
                 or stop.evidence.get("step") == "close"):
             return stop
@@ -577,14 +581,14 @@ class GoalRun:
             observation = self.read(self.env.observe)
         except Uncertain as error:
             code = "stopped" if isinstance(error, Stopped) else "observation_unavailable"
-            stop.evidence["close_on_block"] = {"status": "skipped", "reason": code}
+            stop.evidence[key] = {"status": "skipped", "reason": code}
             return stop
         if observation.reading.screen == "jeu":
             return stop
         menu = observation.menu_kind
 
         def left(reason):
-            stop.evidence["close_on_block"] = {"status": "skipped", "reason": reason}
+            stop.evidence[key] = {"status": "skipped", "reason": reason}
             stop.evidence["menu_left_open"] = {"menu": menu, "reason": reason}
             return stop
 
@@ -592,7 +596,17 @@ class GoalRun:
             return left("unclosable_menu")
         if getattr(observation, "cursor_empty", False) is not True:
             return left("carried_stack")
-        self.steps.append({"n": self.actions, "name": "close_on_block", "menu": menu, "blocked": stop.reason})
+        self.steps.append({"n": self.actions, "name": key, "menu": menu, "blocked": stop.reason})
+
+        def interrupted(why, **outcome):
+            if cancelled:  # l'annulation reste une annulation : le menu est signalé, rien n'est retenté
+                stop.evidence[key] = {"status": "interrupted", "menu": menu, **outcome}
+                stop.evidence["menu_left_open"] = {"menu": menu, "reason": "close_interrupted"}
+                return stop
+            return _Stop("blocked", why, missing=stop.missing, produced=stop.produced,
+                         **{**stop.evidence, "blocked_reason": stop.reason,
+                            key: {"status": "interrupted", "menu": menu, **outcome}})
+
         try:
             self.act("close", {})
         except _Stop as failed:
@@ -601,29 +615,28 @@ class GoalRun:
             if failed.status == "uncertain":  # preuve manquante : effet en attente, jamais de seconde tentative
                 return _Stop("uncertain", "effect_unverified", missing=stop.missing, produced=stop.produced,
                              **{**stop.evidence, "blocked_reason": stop.reason,
-                                "close_on_block": {"status": "unverified", **outcome}})
+                                key: {"status": "unverified", **outcome}})
             if failed.reason in ("stopped", "focus_lost"):
-                return _Stop("blocked", failed.reason, missing=stop.missing, produced=stop.produced,
-                             **{**stop.evidence, "blocked_reason": stop.reason,
-                                "close_on_block": {"status": "interrupted", **outcome}})
-            stop.evidence["close_on_block"] = {"status": "refused", **outcome}
+                return interrupted(failed.reason, engine_reason=outcome["engine_reason"], code=outcome["code"])
+            stop.evidence[key] = {"status": "refused", **outcome}
             stop.evidence["menu_left_open"] = {"menu": menu, "reason": "close_refused"}
             return stop
         except Uncertain as error:  # refus avant toute entrée (arrêt, attente à réconcilier…)
             code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "") or "refused"
             if code == "stopped":
-                return _Stop("blocked", "stopped", missing=stop.missing, produced=stop.produced,
-                             **{**stop.evidence, "blocked_reason": stop.reason,
-                                "close_on_block": {"status": "interrupted", "menu": menu}})
-            stop.evidence["close_on_block"] = {"status": "refused", "menu": menu, "code": code}
+                return interrupted("stopped")
+            stop.evidence[key] = {"status": "refused", "menu": menu, "code": code}
             stop.evidence["menu_left_open"] = {"menu": menu, "reason": "close_refused"}
             return stop
-        stop.evidence["close_on_block"] = {"status": "closed", "menu": menu}
+        stop.evidence[key] = {"status": "closed", "menu": menu}
         return stop
 
-    def abort(self, reason, status="blocked", **evidence):
-        """Arrête le but à la frontière de pas : **aucune entrée n'est envoyée**. Rend le compte rendu partiel (produits
-        déjà récupérés, pas faits, station restée ouverte). Sans effet si le but est déjà terminé."""
+    def abort(self, reason, status="blocked", *, close_menu=False, **evidence):
+        """Arrête le but à la frontière de pas. Par défaut **aucune entrée n'est envoyée** : compte rendu partiel
+        (produits déjà récupérés, pas faits, station restée ouverte). Avec ``close_menu`` (annulation par la manageuse),
+        le menu connu encore ouvert est fermé par le chemin de ``close_on_block`` (un seul ``close``), puis
+        ``open_station`` n'est plus rendu ; rien n'est lu ni envoyé avant la première lecture du but. Sans effet si le
+        but est déjà terminé."""
         if self.report is not None:
             return self.report
         goal, produced = self.goal, ()
@@ -632,7 +645,12 @@ class GoalRun:
         opened = getattr(self.env, "opened", None)
         if opened is not None:
             evidence.setdefault("open_station", [opened[0], list(opened[1])])
-        return self._finish(_Stop(status, reason, produced=produced, **evidence))
+        stop = _Stop(status, reason, produced=produced, **evidence)
+        if close_menu and self.phase != "start":
+            stop = self._close_on_block(stop, key="close_on_cancel", cancelled=True)
+            if stop.evidence.get("close_on_cancel", {}).get("status") == "closed":
+                stop.evidence.pop("open_station", None)
+        return self._finish(stop)
 
     def journal(self):
         """Pas faits, sans le bruit des attentes : les derniers pas (``EVIDENCE_STEPS``) et la dernière lecture du

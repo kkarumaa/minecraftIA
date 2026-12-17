@@ -98,9 +98,10 @@ def tools_for(engine, agent, managed=None):
                                "asynchrone : phase, avancement, délai restant et, à la fin, le compte rendu (report) ; "
                                "aucune observation du jeu.",
                                {**REQUEST, "summary": SUMMARY}),
-            "request_cancel": ("Annuler la sous-mission asynchrone en cours à la frontière de pas : rien n'est envoyé, "
-                               "compte rendu partiel rendu (pas faits, produits, station ouverte, cuisson reprenable "
-                               "par un but smelt avec resume). Sans effet sur une sous-mission déjà terminée.",
+            "request_cancel": ("Annuler la sous-mission asynchrone en cours à la frontière de pas : le menu qu'elle "
+                               "avait ouvert est fermé par une seule fermeture validée (aucune entrée pendant un arrêt "
+                               "d'urgence), compte rendu partiel rendu (pas faits, produits, cuisson reprenable par un "
+                               "but smelt avec resume). Sans effet sur une sous-mission déjà terminée.",
                                REQUEST),
             "recipe": ("Recettes connues du livre de la session pour un objet (fabrication, cuisson) et "
                        "nomenclature descendue pour la quantité (1 par défaut), sans observation ni entrée. Refus "

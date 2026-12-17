@@ -715,5 +715,125 @@ class CloseOnBlockTests(unittest.TestCase):
         self.assertNotIn("close_on_block", report.evidence)
 
 
+class CancelCloseTests(unittest.TestCase):
+    """``abort(..., close_menu=True)`` (annulation par la manageuse) ferme le menu encore ouvert par le chemin de
+    ``close_on_block`` : un seul ``close``, preuve ``close_on_cancel``, statut et motif d'annulation conservés."""
+
+    SMELT = CloseOnBlockTests.SMELT
+    CRAFT = CloseOnBlockTests.CRAFT
+
+    def run_until(self, env, goal, ready):
+        run = goals.GoalRun(goals.parse_goal(goal, env.config), env)
+        for _ in range(200):
+            if ready(env):
+                return run
+            self.assertIsNone(run.step())
+        self.fail("état attendu jamais atteint")
+
+    def cancel(self, run, **kwargs):
+        return run.abort("cancelled", close_menu=True, cancelled_at_step_boundary=True, **kwargs)
+
+    def test_an_open_chest_is_closed_by_one_close(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+        before = env.counts["close"]
+        report = self.cancel(run)
+        self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
+        self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
+        self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": "chest"})
+        self.assertNotIn("open_station", report.evidence)
+        self.assertNotIn("menu_left_open", report.evidence)
+        self.assertTrue(report.evidence["cancelled_at_step_boundary"])
+        self.assertEqual(report.actions_used, sum(env.counts.values()))
+
+    def test_a_table_is_closed_by_one_close(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen != "jeu" and e.station[0] == "crafting_table")
+        before = env.counts["close"]
+        report = self.cancel(run)
+        self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
+        self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": "crafting"})
+
+    def test_a_furnace_with_a_cooking_job_is_closed_and_the_job_stays(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)])
+        run = self.run_until(env, self.SMELT, lambda e: e.furnace is not None and e.screen != "jeu")
+        before = env.counts["close"]
+        report = self.cancel(run)
+        self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
+        self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": "furnace"})
+        self.assertIsNotNone(env.furnace)  # fermer le menu n'arrête pas la cuisson
+        self.assertEqual(report.reason, "cancelled")
+
+    def test_the_game_view_sends_no_input(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: True)
+        report = self.cancel(run)  # avant tout pas
+        self.assertEqual((report.reason, sum(env.counts.values())), ("cancelled", 0))
+        self.assertNotIn("close_on_cancel", report.evidence)
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: bool(e.log))  # une action faite, vue de jeu
+        report = self.cancel(run)
+        self.assertEqual((env.screen, env.counts["close"]), ("jeu", 0))
+        self.assertNotIn("close_on_cancel", report.evidence)
+
+    def test_a_carried_stack_sends_no_input_and_is_reported(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+        env.cursor_empty = False
+        before = env.counts["close"]
+        report = self.cancel(run)
+        self.assertEqual(env.counts["close"], before)
+        self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
+        self.assertEqual(report.evidence["menu_left_open"], {"menu": "chest", "reason": "carried_stack"})
+        self.assertEqual(report.evidence["open_station"], ["chest", list(CHEST)])
+
+    def test_an_unknown_menu_is_never_closed(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+        env.menu_override = "pause"
+        before = env.counts["close"]
+        report = self.cancel(run)
+        self.assertEqual(env.counts["close"], before)
+        self.assertEqual(report.evidence["menu_left_open"], {"menu": "pause", "reason": "unclosable_menu"})
+
+    def test_a_missing_proof_ends_uncertain_without_a_second_attempt(self):
+        unproven = Outcome("uncertain", "Aucune observation distincte.", "", {"batch": {"reason": "close_unproven"}})
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)], fail={("close", 1): unproven})
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+        report = self.cancel(run)
+        self.assertEqual((report.status, report.reason), ("uncertain", "effect_unverified"))
+        self.assertEqual(report.evidence["blocked_reason"], "cancelled")
+        self.assertEqual(report.evidence["close_on_cancel"]["status"], "unverified")
+        self.assertEqual(env.counts["close"], 1)
+
+    def test_a_refused_close_keeps_the_cancellation_and_names_the_menu(self):
+        refusal = Outcome("refused", "refus", "precondition")
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)], fail={("close", 1): refusal})
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+        report = self.cancel(run)
+        self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
+        self.assertEqual(report.evidence["menu_left_open"], {"menu": "chest", "reason": "close_refused"})
+        self.assertEqual(env.counts["close"], 1)
+
+    def test_an_interrupted_close_keeps_the_cancellation(self):
+        for code in ("stopped", "focus_lost"):
+            with self.subTest(code=code):
+                env = SimEnv(chest=[(IRON, 25), (OAK, 10)], fail={("close", 1): Outcome("refused", "x", code)})
+                run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+                report = self.cancel(run)
+                self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
+                self.assertEqual(report.evidence["close_on_cancel"]["status"], "interrupted")
+                self.assertEqual(report.evidence["menu_left_open"], {"menu": "chest", "reason": "close_interrupted"})
+                self.assertEqual(env.counts["close"], 1)
+
+    def test_a_plain_abort_still_sends_nothing(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
+        before = env.counts["close"]
+        report = run.abort("service_closed")
+        self.assertEqual((env.counts["close"] - before, env.screen), (0, "coffre"))
+        self.assertEqual(report.evidence["open_station"], ["chest", list(CHEST)])
+
+
 if __name__ == "__main__":
     unittest.main()

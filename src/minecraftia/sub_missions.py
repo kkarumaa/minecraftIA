@@ -313,12 +313,15 @@ class SubMissionMixin:
 
     def request_cancel(self, request_id):
         """Annule la sous-mission en cours à la frontière de pas (la boucle à un seul fil n'est jamais au milieu d'un
-        pas quand elle sert une requête) : rien n'est envoyé ; compte rendu partiel (pas faits, produits récupérés,
-        station restée ouverte, cuisson mémorisée reprenable par ``resume``). Une sous-mission déjà terminée est rendue
-        telle quelle."""
+        pas quand elle sert une requête) : le menu encore ouvert par le but est fermé, de façon synchrone, par **un
+        seul** ``close`` (chemin de ``close_on_block``, preuve ``close_on_cancel``) ; compte rendu partiel (pas faits,
+        produits récupérés, cuisson mémorisée reprenable par ``resume``). Aucune entrée si un arrêt d'urgence est levé,
+        si le menu est inconnu, si une pile est portée ou si la vue est celle du jeu. Une sous-mission déjà terminée est
+        rendue telle quelle."""
         active = self.active
         if active is not None and active.request_id == request_id:
-            report = active.run.abort("cancelled", cancelled_at_step_boundary=True)
+            stopped = self.emergency_stop or self.check_stop(active, quiet=True) is not None
+            report = active.run.abort("cancelled", close_menu=not stopped, cancelled_at_step_boundary=True)
             return self.finish_sub_mission(active, report)
         record = self.memory.get(*self.scope, request_id)
         if record is None:

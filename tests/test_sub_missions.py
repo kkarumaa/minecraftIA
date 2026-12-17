@@ -295,24 +295,30 @@ class Scenarios(Fixture):
         self.assertEqual(final["result"]["job"]["count"], 8)
         self.assertEqual(rig.sim.executed.count(("collect", None)), 0)
 
-    def test_cancelling_midway_sends_nothing_and_returns_the_partial_report_then_resumes(self):
+    def test_cancelling_midway_closes_the_furnace_once_and_returns_the_partial_report_then_resumes(self):
         rig = self.rig(chest=SMELT_STOCK)
-        started, marks = self.clock.now, []
+        started, marks, after = self.clock.now, [], []
         cooking = lambda: rig.sim.furnace is not None and self.clock.now >= started + 30  # noqa: E731
         replies = self.serve(rig, [
             delegate("sub", SMELT), Item("request_cancel", {"request_id": "sub"}, when=cooking,
                                          before=lambda: marks.append(list(rig.sim.executed))),
-            status("sub"), Item("request_cancel", {"request_id": "sub"}),  # idempotent
+            status("sub", before=lambda: after.append((rig.sim.station, rig.sim.furnace))),
+            Item("request_cancel", {"request_id": "sub"}),  # idempotent
             Item("recipe", {"item": "hopper"}),
             delegate("again", RESUME), *statuses(400, "again")])
         cancelled = replies[1].value
         self.assertEqual((cancelled["status"], cancelled["result"]["status"]), ("cancelled", "cancelled"))
         report = cancelled["result"]["report"]
         self.assertEqual((report["status"], report["reason"]), ("blocked", "cancelled"))
-        self.assertEqual(report["evidence"]["open_station"], ["furnace", list(FURNACE)])
+        self.assertEqual(report["evidence"]["close_on_cancel"], {"status": "closed", "menu": "furnace"})
+        self.assertNotIn("open_station", report["evidence"])  # le four n'est plus ouvert
+        self.assertNotIn("menu_left_open", report["evidence"])
         self.assertTrue(report["evidence"]["cancelled_at_step_boundary"])
-        self.assertEqual(cancelled["result"]["job"]["count"], 8)
-        self.assertEqual(marks[0][-1], ("smelt", RAW))  # rien après la mise à cuire, rien envoyé par l'annulation
+        self.assertEqual(cancelled["result"]["job"]["count"], 8)  # la cuisson reste mémorisée
+        self.assertEqual(marks[0][-1], ("smelt", RAW))  # rien après la mise à cuire avant l'annulation
+        self.assertEqual(rig.sim.executed[len(marks[0]):][:1], [("close", None)])  # puis un seul close
+        self.assertIsNone(after[0][0])  # menu fermé
+        self.assertIsNotNone(after[0][1])  # fermer le menu n'arrête pas la cuisson
         self.assertEqual(replies[2].value["status"], "cancelled")
         self.assertEqual(replies[3].value["status"], "cancelled")
         final = replies[-1].value
@@ -320,6 +326,118 @@ class Scenarios(Fixture):
         self.assertEqual(final["result"]["report"]["produced"], [{"item": IRON, "count": 8}])
         names = [name for name, _ in rig.sim.executed]
         self.assertEqual((names.count("smelt"), names.count("collect")), (1, 1))  # rien n'est rejoué
+        self.assertEqual(rig.sim.stock()[IRON], 8)  # récupéré une seule fois, sans duplication
+
+    # -- annulation : fermeture du menu ouvert par la sous-mission ---------------------------------------------------
+
+    def cancel_run(self, rig, goal, ready, *, before=None, repeat=False):
+        """Lance ``goal``, annule dès que ``ready()`` est vrai ; rend ``(réponse, entrées avant, entrées après)``."""
+        marks = []
+        items = [delegate("sub", goal),
+                 Item("request_cancel", {"request_id": "sub"}, when=ready,
+                      before=lambda: (marks.append(len(rig.sim.executed)), before and before()))]
+        if repeat:
+            items.append(Item("request_cancel", {"request_id": "sub"}))
+        replies = self.serve(rig, items)
+        return replies, marks[0], rig.sim.executed[marks[0]:]
+
+    def test_cancelling_with_the_chest_open_closes_it_with_one_input(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        replies, _, sent = self.cancel_run(rig, CRAFT, lambda: rig.sim.open_chest is not None, repeat=True)
+        report = replies[1].value["result"]["report"]
+        self.assertEqual(replies[1].value["status"], "cancelled")
+        self.assertEqual((report["status"], report["reason"]), ("blocked", "cancelled"))
+        self.assertEqual(report["evidence"]["close_on_cancel"], {"status": "closed", "menu": "chest"})
+        self.assertEqual(sent, [("close", None)])
+        self.assertIsNone(rig.sim.open_chest)
+        self.assertEqual(replies[2].value, replies[1].value)  # annulation répétée : même compte rendu
+        self.assertEqual(rig.sim.executed[-1], ("close", None))
+        self.assertEqual(self.record(rig)["status"], "cancelled")
+
+    def test_a_repeated_cancel_sends_nothing_more(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        count = []
+        replies = self.serve(rig, [
+            delegate("sub", CRAFT),
+            Item("request_cancel", {"request_id": "sub"}, when=lambda: rig.sim.open_chest is not None),
+            Item("request_cancel", {"request_id": "sub"}, before=lambda: count.append(len(rig.sim.executed))),
+            Item("request_cancel", {"request_id": "sub"})])
+        self.assertEqual(replies[2].value, replies[1].value)
+        self.assertEqual(replies[3].value, replies[1].value)
+        self.assertEqual(len(rig.sim.executed), count[0])
+
+    def test_cancelling_with_the_table_open_closes_it_with_one_input(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        ready = lambda: rig.sim.station is not None and rig.sim.station[0] == "crafting_table"  # noqa: E731
+        replies, _, sent = self.cancel_run(rig, CRAFT, ready)
+        report = replies[1].value["result"]["report"]
+        self.assertEqual(report["evidence"]["close_on_cancel"], {"status": "closed", "menu": "crafting"})
+        self.assertEqual(sent, [("close", None)])
+        self.assertIsNone(rig.sim.station)
+
+    def test_cancelling_in_the_game_view_sends_nothing(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        replies, _, sent = self.cancel_run(rig, CRAFT, lambda: True)
+        report = replies[1].value["result"]["report"]
+        self.assertEqual((replies[1].value["status"], report["reason"]), ("cancelled", "cancelled"))
+        self.assertNotIn("close_on_cancel", report["evidence"])
+        self.assertEqual(sent, [])
+
+    def test_cancelling_with_a_carried_stack_sends_nothing_and_names_the_menu(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        ready = lambda: rig.sim.open_chest is not None  # noqa: E731
+        replies, _, sent = self.cancel_run(rig, CRAFT, ready, before=lambda: setattr(rig.sim, "cursor_empty", False))
+        report = replies[1].value["result"]["report"]
+        self.assertEqual(replies[1].value["status"], "cancelled")
+        self.assertEqual(report["evidence"]["menu_left_open"], {"menu": "chest", "reason": "carried_stack"})
+        self.assertEqual(sent, [])
+
+    @staticmethod
+    def ignore_close(rig):
+        """Le jeu ignore ``close`` : l'entrée part, mais aucune observation distincte ne la prouve."""
+        real = rig.sim.execute
+
+        def execute(action, before):
+            if action.label == "close":
+                rig.sim.guard()
+                rig.sim.executed.append((action.label, action.item))
+                return
+            return real(action, before)
+
+        rig.sim.execute = execute
+
+    def test_cancelling_with_a_missing_proof_is_uncertain_without_a_second_close(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        ready = lambda: rig.sim.open_chest is not None  # noqa: E731
+        replies, _, sent = self.cancel_run(rig, CRAFT, ready, before=lambda: self.ignore_close(rig),
+                                           repeat=True)
+        report = replies[1].value["result"]["report"]
+        self.assertEqual((report["status"], report["reason"]), ("uncertain", "effect_unverified"))
+        self.assertEqual(report["evidence"]["blocked_reason"], "cancelled")
+        self.assertEqual(report["evidence"]["close_on_cancel"]["status"], "unverified")
+        self.assertEqual([name for name, _ in sent].count("close"), 1)
+        self.assertEqual(replies[2].value, replies[1].value)
+
+    def test_cancelling_during_an_emergency_stop_sends_nothing(self):
+        for how in ("flag", "transport"):
+            with self.subTest(how=how):
+                rig = Rig(self.database.with_name(f"{how}.sqlite3"), self.clock, chest=CRAFT_STOCK)
+                target, name = (rig.sim, "stop_flag") if how == "flag" else (rig.session, "emergency_stop")
+                replies, _, sent = self.cancel_run(rig, CRAFT, lambda sim=rig.sim: sim.open_chest is not None,
+                                                   before=lambda t=target, n=name: setattr(t, n, True))
+                report = replies[1].value["result"]["report"]
+                self.assertEqual(sent, [])
+                self.assertEqual(report["reason"], "cancelled")
+                self.assertNotIn("close_on_cancel", report["evidence"])
+
+    def test_the_end_of_the_service_sends_nothing(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        count = []
+        self.serve(rig, [delegate("sub", CRAFT), status(when=lambda: rig.sim.open_chest is not None,
+                                                        before=lambda: count.append(len(rig.sim.executed)))])
+        self.assertIsNotNone(rig.sim.open_chest)  # fin de service : le menu reste ouvert, aucune entrée
+        self.assertEqual(self.record(rig)["status"], "cancelled")
+        self.assertEqual(len(rig.sim.executed), count[0])
 
     def test_f8_during_the_wait_stops_the_goal_without_any_further_input(self):
         rig = self.rig(chest=SMELT_STOCK)

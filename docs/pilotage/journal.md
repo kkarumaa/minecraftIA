@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — L’annulation ferme le menu ouvert
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Fermer le menu laissé ouvert par une annulation de la manageuse (demande du joueur, qui lève la garantie « l’annulation n’envoie rien »).
+- **Réalisé** — `request_cancel` ferme, de façon synchrone, le menu ouvert par le but par le chemin de `close_on_block` factorisé (`GoalRun.abort(..., close_menu=True)`, preuve additive `close_on_cancel`) : un seul `close`, curseur prouvé vide ; statut et motif `cancelled` conservés ; preuve manquante `uncertain` ; fermeture refusée ou interrompue signalée par `menu_left_open`. Aucune entrée pendant un arrêt d’urgence, en fin de service, en vue de jeu. La cuisson continue, `resume` la reprend sans duplication. Description de l’outil MCP `request_cancel` et `docs/manager.md` mis à jour par le chef de projet.
+- **Vérifications** — Simulation : ruff propre, unittest 2387 OK (2 ignorés), compileall OK, git diff --check propre. Pas d’essai en jeu.
+- **Décisions** — Joueur : l’annulation ferme le menu ouvert.
+- **Non terminé / blocages** — Qualification en jeu (annulation coffre ouvert et four en cuisson, puis `resume`) ; commit non poussé.
+- **Passation** — Prochaines étapes d’`etat.md`.
+
 ## 2026-12-17 — Menu resté ouvert hors de l’origine
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
