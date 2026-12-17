@@ -113,7 +113,7 @@ $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
 & $python .\scripts\mc.py capture --hwnd $hwnd --capture .\captures\etat.png --wait 5
 ```
 
-Utilisez Python 3.12. Si nécessaire, créez l’environnement avec `py -3.12 -m venv .venv` ou avec le chemin de votre installation Python. Installez les dépendances d’exécution avec `& $python -m pip install -r requirements.txt` (numpy, utilisé par la lecture de l’écran du backend d’observation) ; la bibliothèque standard suffit pour la capture GDI et l’encodage PNG. Pour développer, installez aussi les outils de vérification (Ruff, linter) avec `& $python -m pip install -r requirements-dev.txt`.
+Utilisez Python 3.12. Si nécessaire, créez l’environnement avec `py -3.12 -m venv .venv` ou avec le chemin de votre installation Python. Installez les dépendances d’exécution avec `& $python -m pip install -r requirements.txt` (numpy, utilisé par la lecture de l’écran du backend d’observation) ; la bibliothèque standard suffit pour la capture GDI et l’encodage PNG. Pour développer, installez aussi les outils de vérification (Ruff, linter ; pytest avec pytest-xdist et pytest-timeout, qui lancent les tests unittest en parallèle) avec `& $python -m pip install -r requirements-dev.txt`.
 
 La fenêtre du jeu est détectée **sans dépendre de son titre** : fenêtre visible de premier niveau, processus Java (`javaw.exe` ou `java.exe`) et classe de fenêtre `GLFW30` (clients LWJGL3 récents). Priorité : `--hwnd` explicite, puis critères de la clé facultative `window` de la configuration (`--config`, acceptée par `status` et `capture`), puis critères par défaut. `status` liste les fenêtres correspondantes (`games`), celles dont l’exécutable est inaccessible (`unverifiable`, jamais choisies automatiquement) et les fenêtres proches rejetées. S’il y a zéro ou plusieurs correspondances, la commande échoue en listant les candidats (hwnd, pid, processus, classe, titre) sans en choisir un : relevez alors le `hwnd` voulu dans `status` et passez `--hwnd`, ou précisez `window`. Pour un client d’une autre classe ou d’un autre processus (ou pour départager plusieurs instances), ajoutez à la configuration :
 
@@ -287,10 +287,12 @@ Un PNG par observation figure dans `captures/session-…/`. Le journal JSONL de 
 
 ```powershell
 & $python -m ruff check runtime scripts src tests
-& $python -m unittest discover -s tests -v
+& $python -m pytest
 & $python -m compileall -q scripts runtime src tests
 & $python -m pip check
 ```
+
+`pytest` lance la suite unittest en parallèle (configuration dans `pyproject.toml`, environ 40 s au lieu de 5 min) ; `-n 0` la lance en série, et `python -m unittest discover -s tests` reste possible.
 
 Les tests simulent les entrées, la perte de focus, la libération partielle et les lectures. La [qualification Win32 et Minecraft](docs/control-windows.md#qualification-hors-du-monde-réel) s’effectue sur une fenêtre témoin, puis dans un monde de test isolé : instance vanilla de référence, puis chaque client moddé ou serveur ciblé. Les commandes `act` brutes ont été retirées des points d’entrée.
 

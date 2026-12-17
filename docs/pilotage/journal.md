@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Suite de tests accélérée (5 min → 40 s)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Question du joueur sur le volume des tests (≈ 37 800 lignes pour ≈ 31 600 de code, 2 606 tests, 5 min) ; décision du joueur : accélérer d’abord, l’audit de la redondance entre couches viendra ensuite.
+- **Réalisé** — Profil : un quart du temps en attentes réelles (tests de bout en bout datés par `time.monotonic`, conservés tels quels), le reste surtout dans le dessin des trames fictives. `tests/screen_fixtures.py` : glyphes dessinés par segments horizontaux, fond des cases de la barre mélangé par tables (`bytes.translate`), rendu identique au pixel près (empreinte comparée à l’ancien code). `tests/test_screen_hover.py` : fond bruité mis en cache par graine. Lancement parallèle par `pytest` + `pytest-xdist` (`--dist loadscope`, au plus 12 processus) et `pytest-timeout` (300 s), configurés dans `pyproject.toml`, épinglés dans `requirements-dev.txt` ; `.pytest_cache/` ignoré. Commandes de vérification mises à jour dans AGENTS.md et le README. Règle des dépendances assouplie dans AGENTS.md (décision du joueur). Un premier lanceur maison (`concurrent.futures`) a été abandonné : saturation mémoire à 32 processus puis blocage inexpliqué d’un processus.
+- **Vérifications** — Simulation, checkout propre de `f1018b6` avec ces changements : ruff propre ; pytest et unittest collectent les mêmes 2 606 tests ; pytest 32 s ; compileall et pip check OK. Le checkout propre n’a pas les fichiers locaux ignorés : `test_client_profile` y échoue aussi en série et 26 tests de trames réelles y sont ignorés. Arbre principal : 39 s, 4 échecs (`test_manager`, `test_protocol`) dus au travail non commité d’une autre session (ils passent sur le checkout propre).
+- **Décisions** — Joueur : dépendances reconnues et fiables ajoutables sans accord préalable ; accélération avant l’audit.
+- **Non terminé / blocages** — Travail non commité d’une autre session dans l’arbre principal (heure par `level.dat`, `day_sync`), non touché, non commité ici. Audit de la redondance entre couches (fonction pure → moteur → session → parcours JSON/MCP) à faire.
+- **Passation** — Lancer les vérifications par `python -m pytest` ; `-n 0` pour la série. Proposer l’audit au joueur.
+
 ## 2026-12-17 — Heure du jeu gardée dans la mémoire du monde
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.

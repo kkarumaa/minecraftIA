@@ -6,6 +6,7 @@ envoyée au système, aucun poids de modèle. Les horloges sont réelles (``Engi
 et persisté (I5), circuit de validation du survol (curseur vide, arrêt, focus, relâchement)."""
 
 import dataclasses
+import functools
 import json
 import random
 import sys
@@ -188,13 +189,21 @@ def draw_blended_tooltip(canvas, name, x, y, scale, *, border_top=(80, 0, 255), 
     return Rect(x, y, width, height)
 
 
-def noisy_canvas(width, height, scale, seed):
-    """Fond fictif d'icônes voisines : un pixel GUI sur deux change de teinte, extrêmes compris."""
+@functools.lru_cache(maxsize=64)
+def _noisy_pixels(width, height, scale, seed):
     rng = random.Random(seed)
     canvas = fx.Canvas(width, height)
     for py in range(0, height, scale):
         for px in range(0, width, scale):
             canvas.rect(px, py, scale, scale, rng.choice(NOISE_COLORS))
+    return bytes(canvas.pixels)
+
+
+def noisy_canvas(width, height, scale, seed):
+    """Fond fictif d'icônes voisines : un pixel GUI sur deux change de teinte, extrêmes compris. Le fond d'une graine
+    est tiré une seule fois ; chaque appel rend une toile neuve que le test peut modifier."""
+    canvas = fx.Canvas(width, height)
+    canvas.pixels = bytearray(_noisy_pixels(width, height, scale, seed))
     return canvas
 
 

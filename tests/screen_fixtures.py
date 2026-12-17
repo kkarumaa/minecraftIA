@@ -43,6 +43,26 @@ def _build_font():
 FONT = _build_font()  # chaque paire de glyphes diffère d'au moins 8 pixels sur 35
 
 
+def _runs(pattern):
+    """Segments horizontaux allumés d'un glyphe : (rangée, colonne de départ, longueur). Même dessin que pixel par
+    pixel, en un rectangle par segment (les fixtures dessinent des centaines de milliers de glyphes)."""
+    runs = []
+    for row in range(GLYPH_H):
+        column = 0
+        while column < GLYPH_W:
+            if pattern[row * GLYPH_W + column]:
+                start = column
+                while column < GLYPH_W and pattern[row * GLYPH_W + column]:
+                    column += 1
+                runs.append((row, start, column - start))
+            else:
+                column += 1
+    return tuple(runs)
+
+
+FONT_RUNS = {char: _runs(pattern) for char, pattern in FONT.items()}
+
+
 class Canvas:
     def __init__(self, width, height, color=BACKGROUND):
         self.width, self.height = width, height
@@ -57,9 +77,8 @@ class Canvas:
                 self.pixels[start:start + len(row)] = row
 
     def glyph(self, x, y, char, scale, color):
-        for index, on in enumerate(FONT[char]):
-            if on:
-                self.rect(x + (index % GLYPH_W) * scale, y + (index // GLYPH_W) * scale, scale, scale, color)
+        for row, column, length in FONT_RUNS[char]:
+            self.rect(x + column * scale, y + row * scale, length * scale, scale, color)
 
     def text(self, x, y, text, scale, color=TEXT, shadow=True):
         for position, char in enumerate(text):
@@ -346,13 +365,18 @@ HOTBAR_FRAME = (110, 110, 110)
 SELECTION_LIGHT = (213, 232, 208)
 
 
+_BLEND_TABLES = tuple(bytes((tint * HOTBAR_ALPHA + v * (255 - HOTBAR_ALPHA)) // 255 for v in range(256))
+                      for tint in HOTBAR_TINT)  # une table par canal : valeur sous-jacente -> valeur mélangée
+
+
 def _blend_interior(canvas, x, y, scale):
     """Fond d'une case : 16 x 16 px d'interface de ``HOTBAR_TINT`` à l'opacité 186/255 sur ce que la trame montre."""
     for yy in range(y, y + 16 * scale):
         start, end = (yy * canvas.width + x) * 3, (yy * canvas.width + x + 16 * scale) * 3
         row = canvas.pixels[start:end]
-        canvas.pixels[start:end] = bytes((HOTBAR_TINT[i % 3] * HOTBAR_ALPHA + v * (255 - HOTBAR_ALPHA)) // 255
-                                         for i, v in enumerate(row))
+        for channel, table in enumerate(_BLEND_TABLES):
+            row[channel::3] = row[channel::3].translate(table)
+        canvas.pixels[start:end] = row
 
 
 def measured_hud_frame(scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=None, name="hud",

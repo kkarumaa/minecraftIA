@@ -26,3 +26,11 @@ select = ["E", "F", "I", "B", "UP"]
 # Les scripts et les tests ajoutent src/ au chemin d’import avant d’importer minecraftia.
 "scripts/*.py" = ["E402"]
 "tests/*.py" = ["E402"]
+
+[tool.pytest.ini_options]
+# Les tests restent des unittest.TestCase ; pytest les lance en parallèle (pytest-xdist), une classe par processus
+# à la fois (loadscope : setUpClass une seule fois). Au plus 12 processus : chacun garde ses trames fictives en cache.
+# Le délai par test signale un blocage au lieu d'attendre indéfiniment. `-n 0` pour un lancement en série.
+testpaths = ["tests"]
+addopts = "-n auto --maxprocesses 12 --dist loadscope -q"
+timeout = 300

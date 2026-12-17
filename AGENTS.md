@@ -27,7 +27,7 @@ Exigence produit : le système doit fonctionner sur **n’importe quel client Mi
 - Le code prend en charge les calculs, les comparaisons d’inventaire et les décisions déterministes lorsqu’il dispose des données nécessaires. Le modèle local reçoit des sous-missions dimensionnées selon son profil mesuré.
 - Le moteur d’inférence et le modèle local sont interchangeables. Les poids restent hors du dépôt. Distinguer dans les profils les mesures réelles des estimations.
 - Préserver les usages existants, les formats de configuration, les données de mémoire et le protocole JSON/MCP v1. Documenter les changements de comportement et, si nécessaire, fournir une migration vérifiée.
-- Le projet cible actuellement Python 3.12 sous Windows et Minecraft Java. Toute nouvelle dépendance (OCR, vision, inférence) se discute avec le joueur avant installation ou exécution : présenter sa provenance, son utilité, ses alternatives et les autorisations applicables, puis qualifier ses capacités sur la version réellement utilisée.
+- Le projet cible actuellement Python 3.12 sous Windows et Minecraft Java. Une dépendance reconnue et fiable dans la communauté Python (largement utilisée, maintenue, licence libre compatible, publiée sur PyPI par son projet officiel) peut être ajoutée sans accord préalable : l’épingler dans `requirements.txt` ou `requirements-dev.txt`, et signaler dans le compte rendu sa provenance, son utilité et l’alternative écartée. Toute autre dépendance, ainsi que tout modèle, poids ou binaire téléchargé (OCR, vision, inférence), se discute avec le joueur avant installation ou exécution : présenter sa provenance, son utilité, ses alternatives et les autorisations applicables. Dans les deux cas, qualifier ses capacités sur la version réellement utilisée.
 
 ## Invariants d’une action en jeu
 
@@ -50,7 +50,7 @@ La mémoire du monde sert à planifier. Une action qui modifie le monde repose t
 
 ```powershell
 & .\.venv\Scripts\python.exe -m ruff check runtime scripts src tests
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+& .\.venv\Scripts\python.exe -m pytest
 & .\.venv\Scripts\python.exe -m compileall -q runtime scripts src tests
 & .\.venv\Scripts\python.exe -m pip check
 ```
@@ -71,5 +71,5 @@ Plusieurs chefs de projet (humains ou agents) peuvent se succéder sur le dével
 - Donner à chaque agent une consigne selon le [modèle de délégation](docs/pilotage/delegation.md) : objectif, livrable, fichiers qu’il peut modifier, interfaces à respecter, limites d’action et vérifications attendues. Répartir les écritures pour éviter les modifications concurrentes sur les mêmes fichiers et stabiliser les interfaces partagées avant de les changer.
 - Chaque agent relit ses changements et rend un compte rendu selon le même modèle : chemins modifiés, décisions qui touchent les autres composants, commandes exécutées avec leurs résultats, écarts à la consigne et cas qui restent à vérifier.
 - L’agent chargé de l’intégration vérifie le parcours complet depuis l’entrée publique (installation, connexion de la manageuse, mission jusqu’au résultat) et résout les divergences.
-- Solliciter le joueur pour les décisions de produit, les actions irréversibles et les autorisations manquantes. Le joueur est ingénieur de développement : discuter aussi avec lui des modifications techniques importantes avant de les engager, comme une nouvelle dépendance, un changement d’architecture entre composants, ou une évolution du protocole, des formats de configuration ou de la mémoire. Prendre en charge les décisions techniques courantes.
+- Solliciter le joueur pour les décisions de produit, les actions irréversibles et les autorisations manquantes. Le joueur est ingénieur de développement : discuter aussi avec lui des modifications techniques importantes avant de les engager, comme une dépendance peu répandue (voir la section Architecture), un changement d’architecture entre composants, ou une évolution du protocole, des formats de configuration ou de la mémoire. Prendre en charge les décisions techniques courantes.
 - Mettre à jour le README si l’installation, la configuration, les commandes, les garde-fous ou la procédure de qualification changent. Réserver ce guide aux règles durables et les comptes rendus de mission aux livrables de la tâche.
