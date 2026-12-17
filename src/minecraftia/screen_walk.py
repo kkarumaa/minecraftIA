@@ -288,3 +288,111 @@ def prove_segment(segment, released, final, *, limits=DEFAULT_WALK_LIMITS, zone_
         return SegmentResult("stopped", released, start, segment.end, final, segment.mode, released=released, **extra)
     return SegmentResult("uncertain", "y_changed" if not level else "out_of_zone", start, segment.end, final,
                          segment.mode, released=released, **extra)
+
+
+# -- marche d'un bloc (montée par saut, descente) : mesures 10.90 ------------------------------------------------------
+
+UP, DOWN = 1, -1
+
+
+@dataclass(frozen=True)
+class StepLimits:
+    max_seconds: float = 2.5  # montée mesurée : 0,4 s jusqu'à l'atterrissage ; descente : 0,25 s jusqu'au relâchement
+    corridor: float = 0.35
+    heading_tolerance: float = 3.0
+    max_age: float = 0.25
+    blind_max: float = 0.20
+    landed: float = 0.05  # écart de hauteur admis pour dire les pieds posés à la hauteur d'arrivée
+    apex: float = 1.35  # hauteur maximale au-dessus du départ pendant un saut (1,25 mesuré)
+    jump_release: float = 0.5  # hauteur au-dessus du départ où la touche de saut est relâchée (un seul saut)
+    jump_timeout: float = 0.6  # s : saut toujours relâché au-delà
+    climb_blocked: float = 1.0  # s sans avoir dépassé la moitié du bloc : montée empêchée (plafond, bloc trop haut)
+    # Descente : l'avance est relâchée ``drop_lead`` avant le point de chute (corps entièrement hors de la colonne de
+    # départ) ; la glissade au sol l'y emmène lentement, l'élan en l'air reste court. Relâcher après la chute emporte
+    # le joueur une colonne trop loin (mesure 10.90 : 1,93 bloc au lieu de 1).
+    drop_lead: float = 0.2
+
+
+DEFAULT_STEP_LIMITS = StepLimits()
+
+
+def edge_distance(start, end):
+    """Distance, le long de la marche, du départ au bord de la colonne de départ (marche de côté)."""
+    x0, _, z0 = start
+    dx, dz = end[0] - x0, end[1] - z0
+    if abs(dx) >= abs(dz):
+        return (math.floor(x0) + 1 - x0) if dx > 0 else (x0 - math.floor(x0))
+    return (math.floor(z0) + 1 - z0) if dz > 0 else (z0 - math.floor(z0))
+
+
+class StepMonitor:
+    """Décision à chaque lecture pendant une marche d'un bloc : ensemble ``{"forward", "jump"}`` des touches à garder,
+    ou un motif de relâchement (``arrived`` ou une condition d'arrêt) dans ``self.reason``."""
+
+    def __init__(self, segment, rise, started_at, *, limits=DEFAULT_STEP_LIMITS, zone_ok=None):
+        if rise not in (UP, DOWN):
+            raise Uncertain("Marche d'un bloc : montée ou descente attendue.")
+        self.segment, self.rise, self.started_at, self.limits, self.zone_ok = segment, rise, started_at, limits, zone_ok
+        self.y0 = segment.start[1]
+        self.release_at = edge_distance(segment.start, segment.end) + PLAYER_HALF_WIDTH - limits.drop_lead
+        self.jumping = rise == UP
+        self.reason, self.last, self.last_seen, self.unusable = None, None, None, 0
+
+    def step(self, reading, now):
+        limits = self.limits
+        keys = {"forward", "jump"} if self.jumping else {"forward"}
+        if now - self.started_at > limits.max_seconds:
+            return self._stop("timeout")
+        if not reading.usable:
+            self.unusable += 1
+            seen = self.last_seen if self.last_seen is not None else self.started_at
+            return self._stop("unreadable") if now - seen > limits.blind_max else keys
+        if reading.captured_at is None or now - reading.captured_at > limits.max_age:
+            return self._stop("stale")
+        self.last_seen, self.last = reading.captured_at, reading
+        position = reading.position.value
+        dy = position[1] - self.y0
+        low, high = (-limits.landed, limits.apex) if self.rise == UP else (-1 - limits.landed, limits.landed)
+        if not low <= dy <= high:
+            return self._stop("y_changed")
+        progress, lateral = self.segment.along(position)
+        if lateral > limits.corridor:
+            return self._stop("off_corridor")
+        if angle_gap(reading.yaw.value, self.segment.yaw) > limits.heading_tolerance:
+            return self._stop("heading_lost")
+        if self.zone_ok is not None and not self.zone_ok(position):
+            return self._stop("out_of_zone")
+        if self.rise == UP:
+            if self.jumping and (dy >= limits.jump_release or now - self.started_at > limits.jump_timeout):
+                self.jumping = False
+            if abs(dy - 1) <= limits.landed and progress > edge_distance(self.segment.start, self.segment.end):
+                return self._stop("arrived")
+            if dy < 0.5 and now - self.started_at > limits.climb_blocked:
+                return self._stop("path_blocked")
+        elif progress >= self.release_at:
+            return self._stop("arrived")
+        return {"forward", "jump"} if self.jumping else {"forward"}
+
+    def _stop(self, reason):
+        self.reason = reason
+        return set()
+
+
+def prove_step(segment, rise, released, final, *, limits=DEFAULT_WALK_LIMITS, zone_ok=None, **extra):
+    """Preuve d'une marche d'un bloc sur la position finale d'une lecture distincte après l'arrêt constaté :
+    ``proven`` si les pieds sont à la hauteur d'arrivée dans la colonne visée ; ``stopped`` s'ils sont à la hauteur de
+    départ sans avoir quitté la colonne de départ (effet connu) ; ``uncertain`` sinon."""
+    start = segment.start
+    if final is None:
+        return SegmentResult("uncertain", "unreadable", start, segment.end, None, STANDING, released=released, **extra)
+    inside = zone_ok is None or zone_ok(final)
+    column = (math.floor(final[0]), math.floor(final[2]))
+    if (inside and abs(final[1] - (start[1] + rise)) <= limits.y_tolerance
+            and column == (math.floor(segment.end[0]), math.floor(segment.end[1]))):
+        return SegmentResult("proven", "arrived", start, segment.end, final, STANDING, released=released, **extra)
+    if inside and abs(final[1] - start[1]) <= limits.y_tolerance and column == (math.floor(start[0]),
+                                                                                  math.floor(start[2])):
+        return SegmentResult("stopped", released if released != "arrived" else "not_moved", start, segment.end, final,
+                             STANDING, released=released, **extra)
+    return SegmentResult("uncertain", "position_unexpected", start, segment.end, final, STANDING, released=released,
+                         **extra)

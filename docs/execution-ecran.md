@@ -1559,3 +1559,26 @@ Livré : après un tronçon arrêté `path_blocked`, `ScreenControl._sweep` tour
 Variante mesurée puis écartée : dix directions plus rasantes (jusqu’à ±86°) apprennent 66 à 94 cases par balayage mais pas moins de heurts, pour 7,2 s par balayage (45 s au total). Collé à une paroi, un rayon rasant passe devant les cases du mur et ne les touche qu’au loin ; la résolution du balayage reste d’environ une case sur deux le long du mur.
 
 **Défaut du classifieur d’interface trouvé et corrigé** : face à une paroi de pierre qui remplit la vue, un motif de la texture était pris pour un bouton de menu (« écran inconnu ») et le moteur refusait toute action en pleine vue de jeu. Tout écran du jeu libère la souris : des boutons non classés avec le curseur système masqué sont désormais lus comme la vue de jeu (`screen_menus._read_without_slots`, confiance 0,7) ; avec le curseur visible, l’écran reste inconnu. Les écrans reconnus (pause, mort, lit, chat) ne changent pas. Tests en simulation : `tests/test_walk_segment.py` (`SweepTests`), `tests/test_screen_menus.py`.
+
+### 10.90 Marche d’un bloc : montée par saut et descente (`step_segment`)
+
+Essais du 2026-12-17 autorisés par le joueur, code de la branche `deplacement` : mêmes conditions que 10.83 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Scripts locaux `captures/deplacement/mesure_saut.py` et `essai_bloc.py` (ignorés).
+
+**Mesures** (marche d’un bloc vers la colonne voisine, départ au centre, debout) :
+
+| Geste | Résultat |
+| --- | --- |
+| Montée : avance et saut pressés ensemble, saut relâché à 0,5 bloc de hauteur, avance relâchée à l’atterrissage | atterrissage lu à 0,85 bloc d’avance (0,40 s), arrêt à **1,21** (0,21 au-delà du centre visé) : **5/5 identiques** ; sommet du saut 1,25 |
+| Descente, avance tenue jusqu’à l’atterrissage | arrêt à 1,93 : l’élan en l’air emporte le joueur **une colonne trop loin** (2/2) |
+| Descente, avance relâchée à 0,55 (lue 0,63) | chute, arrêt à **0,89** (2/2) ; relâchée à 0,65 ou 0,75 (lue 0,83) : arrêt à 1,25 (4/4) |
+
+Règle retenue : descente relâchée 0,2 bloc avant le point de chute (bord de la colonne de départ + demi-largeur du corps) ; la glissade au sol porte le joueur au-delà du bord à faible vitesse.
+
+Livré : capacité **interne** `step_segment` (`to : [x, y, z]`, pieds à l’arrivée ; colonne voisine de côté, un bloc plus haut ou plus bas ; protocole v1 inchangé). Moteur : `plan_step_segment` (pieds à une hauteur entière, zone, nuit) et `verify_step` (pieds à la hauteur d’arrivée dans la colonne visée, ou à la hauteur de départ sans avoir quitté la colonne de départ). Surveillance pure `StepMonitor` et preuve `prove_step` ; `ScreenWalker.step` (touche `key.jump` lue dans `options.txt`) ; `ScreenControl._step`. Itinéraire : `route.next_move`, A* sur les cases des pieds — montée si le bloc de la marche est connu plein, descente seulement vers une colonne connue praticable un bloc plus bas (jamais une chute dans l’inconnu). Le but `station` l’emploie si le backend offre `step_segment`.
+
+| Essai par `GoalRun.station(coffre)` | Résultat (2 passes, même carte) |
+| --- | --- |
+| Bande d’un bloc de haut (3 de profondeur) entre le départ et le coffre | **ouvert** : arrêt accroupi contre la marche, balayage, **montée prouvée** (arrivée à 0,19 du centre), coffre visé depuis le haut ; 23 s puis 14 s |
+| Départ sur un plateau d’un bloc, coffre hors de portée | **ouvert** : arrêt accroupi au bord, balayage, **descente prouvée** (arrivée à 0,01 du centre), tronçon puis visée ; 19 s, deux fois |
+
+**Défaut de la carte trouvé et corrigé** : arrêté accroupi au bord, le corps chevauche deux colonnes et la marche marquait le sol des deux comme plein, alors qu’une seule porte le joueur (la colonne au-dessus du vide passait pour praticable ; seul le mode accroupi a évité la chute). Le sol n’est plus déduit de la marche que si le corps ne couvre qu’une colonne. Tests en simulation : `tests/test_step_segment.py`, `tests/test_terrain.py`.

@@ -100,6 +100,9 @@ class WalkTests(unittest.TestCase):
         terrain = TerrainMap()
         terrain.walked((1.1, 64.0, 1.9), 10.0)
         self.assertEqual({(x, z) for x, _, z in terrain.cells}, {(0, 1), (0, 2), (1, 1), (1, 2)})
+        # Corps sur plusieurs colonnes : une seule porte peut-être le joueur (bord d'un trou) ; aucun sol n'est déduit.
+        self.assertEqual({key for key, cell in terrain.cells.items() if cell.state == SOLID}, set())
+        self.assertEqual(terrain.classify((0, 64, 2)), "unknown")
         slab = TerrainMap()
         slab.walked((0.5, 64.5, 0.5), 10.0)  # sur une dalle : ni la case de la dalle ni le dessous ne sont déduits
         self.assertEqual(set(slab.cells), {(0, 65, 0), (0, 66, 0)})

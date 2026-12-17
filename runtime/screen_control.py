@@ -164,7 +164,7 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
 # (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. ``craft``, ``smelt``, ``collect`` :
 # simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.86).
-INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment")
+INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.84).
 WALK_PITCH = 35.0
@@ -174,6 +174,7 @@ WALK_PITCH = 35.0
 # coûtent 7 s au lieu de 4,7 s par balayage.
 SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
 SWEEP_PITCH = 12.0
+WALK_CAPABILITIES = ("walk_segment", "step_segment")
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
@@ -1001,7 +1002,7 @@ class ScreenControl:
         lecture : menu reconnu, curseur lu). Lues par ``Engine.permits(..., internal=True)``."""
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
-                     and ("walk" in offered if name == "walk_segment" else "close" in offered))
+                     and ("walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
 
     def capability_limits(self, name):
         limits = dict(self.observer.capability_limits(name))
@@ -1119,6 +1120,9 @@ class ScreenControl:
         if getattr(action, "label", None) == "walk_segment":
             self._walk(action, before)
             return
+        if getattr(action, "label", None) == "step_segment":
+            self._step(action, before)
+            return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
             return
@@ -1193,7 +1197,7 @@ class ScreenControl:
             raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
         if name == "collect":
             return None, ()
-        if name == "walk_segment":
+        if name in WALK_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -1242,7 +1246,7 @@ class ScreenControl:
     def effect_proven(self, action, before, after):
         """Preuve de l'effet d'une capacité interne, lue dans le dernier lot : ``Uncertain`` sinon. Appelée par
         ``Engine.confirm`` après la vérification de l'observation distincte (même menu, même fenêtre)."""
-        if action.label == "walk_segment":
+        if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
             if walk is None or walk.status not in ("proven", "stopped"):
                 raise Uncertain("Le tronçon n'est pas prouvé par une lecture complète.")
@@ -1300,6 +1304,36 @@ class ScreenControl:
             raise Uncertain(f"Tronçon non prouvé ({result.reason}) : relire sans renvoyer.")
         if result.reason == "path_blocked":
             self._sweep(heading((position[0], position[2]), end))
+
+    def _step(self, action, before):
+        """``step_segment`` : marche d'un bloc vers la colonne voisine (montée par saut ou descente), regard tourné vers
+        l'arrivée par ``look_by`` puis ``ScreenWalker.step`` ; preuve par lecture complète (``prove_step``)."""
+        self._internal_request(action)
+        self.last_walk, self.last_sweep = None, None
+        position = before.reading.position
+        end = (action.target[0], action.target[2])
+        rise = round(action.target[1] - position[1])
+        look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH))
+        if look.status != "aligned":
+            if look.impulses == 0:
+                raise InputRefused(f"look_{look.status}", f"Regard vers la marche : {look.reason}.")
+            raise Uncertain(f"Regard vers la marche non prouvé ({look.status} : {look.reason}) : relire.")
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        self._tracker.layout = None
+        walker = ScreenWalker(self.inputs, self._tracker, calibration=self.walk_calibration, terrain=self.terrain)
+        try:
+            result = walker.step(end, rise)
+        except InputRefused:
+            raise
+        except Uncertain as error:
+            raise InputRefused("walk_refused", str(error)) from error
+        self.last_walk = result
+        self._journal("verification", "step_segment", result.reason,
+                      f"Marche d'un bloc ({'montée' if rise > 0 else 'descente'}) : {result.status} "
+                      f"({result.released}), {result.readings} lectures.")
+        if result.status == "uncertain":
+            raise Uncertain(f"Marche d'un bloc non prouvée ({result.reason}) : relire sans renvoyer.")
 
     def _sweep(self, yaw):
         """Après un arrêt contre un obstacle : regard tourné de part et d'autre du tronçon (``SWEEP_OFFSETS``), une

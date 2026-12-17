@@ -15,15 +15,21 @@ import time
 from minecraftia.screen_input import resolve_binding
 from minecraftia.screen_walk import (
     DEFAULT_CALIBRATION,
+    DEFAULT_STEP_LIMITS,
     DEFAULT_WALK_LIMITS,
     SNEAK_EYE,
     SNEAKING,
     STANDING,
+    UP,
+    Segment,
+    StepMonitor,
     StopWatch,
     WalkMonitor,
+    angle_gap,
     make_segment,
     max_seconds,
     prove_segment,
+    prove_step,
 )
 from minecraftia.state import Uncertain
 from minecraftia.terrain import STANDING_EYE
@@ -107,3 +113,44 @@ class ScreenWalker:
         return prove_segment(segment, state["released"], final, limits=self.limits, zone_ok=self.zone_ok,
                              readings=state["readings"], duration=duration, glide=glide,
                              unusable=state["monitor"].unusable if state["monitor"] is not None else 0)
+
+    def step(self, end, rise, *, limits=DEFAULT_STEP_LIMITS):
+        """Marche d'un bloc vers ``end`` (``(x, z)``, colonne voisine de côté) : ``rise`` ``+1`` (avance et saut, le
+        saut relâché dès la moitié du bloc) ou ``-1`` (avance seule, relâchée avant le point de chute). Debout. Rend un
+        ``SegmentResult`` (``prove_step``) ; ``Uncertain`` avant toute entrée si le départ ne le permet pas."""
+        profile = self.tracker.observer.profile
+        forward = resolve_binding(profile, "key.forward")
+        names = {"forward": forward}
+        if rise == UP:
+            names["jump"] = resolve_binding(profile, "key.jump")
+        start = self.tracker.read()
+        if not start.usable:
+            raise Uncertain("unreadable: lecture de départ inutilisable.")
+        segment = Segment(tuple(start.position.value), tuple(end), STANDING)
+        if angle_gap(start.yaw.value, segment.yaw) > limits.heading_tolerance:
+            raise Uncertain("heading_mismatch: regard non aligné sur la marche.")
+        self._record(start, STANDING)
+        codes = tuple(names.values())
+        state = {"monitor": None, "watch": None, "readings": 0}
+
+        def step():
+            reading = self.tracker.read()
+            now = self.clock()
+            state["readings"] += 1
+            self._record(reading, STANDING)
+            if state["watch"] is None:
+                if state["monitor"] is None:
+                    state["monitor"] = StepMonitor(segment, rise, now, limits=limits, zone_ok=self.zone_ok)
+                keep = state["monitor"].step(reading, now)
+                if state["monitor"].reason is not None:
+                    state["watch"] = StopWatch(now, self.limits)
+                return {names[name] for name in keep}
+            return None if state["watch"].step(reading, now) else set()
+
+        started = self.clock()
+        self.inputs.hold_during(codes, step, max_seconds=limits.max_seconds + self.limits.stop_timeout + 0.5,
+                                label="step_up" if rise == UP else "step_down")
+        monitor = state["monitor"]
+        return prove_step(segment, rise, monitor.reason if monitor is not None else "", self.final(),
+                          limits=self.limits, zone_ok=self.zone_ok, readings=state["readings"],
+                          duration=self.clock() - started, unusable=monitor.unusable if monitor is not None else 0)

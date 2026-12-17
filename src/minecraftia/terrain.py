@@ -188,7 +188,8 @@ class TerrainMap:
 
     def walked(self, position, at):
         """Preuve d'une marche surveillée : les cases occupées par le corps du joueur sont vides ; s'il repose sur
-        une hauteur entière, les cases sous ses pieds sont pleines (identifiant inconnu). ``{case: issue}``."""
+        une hauteur entière et que son corps ne couvre qu'une colonne, la case sous ses pieds est pleine (identifiant
+        inconnu). ``{case: issue}``."""
         x, y, z = position
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in position):
             raise Uncertain("Position de marche invalide.")
@@ -202,7 +203,9 @@ class TerrainMap:
         for cx, cz in sorted(columns):
             for cy in range(base, top + 1):
                 outcomes[(cx, cy, cz)] = self.observe((cx, cy, cz), EMPTY, None, at, "walk")
-            if grounded:
+            # Sol prouvé seulement si le corps ne couvre qu'une colonne : au bord d'un trou (accroupi), le corps
+            # chevauche deux colonnes et une seule le porte (essai des marches, 10.90).
+            if grounded and len(columns) == 1:
                 outcomes[(cx, base - 1, cz)] = self.observe((cx, base - 1, cz), SOLID, None, at, "walk")
         return outcomes
 

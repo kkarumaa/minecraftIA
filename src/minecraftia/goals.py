@@ -57,7 +57,7 @@ from .day_clock import finishes_before_night, sleep_advice
 from .engine import ITEM, WALK_ZONE_MARGIN, Stopped
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
-from .route import next_column
+from .route import next_move
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
 
@@ -726,27 +726,30 @@ class GoalRun:
         return bool(offered is not None and offered())
 
     def _approach(self, reading, block, kind):
-        """Hors de portée, sur un backend qui offre ``walk_segment`` (N3 du déplacement) : un tronçon en ligne droite
-        vers une colonne à portée de la station (étape intermédiaire au-delà de 12 blocs). Un tronçon confirmé mais
-        sans avance (obstacle sur la ligne : aucun contournement) arrête le but ``path_blocked``."""
+        """Hors de portée, sur un backend qui offre ``walk_segment`` (N3 du déplacement) : un pas vers une colonne à
+        portée de la station. Avec la carte du terrain : itinéraire (``route.next_move``), tronçon en ligne droite ou
+        marche d'un bloc si le backend offre ``step_segment`` ; sans carte : ligne droite (``approach_column``). Deux
+        pas confirmés de suite sans avance (un seul sans carte) arrêtent le but ``path_blocked``."""
         start = reading.position
         terrain = getattr(self.env, "terrain", None)
+        name = "walk_segment"
         try:
             if terrain is None:
-                column = approach_column(start, block)
-            else:  # carte du terrain : itinéraire qui évite trous et obstacles connus (DP2)
+                args = {"to": list(approach_column(start, block))}
+            else:  # carte du terrain : itinéraire qui évite trous et obstacles connus (DP2), marches d'un bloc
                 zone = getattr(self.env.config, "zone", None)
                 contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
-                column = next_column(terrain, start, block, contains=contains)
+                steps = getattr(self.env, "step_offered", None)
+                name, to = next_move(terrain, start, block, contains=contains,
+                                     steps=bool(steps is not None and steps()))
+                args = {"to": to}
         except Uncertain as error:
-            raise _Stop("blocked", "not_in_position", station=kind, needed="walk_segment",
-                        detail=str(error)) from error
+            raise _Stop("blocked", "not_in_position", station=kind, needed=name, detail=str(error)) from error
         try:
-            self.act("walk_segment", {"to": list(column)})
+            self.act(name, args)
         except _Stop as stop:
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
-                raise _Stop("blocked", "not_in_position", station=kind, needed="walk_segment",
-                            **stop.evidence) from stop
+                raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
             raise
         after = self.read(self.env.observe).reading.position
         if math.hypot(after[0] - start[0], after[2] - start[2]) >= MIN_APPROACH_PROGRESS:

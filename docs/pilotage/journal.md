@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Marche d’un bloc : montée et descente (worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : montées d’un bloc.
+- **Réalisé** — Mesures en jeu du saut et de la descente ; capacité interne `step_segment` (`engine.py`), `StepMonitor`/`prove_step` (`screen_walk.py`), `ScreenWalker.step`, `ScreenControl._step` ; itinéraire à plusieurs hauteurs (`route.next_move`) employé par `GoalRun.station` ; correctif de `TerrainMap.walked` (sol déduit seulement sous un corps à une colonne). Tests `tests/test_step_segment.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2481 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.90](../execution-ecran.md#1090-marche-dun-bloc-montée-par-saut-et-descente-step_segment)) : montée 5/5 identique, descente réglée ; coffre ouvert par le but après une montée (2 passes) et après une descente (2 passes) ; monde restauré IDENTIQUE.
+- **Décisions** — `step_segment` interne distinct de `walk_segment` (paramètre `to` à trois coordonnées, protocole v1 inchangé) ; jamais de descente vers un sol inconnu ; marche d’un bloc seulement de côté (pas en diagonale).
+- **Non terminé / blocages** — Demi-blocs (dalle, lit), départ hors de l’origine, mission de bout en bout ; branche non fusionnée ni poussée.
+- **Passation** — Mission de la ferme à fer de bout en bout par la manageuse, avec déplacement.
+
 ## 2026-12-17 — Balayage du regard à l’arrêt (DP2, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
