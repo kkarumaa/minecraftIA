@@ -278,11 +278,14 @@ class WorldMemory:
         except sqlite3.Error as exc:
             raise Uncertain(f"Mémoire SQLite indisponible : {exc}") from exc
 
-    def remember(self, world_id, observation: Observation, source: str):
-        """Record one observation and its available facts without refreshing a replay."""
+    def remember(self, world_id, observation: Observation, source: str, *, dimension=None):
+        """Record one observation and its available facts without refreshing a replay. ``dimension`` : portée de la
+        session, utilisée **seulement** quand l'observation ne la porte pas (menu d'établi ou de four, écran du lit :
+        F3 recouvert, champ inconnu) ; une dimension lue reste celle de l'observation, comme avant."""
         if not isinstance(observation, Observation):
             raise Uncertain("Une observation du moteur est nécessaire pour la mémoire.")
-        world_id, dimension = _scope(world_id, observation.reading.dimension)
+        known = observation.reading.dimension
+        world_id, dimension = _scope(world_id, known if known is not None else dimension)
         source = _identifier(source, "source")
         session_id = _identifier(observation.session_id, "session")
         tick = observation.tick

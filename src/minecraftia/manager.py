@@ -159,6 +159,16 @@ def abandon_request(memory, world, dimension, request_id, *, reason=None):
         return memory.abandon(world, dimension, request_id, reason=reason)
 
 
+def in_scope(reading, dimension):
+    """La dimension de ``reading`` (objet ``Reading`` ou dictionnaire de ``public()``) est celle de la session. Un menu
+    d'établi ou de four, ou l'écran du lit, recouvre F3 : la dimension y est **inconnue** (``None``), jamais devinée,
+    et la portée reste celle de la session, établie en vue de jeu avant l'entrée. En vue de jeu et au coffre, une
+    dimension absente ou différente est refusée comme avant."""
+    get = reading.get if isinstance(reading, dict) else lambda key: getattr(reading, key)
+    seen = get("dimension")
+    return seen == dimension or seen is None and get("screen") in ("autre", "lit")
+
+
 class ManagedSession(SubMissionMixin):
     def __init__(self, engine, memory, world_id, source, agent=None):
         self.engine = engine
@@ -178,7 +188,7 @@ class ManagedSession(SubMissionMixin):
 
     def remember(self):
         observation = self.engine.latest
-        self.memory.remember(self.world, observation, self.source)
+        self.memory.remember(self.world, observation, self.source, dimension=self.dimension)
         return observation
 
     def observe(self):
@@ -420,7 +430,7 @@ class ManagedSession(SubMissionMixin):
             if any(criterion["kind"] != "action_effect" for criterion in plan["criteria"]):
                 try:
                     observation = self.observe()
-                    if observation.reading.dimension != self.dimension:
+                    if not in_scope(observation.reading, self.dimension):
                         raise Uncertain("L’observation concerne une autre dimension.")
                 except (ValueError, RuntimeError, OSError) as exc:
                     observation = None
@@ -493,7 +503,7 @@ class ManagedSession(SubMissionMixin):
             if (record["status"] == "finished" and isinstance(result, dict) and result.get("status") == "confirmed"
                     and isinstance(seen, dict)
                     and seen.get("session_id") == observation.session_id
-                    and seen["reading"]["dimension"] == self.dimension and matches(seen)):
+                    and in_scope(seen["reading"], self.dimension) and matches(seen)):
                 at = record["updated_at"]
                 reading = {"slots": seen["chest_slots"] if evidence == "last_container_reading"
                            else seen["player_slots"], "evidence": evidence, "request_id": record["request_id"],
@@ -544,7 +554,7 @@ class ManagedSession(SubMissionMixin):
 
     def perform(self, request_id, request, before, action, *, role=None, stage=0, journal=None, result=None,
                 extra=None, internal=False):
-        if before.reading.dimension != self.dimension:
+        if not in_scope(before.reading, self.dimension):
             raise Uncertain("La dimension observée ne correspond pas à celle de la session.")
         expectation = {} if journal is None else {
             "expected_mission_request": journal[-1]["request_id"] if journal else None,
@@ -572,10 +582,19 @@ class ManagedSession(SubMissionMixin):
         if result.get("code") == "focus_lost":
             self.note_focus_lost()
         status = "uncertain" if result["status"] == "uncertain" else "finished"
-        record = self.memory.finish(*self.scope, request_id, result, status=status, reconcile=reconcile)
         if "observation" in result:
-            self.memory.remember(self.world, self.engine.latest, self.source)
-        return record
+            # Avant l'enregistrement du résultat. Une erreur ici survient **après** l'entrée (effet possible) :
+            # elle rend la requête ``uncertain`` (réconciliable, aucun renvoi), jamais un refus (invariants 3 et 4).
+            try:
+                self.memory.remember(self.world, self.engine.latest, self.source, dimension=self.dimension)
+            except FocusLost:
+                raise
+            except Exception as error:  # noqa: BLE001
+                result = {**result, "status": "uncertain", "code": "effect_unverified",
+                          "reason": f"Observation non enregistrée après l'entrée, effet non prouvé "
+                                    f"({type(error).__name__}: {error}). Relire l'état sans rien renvoyer."}
+                status = "uncertain"
+        return self.memory.finish(*self.scope, request_id, result, status=status, reconcile=reconcile)
 
     def execute(self, request_id, action, observation):
         return self.direct_action(request_id, action, observation, {"op": "execute"})
@@ -650,7 +669,7 @@ class ManagedSession(SubMissionMixin):
         foreign = live.session_id != stored["session_id"]
         if not foreign and live.tick <= stored["tick"]:
             raise Uncertain("Une lecture fraîche d’un tick ultérieur de la même session est requise.")
-        if live.reading.dimension != self.dimension or stored["reading"]["dimension"] != self.dimension:
+        if not in_scope(live.reading, self.dimension) or not in_scope(stored["reading"], self.dimension):
             raise Uncertain("L’observation concerne une autre dimension que celle de la requête en attente.")
         if foreign:
             self.require_same_connection(stored["metadata"], live.metadata)
@@ -686,7 +705,7 @@ class ManagedSession(SubMissionMixin):
                 f"Réconciliation depuis une autre session : effet attendu non prouvé ({error}) ; l’absence d’effet "
                 "ne peut pas être conclue depuis une autre session, l’attente est maintenue."
             ) from error
-        self.memory.remember(self.world, live, self.source)
+        self.memory.remember(self.world, live, self.source, dimension=self.dimension)
         self.engine.latest = live
         return {"status": "confirmed", "observation": live.public()}
 
