@@ -2850,24 +2850,16 @@ def _plain(value):
 
 
 def write_png(path, frame):
-    """Écrit une trame RGB 8 bits en PNG (bibliothèque standard seulement), sans surcharger un fichier existant."""
-    import struct
-    import zlib
+    """Écrit une trame RGB 8 bits en PNG (Pillow), sans surcharger un fichier existant."""
+    from PIL import Image
 
     width, height = frame.width, frame.height
     if (type(width) is not int or type(height) is not int or width <= 0 or height <= 0
             or len(frame.rgb) < width * height * 3):
         raise Uncertain("Trame invalide : aucune trace écrite.")
-    stride = width * 3
-    raw = b"".join(b"\x00" + bytes(frame.rgb[y * stride:(y + 1) * stride]) for y in range(height))
-
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
-
-    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+    image = Image.frombytes("RGB", (width, height), bytes(frame.rgb[:width * height * 3]))
     with Path(path).open("xb") as out:
-        out.write(data)
+        image.save(out, format="PNG", compress_level=1)
 
 
 def _journal_line(log, event):

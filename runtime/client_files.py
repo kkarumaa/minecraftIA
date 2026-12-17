@@ -6,6 +6,7 @@ Aucun chemin n'est codé en dur : le dossier de l'instance est fourni par l'appe
 
 import ctypes as C
 import hashlib
+import io
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from minecraftia.screen_icons import LANG_KEY
 from minecraftia.screen_observation import Problem
@@ -131,27 +133,52 @@ def load_client_profile(instance_dir, resolution, *, version=None, loader=None, 
 
 
 # --------------------------------------------------------------------------------------------------
-# Feuilles de glyphes (lot L3) : décodage PNG (bibliothèque standard) et lecture seule des fichiers du client.
+# Feuilles de glyphes (lot L3) : décodage PNG (Pillow) et lecture seule des fichiers du client.
 # --------------------------------------------------------------------------------------------------
 
 MAX_PNG_BYTES = 16 << 20  # une feuille de police fait quelques Ko ; au-delà, on ne la tient pas pour telle
 MAX_PNG_PIXELS = 4096 * 4096
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}  # type de couleur -> canaux avant conversion
+# Erreurs que Pillow peut lever sur un fichier corrompu ou hors format ; toutes deviennent ``Uncertain``.
+_PILLOW_ERRORS = (Image.DecompressionBombError, OSError, SyntaxError, ValueError, EOFError, IndexError,
+                  TypeError, struct.error, zlib.error, MemoryError)
 
 
 def decode_png(data):
-    """PNG non entrelacé -> ``PixelSheet`` (1, 3 ou 4 canaux).
+    """PNG -> ``PixelSheet`` (1, 3 ou 4 canaux), décodé par Pillow.
 
-    8 bits : gris, gris+alpha, RVB, RVBA, palette. Gris et palette acceptent aussi 1, 2 et 4 bits (``ascii.png`` de
-    1.20.6 : 1 bit, palette de deux entrées avec ``tRNS``). Le gris+alpha devient RVBA ; la palette devient RVB, ou
-    RVBA si le fichier porte une transparence ; le gris sous 8 bits est ramené à 0-255. Les sommes de contrôle sont
-    vérifiées. Tout le reste (profondeur 16, entrelacement, ``tRNS`` d'un gris sous 8 bits, fichier tronqué ou
-    incohérent) lève ``Uncertain`` : une feuille de police douteuse n'est jamais « réparée ».
+    Gris (1, 2, 4, 8 ou 16 bits) -> 1 canal ramené à 0-255 ; RVB -> 3 ; RVBA et gris+alpha -> RVBA ; palette -> RVB,
+    ou RVBA si le fichier porte une transparence ``tRNS`` (la ``tRNS`` d'un gris ou d'un RVB est ignorée). Le 16 bits
+    garde l'octet de poids fort ; l'entrelacement est accepté. Avant tout décodage, la structure des blocs est vérifiée
+    ici (signature, sommes de contrôle de *tous* les blocs, ``IHDR`` en tête, ``IEND`` final, plafonds
+    ``MAX_PNG_BYTES`` et ``MAX_PNG_PIXELS``), indépendamment des réglages globaux de Pillow (``MAX_IMAGE_PIXELS``,
+    ``LOAD_TRUNCATED_IMAGES``) : Pillow ne vérifie pas la somme des blocs ``IDAT``. Une palette absente ou un indice
+    hors palette, que Pillow tolère, sont refusés. L'alpha d'une palette est pris dans le bloc ``tRNS`` lu ici : Pillow
+    13 perd l'alpha de certaines entrées (``tRNS`` = ``00 0a`` lu comme « seule l'entrée 0 est transparente », cas de
+    ``item/pink_petals.png`` en 1.20.6). Toute erreur lève ``Uncertain`` : une feuille de police douteuse n'est jamais
+    « réparée ».
     """
+    width, height, transparency = _check_png_structure(data)
+    try:
+        with Image.open(io.BytesIO(bytes(data)), formats=("PNG",)) as image:
+            image.load()  # décodage complet : un flux compressé tronqué ou invalide est refusé ici
+            if image.size != (width, height):
+                raise Uncertain("PNG : dimensions incohérentes après décodage.")
+            return _to_sheet(image, transparency)
+    except Uncertain:
+        raise
+    except _PILLOW_ERRORS as error:
+        raise Uncertain(f"PNG invalide ou non pris en charge : {type(error).__name__} ({error}).") from error
+
+
+def _check_png_structure(data):
+    """Signature, blocs complets aux sommes de contrôle exactes, ``IHDR`` puis ``IEND`` ; renvoie (largeur, hauteur)
+    lus dans ``IHDR`` (refusés au-delà de ``MAX_PNG_PIXELS``), et le contenu du bloc ``tRNS`` (None sans bloc)."""
     if not isinstance(data, (bytes, bytearray)) or bytes(data[:8]) != PNG_SIGNATURE:
         raise Uncertain("PNG : signature absente.")
-    chunks, position = [], 8
+    if len(data) > MAX_PNG_BYTES:
+        raise Uncertain("PNG : fichier anormalement volumineux.")
+    kinds, header, transparency, position = [], None, None, 8
     while position < len(data):
         if position + 12 > len(data):
             raise Uncertain("PNG : fichier tronqué.")
@@ -160,93 +187,49 @@ def decode_png(data):
         crc = data[position + 8 + length:position + 12 + length]
         if len(body) != length or len(crc) != 4 or zlib.crc32(kind + body) != struct.unpack(">I", crc)[0]:
             raise Uncertain("PNG : bloc tronqué ou somme de contrôle invalide.")
-        chunks.append((kind, body))
+        if not kinds:
+            header = body
+        if kind == b"tRNS":
+            transparency = body
+        kinds.append(kind)
         position += 12 + length
         if kind == b"IEND":
             break
-    if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13 or chunks[-1][0] != b"IEND":
+    if not kinds or kinds[0] != b"IHDR" or len(header) != 13 or kinds[-1] != b"IEND":
         raise Uncertain("PNG : en-tête ou fin de fichier manquants.")
-    width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
-    if (color not in _PNG_CHANNELS or compression != 0 or filtering != 0 or interlace != 0
-            or depth not in ((1, 2, 4, 8) if color in (0, 3) else (8,)) or not 0 < width * height <= MAX_PNG_PIXELS):
-        raise Uncertain("PNG : format non pris en charge (8 bits, ou 1/2/4 bits en gris ou palette ; non entrelacé).")
-    palette = next((body for kind, body in chunks if kind == b"PLTE"), None)
-    transparency = next((body for kind, body in chunks if kind == b"tRNS"), None)
-    if color == 3 and (palette is None or len(palette) % 3 or not palette):
-        raise Uncertain("PNG : palette manquante ou invalide.")
-    if depth < 8 and color == 0 and transparency:
-        raise Uncertain("PNG : transparence d'un gris sous 8 bits non prise en charge.")
-    channels = _PNG_CHANNELS[color]
-    stride = (width * channels * depth + 7) // 8
-    expected = (stride + 1) * height
-    inflater = zlib.decompressobj()
-    try:
-        raw = inflater.decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"), expected + 1)
-    except zlib.error as error:
-        raise Uncertain("PNG : données compressées invalides.") from error
-    if len(raw) != expected or not inflater.eof:
-        raise Uncertain("PNG : taille des données incohérente.")
-    pixels = _unfilter(raw, stride, height, 1 if depth < 8 else channels)
-    if depth < 8:
-        pixels = _unpack_bits(pixels, width, height, depth)
-        if color == 0:
-            pixels = (np.frombuffer(pixels, dtype=np.uint8).astype(np.uint16) * 255 // ((1 << depth) - 1))
-            return PixelSheet(width, height, 1, pixels.astype(np.uint8).tobytes())
-    if color == 4:
-        pixels = b"".join(bytes((g, g, g, a)) for g, a in zip(pixels[0::2], pixels[1::2], strict=True))
-        return PixelSheet(width, height, 4, pixels)
-    if color == 3:
-        entries = len(palette) // 3
-        alpha = (transparency or b"") + b"\xff" * max(0, entries - len(transparency or b""))
-        if max(pixels) >= entries:
+    width, height = struct.unpack(">II", header[:8])
+    if not 0 < width * height <= MAX_PNG_PIXELS:
+        raise Uncertain("PNG : dimensions nulles ou anormalement grandes.")
+    return width, height, transparency
+
+
+def _to_sheet(image, transparency):
+    """Image Pillow chargée -> ``PixelSheet`` selon le type de couleur d'origine ; ``transparency`` : bloc ``tRNS``."""
+    width, height = image.size
+    mode = image.mode
+    if mode == "P":
+        palette = np.array(image.getpalette() or (), dtype=np.uint8).reshape(-1, 3)
+        indices = np.asarray(image)
+        if not len(palette):
+            raise Uncertain("PNG : palette manquante ou invalide.")
+        if int(indices.max()) >= len(palette):
             raise Uncertain("PNG : indice de palette hors de la palette.")
         if transparency:
-            out = b"".join(palette[i * 3:i * 3 + 3] + alpha[i:i + 1] for i in pixels)
-            return PixelSheet(width, height, 4, out)
-        return PixelSheet(width, height, 3, b"".join(palette[i * 3:i * 3 + 3] for i in pixels))
-    return PixelSheet(width, height, channels, pixels)
-
-
-def _unpack_bits(data, width, height, depth):
-    """Valeurs de pixels de ``depth`` bits (1, 2 ou 4), octet par pixel ; les bits de bourrage de fin de ligne sont
-    ignorés."""
-    rows = np.frombuffer(data, dtype=np.uint8).reshape(height, -1)
-    bits = np.unpackbits(rows, axis=1).reshape(height, -1, depth)[:, :width, :]
-    weights = (1 << np.arange(depth - 1, -1, -1)).astype(np.uint8)
-    return (bits * weights).sum(axis=2, dtype=np.uint8).tobytes()
-
-
-def _unfilter(raw, stride, height, channels):
-    out = bytearray()
-    previous = bytearray(stride)
-    for row in range(height):
-        start = row * (stride + 1)
-        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
-        if kind == 0:
-            pass
-        elif kind == 1:
-            for i in range(channels, stride):
-                line[i] = (line[i] + line[i - channels]) & 255
-        elif kind == 2:
-            for i in range(stride):
-                line[i] = (line[i] + previous[i]) & 255
-        elif kind == 3:
-            for i in range(stride):
-                left = line[i - channels] if i >= channels else 0
-                line[i] = (line[i] + ((left + previous[i]) >> 1)) & 255
-        elif kind == 4:
-            for i in range(stride):
-                left = line[i - channels] if i >= channels else 0
-                up_left = previous[i - channels] if i >= channels else 0
-                estimate = left + previous[i] - up_left
-                dl, du, dul = abs(estimate - left), abs(estimate - previous[i]), abs(estimate - up_left)
-                predictor = left if dl <= du and dl <= dul else previous[i] if du <= dul else up_left
-                line[i] = (line[i] + predictor) & 255
-        else:
-            raise Uncertain("PNG : filtre de ligne inconnu.")
-        out += line
-        previous = line
-    return bytes(out)
+            alpha = np.full((len(palette), 1), 255, dtype=np.uint8)
+            given = np.frombuffer(transparency, dtype=np.uint8)[:len(palette)]
+            alpha[:len(given), 0] = given
+            palette = np.hstack((palette, alpha))
+        return PixelSheet(width, height, palette.shape[1], palette[indices].tobytes())
+    if mode in ("1", "L"):
+        return PixelSheet(width, height, 1, image.convert("L").tobytes())
+    if mode.startswith("I"):  # gris 16 bits (``I;16``, ou ``I`` selon les versions) : octet de poids fort
+        pixels = np.clip(np.asarray(image).astype(np.int64) >> 8, 0, 255).astype(np.uint8)
+        return PixelSheet(width, height, 1, pixels.tobytes())
+    if mode == "RGB":
+        return PixelSheet(width, height, 3, image.tobytes())
+    if mode in ("RGBA", "LA"):
+        return PixelSheet(width, height, 4, image.convert("RGBA").tobytes())
+    raise Uncertain(f"PNG : mode d'image non pris en charge ({mode}).")
 
 
 def read_png(path, member=None):

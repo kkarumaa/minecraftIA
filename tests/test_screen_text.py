@@ -501,7 +501,7 @@ def png(width, height, color, rows, filters=None, extra=(), bad_crc=False, inter
     """PNG minimal : ``rows`` = lignes d'octets déjà au format du type de couleur ; ``filters`` : un type par ligne."""
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
     filters = filters or [0] * height
-    out, previous = bytearray(), bytes(width * channels)
+    out, previous = bytearray(), bytes(max(width * channels, len(rows[0])))
     for row, kind in zip(rows, filters, strict=True):
         line = bytearray()
         for i, value in enumerate(row):
@@ -558,6 +558,10 @@ class PngTests(unittest.TestCase):
         self.assertEqual((indexed.channels, indexed.data), (4, bytes([1, 2, 3, 128, 4, 5, 6, 255])))
         opaque = decode_png(png(2, 1, 3, [bytes([1, 0])], extra=palette[:1]))
         self.assertEqual((opaque.channels, opaque.data), (3, bytes([4, 5, 6, 1, 2, 3])))
+        # tRNS 00 0a : Pillow 13 n'en garde que « entrée 0 transparente » ; l'alpha 10 de l'entrée 1 doit rester.
+        newline_alpha = [(b"PLTE", bytes([1, 2, 3, 4, 5, 6])), (b"tRNS", bytes([0, 10]))]
+        faded = decode_png(png(2, 1, 3, [bytes([0, 1])], extra=newline_alpha))
+        self.assertEqual(faded.data, bytes([1, 2, 3, 0, 4, 5, 6, 10]))
 
     @staticmethod
     def pack(values, depth):
@@ -601,23 +605,40 @@ class PngTests(unittest.TestCase):
         cases = {
             "indice hors palette": png(3, 1, 3, [self.pack([0, 1, 1], 1)], extra=[(b"PLTE", bytes([1, 2, 3]))],
                                        depth=1),
-            "gris tRNS": png(3, 1, 0, packed, extra=[(b"tRNS", bytes([0, 0]))], depth=1),
             "rvb 4 bits": png(3, 1, 2, [bytes(9)], depth=4),
-            "gris 16 bits": png(3, 1, 0, packed, depth=16),
             "profondeur 3": png(3, 1, 0, packed, depth=3),
         }
         for name, data in cases.items():
             with self.subTest(name), self.assertRaises(Uncertain):
                 decode_png(data)
 
+    def test_gains_of_the_pillow_decoder(self):
+        """Formats refusés par l'ancien décodeur maison, acceptés depuis Pillow (mêmes conventions de sortie)."""
+        gray16 = decode_png(png(3, 1, 0, [bytes([0x12, 0x34, 0xAB, 0xCD, 0xFF, 0xFF])], depth=16))
+        self.assertEqual((gray16.channels, gray16.data), (1, bytes([0x12, 0xAB, 0xFF])))
+        rgba16 = decode_png(png(1, 1, 6, [bytes(range(1, 9))], depth=16))
+        self.assertEqual((rgba16.channels, rgba16.data), (4, bytes([1, 3, 5, 7])))
+        gray_trns = decode_png(png(3, 1, 0, [self.pack([1, 0, 1], 1)], extra=[(b"tRNS", bytes([0, 0]))], depth=1))
+        # tRNS d'un gris ignorée, comme en 8 bits.
+        self.assertEqual((gray_trns.channels, gray_trns.data), (1, bytes([255, 0, 255])))
+        # Entrelacement Adam7 sur 2 x 1 : le pixel (0, 0) vient de la passe 1, le pixel (1, 0) de la passe 6.
+        first, second = bytes([1, 2, 3, 4]), bytes([5, 6, 7, 8])
+        interlaced = decode_png(png(2, 1, 6, [first, second], filters=[0, 0], interlace=1))
+        self.assertEqual((interlaced.width, interlaced.channels, interlaced.data), (2, 4, first + second))
+
     def test_invalid_files_are_refused_not_repaired(self):
         good = png(3, 5, 6, self.ROWS_RGBA)
+        raw = b"".join(b"\x00" + row for row in self.ROWS_RGBA)
+        idat = zlib.compress(raw)[:-6]  # flux zlib inachevé, sommes de contrôle des blocs exactes
+        truncated_stream = (good[:33] + struct.pack(">I", len(idat)) + b"IDAT" + idat
+                            + struct.pack(">I", zlib.crc32(b"IDAT" + idat)) + good[-12:])
         cases = {
             "signature": b"nope" + good[4:],
             "tronqué": good[:-10],
             "somme": png(3, 5, 6, self.ROWS_RGBA, bad_crc=True),
-            "entrelacé": png(3, 5, 6, self.ROWS_RGBA, interlace=1),
-            "16 bits": png(3, 5, 6, self.ROWS_RGBA, depth=16),
+            "sans IEND": good[:good.rindex(b"IEND") - 4],
+            "flux compressé tronqué": truncated_stream,
+            "filtre inconnu": png(3, 5, 6, self.ROWS_RGBA, filters=[0, 0, 9, 0, 0]),
             "palette absente": png(2, 1, 3, [bytes([0, 1])]),
             "indice": png(2, 1, 3, [bytes([0, 5])], extra=[(b"PLTE", bytes([1, 2, 3]))]),
             "vide": b"",

@@ -1,11 +1,10 @@
-"""Native desktop capture and lossless PNG output, using the Python standard library."""
+"""Native desktop capture and lossless PNG output (Pillow)."""
 
 import ctypes as C
-import struct
-import zlib
 from ctypes import wintypes as W
 from dataclasses import dataclass
-from pathlib import Path
+
+from PIL import Image
 
 
 @dataclass(frozen=True)
@@ -40,16 +39,8 @@ class Frame:
         return Frame(width, height, b"".join(rows))
 
     def save(self, path):
-        def chunk(name, data):
-            return (struct.pack(">I", len(data)) + name + data
-                    + struct.pack(">I", zlib.crc32(name + data)))
-
-        stride = self.width * 3
-        rows = b"".join(b"\x00" + self.rgb[i:i + stride]
-                        for i in range(0, len(self.rgb), stride))
-        header = struct.pack(">IIBBBBB", self.width, self.height, 8, 2, 0, 0, 0)
-        Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
-                               + chunk(b"IDAT", zlib.compress(rows, level=1)) + chunk(b"IEND", b""))
+        """PNG RVB 8 bits sans perte (compression rapide), écrit par Pillow."""
+        Image.frombytes("RGB", self.size, bytes(self.rgb)).save(path, format="PNG", compress_level=1)
 
 
 class BitmapInfo(C.Structure):
