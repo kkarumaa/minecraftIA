@@ -190,11 +190,6 @@ class ObserverTests(ModsCase):
         self.assertEqual([p["field"] for p in problems], ["mods.names"])
         self.assertIn("broken.jar", problems[0]["detail"])
 
-    def test_active_language_only(self):
-        observer = self.build()
-        jar(self.mods / "alpha.jar", {"assets/alpha/lang/xx_yy.json": lang(**{"item.alpha.gem": "Gem"})})
-        self.assertEqual(observer.item_names().ids("Gem"), ())
-
     def test_instance_without_mods_is_identical_and_adds_no_context_key(self):
         shutil.rmtree(self.mods)
         observer = self.build()

@@ -362,27 +362,19 @@ class VerifyTests(Case):
     def test_the_transfer_is_confirmed_when_the_unidentified_pile_is_unchanged(self):
         self.verify(self.DONE)
 
-    def test_an_unidentified_pile_that_received_the_items_is_not_a_proof(self):
-        merged = layout(chest={2: (DIAMOND, 69)}, player={0: (IRON, 12)})
-        with self.assertRaises(Uncertain):
-            self.verify(merged)
-
-    def test_an_unidentified_pile_that_changed_quantity_or_vanished_refuses(self):
-        for after in (layout(chest={2: (DIAMOND, 4)}, player={0: (IRON, 12), 1: (COBBLE, 64)}),
-                      layout(chest={}, player={0: (IRON, 12), 1: (COBBLE, 64)}),
-                      layout(chest={2: (DIAMOND, 5), 3: (DIAMOND, 1)}, player={0: (IRON, 12), 1: (COBBLE, 64)})):
-            with self.subTest(after=after[:5]), self.assertRaises(Uncertain):
+    def test_an_unidentified_pile_that_changed_or_identified_counts_that_are_off_refuse(self):
+        cases = {
+            "the unidentified pile received the items": layout(chest={2: (DIAMOND, 69)}, player={0: (IRON, 12)}),
+            "quantity changed": layout(chest={2: (DIAMOND, 4)}, player={0: (IRON, 12), 1: (COBBLE, 64)}),
+            "vanished": layout(chest={}, player={0: (IRON, 12), 1: (COBBLE, 64)}),
+            "split in two": layout(chest={2: (DIAMOND, 5), 3: (DIAMOND, 1)}, player={0: (IRON, 12), 1: (COBBLE, 64)}),
+            "identified counts not exact": layout(chest={2: (DIAMOND, 5)}, player={0: (IRON, 12), 1: (COBBLE, 60)}),
+            # Une pile identifiée qui disparaît de la lecture n'est pas un transfert confirmé.
+            "an identified pile vanished": layout(chest={2: (DIAMOND, 5)}, player={0: (IRON, 12), 1: (DIAMOND, 64)}),
+        }
+        for name, after in cases.items():
+            with self.subTest(name), self.assertRaises(Uncertain):
                 self.verify(after)
-
-    def test_the_identified_counts_are_still_required_to_be_exact(self):
-        short = layout(chest={2: (DIAMOND, 5)}, player={0: (IRON, 12), 1: (COBBLE, 60)})
-        with self.assertRaises(Uncertain):
-            self.verify(short)
-
-    def test_a_pile_that_becomes_unidentified_or_identified_changes_the_proof(self):
-        # Une pile identifiée qui disparaît de la lecture n'est pas un transfert confirmé.
-        with self.assertRaises(Uncertain):
-            self.verify(layout(chest={2: (DIAMOND, 5)}, player={0: (IRON, 12), 1: (DIAMOND, 64)}))
 
     def test_a_persisted_proof_stays_closed_with_an_unidentified_or_animated_pile(self):
         # Reprise après redémarrage : l'observation stockée est publique, donc sans marqueur ; le groupe est inconnu
@@ -553,17 +545,11 @@ class CompatibilityTests(unittest.TestCase):
         public = observation.public()
         self.assertEqual(set(public), PUBLIC_KEYS)
         self.assertEqual(public["chest_slots"], ((COBBLE, 3), None))
+        self.assertIsNone(observation.unidentified)
         marked = dataclasses.replace(observation, chest_slots=None, unidentified=Unidentified(
             (UnidentifiedStack(3, "unknown"), None)))
         self.assertEqual(set(marked.public()), PUBLIC_KEYS)
         self.assertIsNone(marked.public()["chest_slots"])
-
-    def test_old_clients_and_other_backends_never_see_the_marker(self):
-        from minecraftia.simulation import Simulation
-
-        self.assertTrue(hasattr(Simulation, "capabilities"))
-        observation = Observation("s", 1, None, 0.0)  # type: ignore[arg-type]
-        self.assertIsNone(observation.unidentified)
 
 
 if __name__ == "__main__":

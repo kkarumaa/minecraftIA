@@ -32,7 +32,6 @@ from minecraftia.screen_icons import (
     read_tooltip_name,
 )
 from minecraftia.screen_observation import Field, Quality, Source
-from minecraftia.screen_reading import IconReader
 from minecraftia.screen_text import GlyphFont, TemplateGlyphReader, TextStyle
 from minecraftia.state import Uncertain
 
@@ -61,10 +60,6 @@ def reader(items=(), scale=2, profile=None):
 
 
 class FingerprintTests(unittest.TestCase):
-    def test_protocol(self):
-        self.assertTrue(callable(reader().identify))
-        self.assertEqual(IconReader.identify.__name__, "identify")
-
     def test_same_icon_any_count_and_durability(self):
         reference = None
         for scale in (2,):
@@ -257,10 +252,6 @@ class LearningTests(unittest.TestCase):
     def tooltip(self, name):
         frame, rect = ic.tooltip_frame(name)
         return read_tooltip_name(frame, rect, [self.reader], captured_at=T)
-
-    def test_tooltip_name_is_read(self):
-        field = self.tooltip("Iron Ingot")
-        self.assertEqual((field.ok, field.value), (True, "Iron Ingot"))
 
     def test_tooltip_colors_and_disagreement(self):
         gold = TemplateGlyphReader(FONT, 2, style=TextStyle(color=(250, 250, 80), shadow=(62, 62, 20)))

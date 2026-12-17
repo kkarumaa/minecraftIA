@@ -93,9 +93,6 @@ class MenuScope(unittest.TestCase):
         self.assertIn("Identifiant de mémoire invalide : dimension", str(caught.exception))
 
     def test_a_menu_observation_never_changes_the_scope_when_the_dimension_is_known(self):
-        import crafting_fixtures as cf
-        self.build("crafting", "minecraft:crafting_table", cf.MenuGame, inventory={10: (cf.PLANKS, 2)})
-        self.session()
         self.assertTrue(manager.in_scope({"dimension": None, "screen": "autre"}, "minecraft:overworld"))
         self.assertTrue(manager.in_scope({"dimension": None, "screen": "lit"}, "minecraft:overworld"))
         self.assertFalse(manager.in_scope({"dimension": None, "screen": "jeu"}, "minecraft:overworld"))

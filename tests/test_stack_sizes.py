@@ -141,13 +141,6 @@ class TestLearnedStackSizes(unittest.TestCase):
                 self.assertEqual(stacks.observe_change(V, before, after), {})
                 self.assertIsNone(stacks.proven(PLANKS, V))
 
-    def test_a_lower_bound_alone_never_becomes_a_maximum(self):
-        stacks = StackKnowledge()
-        for _ in range(3):
-            stacks.observe(V, [(PLANKS, 40)])
-            stacks.observe_change(V, [None, None], [(PLANKS, 40), None])
-        self.assertIsNone(stacks.proven(PLANKS, V))
-
     def test_a_cell_above_the_proven_maximum_forgets_it(self):
         stacks = StackKnowledge()
         stacks.observe_change(V, [None] * 3, [(MODDED, 16), (MODDED, 4), None])

@@ -71,8 +71,10 @@ class TestMissionLearning(MissionCase):
 
     def test_a_blocking_pile_is_learned_by_hover_then_the_transfer_is_confirmed(self):
         self.open_parked()
-        outcome = self.propose()
+        before = self.engine.observe()
+        outcome = self.engine.propose("transfer_exact", TAKE, before)
         self.assertEqual(outcome["status"], "confirmed", outcome)
+        self.assertGreater(self.engine.latest.tick, before.tick)  # lecture neuve, pas celle d'avant les survols
         self.assertEqual(self.game.effects[-1], ("shift", 1, (COBBLE, 64), 64))
         self.assertEqual(len(self.clicks()), 1)  # un seul clic : celui du transfert, jamais un survol
         learned = sorted(item for _, item in outcome["learning"]["learned"])
@@ -92,13 +94,6 @@ class TestMissionLearning(MissionCase):
         entries = self.learn_entries()[hovers:]
         self.assertEqual(len(entries), 1)  # la seule pile encore inconnue : le coffre, case 1
         self.assertTrue(entries[0].detail.startswith("case 1 :"), entries[0].detail)
-
-    def test_the_new_decision_uses_a_fresh_read_never_the_one_before_the_hovers(self):
-        self.open_parked()
-        before = self.engine.observe()
-        outcome = self.engine.propose("transfer_exact", TAKE, before)
-        self.assertEqual(outcome["status"], "confirmed", outcome)
-        self.assertGreater(self.engine.latest.tick, before.tick)
 
     def test_an_ambiguous_name_keeps_the_refusal_without_loop(self):
         self.blank(lang={"item.minecraft.cobblestone": "Cobblestone", "item.minecraft.stone": "Cobblestone"})
@@ -166,32 +161,22 @@ class TestMissionLearning(MissionCase):
         managed.mission_create("m3", "Autre mission", None)  # création rejouée à l'identique : pas de réarmement
         self.assertEqual(self.control.hover_left, 0)
 
-    def test_a_zero_budget_disables_the_automatic_learning(self):
-        self.blank(identity=IdentityConfig(max_hover_per_mission=0))
-        self.open_parked()
-        outcome = self.propose()
-        self.refused(outcome)
-        self.assertNotIn("learning", outcome)
-        self.assertEqual(self.hovered(), [])
-        self.assertEqual(self.hover_entries(), [])
-
-    def unchanged_with(self, identity):
-        self.open_parked()
-        self.observer.identity_config = identity
-        outcome = self.propose()
-        self.refused(outcome)
-        self.assertNotIn("learning", outcome)
-        self.assertEqual(self.learn_entries(), [])
-        self.assertEqual(self.clicks(), [])
-
-    def test_a_per_read_limit_of_zero_changes_nothing(self):
-        self.unchanged_with(IdentityConfig(max_hover_per_read=0))
-
-    def test_a_mode_without_hover_learning_changes_nothing(self):
-        self.unchanged_with(IdentityConfig(mode="templates"))
-
-    def test_the_off_mode_changes_nothing(self):
-        self.unchanged_with(IdentityConfig(mode="off"))
+    def test_a_zero_budget_a_zero_read_limit_or_a_mode_without_hover_changes_nothing(self):
+        cases = (IdentityConfig(max_hover_per_mission=0), IdentityConfig(max_hover_per_read=0),
+                 IdentityConfig(mode="templates"), IdentityConfig(mode="off"))
+        for index, identity in enumerate(cases):
+            with self.subTest(identity=identity):
+                if index:
+                    self.setUp()  # monde et journaux neufs pour chaque configuration
+                self.blank(identity=identity)
+                self.open_parked()
+                outcome = self.propose()
+                self.refused(outcome)
+                self.assertNotIn("learning", outcome)
+                self.assertEqual(self.hovered(), [])
+                self.assertEqual(self.hover_entries(), [])
+                self.assertEqual(self.learn_entries(), [])
+                self.assertEqual(self.clicks(), [])
 
     def test_no_hover_when_the_session_is_suspended_or_a_click_is_pending(self):
         self.open_parked()
@@ -247,14 +232,6 @@ class TestConfiguration(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(Uncertain):
                 parse_identity_config({"max_hover_per_mission": bad})
 
-    def test_the_example_configuration_is_not_changed_by_the_key(self):
-        self.assertEqual(IdentityConfig("auto", 3, "mutating", 4), IdentityConfig())
-        self.assertIs(Engine, LearningEngine.__mro__[1])
-
-
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestServeWiring(unittest.TestCase):
     def test_serve_screen_uses_the_learning_engine_and_the_rearming_session(self):
@@ -274,9 +251,14 @@ class TestServeWiring(unittest.TestCase):
         with mock.patch.object(case.cli, "serve_backend", capture):
             case.serve([])
         self.assertIs(seen["engine_factory"], LearningEngine)
+        self.assertIs(Engine, LearningEngine.__mro__[1])
         engine = seen["engine_factory"](Config.load(ROOT / "config.example.json"), seen["backend"])
         memory = WorldMemory(case.tmp / "other.sqlite3")
         managed = seen["session_factory"](engine, memory, "w", "screen", None)
         seen["backend"].hover_left = 0
         managed.mission_create("m", "Mission", None)
         self.assertEqual(seen["backend"].hover_left, seen["backend"].hover_budget)
+
+
+if __name__ == "__main__":
+    unittest.main()

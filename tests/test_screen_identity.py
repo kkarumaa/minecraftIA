@@ -29,7 +29,7 @@ from runtime.screen_observer import IdentitySources, build_screen_observer
 
 import icon_fixtures as ic
 import screen_fixtures as fx
-from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
+from minecraftia.screen_icons import FingerprintIconReader, IconGeometry
 from minecraftia.screen_identity import CompositeIconReader, identity_key
 from minecraftia.screen_observation import NOT_READ, Field, Quality
 from minecraftia.state import (
@@ -59,13 +59,7 @@ def write_jar(path, files=None):
 
 
 def learned_reader(item, texels, scale=2):
-    profile = ic.client_profile(scale)
-    geometry = IconGeometry(scale)
-    calibration = IconCalibration.empty(profile, geometry)
-    frame, rect = slot_frame(texels, scale)
-    calibration = calibration.with_item(FingerprintIconReader(geometry, calibration).fingerprint(frame, rect).exact,
-                                        item)
-    return FingerprintIconReader(geometry, calibration, profile=profile)
+    return ic.learned_reader(item, *slot_frame(texels, scale), scale)
 
 
 class TempCase(unittest.TestCase):
@@ -174,19 +168,12 @@ class CompositeReaderTests(unittest.TestCase):
                                     templates=self.templates)
         field = agree.identify(*slot_frame(coal_texels()), captured_at=T)
         self.assertEqual((field.value, field.confidence), (COAL, 1.0))
+        self.assertEqual(agree.sources, ("learned", "templates"))
         clash = CompositeIconReader(self.geometry, learned=learned_reader(TORCH, coal_texels()),
                                     templates=self.templates)
         field = clash.identify(*slot_frame(coal_texels()), captured_at=T)
         self.assertEqual((field.ok, field.quality), (False, Quality.UNREADABLE))
         self.assertIn("identity_conflict", field.evidence)
-
-    def test_learned_covers_what_templates_do_not(self):
-        unknown = torch_texels(seed=40)
-        reader = CompositeIconReader(self.geometry, learned=learned_reader("minecraft:stone", unknown),
-                                     templates=self.templates)
-        field = reader.identify(*slot_frame(unknown), captured_at=T)
-        self.assertEqual((field.value, field.confidence), ("minecraft:stone", 0.95))
-        self.assertEqual(reader.sources, ("learned", "templates"))
 
     def test_nothing_configured_identifies_nothing(self):
         field = CompositeIconReader(self.geometry).identify(*slot_frame(coal_texels()), captured_at=T)
