@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Mémoire virtuelle épuisée par les tests parallèles
+
+- **Agent / modèle** — Claude Code (Opus 5.5).
+- **Objectif de la session** — Signalement du joueur : erreurs `0xc000012d` (`STATUS_COMMITMENT_LIMIT`) d’autres applications depuis le passage à pytest-xdist.
+- **Réalisé** — Cause mesurée : `import numpy` réserve ≈ 750 Mo par processus (OpenBLAS, un tampon par cœur sur 32 cœurs), alors que le projet ne fait aucune algèbre linéaire ; 5 lancements simultanés de sessions d’agents (jusqu’à 12 processus chacun), bloqués depuis plus d’une heure, laissaient 1,1 Go libre sur 53,6. Ces lancements ont été arrêtés avec l’accord du joueur. `tests/conftest.py` et `src/minecraftia/__init__.py` fixent `OPENBLAS_NUM_THREADS=1` par défaut (une valeur déjà présente dans l’environnement est respectée) : import de numpy à 16 Mo.
+- **Vérifications** — Simulation, arbre principal : suite complète avec 12 processus en 48 s, pointe cumulée 3,9 Go (contre ≈ 750 Mo de plancher par processus auparavant) ; 4 échecs `test_manager`/`test_protocol` identiques sans ce changement (travail non commité d’une autre session). ruff propre sur les fichiers modifiés.
+- **Décisions** — `--maxprocesses 12` conservé : la cause était le plancher de numpy, pas le nombre de processus.
+- **Non terminé / blocages** — Rien de commité : l’arbre contient le travail non commité d’autres sessions.
+- **Passation** — Commiter `tests/conftest.py`, `src/minecraftia/__init__.py` et cette entrée seuls.
+
 ## 2026-12-18 — Audit de redondance des tests
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; quatre audits délégués (Sonnet), en lecture seule.
