@@ -37,9 +37,11 @@ serveur alterne requêtes et pas) ; ``abort()`` arrête à la frontière de pas 
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 
+from .approach import approach_column
 from .crafting_plan import (
     FUEL_TICKS,
     PlanTooLarge,
@@ -57,6 +59,8 @@ from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
+
+MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins arrête l'approche (obstacle)
 
 DEFAULT_MAX_ACTIONS = 80
 DEFAULT_MAX_SECONDS = 1800.0
@@ -702,6 +706,9 @@ class GoalRun:
         if aimed and near(reading, block):
             self.act("open", {})
             return True
+        if not near(reading, block) and self._walk_offered():
+            self._approach(reading, block, kind)
+            return False
         name = "target" if near(reading, block) else "navigate"
         try:
             self.act(name, {"target": list(block)})
@@ -710,6 +717,31 @@ class GoalRun:
                 raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
             raise
         return False
+
+    def _walk_offered(self):
+        offered = getattr(self.env, "walk_offered", None)
+        return bool(offered is not None and offered())
+
+    def _approach(self, reading, block, kind):
+        """Hors de portée, sur un backend qui offre ``walk_segment`` (N3 du déplacement) : un tronçon en ligne droite
+        vers une colonne à portée de la station (étape intermédiaire au-delà de 12 blocs). Un tronçon confirmé mais
+        sans avance (obstacle sur la ligne : aucun contournement) arrête le but ``path_blocked``."""
+        start = reading.position
+        try:
+            column = approach_column(start, block)
+        except Uncertain as error:
+            raise _Stop("blocked", "not_in_position", station=kind, needed="walk_segment",
+                        detail=str(error)) from error
+        try:
+            self.act("walk_segment", {"to": list(column)})
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                raise _Stop("blocked", "not_in_position", station=kind, needed="walk_segment",
+                            **stop.evidence) from stop
+            raise
+        after = self.read(self.env.observe).reading.position
+        if math.hypot(after[0] - start[0], after[2] - start[2]) < MIN_APPROACH_PROGRESS:
+            raise _Stop("blocked", "path_blocked", station=kind, position_reached=list(after))
 
     # -- phases : ``craft`` ------------------------------------------------------------------------
 

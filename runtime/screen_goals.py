@@ -133,6 +133,10 @@ class ScreenGoalEnv:
 
     # -- pas ---------------------------------------------------------------------------------------------
 
+    def walk_offered(self):
+        """``walk_segment`` offert au but (N3 du déplacement) : capacité interne permise par le moteur."""
+        return self.engine.permits("walk_segment", internal=True)
+
     def propose(self, name, args):
         """Un pas proposé au moteur sur une observation neuve ; jamais renvoyé. ``batch`` : détail du lot du backend."""
         internal = name in ("craft", "smelt", "collect")

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Approche d’une station (N3, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : continuer avec `navigate` vers une station.
+- **Réalisé** — `src/minecraftia/approach.py` ; `GoalRun.station` (`goals.py`) utilise `walk_segment` hors de portée quand l’environnement l’offre (`ScreenGoalEnv.walk_offered`), sinon l’ancien `navigate` ; arrêt `path_blocked` sans avance. Tests `tests/test_approach.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2445 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.87](../execution-ecran.md#1087-approche-dune-station-par-le-but-n3-du-déplacement)) : coffre déclaré ouvert par le but depuis deux directions (tronçon, visée, ouverture confirmés) ; une montée sur un bloc non plein classée incertaine ; monde restauré IDENTIQUE.
+- **Décisions** — `navigate` (protocole v1) inchangé : l’approche est planifiée dans le but, par la capacité interne `walk_segment`. Attention à la fusion : `goals.py` et `tests/test_goals.py` ont des changements non commités dans `main` (annulation qui referme le menu), hors de cette branche.
+- **Non terminé / blocages** — Contournement et montées, démarrage hors de l’origine, mission de bout en bout par la manageuse ; branche non fusionnée ni poussée.
+- **Passation** — DP2 (plus court chemin sur la carte) puis mission de la ferme à fer de bout en bout.
+
 ## 2026-12-17 — `walk_segment` exposé au moteur, regard tourné (N2, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

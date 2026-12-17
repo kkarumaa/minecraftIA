@@ -1517,3 +1517,17 @@ Livré : capacité **interne** `walk_segment` (comme `craft` : jamais au catalog
 | Est, fosse désormais connue | **refus sans entrée** `hole_on_path` |
 
 Défauts trouvés et corrigés pendant l’essai : (1) au bord d’une fosse, la position est retenue alors que l’élan persiste : relâcher Maj dès l’immobilité lue (0,15 s) a fait **tomber** le joueur dans la fosse — effet classé incertain par le moteur, aucune confirmation ; correctif : Maj tenu au moins **0,6 s** après l’avance (valeur sûre de N0), aucune chute ensuite (2/2) ; (2) un joueur collé à un coffre chevauche sa case : une case occupée au départ dont le tronçon s’éloigne n’entre plus dans le contrôle du trajet ; (3) une lecture réduite isolée illisible arrêtait la marche : jusqu’à 0,2 s sans lecture utilisable est toléré ; (4) le moteur exige un bloc visé lisible : regard initial vers le sol. Tests en simulation : `tests/test_walk_segment.py`, `tests/test_screen_walk.py`.
+
+### 10.87 Approche d’une station par le but (N3 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.83 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_station.py` (ignoré) : `Engine` + `ScreenGoalEnv` + `GoalRun.station(coffre déclaré)`, après un premier tronçon d’éloignement depuis l’origine.
+
+Livré : `minecraftia/approach.py` (`approach_column` : colonne d’arrivée sur la ligne vers la station, à 3 blocs horizontaux de son centre et à portée de visée, étape intermédiaire au-delà de 12 blocs) ; dans `goals.GoalRun.station`, hors de portée et si l’environnement offre `walk_segment` (`ScreenGoalEnv.walk_offered`), un tronçon remplace l’ancien `navigate` ; un tronçon confirmé qui avance de moins de 0,3 bloc arrête le but `path_blocked` (aucun contournement) ; un tronçon refusé donne `not_in_position` (`needed: walk_segment`). Sans `walk_segment` (simulation, Forge), le pas `navigate` d’origine est conservé. Protocole v1 inchangé.
+
+| Essai | Résultat |
+| --- | --- |
+| Éloignement de 7 blocs vers le sud-ouest, puis `station(coffre)` | **ouvert** : `walk_segment` → `target` → `open`, tous confirmés, 11,3 s ; fermeture confirmée |
+| Éloignement de 6,4 blocs vers le sud-est, puis `station(coffre)` | **ouvert** : mêmes trois pas confirmés, 11,5 s ; fermeture confirmée |
+| Éloignement vers le nord-est | le tronçon d’éloignement **monte sur un bloc non plein** (hauteur lue −59,4375 : 0,5625 bloc, celle d’un lit) : arrêt `y_changed`, effet **incertain**, aucune autre entrée ; le but refuse ensuite (attente à réconcilier) |
+
+Limite constatée : la marche automatique du jeu franchit les blocs de moins d’un demi-bloc et plus (lit, dalle) ; sur terrain inconnu la surveillance de `y` arrête alors le tronçon en incertain. Le contournement et les montées prévues restent à faire (plus court chemin sur la carte, DP2). Tests en simulation : `tests/test_approach.py`.
