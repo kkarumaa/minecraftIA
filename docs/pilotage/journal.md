@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Audit de redondance des tests
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; quatre audits délégués (Sonnet), en lecture seule.
+- **Objectif de la session** — Demande du joueur : mesurer ce que la suite contient de redondant.
+- **Réalisé** — [Rapport d’audit](audit-tests-2026-12.md) : ≈ 65 suppressions et ≈ 50 fusions possibles, ≈ 900 lignes (2 à 3 %) ; la suite n’est pas gonflée de doublons. Leviers plus rentables : factoriser les bancs recopiés (≈ 200 à 250 lignes), quelques gains de temps. Défauts relevés, dont une assertion tautologique dans `test_sub_missions.py:460` et des `if __name__ == "__main__"` au milieu de trois fichiers.
+- **Vérifications** — Échantillon revérifié par lecture (doublon `test_engine_screen.py:833` / `test_screen_control.py:1253`, tautologie, `__main__`). Aucun test modifié ni lancé pour l’audit.
+- **Décisions** — Aucune : application des candidats soumise au joueur.
+- **Non terminé / blocages** — Les candidats de `test_sub_missions.py` et `test_goal_choices.py` attendent la fin de la session qui modifie ces fichiers.
+- **Passation** — Appliquer d’abord les suppressions à risque faible et les défauts, fichier par fichier, en lançant le test couvrant avant et après.
+
 ## 2026-12-17 — Suite de tests accélérée (5 min → 40 s)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
