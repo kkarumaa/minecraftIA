@@ -23,9 +23,9 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
 - **Objectif de la session** — Fermer le menu resté ouvert au démarrage quand le joueur est hors de l’origine (demande du joueur).
 - **Réalisé** — `Engine.observe` tolère un menu fermable (coffre, établi, four, inventaire) hors de l’origine ou sans position lue ; un seul `close`, puis la règle de démarrage s’applique à une lecture neuve : `blocked` `not_at_origin` (motif additif, aussi en vue de jeu hors de l’origine sans menu). Relecture du chef de projet : la tolérance permettait un `transfer` dans un coffre ouvert hors de l’origine avant le démarrage ; `Engine.propose` refuse désormais toute action autre que `close` dans ce cas. Reprise `resume` couverte ; `close_on_block` non concerné.
-- **Vérifications** — Simulation : ruff propre, unittest 2361 OK (2 ignorés), compileall OK, git diff --check propre. Pas d’essai en jeu.
+- **Vérifications** — Simulation : ruff propre, unittest 2361 OK (2 ignorés), compileall OK, git diff --check propre. Minecraft 1.20.6 vanilla, FTB, solo (10.82) : coffre et four ouverts hors de l’origine, un seul `close` chacun puis `not_at_origin`, aucun déplacement ; monde restauré IDENTIQUE, aucun fichier d’arrêt.
 - **Décisions** — Le démarrage reste exigé à l’origine ; aucun déplacement.
-- **Non terminé / blocages** — Qualification en jeu (coffre puis four laissés ouverts, joueur déplacé) ; commit non poussé.
+- **Non terminé / blocages** — Établi, inventaire et F3 recouvert hors de l’origine non mesurés en jeu ; commits non poussés.
 - **Passation** — Prochaines étapes d’`etat.md`.
 
 ## 2026-12-17 — Compte rendu `stopped` rendu par le même serveur

@@ -1429,3 +1429,14 @@ Essai du 2026-12-17 autorisé par le joueur, sur `9c12f5b` : Minecraft Java 1.20
 3. Aucune entrée après l’arrêt : la capture suivante montre le menu du four encore ouvert, cuisson en cours (fermé par le but suivant ou une reprise, 10.79). Fichier d’arrêt attribué au script d’opérateur et levé par `reset-stop`.
 
 Constat : la perte du compte rendu `stopped` (10.79) est corrigée pour le fichier d’arrêt en vanilla solo. Non mesuré : F8. La réponse « sans statut » de 10.79 était la fin du flux vue par le script d’opérateur.
+
+### 10.82 Menu resté ouvert hors de l’origine
+
+Essai du 2026-12-17 autorisé par le joueur, sur `3600a98` : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), scène de 10.76. L’opérateur déplace le joueur par commande à 1 bloc de l’origine (puis à environ 1,4 bloc), ouvre le menu à la main, puis la manageuse délègue un `smelt` 8 fer brut. Aucun fichier d’arrêt.
+
+| Menu ouvert hors de l’origine | Résultat | Actions | Durée |
+|---|---|---|---|
+| Coffre (F3 lisible autour du menu) | `leftover_menu` `chest`, `close` confirmé, puis **`blocked` `not_at_origin`** | 1 | 1,3 s |
+| Four (F3 lisible autour du menu) | `leftover_menu` `furnace`, `close` confirmé, puis **`blocked` `not_at_origin`** | 1 | 1,0 s |
+
+Captures suivantes : vue de jeu, menu fermé, position inchangée, aucun déplacement ni autre entrée. Constat : la fermeture d’un menu resté ouvert hors de l’origine est qualifiée pour le coffre et le four en vanilla solo. Non mesurés : établi, inventaire, F3 recouvert hors de l’origine, refus d’une action autre que `close` par la manageuse avant le démarrage (simulation seulement).
