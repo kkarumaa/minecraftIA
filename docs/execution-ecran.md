@@ -1318,3 +1318,42 @@ Constats :
 - **L’heure ne reste connue que si la session lit l’écran au moins toutes les 2 s** (`CONTINUOUS_GAP`) : entre deux lectures plus espacées, la borne basse n’avance pas (pause possible en solo). Décision du joueur (option C) : garder cette règle ; `sleep` lève le regard quand l’heure est inconnue. Le cas « heure connue de nuit, sans regard levé » reste prouvé en simulation seulement.
 - Le ciel de jour reste décidable à l’horizontale environ 7 rafales sur 10 (rejeu des trames réelles) ; la notification du tutoriel en haut à droite ne gêne pas la lecture.
 - Non mesurés : sortie manuelle du lit (« Leave Bed ») et sa base fausse, seuil de nuit sous la pluie, message de la barre d’action.
+
+### 10.76 Sous-missions E8.5 en jeu : fabrication, cuisson, arrêt et reprise
+
+Essais du 2026-12-16 et du 2026-12-17, autorisés par le joueur, sur Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché. Monde `MinecraftIA-Qualification` restauré avant et après chaque essai (IDENTIQUE). Établi, four et coffre rempli (25 lingots, 10 bûches de chêne, 2 × 8 fer brut, 2 × 1 charbon) posés par commande d’opérateur ; joueur à l’origine, à portée des trois blocs. Manageuse : script d’opérateur sur `mc.py json --screen` (boucle à un seul fil, `delegate` avec `criteria.goal`).
+
+Défauts trouvés en jeu et corrigés avant l’essai final :
+
+1. `target` absent du backend écran : un but à deux stations était bloqué (`2dda32f`, visée calculée depuis F3).
+2. Menu de l’établi qui recouvre F3 : preuve d’ouverture refusée, `open` incertain (`2e75c40`).
+3. **Ouverture de l’établi faite mais notée refusée** (« Identifiant de mémoire invalide : dimension ») : la portée mémoire venait de la preuve sous le menu. Corrigé (`b4b073f`) : portée de la session, et un échec d’enregistrement après l’entrée donne `uncertain`, jamais `refused`.
+4. Fabrication de 40 planches refusée avant tout clic (taille de pile non qualifiée) : tailles de pile apprises en observant le jeu, fabrication découpée en lots (`1bedb2d`, décision du joueur du 2026-12-17).
+5. Rotation par impulsions de 7° avec une lecture entre chacune : un seul mouvement puis au plus deux corrections (`d3b7d2c`).
+
+Une attente restée incertaine (défaut 2) bloquait toute nouvelle sous-mission dans une session suivante (mémoire hors monde restauré) : abandonnée par `mc.py abandon` avec l’accord du joueur.
+
+Résultat de l’essai final (`d3b7d2c`) :
+
+| Temps (s) | Requête | Résultat |
+| --- | --- | --- |
+| 1,6 | `recipe` entonnoir × 5 | recette et nomenclature, sans observation |
+| 1,6 | `delegate` but `craft` 5 entonnoirs | `in_progress` immédiat, 120 s annoncées ; `state` refusé `sub_mission_active` avec le délai restant |
+| 19,8 | `request_status` | **`succeeded`** : 5 entonnoirs, 10 actions, 18,1 s (coffre, visée de l’établi, fabrication en lots, aucune entrée renvoyée) |
+| 19,8 | `delegate` but `smelt` 8 fer brut, coffre → four → joueur | `in_progress`, 218 s annoncées (80 s de cuisson) |
+| 120 | `request_status` | **`succeeded`** : 8 lingots, 10 actions, 97,3 s ; attente faite de lectures sans entrée |
+| 120 | `delegate` seconde cuisson | `in_progress` |
+| 152 | fichier d’arrêt créé par l’opérateur pendant l’attente | sous-mission `stopped`, serveur fermé (`closed / stopped`), aucune entrée de plus ; menu du four resté ouvert |
+| — | nouveau serveur, `delegate` `resume` | refus `observation_unavailable` tant que le menu du four est ouvert (vue de jeu exigée) ; après Échap par l’opérateur : **`succeeded`**, 8 lingots récupérés en 3,3 s |
+
+Visée en jeu : un mouvement (≈ 420 à 480 counts) puis une correction de 9 à 25 counts, bloc relu par F3 en 0,6 à 0,7 s par visée, sans ajustement supplémentaire.
+
+Constats :
+
+- Les sous-missions sans choix sont qualifiées en vanilla solo : fabrication à plusieurs étapes et cuisson complète, suivi et refus des observations pendant la sous-mission, arrêt d’urgence et reprise sans duplication.
+- Un arrêt d’urgence ferme le serveur : la manageuse perd la connexion et ne reçoit pas le compte rendu `stopped` (il est en mémoire et dans le journal).
+- La reprise exige la vue de jeu : un menu laissé ouvert par l’arrêt doit être fermé avant (par le joueur ou un pas `close`).
+- Rejouer un `delegate` avec un identifiant déjà connu rend l’ancien résultat (idempotence voulue) : la manageuse doit prendre des identifiants neufs.
+- Le délai annoncé est très prudent (120 s pour 18 s réelles ; 218 s pour 97 s).
+- Non mesurés : objets moddés, serveur, buts à choix (profil du modèle local en boucle non mesuré), sommeil dans une sous-mission.
+
