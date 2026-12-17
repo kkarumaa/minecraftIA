@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Buts à choix, lot 2 : le modèle local tranche dans les sous-missions
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Brancher `choose` dans les buts pour les sortes qualifiées.
+- **Réalisé** — `goals.py` : phase `choose` (un choix par pas, sans entrée, délai `min(profil, 20 s, budget restant)`, arrêt vérifié avant et après), `AgentChoiceDecider` (profil lu au premier choix seulement), replanification avec la variante imposée (`ConstrainedBook`) ou le combustible choisi ; motifs `sleep_chosen`, `chosen_variant_unrealizable`, `chosen_fuel_unavailable` ; preuve `choice_basis` (`no_local_agent`, `profile_unavailable`, `kind_not_qualified`, `no_choice`, `too_many_choices`), `choice_failure`, `choices_made` ; sans lit configuré (`config.bed`), le code tranche `continue`. `sub_missions.py` : décideur tiré de l'agent de session, `deadline_seconds` + 30 s avec un agent (`choice_seconds`). Tests `tests/test_goal_choices.py` (40). Docs : fabrication-cuisson, manager, local-model.
+- **Vérifications** — Simulation : ruff propre, unittest 2452 OK (2 ignorés), compileall et pip check OK, git diff --check propre. Aucun essai avec les poids ni en jeu.
+- **Décisions** — Technique : sans lit autorisé, « continuer » est imposé par le code (le sommeil ne peut s'exécuter) ; à confirmer par le joueur.
+- **Non terminé / blocages** — Lot 3 (qualification en jeu avec les vrais poids, cohabitation GPU) ; sommeil exécuté dans une sous-mission ; aucune interdiction de dormir propre à une mission dans la configuration ; `fuel` non qualifié.
+- **Passation** — Lot 3 avec l'accord du joueur.
+
 ## 2026-12-17 — Buts à choix, lot 1 : consigne révisée et remesure
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; agent local Ollama `qwen3.5:9b`.

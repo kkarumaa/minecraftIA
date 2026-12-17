@@ -1,0 +1,503 @@
+"""Buts à choix, lot 2 : le modèle local tranche les sortes qualifiées (``goals.AgentChoiceDecider``), **en
+simulation** : faux agent, aucun Ollama, aucune entrée, aucune fenêtre Minecraft."""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from minecraftia import goals
+from minecraftia.day_clock import DayEstimate
+from minecraftia.engine import Stopped
+from minecraftia.goals import (
+    AgentChoiceDecider,
+    GoalRun,
+    agent_choice_decider,
+    announce_goal,
+    parse_goal,
+    run_goal,
+)
+from test_goals import CHEST, COAL, HOPPER, IRON, RAW, SimEnv
+from test_sub_missions import Fixture, delegate, statuses
+
+BIRCH_LOG, SPRUCE_LOG = "minecraft:birch_log", "minecraft:spruce_log"
+OAK_PLANKS, BIRCH_PLANKS, SPRUCE_PLANKS = "minecraft:oak_planks", "minecraft:birch_planks", "minecraft:spruce_planks"
+CHARCOAL = "minecraft:charcoal"
+BED = (110, 65, 100)
+CRAFT = {"kind": "craft", "item": HOPPER, "quantity": 5, "source": list(CHEST)}
+SMELT = {"kind": "smelt", "item": RAW, "quantity": 8, "source": list(CHEST), "destination": "player"}
+VARIANT_STOCK = [(IRON, 25), ("minecraft:oak_log", 10), (BIRCH_LOG, 10)]
+FUEL_STOCK = [(RAW, 8), (COAL, 5), (CHARCOAL, 5)]
+
+
+def late():
+    return DayEstimate(True, "test", 0.0, 12900.0, 12900.0)
+
+
+class FakeAgent:
+    """Agent local simulé : ``answers`` associe une sorte à une option ou à un résultat complet (liste : un par appel) ;
+    ``kinds`` : sortes que son profil qualifie ; ``cost`` : secondes que l'appel fait passer sur l'horloge de l'env."""
+
+    def __init__(self, answers=None, kinds=("variant", "sleep_or_continue"), cost=3.0, report=None):
+        self.answers, self.kinds, self.cost, self.report = dict(answers or {}), kinds, cost, report
+        self.calls, self.profile_reads, self.env = [], 0, None
+        self.choice_timeout_seconds, self.timeout_seconds = None, 60.0
+
+    def profile_report(self):
+        self.profile_reads += 1
+        if self.report is not None:
+            raise self.report
+        return {"recommended_granularity": {"choice_kinds": list(self.kinds)}}
+
+    def choose(self, choice, objective, context, *, timeout_seconds=None):
+        self.calls.append({"choice": choice, "objective": objective, "context": context, "timeout": timeout_seconds,
+                           "inputs_so_far": list(self.env.log) if self.env is not None else None})
+        if self.env is not None:
+            self.env.clock += self.cost
+        answer = self.answers.get(choice["kind"])
+        if isinstance(answer, list):
+            answer = answer.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, dict):
+            return answer
+        return {"kind": "choice", "option": answer, "reason": "préférence du joueur"}
+
+
+def run(env, goal, agent, *, objective="Fabriquer des entonnoirs.", **options):
+    agent.env = env
+    return run_goal(env, goal, chooser=agent_choice_decider(agent), objective=objective, **options)
+
+
+def inputs(env):
+    return [name for name, _ in env.log if name != "smelt_status"]
+
+
+class VariantChoiceTests(unittest.TestCase):
+    def test_the_chosen_variant_constrains_the_plan_and_the_crafts(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        report = run(env, CRAFT, agent)
+        self.assertEqual((report.status, report.reason), ("succeeded", "goal_reached"), report.to_dict())
+        self.assertEqual(env.stock()[HOPPER], 5)
+        crafts = [args for name, args in env.log if name == "craft"]
+        self.assertEqual([c["item"] for c in crafts], [BIRCH_PLANKS, "minecraft:chest", HOPPER])
+        self.assertEqual(crafts[1]["prefer"], [BIRCH_PLANKS])  # le coffre n'est fait qu'en planches de bouleau
+        self.assertEqual(len(agent.calls), 1)
+        self.assertEqual(agent.calls[0]["choice"]["options"], [BIRCH_PLANKS, OAK_PLANKS])
+        self.assertEqual(agent.calls[0]["objective"], "Fabriquer des entonnoirs.")
+        self.assertEqual(agent.calls[0]["context"]["stock"][BIRCH_LOG], 10)
+
+    def test_the_other_variant_is_used_when_it_is_chosen(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        report = run(env, CRAFT, FakeAgent({"variant": OAK_PLANKS}))
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        crafts = [args for name, args in env.log if name == "craft"]
+        self.assertEqual(crafts[0]["item"], OAK_PLANKS)
+        self.assertEqual(crafts[1]["prefer"], [OAK_PLANKS])
+
+    def test_the_choice_is_recorded_in_the_steps_and_the_report(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        report = run(env, CRAFT, FakeAgent({"variant": BIRCH_PLANKS}))
+        entry = next(step for step in report.evidence["steps"] if step["name"] == "choice")
+        self.assertEqual({key: entry[key] for key in ("kind", "option", "reason", "by")},
+                         {"kind": "variant", "option": BIRCH_PLANKS, "reason": "préférence du joueur",
+                          "by": "local_model"})
+        self.assertEqual(entry["seconds"], 3.0)
+        self.assertEqual(report.evidence["choices_made"], [{k: v for k, v in entry.items() if k not in ("n", "name")}])
+
+    def test_the_choice_step_sends_no_input(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        run(env, CRAFT, agent)
+        # Au moment de la question, seuls la visée et l'ouverture du coffre ont eu lieu ; l'appel n'ajoute rien.
+        self.assertEqual([name for name, _ in agent.calls[0]["inputs_so_far"]], ["target", "open"])
+
+    def test_the_choice_is_a_bounded_step_of_its_own(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        agent.env = env
+        goal_run = GoalRun(parse_goal(CRAFT, env.config), env, chooser=agent_choice_decider(agent), objective="x")
+        phases, calls = [], []
+        while goal_run.step() is None:
+            phases.append(goal_run.phase)
+            calls.append(len(agent.calls))
+        self.assertIn("choose", phases)
+        at = phases.index("choose")
+        self.assertEqual((calls[at - 1], calls[at]), (0, 0))  # la phase est annoncée avant l'appel
+        self.assertEqual(calls[at + 1], 1)  # l'appel se fait pendant le pas ``choose``, sans autre pas de jeu
+        self.assertEqual(phases[at + 1], "take")
+        self.assertEqual(env.log[-1][0], "close")
+
+    def test_a_chosen_variant_that_the_stock_cannot_supply_blocks_with_a_reason(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        env.station = ("chest", CHEST)
+        inventory = env.inventory()
+        goal = parse_goal(CRAFT, env.config)
+        decided = {("minecraft:chest", "minecraft:chest", (BIRCH_PLANKS, OAK_PLANKS)): SPRUCE_PLANKS}
+        with self.assertRaises(goals._Stop) as raised:
+            goals.plan_craft(env.book, goal, inventory, inventory, env.version, variants=decided)
+        stop = raised.exception
+        self.assertEqual((stop.status, stop.reason), ("blocked", "chosen_variant_unrealizable"))
+        self.assertEqual(stop.evidence["variants"], [{"recipe": "minecraft:chest", "item": "minecraft:chest",
+                                                      "option": SPRUCE_PLANKS}])
+        self.assertTrue(stop.missing)
+
+    def test_several_variant_choices_in_one_plan_make_one_call_each(self):
+        env = SimEnv(chest=[(IRON, 25), ("minecraft:oak_log", 10), (BIRCH_LOG, 10)])
+        agent = FakeAgent({"variant": [BIRCH_PLANKS, OAK_PLANKS]})
+        choices = [{"kind": "variant", "recipe": "r1", "item": "a", "options": [BIRCH_PLANKS, OAK_PLANKS]},
+                   {"kind": "variant", "recipe": "r2", "item": "b", "options": [BIRCH_PLANKS, OAK_PLANKS]}]
+        agent.env = env
+        goal_run = GoalRun(parse_goal(CRAFT, env.config), env, chooser=agent_choice_decider(agent), objective="x")
+        goal_run.pending, goal_run.replan, goal_run.phase = list(choices), lambda: None, "choose"
+        goal_run.step()
+        self.assertEqual((len(agent.calls), len(goal_run.pending), goal_run.phase), (1, 1, "choose"))
+        goal_run.step()
+        self.assertEqual((len(agent.calls), len(goal_run.pending)), (2, 0))
+        self.assertEqual([e["option"] for e in goal_run.choice_log], [BIRCH_PLANKS, OAK_PLANKS])
+        self.assertEqual(len(goal_run.decisions["variants"]), 2)
+
+    def test_constrained_book_pins_only_the_decided_recipe(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        choice = {"recipe": "minecraft:chest", "item": "minecraft:chest",
+                  "options": [BIRCH_PLANKS, OAK_PLANKS]}
+        book = goals.ConstrainedBook(env.book, {("minecraft:chest", "minecraft:chest", tuple(choice["options"])):
+                                                BIRCH_PLANKS})
+        (recipe,) = book.recipes_for("minecraft:chest")
+        pinned = [book.alternatives(ingredient) for ingredient, _ in recipe.requirements()]
+        self.assertEqual(pinned, [(BIRCH_PLANKS,)])
+        free = book.alternatives(env.book.recipes["minecraft:chest"].cells[0])
+        self.assertEqual(free, (BIRCH_PLANKS, OAK_PLANKS, SPRUCE_PLANKS))  # le livre réel reste intact
+
+
+class FuelChoiceTests(unittest.TestCase):
+    def test_a_fuel_that_is_not_qualified_stays_blocked_with_the_reason(self):
+        env = SimEnv(chest=FUEL_STOCK)
+        agent = FakeAgent({"fuel": COAL})
+        report = run(env, SMELT, agent)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(report.evidence["choice_basis"], "kind_not_qualified")
+        self.assertEqual(report.evidence["unqualified_kinds"], ["fuel"])
+        self.assertEqual(report.evidence["qualified_kinds"], ["variant", "sleep_or_continue"])
+        self.assertEqual(agent.calls, [])
+        self.assertEqual(report.evidence["choices"][0]["kind"], "fuel")
+        self.assertNotIn("context", report.evidence)
+
+    def test_a_qualified_fuel_choice_determines_the_plan(self):
+        for fuel in (COAL, CHARCOAL):
+            with self.subTest(fuel=fuel):
+                env = SimEnv(chest=FUEL_STOCK)
+                agent = FakeAgent({"fuel": fuel}, kinds=("fuel",))
+                report = run(env, SMELT, agent, objective="Cuire 8 minerais de fer.", poll=10)
+                self.assertEqual(report.status, "succeeded", report.to_dict())
+                smelt = [args for name, args in env.log if name == "smelt"]
+                self.assertEqual(smelt, [{"item": RAW, "quantity": 8, "fuel": fuel}])
+                plan = next(step for step in report.evidence["steps"] if step["name"] == "plan")
+                self.assertEqual((plan["fuel"], plan["fuel_count"]), (fuel, 1))
+                self.assertEqual(agent.calls[0]["context"]["a_cuire"], {RAW: 8})
+                self.assertEqual(agent.calls[0]["context"]["stock"][COAL], 5)
+
+    def test_a_chosen_fuel_outside_the_options_is_refused_by_the_code(self):
+        env = SimEnv(chest=FUEL_STOCK)
+        agent = FakeAgent({"fuel": "minecraft:lava_bucket"}, kinds=("fuel",))
+        report = run(env, SMELT, agent)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual((report.evidence["choice_basis"], report.evidence["choice_failure"]["code"]),
+                         ("no_choice", "invalid_response"))
+        self.assertNotIn("smelt", inputs(env))
+
+
+class SleepChoiceTests(unittest.TestCase):
+    def env(self, **options):
+        env = SimEnv(chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late(), **options)
+        env.config.bed = BED
+        return env
+
+    def test_continue_lets_the_goal_proceed(self):
+        env = self.env()
+        agent = FakeAgent({"sleep_or_continue": "continue"})
+        report = run(env, CRAFT, agent)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(report.evidence["choices_made"][0]["option"], "continue")
+        self.assertEqual(agent.calls[0]["context"], {"duree_tache_secondes": 23})
+        self.assertEqual(len(agent.calls), 1)  # la décision n'est pas redemandée à la replanification
+
+    def test_sleep_stops_the_goal_cleanly_before_any_later_input(self):
+        env = self.env()
+        report = run(env, CRAFT, FakeAgent({"sleep_or_continue": "sleep"}))
+        self.assertEqual((report.status, report.reason), ("blocked", "sleep_chosen"))
+        self.assertEqual(report.evidence["choice"]["option"], "sleep")
+        self.assertEqual(report.evidence["choice"]["by"], "local_model")
+        self.assertEqual(report.evidence["choices"][0]["kind"], "sleep_or_continue")
+        # Ni prise ni fabrication : seuls la visée, l'ouverture et la fermeture du menu restent.
+        self.assertEqual(inputs(env), ["target", "open", "close"])
+        self.assertEqual(env.screen, "jeu")
+        self.assertEqual(report.evidence["close_on_block"], {"status": "closed", "menu": "chest"})
+
+    def test_a_session_without_an_authorized_bed_continues_without_asking_the_model(self):
+        env = SimEnv(chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late())
+        env.config.bed = None
+        agent = FakeAgent({"sleep_or_continue": "sleep"}, kinds=())
+        report = run(env, CRAFT, agent)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(agent.calls, [])
+        self.assertEqual(agent.profile_reads, 0)  # même pas de lecture du profil
+        entry = report.evidence["choices_made"][0]
+        self.assertEqual((entry["option"], entry["by"], entry["seconds"]), ("continue", "code", 0.0))
+        self.assertIn("lit", entry["reason"])
+
+    def test_a_session_without_a_bed_attribute_is_treated_as_without_a_bed(self):
+        env = SimEnv(chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late())
+        report = run(env, CRAFT, FakeAgent({}, kinds=()))
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+
+    def test_without_an_agent_the_night_stays_a_choice(self):
+        env = SimEnv(chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late())
+        report = run_goal(env, CRAFT)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(report.evidence["choice_basis"], "no_local_agent")
+
+    def test_the_smelt_goal_asks_about_the_night_with_its_own_duration(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], day=late())
+        env.config.bed = BED
+        agent = FakeAgent({"sleep_or_continue": "continue"})
+        report = run(env, SMELT, agent, poll=10)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(agent.calls[0]["context"], {"duree_tache_secondes": 140})
+
+
+class NoChoiceTests(unittest.TestCase):
+    def blocked(self, answer, kinds=("variant",)):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": answer}, kinds=kinds)
+        report = run(env, CRAFT, agent)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"), report.to_dict())
+        self.assertEqual(report.evidence["choice_basis"], "no_choice")
+        self.assertNotIn("craft", inputs(env))
+        self.assertEqual(env.screen, "jeu")
+        step = next(step for step in report.evidence["steps"] if step["name"] == "choice")
+        self.assertIsNone(step["option"])
+        self.assertEqual(report.evidence["choices"][0]["kind"], "variant")
+        return report.evidence["choice_failure"], env
+
+    def test_a_timeout_blocks_without_a_default_option(self):
+        failure, _ = self.blocked({"kind": "no_choice", "code": "timeout", "reason": "Délai dépassé."})
+        self.assertEqual((failure["code"], failure["reason"]), ("timeout", "Délai dépassé."))
+
+    def test_a_service_error_blocks(self):
+        failure, _ = self.blocked({"kind": "no_choice", "code": "service_error", "reason": "Ollama absent."})
+        self.assertEqual(failure["code"], "service_error")
+
+    def test_an_exception_of_the_agent_is_a_service_error(self):
+        failure, _ = self.blocked(RuntimeError("boum"))
+        self.assertEqual(failure["code"], "service_error")
+        self.assertIn("boum", failure["reason"])
+
+    def test_an_invalid_response_blocks(self):
+        failure, _ = self.blocked({"kind": "no_choice", "code": "invalid_response", "reason": "Hors liste."})
+        self.assertEqual(failure["code"], "invalid_response")
+
+    def test_an_option_outside_the_list_is_rejected_by_the_code(self):
+        failure, _ = self.blocked(SPRUCE_PLANKS)
+        self.assertEqual(failure["code"], "invalid_response")
+
+    def test_an_unreadable_result_blocks(self):
+        failure, _ = self.blocked({"kind": "choice"})
+        self.assertEqual(failure["code"], "invalid_response")
+
+    def test_an_unqualified_kind_never_calls_the_model(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS}, kinds=("fuel",))
+        report = run(env, CRAFT, agent)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(report.evidence["choice_basis"], "kind_not_qualified")
+        self.assertEqual(agent.calls, [])
+
+    def test_a_profile_that_cannot_be_read_qualifies_nothing(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS}, report=ValueError("Ollama absent"))
+        report = run(env, CRAFT, agent)
+        self.assertEqual(report.evidence["choice_basis"], "profile_unavailable")
+        self.assertEqual(agent.calls, [])
+
+    def test_no_agent_keeps_the_previous_behaviour_with_its_basis(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        report = run_goal(env, CRAFT)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(report.evidence["choice_basis"], "no_local_agent")
+        self.assertEqual(report.evidence["choices"][0]["options"], [BIRCH_PLANKS, OAK_PLANKS])
+
+    def test_an_agent_without_choose_gives_no_decider(self):
+        self.assertIsNone(agent_choice_decider(None))
+        self.assertIsNone(agent_choice_decider(object()))
+
+
+class BoundsTests(unittest.TestCase):
+    def test_the_timeout_is_the_profile_one_capped_at_twenty_seconds(self):
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        self.assertEqual(AgentChoiceDecider(agent).timeout(), 20.0)  # ``timeout_seconds`` du profil : 60 s
+        agent.choice_timeout_seconds = 8.0
+        self.assertEqual(AgentChoiceDecider(agent).timeout(), 8.0)
+        agent.choice_timeout_seconds = 300.0
+        self.assertEqual(AgentChoiceDecider(agent).timeout(), 20.0)
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent.choice_timeout_seconds = 8.0
+        run(env, CRAFT, agent)
+        self.assertEqual(agent.calls[0]["timeout"], 8.0)
+
+    def test_the_timeout_never_exceeds_the_remaining_wall_budget(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        run(env, CRAFT, agent, max_seconds=12.0)
+        self.assertEqual(agent.calls[0]["timeout"], 12.0)
+
+    def test_the_time_of_the_choice_counts_in_the_goal_budget(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS}, cost=15.0)
+        report = run(env, CRAFT, agent, max_seconds=10.0)
+        self.assertEqual((report.status, report.reason), ("blocked", "wall_budget_exhausted"))
+        self.assertNotIn("transfer_exact", inputs(env))
+
+    def test_an_emergency_stop_before_the_call_prevents_it(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+
+        def check():
+            if env.log and env.log[-1][0] == "open":
+                raise Stopped("Arrêt d'urgence.")
+
+        env.check_stop = check
+        report = run(env, CRAFT, agent)
+        self.assertEqual((report.status, report.reason), ("blocked", "stopped"))
+        self.assertEqual(agent.calls, [])
+        self.assertEqual(inputs(env), ["target", "open"])  # arrêt : aucune entrée de plus, pas de fermeture
+
+    def test_an_emergency_stop_during_the_call_discards_the_answer(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        raised = []
+
+        def check():
+            if agent.calls:
+                raised.append(1)
+                raise Stopped("Arrêt d'urgence.")
+
+        env.check_stop = check
+        report = run(env, CRAFT, agent)
+        self.assertEqual((report.status, report.reason), ("blocked", "stopped"))
+        self.assertEqual(len(agent.calls), 1)
+        self.assertNotIn("choices_made", report.evidence)  # la réponse n'a pas été appliquée
+        self.assertEqual(inputs(env), ["target", "open"])
+
+    def test_an_abort_between_steps_never_calls_the_model(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        agent.env = env
+        goal_run = GoalRun(parse_goal(CRAFT, env.config), env, chooser=agent_choice_decider(agent), objective="x")
+        while goal_run.phase != "choose":
+            self.assertIsNone(goal_run.step())
+        report = goal_run.abort("cancelled")
+        self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
+        self.assertEqual(agent.calls, [])
+
+    def test_the_decider_reads_the_profile_once_and_not_at_construction(self):
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        decider = AgentChoiceDecider(agent)
+        self.assertEqual(agent.profile_reads, 0)
+        self.assertEqual(decider.qualified(), (("variant", "sleep_or_continue"), None))
+        decider.qualified()
+        self.assertEqual(agent.profile_reads, 1)
+
+    def test_the_objective_is_bounded_and_the_timeout_is_passed_only_when_accepted(self):
+        seen = {}
+
+        class Legacy:
+            def profile_report(self):
+                return {"recommended_granularity": {"choice_kinds": ["variant"]}}
+
+            def choose(self, choice, objective, context):
+                seen["objective"] = objective
+                return {"kind": "no_choice", "code": "timeout", "reason": "x"}
+
+        decider = agent_choice_decider(Legacy())
+        outcome = decider.choose({"kind": "variant", "options": ["a", "b"]}, "o" * 5000, {}, 5.0)
+        self.assertEqual(outcome["code"], "timeout")
+        self.assertEqual(len(seen["objective"]), 2000)
+
+    def test_the_announced_deadline_gains_the_choice_allowance(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        goal = parse_goal(CRAFT, env.config)
+        plain = announce_goal(goal, env.book)
+        with_choice = announce_goal(goal, env.book, choice_seconds=goals.CHOICE_ALLOWANCE)
+        self.assertEqual(with_choice["deadline_seconds"], plain["deadline_seconds"] + goals.CHOICE_ALLOWANCE)
+        self.assertNotIn("choice_seconds", plain)
+        self.assertEqual(with_choice["choice_seconds"], goals.CHOICE_ALLOWANCE)
+
+
+class ProgressTests(unittest.TestCase):
+    def test_progress_shows_the_choices_made_without_reading_the_game(self):
+        env = SimEnv(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        agent.env = env
+        goal_run = GoalRun(parse_goal(CRAFT, env.config), env, chooser=agent_choice_decider(agent), objective="x")
+        while goal_run.phase != "take":
+            self.assertIsNone(goal_run.step())
+        progress = goal_run.progress()
+        self.assertEqual(progress["choices_made"][0]["option"], BIRCH_PLANKS)
+        self.assertIn("choice", [step["name"] for step in progress["steps"]])
+
+
+class SubMissionChoiceTests(Fixture, unittest.TestCase):
+    """Par ``delegate`` et ``request_status`` : vraie ``ManagedSession``, mémoire SQLite, serveur ``json``."""
+
+    KIND = "json"
+
+    def test_delegate_answers_at_once_then_the_model_decides_and_request_status_shows_it(self):
+        rig = self.rig(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": BIRCH_PLANKS})
+        agent.env = None
+        rig.session.agent = agent
+        seen = []
+        replies = self.serve(rig, [delegate(before=lambda: seen.append((agent.profile_reads, len(agent.calls)))),
+                                   *statuses(60)])
+        first, final = replies[0].value, replies[-1].value
+        self.assertEqual((first["status"], first["phase"]), ("in_progress", "start"))
+        self.assertEqual(seen, [(0, 0)])  # ni profil lu ni appel au modèle avant la réponse de ``delegate``
+        self.assertEqual(first["choice_seconds"], goals.CHOICE_ALLOWANCE)
+        self.assertEqual((final["status"], final["result"]["status"]), ("succeeded", "succeeded"), final["result"])
+        self.assertEqual(rig.sim.stock()[HOPPER], 5)
+        made = final["result"]["report"]["evidence"]["choices_made"]
+        self.assertEqual([(m["kind"], m["option"], m["by"]) for m in made], [("variant", BIRCH_PLANKS, "local_model")])
+        self.assertEqual(final["result"]["choices_made"], made)
+        steps = final["result"]["report"]["evidence"]["steps"]
+        self.assertIn("choice", [step["name"] for step in steps])
+        self.assertEqual(agent.calls[0]["objective"], "Sous-mission")
+        # Les capacités de jeu ont fabriqué des planches de bouleau seulement.
+        self.assertNotIn(("craft", OAK_PLANKS), rig.sim.executed)
+
+    def test_a_no_choice_leaves_the_goal_blocked_choice_unqualified_with_the_reason(self):
+        rig = self.rig(chest=VARIANT_STOCK)
+        agent = FakeAgent({"variant": {"kind": "no_choice", "code": "timeout", "reason": "Délai dépassé."}})
+        rig.session.agent = agent
+        replies = self.serve(rig, [delegate(), *statuses(60)])
+        report = replies[-1].value["result"]["report"]
+        self.assertEqual((report["status"], report["reason"]), ("blocked", "choice_unqualified"))
+        self.assertEqual(report["evidence"]["choice_basis"], "no_choice")
+        self.assertEqual(report["evidence"]["choice_failure"]["code"], "timeout")
+        self.assertEqual(rig.sim.open_chest, None)
+
+    def test_without_an_agent_nothing_changes_and_delegate_adds_no_allowance(self):
+        rig = self.rig(chest=VARIANT_STOCK)
+        replies = self.serve(rig, [delegate(), *statuses(60)])
+        self.assertNotIn("choice_seconds", replies[0].value)
+        report = replies[-1].value["result"]["report"]
+        self.assertEqual((report["reason"], report["evidence"]["choice_basis"]),
+                         ("choice_unqualified", "no_local_agent"))
+
+
+if __name__ == "__main__":
+    unittest.main()

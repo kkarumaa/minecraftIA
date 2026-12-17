@@ -31,7 +31,17 @@ from dataclasses import dataclass, field
 
 from .crafting_plan import PlanTooLarge, bill_of_materials
 from .engine import ITEM, Stopped
-from .goals import ASYNC_POLL, DEFAULT_MAX_ACTIONS, GoalRun, SmeltGoal, announce_goal, goal_budget, parse_goal
+from .goals import (
+    ASYNC_POLL,
+    CHOICE_ALLOWANCE,
+    DEFAULT_MAX_ACTIONS,
+    GoalRun,
+    SmeltGoal,
+    agent_choice_decider,
+    announce_goal,
+    goal_budget,
+    parse_goal,
+)
 from .memory import SUB_MISSION_FINAL, SUB_MISSION_STATES
 from .smelting import job_snapshot
 from .state import GoalRefused, SubMissionActive, Uncertain
@@ -78,6 +88,8 @@ class SubMissionMixin:
 
     goal_env_factory = None
     recipe_book = None
+    # Remplace le décideur de choix tiré de l'agent local de la session (tests) : appelable sans argument.
+    choice_decider_factory = None
 
     emergency_stop = False  # posé par le transport tant que F8 ou le fichier d'arrêt est levé
     stopped_sub_mission = False  # une sous-mission de ce service a été conclue ``stopped``
@@ -143,6 +155,14 @@ class SubMissionMixin:
             raise GoalRefused("resume : cette sous-mission n'a laissé aucune cuisson mémorisée à reprendre.")
         return job
 
+    def make_choice_decider(self):
+        """Décideur de choix d'un but : celui de l'agent local de la session (``goals.agent_choice_decider``), ou
+        ``None`` sans agent (les choix restent alors ``choice_unqualified``). Rien n'est lu ni appelé ici : le profil
+        du modèle n'est lu qu'au premier moment de choix, pour que ``delegate`` réponde tout de suite."""
+        if self.choice_decider_factory is not None:
+            return self.choice_decider_factory()
+        return agent_choice_decider(getattr(self, "agent", None))
+
     def delegate_goal(self, mission_id, request_id, objective, goal):
         """``delegate`` d'un but : validation, délai annoncé, ligne ``in_progress``, réponse immédiate. Aucune lecture
         du jeu, aucune entrée. Invalide, sans livre de recettes ou sous-mission déjà en cours : refus sans entrée
@@ -178,9 +198,12 @@ class SubMissionMixin:
                 book = env.book
             except Uncertain as error:
                 raise GoalRefused(str(error), getattr(error, "code", "no_recipe_book")) from error
-        announce = announce_goal(parsed, book, remaining_cook=remaining_cook)
+        chooser = self.make_choice_decider()
+        announce = announce_goal(parsed, book, remaining_cook=remaining_cook,
+                                 choice_seconds=CHOICE_ALLOWANCE if chooser is not None else 0.0)
         run = GoalRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=goal_budget(
-            announce["deadline_seconds"]), poll=ASYNC_POLL, resume=snapshot)
+            announce["deadline_seconds"]), poll=ASYNC_POLL, resume=snapshot, chooser=chooser,
+            objective=objective if isinstance(objective, str) else "")
         latest = self.engine.latest
         active = ActiveSubMission(request_id, mission_id, goal, run, env, announce, env.now(),
                                   self.memory.wall_clock())

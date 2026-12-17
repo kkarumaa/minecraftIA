@@ -13,8 +13,11 @@ Un **but** est un objectif borné confié à une sous-mission :
 L'exécuteur calcule lui-même (nomenclature, combustible, durée, place, ``finishes_before_night``) et décide tout ce qui
 est déterministe. Il produit des **pas bornés, une capacité à la fois**, que le moteur valide (``Engine.propose(...,
 internal=True)``) : jamais d'entrée émise ici. **Il expose les moments de choix** (essence de bois ou variante d'un
-ingrédient, combustible, dormir ou continuer) mais, avant la mesure du profil en boucle (décision du joueur du
-2026-12-16), un but qui en exige un est refusé ``choice_unqualified`` : aucune option n'est choisie en silence.
+ingrédient, combustible, dormir ou continuer). Sans décideur de choix (``GoalRun(chooser=...)``), ou pour une sorte que
+le profil du modèle local n'a pas qualifiée, un but qui en exige un est refusé ``choice_unqualified`` (avec
+``choice_basis``) : aucune option n'est choisie en silence. Avec un décideur et une sorte qualifiée (E8.5, buts à choix,
+décision du joueur du 2026-12-16 : le modèle local tranche), le choix est un **pas borné sans entrée** (phase
+``choose``) : une question au modèle, l'option rendue revalidée par le code, puis le but est replanifié avec elle.
 
 Garanties :
 
@@ -37,7 +40,9 @@ serveur alterne requêtes et pas) ; ``abort()`` arrête à la frontière de pas 
 
 from __future__ import annotations
 
-from collections import Counter
+import inspect
+import math
+from collections import Counter, namedtuple
 from dataclasses import dataclass, field
 
 from .crafting_plan import (
@@ -68,6 +73,14 @@ MAX_QUANTITY = 2304
 STATUS_RETRIES = 3  # lectures illisibles consécutives de l'état du four avant d'arrêter
 EVIDENCE_STEPS = 60  # pas conservés au plus dans le compte rendu
 PREFERRED_FUEL = "minecraft:coal"
+# Choix tranchés par le modèle local : délai d'un appel (le serveur à un seul fil ne sert aucune requête pendant ce
+# délai ; le premier appel charge les poids, 3 à 6 s mesurés, les suivants moins), choix au plus par but, éléments du
+# stock transmis au modèle.
+CHOICE_TIMEOUT_CAP = 20.0
+MAX_CHOICES = 8
+CHOICE_CONTEXT_ITEMS = 40
+CHOICE_ALLOWANCE = 30.0  # s ajoutées au délai annoncé quand un décideur est branché
+MAX_CHOICE_OBJECTIVE = 2000
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
 # Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
 NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable", "not_at_origin")
@@ -316,6 +329,59 @@ def find_choices(book, bom, stock):
     return choices
 
 
+_Pinned = namedtuple("_Pinned", "cell option")
+
+
+class _PinnedRecipe:
+    """Recette dont les ingrédients à tag désignés par ``pins`` (``{cellule: option}``) n'acceptent qu'une variante."""
+
+    def __init__(self, recipe, pins):
+        self._recipe, self._pins = recipe, pins
+
+    def __getattr__(self, name):
+        return getattr(self._recipe, name)
+
+    def requirements(self):
+        for ingredient, per in self._recipe.requirements():
+            option = self._pins.get(ingredient)
+            yield (ingredient if option is None else _Pinned(ingredient, option)), per
+
+
+class ConstrainedBook:
+    """``RecipeBook`` vu par la nomenclature avec des variantes **imposées** : ``variants`` associe un choix décidé
+    (``(recette, objet, options)``) à l'option choisie ; dans la recette concernée, l'ingrédient à tag qui l'accepte
+    ne propose plus que cette variante. Le reste du livre est inchangé (délégation)."""
+
+    def __init__(self, book, variants):
+        self._book = book
+        self._pinned = {}
+        for (recipe_id, _item, options), option in variants.items():
+            recipe = book.recipes[recipe_id]
+            for ingredient, _per in recipe.requirements():
+                alternatives = book.alternatives(ingredient)
+                if option in alternatives and set(options) <= set(alternatives):
+                    self._pinned.setdefault(recipe_id, {})[ingredient] = option
+
+    def __getattr__(self, name):
+        return getattr(self._book, name)
+
+    def alternatives(self, ingredient):
+        if isinstance(ingredient, _Pinned):
+            return (ingredient.option,)
+        return self._book.alternatives(ingredient)
+
+    def recipes_for(self, item, kinds=("shaped", "shapeless")):
+        return tuple(_PinnedRecipe(recipe, self._pinned[recipe.id]) if recipe.id in self._pinned else recipe
+                     for recipe in self._book.recipes_for(item, kinds))
+
+
+def _decided(choice, variants):
+    """Le choix de variante ``choice`` (``find_choices``) est-il déjà tranché ? Même recette, même objet, et l'option
+    décidée figure parmi ses options."""
+    return any(recipe == choice["recipe"] and item == choice["item"] and option in choice["options"]
+               for (recipe, item, _options), option in variants.items())
+
+
 def _room(takes, inventory, version, stacks=None):
     """Les piles ``takes`` (``((objet, quantité), ...)``) tiennent-elles dans l'inventaire du joueur ? Taille de pile
     inconnue : sans ``stacks``, une case libre par pile déplacée (borne sûre) ; avec ``stacks`` (``StackKnowledge`` de
@@ -357,10 +423,12 @@ class CraftPlan:
     bom: object
 
 
-def plan_craft(book, goal, player, source, version, stacks=None):
+def plan_craft(book, goal, player, source, version, stacks=None, variants=None):
     """``CraftPlan`` d'un but ``craft`` d'après les inventaires lus (``player`` : ``Inventory`` du joueur ; ``source`` :
     ``Inventory`` du coffre ou ``None``), ou ``_Stop`` ``blocked`` : recette inconnue, matériaux manquants, case non
-    lue qui pourrait les porter, choix de variante (``choice_unqualified``), place insuffisante."""
+    lue qui pourrait les porter, choix de variante (``choice_unqualified``), place insuffisante. ``variants`` : choix
+    de variante déjà tranchés (``{(recette, objet, options): option}``) : la nomenclature n'utilise que l'option
+    choisie ; si elle ne suffit plus, ``chosen_variant_unrealizable``."""
     if not book.recipes_for(goal.item) and goal.item not in player.counts() and (
             source is None or goal.item not in source.counts("container")):
         raise _Stop("blocked", "no_recipe", item=goal.item)
@@ -368,15 +436,19 @@ def plan_craft(book, goal, player, source, version, stacks=None):
     chest = Counter() if source is None else source.counts("container")
     stock.update(chest)
     try:
-        bom = bill_of_materials(book, goal.item, goal.quantity, stock)
+        bom = bill_of_materials(ConstrainedBook(book, variants) if variants else book, goal.item, goal.quantity,
+                                stock)
     except PlanTooLarge as error:
         raise _Stop("blocked", "plan_too_large", detail=str(error)) from error
     unread = player.unknown("player") + (0 if source is None else source.unknown("container"))
     if bom.raw:
-        reason = "inventory_unreadable" if unread else "missing_materials"
+        reason = "inventory_unreadable" if unread else "chosen_variant_unrealizable" if variants \
+            else "missing_materials"
+        extra = {"variants": [{"recipe": r, "item": i, "option": o} for (r, i, _), o in variants.items()]} \
+            if variants and not unread else {}
         raise _Stop("blocked", reason, missing=_items(Counter(dict(bom.raw))), unread_cells=unread,
-                    smeltable={item: list(ids) for item, ids in bom.smeltable})
-    choices = find_choices(book, bom, stock)
+                    smeltable={item: list(ids) for item, ids in bom.smeltable}, **extra)
+    choices = [choice for choice in find_choices(book, bom, stock) if not _decided(choice, variants or {})]
     if choices:
         raise _Stop("blocked", "choice_unqualified", choices=choices)
     required = Counter(dict(bom.from_stock))
@@ -433,10 +505,11 @@ def _smelting_recipe(book, item, quantity, stock):
     return best[1], best[2]
 
 
-def plan_smelt(book, goal, player, source, version, stacks=None):
+def plan_smelt(book, goal, player, source, version, stacks=None, fuel=None):
     """``SmeltPlan`` d'un but ``smelt`` d'après les inventaires lus (le coffre ``source`` et le joueur), ou ``_Stop``
     ``blocked`` : recette inconnue, rien ou trop peu à cuire, combustible manquant (``missing_fuel``), plusieurs
-    combustibles possibles (``choice_unqualified``), place insuffisante."""
+    combustibles possibles (``choice_unqualified``), place insuffisante. ``fuel`` : combustible déjà tranché (objet) ;
+    s'il ne fait plus partie des options couvertes, ``chosen_fuel_unavailable``."""
     stock = Counter(player.counts("player"))
     stock.update(source.counts("container"))
     unread = player.unknown("player") + source.unknown("container")
@@ -459,8 +532,12 @@ def plan_smelt(book, goal, player, source, version, stacks=None):
     candidates = [item for item in stock if item in FUEL_TICKS and item not in NOT_AUTOMATIC and stock[item] > 0]
     options = fuel_options(wanted, stock, cooking, candidates)
     covered = [option for option in options if option.covered]
+    if len(covered) > 1 and fuel is not None:
+        covered = [option for option in covered if option.item == fuel]
+        if not covered:
+            raise _Stop("blocked", "chosen_fuel_unavailable", fuel=fuel)
     if len(covered) > 1:
-        raise _Stop("blocked", "choice_unqualified", choices=[{
+        raise _Stop("blocked", "choice_unqualified", context={"a_cuire": {raw: wanted}}, choices=[{
             "kind": "fuel", "options": [{"item": o.item, "count": o.count, "wasted_ticks": o.wasted_ticks}
                                         for o in covered]}])
     if not covered:
@@ -500,6 +577,67 @@ def night_choice(day, seconds):
             "advice": sleep_advice(day, seconds).to_dict()}
 
 
+def option_ids(choice):
+    """Identifiants des options d'un choix de ``goals.py`` (``fuel`` : l'objet ; autres sortes : l'option elle-même)."""
+    options = choice.get("options") or []
+    return [option.get("item") if isinstance(option, dict) else option for option in options]
+
+
+class AgentChoiceDecider:
+    """Décideur de choix adossé à un agent local (``choose`` et ``profile_report``, voir ``inference.LocalAgent``) :
+    sait quelles sortes le profil courant qualifie et pose la question avec un délai borné. Ne dépend d'aucun moteur :
+    ``goals.py`` n'importe pas ``inference``. Rien n'est lu ni appelé à la construction (le ``delegate`` répond tout de
+    suite) : le profil n'est lu qu'au premier moment de choix, par un pas borné (``profile_report`` relit l'identité du
+    modèle : 5 s au plus)."""
+
+    def __init__(self, agent, *, cap=CHOICE_TIMEOUT_CAP):
+        self.agent, self.cap = agent, cap
+        self._qualified = None
+        try:
+            self._timeout_kw = "timeout_seconds" in inspect.signature(agent.choose).parameters
+        except (TypeError, ValueError):
+            self._timeout_kw = False
+
+    def qualified(self):
+        """``(sortes qualifiées, motif)`` ; le motif vaut ``profile_unavailable`` quand le profil n'a pas pu être lu."""
+        if self._qualified is None:
+            try:
+                kinds = self.agent.profile_report()["recommended_granularity"].get("choice_kinds")
+                self._qualified = (tuple(kind for kind in kinds if isinstance(kind, str))
+                                   if isinstance(kinds, list) else (), None)
+            except Exception:  # noqa: BLE001 - un profil illisible ne qualifie rien, jamais une exception de pas
+                self._qualified = ((), "profile_unavailable")
+        return self._qualified
+
+    def timeout(self):
+        """Délai d'un choix : celui du profil (``choice_timeout_seconds``, sinon ``timeout_seconds``), plafonné à
+        ``cap`` (20 s : plus de trois fois le premier appel mesuré, sans bloquer le serveur davantage)."""
+        for name in ("choice_timeout_seconds", "timeout_seconds"):
+            value = getattr(self.agent, name, None)
+            if type(value) in (int, float) and math.isfinite(value) and value > 0:
+                return min(float(value), self.cap)
+        return self.cap
+
+    def choose(self, choice, objective, context, timeout):
+        """``{"kind": "choice", "option", "reason"}`` ou ``{"kind": "no_choice", "code", "reason"}`` ; une exception de
+        l'agent est un ``service_error``, jamais une option par défaut."""
+        text = objective if isinstance(objective, str) else ""
+        try:
+            kwargs = {"timeout_seconds": timeout} if self._timeout_kw else {}
+            return self.agent.choose(choice, text[:MAX_CHOICE_OBJECTIVE], context, **kwargs)
+        except Exception as error:  # noqa: BLE001 - voir ci-dessus
+            return {"kind": "no_choice", "code": "service_error", "reason": f"{type(error).__name__}: {error}"}
+
+
+def agent_choice_decider(agent):
+    """``AgentChoiceDecider`` de ``agent``, ou ``None`` s'il ne sait pas trancher un choix (aucun agent, moteur sans
+    ``choose`` ou sans ``profile_report``) : les choix restent alors ``choice_unqualified``."""
+    if agent is None or not callable(getattr(agent, "choose", None)) or not callable(
+            getattr(agent, "profile_report", None)):
+        return None
+    return AgentChoiceDecider(agent)
+
+
 # ---------------------------------------------------------------------------------------------------
 # Exécution
 # ---------------------------------------------------------------------------------------------------
@@ -510,12 +648,13 @@ class GoalRun:
     décision)."""
 
     def __init__(self, goal, env, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS,
-                 poll=DEFAULT_POLL, resume=None):
+                 poll=DEFAULT_POLL, resume=None, chooser=None, objective=""):
         for name, value in (("max_actions", max_actions), ("max_seconds", max_seconds), ("poll", poll)):
             if type(value) not in (int, float) or value <= 0:
                 raise Uncertain(f"{name} : nombre positif attendu.")
         self.goal, self.env = goal, env
         self.max_actions, self.max_seconds, self.poll = max_actions, max_seconds, poll
+        self.chooser, self.objective = chooser, objective  # décideur de choix (``AgentChoiceDecider``) et objectif
         self.resume = resume  # instantané de ``smelting.job_snapshot`` d'une cuisson à reprendre (``SmeltGoal.resume``)
         self.actions = 0
         self.reads = 0
@@ -536,6 +675,12 @@ class GoalRun:
         self.deposited = None
         self.notes = []
         self.after_leftover = None  # phase qui suit la fermeture d'un menu resté ouvert au démarrage
+        # Choix : décisions prises (``variants`` : ``{(recette, objet, options): option}``), choix en attente d'une
+        # réponse, planification à refaire une fois tranchés, contexte transmis au modèle, journal des choix.
+        self.decisions = {"variants": {}, "fuel": None, "sleep": None}
+        self.pending, self.replan, self.choice_context = [], None, {}
+        self.stock_seen = Counter()
+        self.choice_log = []
 
     # -- mécanique commune -------------------------------------------------------------------------
 
@@ -661,12 +806,17 @@ class GoalRun:
 
     def progress(self):
         """Avancement lisible sans aucune lecture du jeu : phase, pas, budgets consommés."""
-        return {"phase": self.phase, "actions_used": self.actions, "reads": self.reads, "waits": self.waits,
-                "seconds": round(self.env.now() - self.started, 3), "steps": self.journal()}
+        progress = {"phase": self.phase, "actions_used": self.actions, "reads": self.reads, "waits": self.waits,
+                    "seconds": round(self.env.now() - self.started, 3), "steps": self.journal()}
+        if self.choice_log:
+            progress["choices_made"] = list(self.choice_log)
+        return progress
 
     def _finish(self, stop):
         evidence = {"steps": self.steps[-EVIDENCE_STEPS:], "reads": self.reads, "waits": self.waits,
                     "seconds": round(self.env.now() - self.started, 3), "phase": self.phase, **stop.evidence}
+        if self.choice_log:
+            evidence["choices_made"] = list(self.choice_log)  # les pas gardés sont les derniers : le choix y survit
         self.report = GoalReport(stop.status, stop.reason, tuple(stop.missing), tuple(stop.produced), self.actions,
                                  evidence)
         return self.report
@@ -700,6 +850,122 @@ class GoalRun:
     def read(self, what):
         self.reads += 1
         return what()
+
+    # -- choix : le modèle local tranche les sortes qualifiées (pas borné, sans entrée) ----------------------------
+
+    def _night(self, seconds):
+        """Moment de choix « dormir ou continuer » pour une tâche de ``seconds`` s, sauf s'il est déjà tranché."""
+        if self.decisions["sleep"] is not None:
+            return
+        choice = night_choice(self.env.day(), seconds)
+        if choice is not None:
+            raise _Stop("blocked", "choice_unqualified", choices=[choice],
+                        context={"duree_tache_secondes": round(seconds)})
+
+    def _planning(self, build):
+        """Planifie par ``build`` ; un moment de choix devient la phase ``choose`` si le décideur sait le trancher,
+        sinon le but est refusé ``choice_unqualified`` avec la raison (``choice_basis``)."""
+        try:
+            build()
+        except _Stop as stop:
+            if stop.reason != "choice_unqualified":
+                raise
+            self.choice_context = stop.evidence.pop("context", {})
+            choices = stop.evidence["choices"]
+            basis = self._undecidable(choices)
+            if basis is None and len(self.choice_log) + len(choices) > MAX_CHOICES:
+                basis = {"choice_basis": "too_many_choices", "max_choices": MAX_CHOICES}
+            if basis is not None:
+                stop.evidence.update(basis)
+                raise stop from None
+            self.pending, self.replan, self.phase = list(choices), build, "choose"
+
+    def _forced(self, choice):
+        """Option que le code impose sans interroger le modèle, ``(option, motif)``, ou ``None``. Sommeil : la session
+        n'autorise aucun lit (``config.bed`` absent) : ``sleep`` ne pourrait jamais s'exécuter, on continue."""
+        if choice["kind"] == "sleep_or_continue" and getattr(self.env.config, "bed", None) is None:
+            return "continue", "Aucun lit autorisé dans la configuration de la session : le sommeil est exclu."
+        return None
+
+    def _undecidable(self, choices):
+        """``None`` si tous les choix peuvent être tranchés (par le code ou par le modèle), sinon la preuve du refus."""
+        if self.chooser is None:
+            return {"choice_basis": "no_local_agent"}
+        needed = {choice["kind"] for choice in choices if self._forced(choice) is None}
+        if not needed:
+            return None
+        kinds, why = self.chooser.qualified()
+        if why is not None:
+            return {"choice_basis": why, "qualified_kinds": []}
+        missing = sorted(needed - set(kinds))
+        if missing:
+            return {"choice_basis": "kind_not_qualified", "unqualified_kinds": missing, "qualified_kinds": list(kinds)}
+        return None
+
+    def _choose(self):
+        """Un choix par pas : la décision, puis (le dernier tranché) la planification refaite avec les options."""
+        self._resolve(self.pending[0])
+        self.pending.pop(0)
+        if not self.pending:
+            build, self.replan = self.replan, None
+            self._planning(build)
+
+    def _check_stop(self):
+        check = getattr(self.env, "check_stop", None)
+        if check is not None:
+            check()  # ``Stopped`` : le pas est interrompu, rien n'est appliqué
+
+    def _context(self, choice):
+        if choice["kind"] == "sleep_or_continue":
+            return dict(self.choice_context)
+        stock = sorted(self.stock_seen.items(), key=lambda entry: (-entry[1], entry[0]))[:CHOICE_CONTEXT_ITEMS]
+        return {"stock": dict(sorted(stock)), **self.choice_context}
+
+    def _resolve(self, choice):
+        kind, forced = choice["kind"], self._forced(choice)
+        if forced is not None:
+            option, reason = forced
+            self._apply(choice, option, reason, "code", 0.0)
+            return
+        self._check_stop()
+        left = self.max_seconds - (self.env.now() - self.started)
+        if left <= 0:
+            raise _Stop("blocked", "wall_budget_exhausted", max_seconds=self.max_seconds)
+        timeout = min(self.chooser.timeout(), left)
+        began = self.env.now()
+        outcome = self.chooser.choose(choice, self.objective, self._context(choice), timeout)
+        seconds = round(self.env.now() - began, 3)
+        outcome = outcome if isinstance(outcome, dict) else {}
+        option = outcome.get("option")
+        if outcome.get("kind") == "choice" and isinstance(option, str) and option in option_ids(choice):
+            self._check_stop()
+            self._apply(choice, option, str(outcome.get("reason", "")), "local_model", seconds)
+            return
+        failure = {"kind": kind, "code": outcome.get("code") if outcome.get("kind") == "no_choice"
+                   else "invalid_response", "reason": str(outcome.get("reason") or "Résultat de choix illisible."),
+                   "seconds": seconds}
+        self.steps.append({"n": self.actions, "name": "choice", "kind": kind, "option": None, "by": "local_model",
+                           "code": failure["code"], "seconds": seconds})
+        self._check_stop()
+        raise _Stop("blocked", "choice_unqualified", choices=list(self.pending), choice_basis="no_choice",
+                    choice_failure=failure)
+
+    def _apply(self, choice, option, reason, by, seconds):
+        """Applique l'option (déjà revalidée) : la décision contraint la replanification ; ``sleep`` arrête le but."""
+        kind = choice["kind"]
+        entry = {"kind": kind, "option": option, "reason": reason, "by": by, "seconds": seconds}
+        self.steps.append({"n": self.actions, "name": "choice", **entry})
+        self.choice_log.append(entry)
+        if kind == "variant":
+            self.decisions["variants"][(choice["recipe"], choice["item"], tuple(choice["options"]))] = option
+        elif kind == "fuel":
+            self.decisions["fuel"] = option
+        else:
+            self.decisions["sleep"] = option
+            if option == "sleep":
+                raise _Stop("blocked", "sleep_chosen", choices=[choice], choice=entry,
+                            detail="Le sommeil n'est pas encore livré dans une sous-mission : la manageuse fait dormir "
+                                   "puis relance le but.")
 
     # -- ouverture d'une station -------------------------------------------------------------------
 
@@ -796,12 +1062,14 @@ class GoalRun:
             self._plan_smelt(inventory)
 
     def _plan_craft(self, inventory):
+        self.stock_seen = Counter(inventory.counts("player")) + inventory.counts("container")
+        self._planning(lambda: self._build_craft(inventory))
+
+    def _build_craft(self, inventory):
         goal = self.goal
         self.plan = plan_craft(self.env.book, goal, inventory, inventory, self.env.version,
-                              getattr(self.env, "stacks", None))
-        choice = night_choice(self.env.day(), self.plan.seconds)
-        if choice is not None:
-            raise _Stop("blocked", "choice_unqualified", choices=[choice])
+                              getattr(self.env, "stacks", None), self.decisions["variants"])
+        self._night(self.plan.seconds)
         self.queue = list(self.plan.takes)
         self.steps.append({"n": self.actions, "name": "plan", "takes": [list(t) for t in self.plan.takes],
                            "crafts": [list(c[:3]) for c in self.plan.crafts]})
@@ -842,11 +1110,13 @@ class GoalRun:
         self.phase = "craft"
 
     def _plan_craft_without_source(self, inventory):
+        self.stock_seen = Counter(inventory.counts("player"))
+        self._planning(lambda: self._build_craft_without_source(inventory))
+
+    def _build_craft_without_source(self, inventory):
         self.plan = plan_craft(self.env.book, self.goal, inventory, None, self.env.version,
-                              getattr(self.env, "stacks", None))
-        choice = night_choice(self.env.day(), self.plan.seconds)
-        if choice is not None:
-            raise _Stop("blocked", "choice_unqualified", choices=[choice])
+                              getattr(self.env, "stacks", None), self.decisions["variants"])
+        self._night(self.plan.seconds)
         self.queue = list(self.plan.crafts)
         self.steps.append({"n": self.actions, "name": "plan", "takes": [],
                            "crafts": [list(c[:3]) for c in self.plan.crafts]})
@@ -888,13 +1158,15 @@ class GoalRun:
     # -- phases : ``smelt`` ------------------------------------------------------------------------
 
     def _plan_smelt(self, inventory):
+        self.stock_seen = Counter(inventory.counts("player")) + inventory.counts("container")
+        self._planning(lambda: self._build_smelt(inventory))
+
+    def _build_smelt(self, inventory):
         self.plan = plan_smelt(self.env.book, self.goal, inventory, inventory, self.env.version,
-                              getattr(self.env, "stacks", None))
-        if self.plan.note:
+                              getattr(self.env, "stacks", None), self.decisions["fuel"])
+        if self.plan.note and self.plan.note not in self.notes:
             self.notes.append(self.plan.note)
-        choice = night_choice(self.env.day(), self.plan.duration + 60.0)
-        if choice is not None:
-            raise _Stop("blocked", "choice_unqualified", choices=[choice])
+        self._night(self.plan.duration + 60.0)
         self.queue = list(self.plan.takes)
         self.steps.append({"n": self.actions, "name": "plan", "item": self.plan.item, "count": self.plan.count,
                            "fuel": self.plan.fuel, "fuel_count": self.plan.fuel_count, "duration": self.plan.duration,
@@ -1005,11 +1277,12 @@ class GoalRun:
         raise self._success()
 
 
-def announce_goal(goal, book, *, remaining_cook=None):
+def announce_goal(goal, book, *, remaining_cook=None, choice_seconds=0.0):
     """Délai annoncé à la manageuse pour un but (calculé par le code, **sans aucune lecture du jeu**) : durée de
     cuisson de ``cook_duration`` (pire cas : 64 objets si la quantité n'est pas donnée) et borne du nombre de pas qui
     émettent des entrées, ``ACTION_SECONDS`` chacun, plus ``ANNOUNCE_OVERHEAD``. ``remaining_cook`` : cuisson qui reste
-    (reprise). Rend ``{"deadline_seconds", "next_poll_seconds", "actions_bound", "cook_seconds"}``."""
+    (reprise). ``choice_seconds`` : marge pour les choix tranchés par le modèle local (0 sans décideur). Rend
+    ``{"deadline_seconds", "next_poll_seconds", "actions_bound", "cook_seconds"}``, et ``choice_seconds``."""
     cook, actions = 0.0, 8
     if isinstance(goal, CraftGoal):
         try:
@@ -1031,9 +1304,12 @@ def announce_goal(goal, book, *, remaining_cook=None):
             cook = SMELT_MAX * cooking / 20
         actions = 18 + (0 if goal.destination == "player" else 6)
     actions += 1  # action réservée : fermeture du menu resté ouvert par un but bloqué (``close_on_block``)
-    deadline = round(ANNOUNCE_OVERHEAD + ACTION_SECONDS * actions + cook, 1)
-    return {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
-            "actions_bound": actions, "cook_seconds": round(cook, 1)}
+    deadline = round(ANNOUNCE_OVERHEAD + ACTION_SECONDS * actions + cook + choice_seconds, 1)
+    announce = {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
+                "actions_bound": actions, "cook_seconds": round(cook, 1)}
+    if choice_seconds:
+        announce["choice_seconds"] = round(choice_seconds, 1)
+    return announce
 
 
 def goal_budget(deadline_seconds):
@@ -1041,18 +1317,22 @@ def goal_budget(deadline_seconds):
     return min(7200.0, 2 * float(deadline_seconds) + 60.0)
 
 
-def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS, poll=DEFAULT_POLL):
+def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS, poll=DEFAULT_POLL,
+             chooser=None, objective=""):
     """Déroule ``goal`` (dictionnaire de but) dans ``env`` (``GoalEnv`` : ``config``, ``book``, ``version``, ``opened``,
     ``observe``, ``propose``, ``query``, ``inventory``, ``day``, ``now``, ``wait``) et rend un ``GoalReport``. Un but
     invalide, ou des paramètres invalides, donnent un compte rendu ``blocked`` ``invalid_goal`` sans aucune lecture."""
     try:
         parsed = parse_goal(goal, env.config)
-        run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
+                      objective=objective)
     except Uncertain as error:
         return GoalReport("blocked", "invalid_goal", evidence={"detail": str(error)})
     return run.run()
 
 
-__all__ = ["ACTION_SECONDS", "ASYNC_POLL", "CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome",
-           "SmeltGoal", "SmeltPlan", "announce_goal", "find_choices", "goal_budget", "night_choice", "parse_goal",
-           "pick_stacks", "plan_craft", "plan_smelt", "run_goal", "subset_sum"]
+__all__ = ["ACTION_SECONDS", "ASYNC_POLL", "AgentChoiceDecider", "CHOICE_ALLOWANCE", "CHOICE_TIMEOUT_CAP",
+           "ConstrainedBook", "CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome",
+           "SmeltGoal", "SmeltPlan", "agent_choice_decider", "announce_goal", "find_choices", "goal_budget",
+           "night_choice", "option_ids", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt", "run_goal",
+           "subset_sum"]
