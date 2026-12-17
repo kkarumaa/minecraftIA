@@ -4,7 +4,6 @@ Résultats **en simulation** : bureau et jeu simulés (``FakeDesktop``, ``ChestG
 compare l'âge des trames à ``time.monotonic``. Aucune fenêtre Minecraft, aucune entrée envoyée au système."""
 
 import contextlib
-import importlib.util
 import io
 import json
 import sys
@@ -22,19 +21,13 @@ sys.path.insert(0, str(ROOT / "tests"))
 from runtime.minecraft_control import ControlError
 from runtime.screen_control import ARM_WORD, screen_session
 
+from cli_support import load_cli
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
 from minecraftia.state import Uncertain
 from test_engine_screen import ESCAPE, ExecutionCase
 
 SHIFT = 0x2A
-
-
-def load_cli():
-    spec = importlib.util.spec_from_file_location("mc_cli", ROOT / "scripts" / "mc.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class SessionCase(ExecutionCase):

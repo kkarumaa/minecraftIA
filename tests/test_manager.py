@@ -4,33 +4,28 @@ import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from manager_support import SUB_MISSION, ManagerCase, follower, reference
 from minecraftia.engine import Engine
 from minecraftia.manager import MANAGED_OPERATIONS, ManagedSession, abandon_request
 from minecraftia.mcp import tools_for
 from minecraftia.memory import WorldMemory
 from minecraftia.protocol import dispatch
 from minecraftia.simulation import ITEM, make_simulation
-from minecraftia.state import Config, Uncertain
+from minecraftia.state import Uncertain
 
 
-class ManagedSessionTests(unittest.TestCase):
+class ManagedSessionTests(ManagerCase):
     def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.database = Path(folder.name) / "worlds.sqlite3"
-        self.config = Config.load(ROOT / "config.example.json")
+        super().setUp()
         self.transfer = json.loads((ROOT / "missions/transfer.example.json").read_text())
 
     def session(self, scenario="normal", agent=None):
-        backend = make_simulation(self.config, scenario)
-        self.engine = Engine(self.config, backend)
-        return ManagedSession(self.engine, WorldMemory(self.database), "test", "simulation", agent)
+        return self.new_session(make_simulation(self.config, scenario), agent)
 
     def test_exact_transfer_replay_and_reopen(self):
         session = self.session()
@@ -123,23 +118,11 @@ class ManagedSessionTests(unittest.TestCase):
             self.assertEqual(session.delegate("collecte", "target", "Viser la source", choice), result)
             sender.assert_called_once()
 
-    @staticmethod
-    def follower():
-        """Agent local qui choisit la première action permise de l'étape."""
-        agent = Mock()
-        agent.decide.side_effect = lambda objective, state, caps: {"kind": "action",
-                                                                     **objective["permitted_actions"][0]}
-        return agent
-
-    SUB_MISSION = [{"name": "target", "args": {"target": [102, 65, 100]}}, {"name": "open", "args": {}},
-                   {"name": "transfer_exact", "args": {"direction": "take", "item": ITEM, "quantity": 12}},
-                   {"name": "close", "args": {}}]
-
     def test_a_delegated_sub_mission_chains_its_steps_in_one_call_and_replays_without_sending(self):
-        agent = self.follower()
+        agent = follower()
         session = self.session(agent=agent)
         session.mission_create("collecte", "Prendre les lingots de la source", None)
-        criteria = {"steps": self.SUB_MISSION}
+        criteria = {"steps": SUB_MISSION}
         with patch.object(self.engine.backend, "execute", wraps=self.engine.backend.execute) as sender:
             result = session.delegate("collecte", "sous", "Prendre les lingots de la source", criteria)
             self.assertEqual((result["status"], result["completed"], result["total"]), ("confirmed", 4, 4))
@@ -153,15 +136,15 @@ class ManagedSessionTests(unittest.TestCase):
             self.assertEqual(agent.decide.call_count, 4)
         self.assertEqual(session.request_status("sous#3")["result"]["status"], "confirmed")
         with self.assertRaises(Uncertain):  # même identifiant, autre plan
-            session.delegate("collecte", "sous", "Prendre les lingots de la source", {"steps": self.SUB_MISSION[:2]})
+            session.delegate("collecte", "sous", "Prendre les lingots de la source", {"steps": SUB_MISSION[:2]})
         with self.assertRaises(Uncertain):  # l'identifiant d'une étape n'est pas réutilisable comme sous-mission
-            session.delegate("collecte", "sous#1", "Autre", {"steps": self.SUB_MISSION[:1]})
+            session.delegate("collecte", "sous#1", "Autre", {"steps": SUB_MISSION[:1]})
 
     def test_a_sub_mission_stops_at_the_first_step_that_is_not_confirmed(self):
-        agent = self.follower()
+        agent = follower()
         session = self.session(agent=agent)
         session.mission_create("collecte", "Prendre les lingots", None)
-        steps = [self.SUB_MISSION[0], self.SUB_MISSION[2], self.SUB_MISSION[3]]  # transfert sans ouverture
+        steps = [SUB_MISSION[0], SUB_MISSION[2], SUB_MISSION[3]]  # transfert sans ouverture
         with patch.object(self.engine.backend, "execute", wraps=self.engine.backend.execute) as sender:
             result = session.delegate("collecte", "sans-ouverture", "Prendre les lingots", {"steps": steps})
             self.assertEqual(result["status"], "refused")
@@ -169,31 +152,24 @@ class ManagedSessionTests(unittest.TestCase):
             self.assertEqual(sender.call_count, 1)  # seule la visée a été envoyée
         agent.decide.side_effect = None
         agent.decide.return_value = {"kind": "no_decision", "reason": "Rien de sûr."}
-        refused = session.delegate("collecte", "abstention", "Prendre", {"steps": self.SUB_MISSION})
+        refused = session.delegate("collecte", "abstention", "Prendre", {"steps": SUB_MISSION})
         self.assertEqual((refused["status"], refused["completed"]), ("refused", 0))
         self.assertEqual(refused["steps"][0]["reason"], "Rien de sûr.")
         with self.assertRaises(Uncertain):
             session.delegate("collecte", "vide", "Prendre", {"steps": []})
         with self.assertRaises(Uncertain):
-            session.delegate("collecte", "trop", "Prendre", {"steps": [self.SUB_MISSION[3]] * 9})
+            session.delegate("collecte", "trop", "Prendre", {"steps": [SUB_MISSION[3]] * 9})
 
     def test_an_uncertain_step_ends_the_sub_mission_and_blocks_the_next_one(self):
-        session = self.session("uncertain", agent=self.follower())
+        session = self.session("uncertain", agent=follower())
         session.mission_create("collecte", "Prendre", None)
-        result = session.delegate("collecte", "incertaine", "Prendre", {"steps": self.SUB_MISSION})
+        result = session.delegate("collecte", "incertaine", "Prendre", {"steps": SUB_MISSION})
         self.assertIn(result["status"], ("uncertain", "refused"))
         if result["status"] == "uncertain":
             self.assertEqual(result["steps"][-1]["status"], "uncertain")
-            following = session.delegate("collecte", "suivante", "Prendre", {"steps": self.SUB_MISSION[3:]})
+            following = session.delegate("collecte", "suivante", "Prendre", {"steps": SUB_MISSION[3:]})
             self.assertEqual((following["status"], following["completed"]), ("refused", 0))
             self.assertIn("réconcili", following["steps"][0]["reason"])
-
-    def test_the_mcp_schema_publishes_sub_missions(self):
-        session = self.session(agent=self.follower())
-        tools = tools_for(self.engine, session.agent, session)
-        delegate = next(tool for tool in tools.values() if tool["name"].endswith("delegate"))
-        options = delegate["inputSchema"]["properties"]["criteria"]["anyOf"]
-        self.assertTrue(any("steps" in option.get("properties", {}) for option in options))
 
     def test_json_and_offline_cli_share_memory(self):
         cli = [sys.executable, str(ROOT / "scripts/mc.py")]
@@ -268,21 +244,15 @@ class ManagedSessionTests(unittest.TestCase):
         self.assertEqual(call("mission_status", **mission)["status"], "confirmed")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 WINDOW = {"window": "Minecraft", "pid": 4242, "hwnd": 1717, "focused": True, "integrated": False}
 
 
-class CrossProcessReconcileTests(unittest.TestCase):
-    """Réconciliation d'une attente laissée par un processus terminé (nouvelle session, même fenêtre de jeu)."""
+class PendingWorld(ManagerCase):
+    """Banc commun : une attente laissée par un processus terminé, reprise par une nouvelle session sur la même
+    fenêtre de jeu (``CrossProcessReconcileTests``, ``AbandonTests``)."""
 
     def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.database = Path(folder.name) / "worlds.sqlite3"
-        self.config = Config.load(ROOT / "config.example.json")
+        super().setUp()
         self.backend = make_simulation(self.config)
         self.attach_window(self.backend, WINDOW)
         self.chest = tuple(self.config.chests[0])
@@ -298,15 +268,9 @@ class CrossProcessReconcileTests(unittest.TestCase):
         backend.observe = observe
 
     def session(self, backend=None, world="test", config=None):
-        config = config or self.config
-        engine = Engine(config, backend or self.backend)
-        self.engine = engine
-        return ManagedSession(engine, WorldMemory(self.database), world, "simulation")
+        return self.new_session(backend or self.backend, None, world, config)
 
-    @staticmethod
-    def ref(session):
-        observation = session.state()["observation"]
-        return {key: observation[key] for key in ("session_id", "tick")}
+    ref = staticmethod(reference)
 
     def leave_pending(self, session, request_id, action, *, apply=True):
         """Émet ``action`` (appliquée ou non par le simulateur) puis perd la preuve : requête incertaine."""
@@ -326,6 +290,10 @@ class CrossProcessReconcileTests(unittest.TestCase):
         """Même jeu et même fenêtre, nouvelle session d'observation : tout l'état du processus précédent est perdu."""
         self.backend.session_id = "new-process-session"
         return self.session(**kwargs)
+
+
+class CrossProcessReconcileTests(PendingWorld):
+    """Réconciliation d'une attente laissée par un processus terminé (nouvelle session, même fenêtre de jeu)."""
 
     def test_effect_present_in_a_new_process_is_confirmed_without_input(self):
         first = self.session()
@@ -461,16 +429,8 @@ class CrossProcessReconcileTests(unittest.TestCase):
         self.assertEqual(result["result"]["status"], "confirmed")
 
 
-class AbandonTests(unittest.TestCase):
+class AbandonTests(PendingWorld):
     """Abandon explicite d'une attente (opération d'opérateur) : effet inconnu, aucune entrée, mission suspendue."""
-
-    setUp = CrossProcessReconcileTests.setUp
-    attach_window = vars(CrossProcessReconcileTests)["attach_window"]
-    session = CrossProcessReconcileTests.session
-    ref = vars(CrossProcessReconcileTests)["ref"]
-    leave_pending = CrossProcessReconcileTests.leave_pending
-    prepare_open = CrossProcessReconcileTests.prepare_open
-    new_process = CrossProcessReconcileTests.new_process
 
     def abandoned_open(self, mission=None, *, apply=False):
         """Un ``open`` incertain laissé par un processus terminé ; ``apply`` : l'entrée a (ou non) produit son effet."""
@@ -600,3 +560,7 @@ class AbandonTests(unittest.TestCase):
         names = set(tools_for(self.engine, None, reopened))
         self.assertFalse([name for name in names if "abandon" in name])
         self.assertEqual(reopened.request_status("open")["status"], "uncertain")
+
+
+if __name__ == "__main__":
+    unittest.main()

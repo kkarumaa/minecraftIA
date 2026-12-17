@@ -2,7 +2,8 @@
 
 Mémoire SQLite temporaire, aucune fenêtre, aucune entrée Windows : ``reports/`` n'est jamais touché."""
 
-import importlib.util
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -10,22 +11,17 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
+from cli_support import shared_cli
 from minecraftia.memory import WorldMemory
 
 SCRIPT = ROOT / "scripts" / "mc.py"
 WORLD, DIMENSION = "screen.essai", "minecraft:overworld"
-
-
-def load_cli():
-    spec = importlib.util.spec_from_file_location("mc_cli_abandon", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class AbandonCommandTests(unittest.TestCase):
@@ -35,7 +31,7 @@ class AbandonCommandTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.reports = self.folder / "reports"
         self.memory = WorldMemory(self.folder / "worlds.sqlite3")
-        self.cli = load_cli()
+        self.cli = shared_cli()
         self.out = []
         action = {"name": "open", "args": {}}
         request = {"op": "mission_execute", "mission_id": "m1", "action": action,
@@ -119,9 +115,11 @@ class AbandonCommandTests(unittest.TestCase):
 
     def test_command_is_reachable_only_from_the_operator_cli(self):
         for command in ("json", "mcp"):
-            done = subprocess.run([sys.executable, str(SCRIPT), command, "--world", "w", "--request-id", "x"],
-                                  capture_output=True, text=True, timeout=60, input="")
-            self.assertNotEqual(done.returncode, 0)
+            with self.subTest(command), mock.patch.object(
+                    sys, "argv", ["mc.py", command, "--world", "w", "--request-id", "x"]):
+                with self.assertRaises(SystemExit) as refused, contextlib.redirect_stderr(io.StringIO()):
+                    self.cli.main()
+                self.assertNotEqual(refused.exception.code, 0)
         done = subprocess.run([sys.executable, str(SCRIPT), "abandon", "--help"], capture_output=True, text=True,
                               timeout=60)
         self.assertEqual(done.returncode, 0)
