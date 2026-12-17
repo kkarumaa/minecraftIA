@@ -1392,3 +1392,11 @@ Le garage de la preuve n'apparaît pas dans ces comptes : sur le coffre simulé,
 - Un arrêt d'urgence levé pendant le déplacement du survol rend `refused / stopped` (aucune entrée émise) au lieu de lever `Stopped`.
 
 **À mesurer en jeu.** Le nombre réel de déplacements et la durée d'un transfert avec infobulle ; l'âge de la trame survolée au moment de la décision (infobulle lue sur la première trame, seconde trame prise ensuite) contre `max_capture_age` ; la latence d'affichage de l'infobulle à 2752×1104 (valeurs 0,5 s et 6 trames) ; l'absence de refus `stale_capture` malgré la lecture d'infobulle ; le comportement avec une grande infobulle qui masque le menu sur la trame survolée (refus comme avant) ; les transferts, fabrications, cuissons et poses aux échelles 2, 3 et 4.
+
+### 10.78 Garde du clic en un passage et fabrication en lots : essai en jeu
+
+Essai du 2026-12-17 autorisé par le joueur, sur `ac2d586` : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), même scène que 10.76. Sous-mission `craft` 5 entonnoirs par `delegate` : **`succeeded`** en 18,7 s, aucun refus de garde (`stale_capture`, `tooltip_unreadable`, `frames_discordant` absents), aucun fichier d’arrêt.
+
+- **Transfert avec infobulle en un passage** : décision → infobulle confirmée sur la trame survolée (0,11 s) → Maj + clic (0,38 s) → preuve garée (0,43 s), soit ≈ 0,8 s par transfert contre ≈ 1,7 s en 10.76, le pointeur n’allant qu’une fois sur la case.
+- **Fabrication en lots dans Minecraft** : 40 planches avec 35 cases libres et taille inconnue → refus du lot entier (`room_insufficient`, sans clic), puis lot de 8 fabrications (32 planches) prouvé, puis 2 (8 planches) ; ensuite 5 coffres (40 planches) et 5 entonnoirs, chaque lot prouvé par la lecture exacte.
+- Restent à mesurer : grande infobulle masquant le menu, regarage après un refus en jeu, autres échelles, Forge 1.20.1, serveur.
