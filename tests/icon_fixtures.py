@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import screen_fixtures as fx
 from minecraftia.screen_contracts import Rect
+from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
 from minecraftia.screen_observation import NOT_READ, Field, Source
 from minecraftia.screen_profile import ClientProfile
 
@@ -103,3 +104,13 @@ def client_profile(scale=2, packs=("vanilla",), language="en_us", version="1.20.
         resolution=(1280, 720), version=config(version), language=config(language),
         gui_scale=Field.valid(scale, Source.DERIVED, 1.0, None, "test"),
         resource_packs=config(tuple(packs)) if packs is not None else NOT_READ)
+
+
+def learned_reader(item, frame, rect, scale=2):
+    """Lecteur d'empreintes qui ne connaît que l'icône de ``rect`` (dans ``frame``), apprise comme ``item``."""
+    profile = client_profile(scale)
+    geometry = IconGeometry(scale)
+    calibration = IconCalibration.empty(profile, geometry)
+    probe = FingerprintIconReader(geometry, calibration)
+    calibration = calibration.with_item(probe.fingerprint(frame, rect).exact, item)
+    return FingerprintIconReader(geometry, calibration, profile=profile)

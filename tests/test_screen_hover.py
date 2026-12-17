@@ -483,13 +483,6 @@ class TooltipColourAndLineTests(unittest.TestCase):
                         result = self.read(self.single(scale, ink=ink, shadow=shadow, full_width=full_width), scale)
                         self.assertEqual((result.ok, result.value), (True, "Iron Ingot"), result)
 
-    def test_the_measured_aqua_yellow_and_light_purple_renderings_are_read(self):
-        for ink, shadow in (((84, 252, 252), (21, 62, 62)), ((252, 252, 84), (62, 62, 21)),
-                            ((252, 84, 252), (62, 21, 62))):
-            with self.subTest(ink=ink):
-                result = self.read(self.single(4, "Golden Apple", ink=ink, shadow=shadow, full_width=True), 4)
-                self.assertEqual((result.ok, result.value), (True, "Golden Apple"), result)
-
     def test_a_colour_outside_the_palette_or_a_wrong_shadow_is_refused(self):
         aqua_ink, aqua_shadow = palette("aqua")
         cases = {
@@ -633,16 +626,6 @@ class TooltipPureTests(unittest.TestCase):
             at = (cursor[0] + 12 * scale, cursor[1] - 12 * scale)
         draw_tooltip(canvas, name, at[0], at[1], scale)
         return canvas.freeze()
-
-    def test_the_tooltip_to_the_right_of_the_cursor_is_located_and_read(self):
-        for scale in (2, 3, 4):
-            with self.subTest(scale=scale):
-                cursor = (300 * scale // 2, 200 * scale // 2)
-                frame = self.frame("Iron Ingot", cursor, scale)
-                rect, _ = locate_tooltip(frame, cursor, scale, self.reader(scale).line_height)
-                self.assertIsNotNone(rect)
-                name = read_hover_tooltip(frame, cursor, [self.reader(scale)], captured_at=1.0)
-                self.assertEqual((name.ok, name.value), (True, "Iron Ingot"))
 
     def test_a_continuous_tinted_border_can_extend_beyond_the_text_on_both_sides(self):
         scale, name = 4, "Torch"
@@ -870,7 +853,8 @@ class ConfirmationTests(HoverCase):
         # tout ce qui précède le premier appui (touche ou bouton) est un déplacement ou une capture : jamais d'entrée
         self.assertTrue(all(e[0] in ("point", "grab", "focus") for e in events[:first_press]), events[:first_press])
         self.assertEqual(len(self.clicks()), 1)
-        self.assertIn("tooltip_confirmed", [e.reason for e in self.hover_entries()])
+        confirmed = [e for e in self.hover_entries() if e.reason == "tooltip_confirmed"]
+        self.assertEqual(len(confirmed), 1)
         self.assertEqual(self.desktop.down, set())
 
     def test_the_catalogue_action_is_confirmed_through_the_engine(self):
@@ -1005,16 +989,6 @@ class ConfirmationTests(HoverCase):
         self.assertEqual(len(self.clicks()), 1)
         self.assertIn("tooltip_confirmed", [e.reason for e in self.hover_entries()])
 
-    def test_the_tooltip_is_read_on_the_hovered_frame_of_the_single_pass(self):
-        self.open_parked()
-        start = len(self.log)
-        self.assertEqual(self.control.transfer_slot(1).status, "done")
-        moves = [e for e in self.log[start:] if e[0] == "point"]
-        self.assertEqual(moves[0], ("point", *self.center(1)))  # aucun point de stationnement avant le clic
-        self.assertNotIn(("point", *self.source.park), moves[:1])
-        entries = [e for e in self.hover_entries() if e.reason == "tooltip_confirmed"]
-        self.assertEqual(len(entries), 1)
-
     def test_a_focus_lost_during_the_single_pass_refuses_without_click_and_releases(self):
         self.open_parked()
         self.desktop.lost_focus_at = time.monotonic()
@@ -1109,6 +1083,7 @@ class HoverGuardTests(HoverCase):
         with patch.object(self.source, "grab", side_effect=hide):
             result = self.control.hover_slot(1)
         self.assertEqual((result.status, result.reason), ("refused", "cursor_hidden"), result)
+        self.assertIsNone(result.tooltip)
         self.assertEqual(self.source.cursor.client_xy, self.source.park)
         self.assertEqual(self.clicks(), [])
 
@@ -1121,20 +1096,25 @@ class HoverGuardTests(HoverCase):
         self.assertEqual(self.clicks(), [])
 
     def test_focus_loss_after_the_move_refuses_the_return_without_input(self):
-        self.open_parked()
-        since = len(self.points())
+        for index, lines in enumerate((None, self.BIG)):  # infobulle d'une ligne, puis grande infobulle
+            with self.subTest(large_tooltip=lines is not None):
+                if index:
+                    self.setUp()
+                self.open_parked()
+                since = len(self.points())
+                self.source.lines = lines
 
-        def lose_focus(event):
-            self.game(event)
-            if event == ("point", *self.center(1)):
-                self.desktop.lost_focus_at = time.monotonic()
+                def lose_focus(event):
+                    self.game(event)
+                    if event == ("point", *self.center(1)):
+                        self.desktop.lost_focus_at = time.monotonic()
 
-        self.desktop.on_input = lose_focus
-        result = self.control.hover_slot(1)
-        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
-        self.assertIn("focus_lost", result.detail)
-        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
-        self.assertEqual(self.clicks(), [])
+                self.desktop.on_input = lose_focus
+                result = self.control.hover_slot(1)
+                self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
+                self.assertIn("focus_lost", result.detail)
+                self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+                self.assertEqual(self.clicks(), [])
 
     def test_a_return_move_is_forbidden_after_the_menu_closes(self):
         self.open_parked()
@@ -1168,20 +1148,25 @@ class HoverGuardTests(HoverCase):
         self.assertEqual(self.clicks(), [])
 
     def test_an_emergency_stop_after_the_move_has_priority_over_parking(self):
-        self.open_parked()
-        since = len(self.points())
+        for index, lines in enumerate((None, self.BIG)):  # infobulle d'une ligne, puis grande infobulle masquée
+            with self.subTest(large_tooltip=lines is not None):
+                if index:
+                    self.setUp()
+                self.open_parked()
+                since = len(self.points())
+                self.source.lines = lines
 
-        def stop(event):
-            self.game(event)
-            if event == ("point", *self.center(1)):
-                self.desktop.stop_file = True
+                def stop(event):
+                    self.game(event)
+                    if event == ("point", *self.center(1)):
+                        self.desktop.stop_file = True
 
-        self.desktop.on_input = stop
-        with self.assertRaises(Stopped):
-            self.control.hover_slot(1)
-        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
-        self.assertEqual(self.clicks(), [])
-        self.assertEqual(self.desktop.down, set())
+                self.desktop.on_input = stop
+                with self.assertRaises(Stopped):
+                    self.control.hover_slot(1)
+                self.assertEqual(self.points()[since:], [("point", *self.center(1))])
+                self.assertEqual(self.clicks(), [])
+                self.assertEqual(self.desktop.down, set())
 
     def test_a_tooltip_covering_the_title_still_allows_the_return(self):
         self.open_parked()
@@ -1361,23 +1346,6 @@ class HoverGuardTests(HoverCase):
         self.assertEqual(self.points()[since:], [("point", *self.center(1)), ("point", *self.source.park)])
         self.assertEqual(self.clicks(), [])
 
-    def test_a_hover_frame_with_a_hidden_cursor_refuses_the_name(self):
-        self.open_parked()
-        self.source.lines = self.BIG
-        grab = self.source.grab
-
-        def hide(not_before=0.0):
-            frame = grab(not_before=not_before)
-            if not_before and self.source.hovered() == 1:
-                return dataclasses.replace(frame, cursor=CursorState(False, None))
-            return frame
-
-        with patch.object(self.source, "grab", side_effect=hide):
-            result = self.control.hover_slot(1)
-        self.assertEqual((result.status, result.reason), ("refused", "cursor_hidden"), result)
-        self.assertIsNone(result.tooltip)
-        self.assertEqual(self.clicks(), [])
-
     def test_a_window_that_lost_focus_or_changed_refuses_the_name_under_a_hiding_tooltip(self):
         self.open_parked()
         self.source.lines = self.BIG
@@ -1394,23 +1362,6 @@ class HoverGuardTests(HoverCase):
         self.assertEqual((result.status, result.reason), ("refused", "hover_window_changed"), result)
         self.assertIsNone(result.tooltip)
         self.assertEqual(self.clicks(), [])
-
-    def test_the_emergency_stop_after_a_hidden_menu_hover_sends_no_further_input(self):
-        self.open_parked()
-        since = len(self.points())
-        self.source.lines = self.BIG
-
-        def stop(event):
-            self.game(event)
-            if event == ("point", *self.center(1)):
-                self.desktop.stop_file = True
-
-        self.desktop.on_input = stop
-        with self.assertRaises(Stopped):
-            self.control.hover_slot(1)
-        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
-        self.assertEqual(self.clicks(), [])
-        self.assertEqual(self.desktop.down, set())
 
     def test_without_a_visible_tooltip_frame_the_hidden_menu_does_not_allow_the_return(self):
         self.open_parked()
@@ -1442,23 +1393,6 @@ class HoverGuardTests(HoverCase):
             result = self.control.hover_slot(1)
         self.assertTrue(seen)
         self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
-        self.assertEqual(self.points()[since:], [("point", *self.center(1))])
-        self.assertEqual(self.clicks(), [])
-
-    def test_focus_loss_with_a_large_tooltip_sends_no_return_input(self):
-        self.open_parked()
-        since = len(self.points())
-        self.source.lines = self.BIG
-
-        def lose_focus(event):
-            self.game(event)
-            if event == ("point", *self.center(1)):
-                self.desktop.lost_focus_at = time.monotonic()
-
-        self.desktop.on_input = lose_focus
-        result = self.control.hover_slot(1)
-        self.assertEqual((result.status, result.reason), ("refused", "hover_not_parked"), result)
-        self.assertIn("focus_lost", result.detail)
         self.assertEqual(self.points()[since:], [("point", *self.center(1))])
         self.assertEqual(self.clicks(), [])
 

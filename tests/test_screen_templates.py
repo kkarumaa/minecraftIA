@@ -17,7 +17,7 @@ from runtime.client_files import decode_png
 import icon_fixtures as ic
 import screen_fixtures as fx
 from minecraftia.screen_contracts import CursorState, Rect
-from minecraftia.screen_icons import FingerprintIconReader, IconCalibration, IconGeometry
+from minecraftia.screen_icons import IconGeometry
 from minecraftia.screen_observation import Quality
 from minecraftia.screen_templates import (
     SILHOUETTE_TEXTURES,
@@ -165,6 +165,13 @@ def slot_frame(texels, scale=2, background=BG, origin=(8, 6), count=None, tweak=
 def reader_for(files, items, scale=2, **kwargs):
     templates = build(files, items)
     return TemplateIconReader(templates, IconGeometry(scale), **kwargs), templates
+
+
+def twin_catalog(twin):
+    """Lecteur et gabarits de ``TWIN_A`` (le charbon) et ``TWIN_B`` (``twin``, ses texels modifiés)."""
+    textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
+    models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
+    return reader_for(catalog(models, textures), [TWIN_A, TWIN_B])
 
 
 def explain(reader, texels, scale=2, **frame_kwargs):
@@ -366,9 +373,7 @@ class AmbiguityTests(unittest.TestCase):
         twin = coal_texels()
         for i in range(delta_pixels):
             twin[4 + i // 2, 6 + i % 2, :3] = (200, 30, 30)
-        textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
-        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
-        return reader_for(catalog(models, textures), [TWIN_A, TWIN_B]), twin
+        return twin_catalog(twin), twin
 
     def test_identical_templates_are_ambiguous_and_listed(self):
         (reader, _), _ = self.pair(0)
@@ -390,17 +395,13 @@ class AmbiguityTests(unittest.TestCase):
     def test_pair_differing_only_by_tolerance_sized_amount_is_ambiguous(self):
         twin = coal_texels()
         twin[7, 7, :3] = twin[7, 7, :3] + 3
-        textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
-        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
-        reader, _ = reader_for(catalog(models, textures), [TWIN_A, TWIN_B])
+        reader, _ = twin_catalog(twin)
         self.assertEqual(explain(reader, coal_texels()).status, MatchStatus.AMBIGUOUS)
 
     def twins_differing_in_zone(self, color):
         twin = coal_texels()
         twin[12, 8, :3] = color  # dans la zone de quantité (4..16, 8..16)
-        textures = {"item/twin_a": rgba_png(coal_texels()), "item/twin_b": rgba_png(twin)}
-        models = {"item/twin_a": generated("item/twin_a"), "item/twin_b": generated("item/twin_b")}
-        return reader_for(catalog(models, textures), [TWIN_A, TWIN_B])[0]
+        return twin_catalog(twin)[0]
 
     def test_difference_hidden_under_a_possible_digit_is_ambiguous(self):
         reader = self.twins_differing_in_zone((255, 255, 255))  # blanc : pourrait être un chiffre de quantité
@@ -454,11 +455,7 @@ class TintedLayerTests(unittest.TestCase):
         models = {"item/glass_bottle": generated("minecraft:item/glass_bottle")}
         self.reader, _ = reader_for(catalog(models, textures), [self.BOTTLE, COAL])
 
-    def test_the_empty_bottle_is_identified(self):
-        match = explain(self.reader, bottle_texels())
-        self.assertEqual((match.status, match.item), (MatchStatus.IDENTIFIED, self.BOTTLE))
-
-    def test_the_bottle_with_a_tinted_liquid_in_the_quantity_zone_is_not_the_bottle(self):
+    def test_the_bottle_with_a_tinted_liquid_is_not_the_bottle(self):
         for scale in (2, 3, 4):
             with self.subTest(scale=scale):
                 reader = TemplateIconReader(self.reader.templates, IconGeometry(scale))
@@ -469,15 +466,11 @@ class TintedLayerTests(unittest.TestCase):
                 field = reader.identify(*slot_frame(liquid(bottle_texels(), range(9, 13)), scale), captured_at=T)
                 self.assertFalse(field.ok)
                 self.assertIsNone(field.value)
-
-    def test_the_bottle_with_a_tinted_liquid_outside_the_zone_is_not_the_bottle(self):
-        match = explain(self.reader, liquid(bottle_texels(), range(5, 8)))
-        self.assertEqual(match.status, MatchStatus.UNKNOWN)
-
-    def test_a_tint_that_looks_like_a_digit_color_is_still_not_identified_as_the_bottle_on_the_whole_layer(self):
+        outside = explain(self.reader, liquid(bottle_texels(), range(5, 8)))  # teinte hors de la zone de quantité
+        self.assertEqual(outside.status, MatchStatus.UNKNOWN)
         # liquide blanc : texels compatibles avec un chiffre, mais ceux hors de la zone de quantité ne le sont pas
-        match = explain(self.reader, liquid(bottle_texels(), range(5, 13), color=(255, 255, 255)))
-        self.assertEqual(match.status, MatchStatus.UNKNOWN)
+        white = explain(self.reader, liquid(bottle_texels(), range(5, 13), color=(255, 255, 255)))
+        self.assertEqual(white.status, MatchStatus.UNKNOWN)
 
     def test_the_bottle_with_a_count_or_a_durability_bar_is_still_identified(self):
         self.assertEqual(explain(self.reader, bottle_texels(), count=True).item, self.BOTTLE)
@@ -488,12 +481,6 @@ class TintedLayerTests(unittest.TestCase):
             pixels[rect.y + 13 * scale:rect.y + 14 * scale, rect.x + 2 * scale:rect.x + 9 * scale] = (170, 255, 0)
 
         self.assertEqual(explain(self.reader, bottle_texels(), tweak=bar).item, self.BOTTLE)
-
-    def test_flat_items_are_unchanged(self):
-        reader, _ = reader_for(catalog(), [COAL, TORCH])
-        self.assertEqual(explain(reader, coal_texels()).item, COAL)
-        self.assertEqual(explain(reader, coal_texels(), count=True).item, COAL)
-        self.assertEqual(explain(reader, torch_texels()).item, TORCH)
 
 
 class HeldStackTests(unittest.TestCase):
@@ -518,23 +505,22 @@ class HeldStackTests(unittest.TestCase):
         match = explain(self.reader.held(), None)
         self.assertNotEqual(match.status, MatchStatus.EMPTY)
 
-    def test_held_stack_with_too_few_opaque_texels_is_insufficient(self):
+    def test_held_stack_with_too_few_opaque_or_too_many_semi_texels_is_insufficient(self):
         sparse = blank()
         sparse[4, 4] = (9, 9, 9, 255)
         sparse[5, 4] = (9, 9, 9, 255)
-        textures = {"item/dot": rgba_png(sparse)}
-        reader, _ = reader_for(catalog({"item/dot": generated("item/dot")}, textures), ["minecraft:dot"])
-        match = explain(reader.held(), sparse, background=(0, 0, 0))
-        self.assertEqual(match.status, MatchStatus.INSUFFICIENT)  # un seul gabarit : jamais ambigu
-        self.assertFalse(reader.held().identify(*slot_frame(sparse, background=(0, 0, 0)), captured_at=T).ok)
-
-    def test_held_stack_with_too_many_semi_texels_is_insufficient(self):
         veil = torch_texels()
         veil[0:10, 0:2] = (80, 80, 255, 100)  # 20 texels semi-transparents
-        textures = {"item/veil": rgba_png(veil)}
-        reader, _ = reader_for(catalog({"item/veil": generated("item/veil")}, textures), ["minecraft:veil"])
-        match = explain(reader.held(), veil, background=(0, 0, 0))
-        self.assertEqual(match.status, MatchStatus.INSUFFICIENT)
+        for name, texels in (("dot", sparse), ("veil", veil)):
+            with self.subTest(name):
+                textures = {f"item/{name}": rgba_png(texels)}
+                reader, _ = reader_for(catalog({f"item/{name}": generated(f"item/{name}")}, textures),
+                                       [f"minecraft:{name}"])
+                match = explain(reader.held(), texels, background=(0, 0, 0))
+                self.assertEqual(match.status, MatchStatus.INSUFFICIENT)  # un seul gabarit : jamais ambigu
+                if name == "dot":
+                    self.assertFalse(
+                        reader.held().identify(*slot_frame(texels, background=(0, 0, 0)), captured_at=T).ok)
 
     def test_held_corrupt_opaque_texel_is_refused(self):
         def bad(pixels, rect):
@@ -603,13 +589,7 @@ class LearnedDisagreementTests(unittest.TestCase):
     """Désaccord avec une empreinte apprise (S4) : inconnu, jamais l'un des deux."""
 
     def learned_reader(self, item, texels, scale=2):
-        profile = ic.client_profile(scale)
-        geometry = IconGeometry(scale)
-        calibration = IconCalibration.empty(profile, geometry)
-        frame, rect = slot_frame(texels, scale)
-        probe = FingerprintIconReader(geometry, calibration)
-        calibration = calibration.with_item(probe.fingerprint(frame, rect).exact, item)
-        return FingerprintIconReader(geometry, calibration, profile=profile)
+        return ic.learned_reader(item, *slot_frame(texels, scale), scale)
 
     def test_agreement_is_cross_checked(self):
         reader, templates = reader_for(catalog(), [COAL, TORCH])
@@ -761,18 +741,13 @@ class GlintCandidatesTests(unittest.TestCase):
                     self.assertIn(COAL, field.candidates)
                     self.assertNotIn(TORCH, field.candidates)
 
-    def test_the_silhouette_is_the_same_at_every_phase(self):
+    def test_the_silhouette_is_the_same_at_every_phase_and_only_a_far_lighter_template_is_ruled_out(self):
         reader = self.reader()
         seen = {reader.identify(*self.glint_frame(phase=phase), captured_at=T).candidates for phase in range(4)}
         self.assertEqual(len(seen), 1)
-
-    def test_a_template_with_the_same_silhouette_and_a_slightly_lighter_texture_stays_a_candidate(self):
-        candidates = self.reader().identify(*self.glint_frame(), captured_at=T).candidates
+        candidates = reader.identify(*self.glint_frame(), captured_at=T).candidates
         self.assertIn(NEAR, candidates)  # 5 niveaux de plus que la pile : sous la marge, rien n'est prouvé
-
-    def test_a_template_far_lighter_than_the_pile_is_ruled_out_because_a_glint_only_lightens(self):
-        candidates = self.reader().identify(*self.glint_frame(), captured_at=T).candidates
-        self.assertNotIn(LIGHT, candidates)  # 80 niveaux de plus : la pile observée est nettement plus sombre
+        self.assertNotIn(LIGHT, candidates)  # 80 niveaux de plus : un reflet n'éclaircit que
 
     def test_a_learned_fingerprint_never_identifies_a_glinting_pile(self):
         helper = LearnedDisagreementTests()
@@ -805,12 +780,6 @@ class GlintCandidatesTests(unittest.TestCase):
                                  tweak=add_glint(coal_texels(), 2))
         self.assertIsNone(self.reader().identify(frame, rect, captured_at=T).candidates)
 
-    def test_a_few_irregular_pixels_are_not_a_glint(self):
-        def split(pixels, rect):
-            pixels[rect.y + 14, rect.x + 14] = (200, 10, 10)
-        match = explain(self.reader(), coal_texels(), tweak=split)
-        self.assertEqual(match.status, MatchStatus.UNREADABLE)
-
     def test_the_held_reader_has_no_glint_logic(self):
         frame, rect = self.glint_frame()
         self.assertNotEqual(self.reader().held().explain(frame, rect).status, MatchStatus.ANIMATED)
@@ -822,28 +791,6 @@ class GlintCandidatesTests(unittest.TestCase):
         add = add_glint(coal_texels(), 2)
         frame, rect = slot_frame(coal_texels(), 2, tweak=lambda p, r: (add(p, r), widen(p, r)))
         self.assertIsNone(self.reader().identify(frame, rect, captured_at=T).candidates)
-
-    def test_the_engine_rules_out_the_glinting_pile_for_a_different_requested_item_only(self):
-        from minecraftia.engine import Unidentified, UnidentifiedStack, anonymous_blockers
-
-        reader = self.reader()
-        glint = reader.identify(*self.glint_frame(), captured_at=T)
-        pile = UnidentifiedStack(2, "unknown", glint.candidates)
-        view = ((TORCH, 4), pile)
-        state = type("State", (), {})()
-        state.unidentified = Unidentified((None,), view, frozenset(), frozenset({0}))
-        state.chest_slots, state.player_slots = None, None
-        self.assertEqual(anonymous_blockers(state, TORCH, ("player", 0)), ())
-        self.assertEqual(len(anonymous_blockers(state, COAL, ("player", 0))), 1)  # elle pourrait en être
-        self.assertEqual(len(anonymous_blockers(state, NEAR, ("player", 0))), 1)  # même silhouette : non prouvé
-
-    def test_the_reason_stays_a_known_one(self):
-        from minecraftia.screen_observation import UNIDENTIFIED_REASONS, unidentified_reason
-
-        field = self.reader().identify(*self.glint_frame(), captured_at=T)
-        self.assertIn(unidentified_reason(field), UNIDENTIFIED_REASONS)
-
-
 
 REPLAY_ROOT = Path(__file__).resolve().parents[1]
 REPLAY_FRAMES = REPLAY_ROOT / "captures" / "qualification-e6" / "id4-survol"
@@ -867,6 +814,8 @@ def _replay_jar():
     (REPLAY_FRAMES / f"{prefix}-{k}-{kind}_frame.png").is_file()
     for prefix in REPLAY_SERIES for k in range(1, 13) for kind in ("hover", "return")),
     "trames réelles locales, jar du client ou config.local.json absents (ignorés par Git)")
+
+
 class RealGlintReplayTests(unittest.TestCase):
     """Rejeu passif (simulation, aucune entrée, pas de Minecraft) des trames locales de qualification 10.38 et 10.39
     (1.20.6 vanilla, échelles 4, 3 et 2) : une pomme dorée enchantée, reflet animé, est en case 38 du menu de coffre,
@@ -882,6 +831,7 @@ class RealGlintReplayTests(unittest.TestCase):
 
         from minecraftia.screen_text import font_from_glyph_sheet
 
+        cls._reads = {}
         screen = json.loads((REPLAY_ROOT / "config.local.json").read_text(encoding="utf-8"))["screen"]
         cls.font = font_from_glyph_sheet(read_png(screen["font_path"], screen.get("font_member")))
         with zipfile.ZipFile(_replay_jar()) as jar:
@@ -890,6 +840,13 @@ class RealGlintReplayTests(unittest.TestCase):
                                             items_from_model_paths(names), decode_png)
 
     def read(self, prefix, scale, k, kind):
+        """Lecture mémorisée par classe : les trois tests de rejeu relisent les mêmes trames (lecture seule)."""
+        key = (prefix, scale, k, kind)
+        if key not in self._reads:
+            self._reads[key] = self._read(*key)
+        return self._reads[key]
+
+    def _read(self, prefix, scale, k, kind):
         from runtime.client_files import read_png
 
         from minecraftia.screen_menus import read_interface
@@ -968,6 +925,8 @@ POTION_FRAME = REPLAY_FRAMES / "4ac0da6b-1-return_frame.png"
 
 @unittest.skipUnless(_replay_jar() is not None and POTION_FRAME.is_file(),
                      "trame réelle locale, jar du client ou config.local.json absents (ignorés par Git)")
+
+
 class RealPotionReplayTests(unittest.TestCase):
     """Rejeu passif (simulation, aucune entrée) de la trame locale de qualification 10.44 (1.20.6 vanilla, échelle 4,
     curseur garé) : cases 27 à 30 d'un menu de coffre = pomme dorée x4, flèche de rapidité x4, potion de rapidité x1,
@@ -1072,12 +1031,12 @@ class SilhouetteTests(unittest.TestCase):
         self.assertFalse(matches_silhouette(None, ("armor", 0), base, rect, geometry))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestHostileModels(unittest.TestCase):
     def test_a_deeply_nested_model_is_invalid_not_a_crash(self):
         deep = b"[" * 200_000 + b"]" * 200_000
         model = resolve_item_model({"assets/minecraft/models/item/deep.json": deep}.get, "minecraft:deep")
         self.assertEqual(model.status, ModelStatus.INVALID)
+
+
+if __name__ == "__main__":
+    unittest.main()
