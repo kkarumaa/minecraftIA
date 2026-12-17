@@ -2,7 +2,7 @@
 
 **Statut : proposition à valider avec le joueur**, aucune implémentation. Les décisions marquées DP attendent son accord (section [Questions pour le joueur](#questions-pour-le-joueur)). Spécification de mission concernée : [collecte de la ferme à fer](../tasks/collect_iron_farm_materials.md). Suivi : [etat.md](pilotage/etat.md) (exigence E6, « Marche et sommeil restent à faire »).
 
-Révision du 2026-12-17 : la première proposition (pas d’un bloc, arrêt et lecture après chaque pas, accroupi partout, trajets déclarés obligatoires) était trop lente (≈ 25 s pour 20 blocs). Sur remarque du joueur, elle est remplacée par un **balayage du terrain par F3** suivi d’une **marche continue surveillée**, l’accroupissement n’étant décidé que près des bords.
+Révision du 2026-12-17 : la première proposition (pas d’un bloc, arrêt et lecture après chaque pas, accroupi partout, trajets déclarés obligatoires) était trop lente (≈ 25 s pour 20 blocs). Sur remarque du joueur, elle est remplacée par un **balayage du terrain par F3** suivi d’une **marche continue surveillée**, l’accroupissement n’étant décidé que près des bords. Le joueur accepte de commencer par cette approche, avec une réserve, et demande d’**enregistrer le monde au fur et à mesure de sa découverte** pour gagner du temps : la carte du terrain devient persistante dès le premier lot (DP9).
 
 ## Pourquoi maintenant
 
@@ -50,7 +50,18 @@ En tournant la caméra d’un mouvement continu, chaque trame capturée pendant 
 | DP6 | **Preuve d’un tronçon** : lecture complète distincte après l’arrêt (deux trames concordantes ⇒ joueur immobile), position à la tolérance de la fin prévue, `y` attendu, dans la zone ; sinon le tronçon est incertain et aucun nouveau tronçon ne part. |
 | DP7 | **Démarrage hors de l’origine** : position lue dans la zone ; l’origine reste le centre du rayon et un but possible de `navigate`. |
 | DP8 | **Nuit** : règle existante conservée (de nuit, seul un trajet qui rapproche du lit est permis). |
-| DP9 | **Mémoire des sondes** (lot N4) : cases sondées associées au monde, à la dimension et à la session, utilisées pour planifier sans nouveau balayage ; chaque trajet reste surveillé. Nouvelle table SQLite ⇒ migration vérifiée, à discuter. |
+| DP9 | **Carte du terrain persistante dès N1** (demande du joueur) : voir [Carte du terrain](#carte-du-terrain-enregistrée-au-fil-de-la-découverte). |
+
+## Carte du terrain enregistrée au fil de la découverte
+
+Le terrain d’une base change peu : le payer une fois par monde plutôt qu’à chaque trajet est le principal gain de temps.
+
+- **Ce qui est enregistré.** Chaque case dont l’état est prouvé : **sondée** (bloc ou fluide visé par F3 : coordonnées, type, plein, fluide ; air prouvé quand un rayon la traverse avant de toucher plus loin) ou **parcourue** (sol sous les pieds et deux cases d’air au-dessus, prouvés par une marche surveillée réussie, plus forte qu’une sonde). Pour chaque case : dernier état, date, session, nombre de confirmations, source.
+- **Où.** Nouvelle table de la mémoire SQLite existante (`reports/worlds.sqlite3`, ignorée par Git), associée au monde et à la dimension comme le reste de la mémoire ; migration additive `user_version` 3 → 4, vérifiée par test sur une base de version 3. Le protocole v1 et le format de configuration ne changent pas.
+- **Usage.** Le planificateur part de la carte : un trajet dont toutes les cases sont connues et récentes ne déclenche **aucun balayage**, seulement la marche surveillée. Seules les cases inconnues ou périmées sont sondées. La carte grandit à chaque mission.
+- **Jamais une preuve seule** (règle d’AGENTS.md). La marche reste surveillée trame par trame ; une contradiction (hauteur, obstacle, avance freinée) arrête le tronçon, marque les cases concernées comme contredites et déclenche un nouveau balayage avant tout nouveau passage.
+- **Péremption.** En solo, une case reste valable jusqu’à contradiction. Sur serveur (autres joueurs), durée de validité configurable et plus courte, et revérification à chaque passage ; la manageuse est informée que la carte peut être fausse.
+- **Hors jeu.** La commande `memory` permet de consulter la carte (étendue, cases connues, contradictions) et de l’effacer pour un monde, par exemple après une transformation de la base.
 
 ## Charge pour le PC
 
@@ -68,7 +79,7 @@ La lecture en boucle ne tourne **que pendant un tronçon** (quelques secondes), 
 | --- | --- |
 | Pas d’un bloc avec arrêt, accroupi partout (première proposition) | ≈ 25 s |
 | Balayage puis marche continue, debout sur sol vérifié | ≈ 8 à 10 s |
-| Trajet déjà sondé dans la session | ≈ 5 s |
+| Trajet déjà connu (carte enregistrée, même lors d’une session ultérieure) | ≈ 5 s |
 
 Hypothèses : marche 4,3 blocs/s, accroupi 1,3 bloc/s (valeurs vanilla) ; balayage ≈ 1 s pour une dizaine de sondes ; une lecture réduite de quelques dizaines de ms. À 4,3 blocs/s, chaque lecture de retard ajoute environ 0,4 à 0,65 bloc à la distance d’arrêt : c’est elle qui fixe la marge avant un bord, donc où s’accroupir.
 
@@ -77,10 +88,10 @@ Hypothèses : marche 4,3 blocs/s, accroupi 1,3 bloc/s (valeurs vanilla) ; balaya
 | Lot | Contenu | Preuve attendue |
 | --- | --- | --- |
 | N0 | **Mesures en jeu**, sans modification du moteur (script d’opérateur, comme E8.0) : portée du bloc et du fluide visés de F3 ; sondes par trame pendant une rotation continue (nombre, cohérence trame/angle) ; vitesse debout et accroupi ; délai avant mouvement ; distance d’arrêt après relâchement ; marche automatique sur une dalle ; accroupi au bord ; durée et coût processeur d’une lecture réduite de F3 ; FPS du jeu avec et sans boucle. | Minecraft 1.20.6 vanilla solo, monde de qualification restauré ; tableau de mesures dans [execution-ecran.md](execution-ecran.md). |
-| N1 | **Lecture réduite et sondes** : capture limitée aux lignes utiles de F3, sonde par trame pendant un mouvement de regard, carte locale des hauteurs avec cases inconnues. | Simulation (caméra simulée par lancer de rayon, comme `target_fixtures`), puis jeu : balayage d’un sol plat, d’un trou, d’un mur, d’une flaque. |
+| N1 | **Lecture réduite, sondes et carte persistante** : capture limitée aux lignes utiles de F3, sonde par trame pendant un mouvement de regard, carte des hauteurs avec cases inconnues, enregistrée dans la mémoire (migration 3 → 4), consultable par `memory`. | Simulation (caméra simulée par lancer de rayon, comme `target_fixtures`), puis jeu : balayage d’un sol plat, d’un trou, d’un mur, d’une flaque. |
 | N2 | **Tronçon continu surveillé** : touches lues, borne `move_max_seconds`, calibration de la vitesse et de la distance d’arrêt, conditions d’arrêt DP5, preuve DP6, relâchement après échec, arrêt d’urgence et perte de focus pendant le maintien, accroupissement par tronçon. `walk` qualifié au backend écran. | Simulation, puis jeu : ligne droite debout, contre un mur (`path_blocked`), le long d’un bord accroupi. |
 | N3 | **`navigate` vers une station** : balayage, planification, tronçons, arrêt à portée, puis `target` existant ; démarrage hors de l’origine ; trajet de nuit vers le lit. Mission de la ferme à fer par la manageuse de bout en bout. | Simulation (buts bout en bout), puis jeu : parcours complet par une manageuse MCP en vanilla solo. |
-| N4 | Mémoire des sondes (DP9), trajets déclarés facultatifs, sprint, variantes moddé (Forge 1.20.1) et serveur (latence, autres joueurs, `reducedDebugInfo`). | Par variante, avec l’accord du joueur. |
+| N4 | Trajets déclarés facultatifs, sprint, variantes moddé (Forge 1.20.1) et serveur (latence, autres joueurs, `reducedDebugInfo`). | Par variante, avec l’accord du joueur. |
 
 Chaque lot commence par la simulation ; chaque série d’entrées en jeu reste soumise à l’accord du joueur (N12).
 
@@ -99,4 +110,4 @@ Chaque lot commence par la simulation ; chaque série d’entrées en jeu reste 
 - **QD3 — Démarrage hors de l’origine** : valider DP7 ?
 - **QD4 — Charge machine** : valider le principe d’un plafond configurable (cadence de lecture, perte de FPS tolérée, par défaut 10 %) ?
 - **QD5 — Essais N0** : autoriser une série de mesures en jeu (monde `MinecraftIA-Qualification` restauré avant et après, quelques blocs posés par commande par l’opérateur, effacés par la restauration) ?
-- **QD6 — Mémoire des sondes** (DP9) : à reporter en N4 ?
+- **QD6 — Carte du terrain** : décidé le 2026-12-17, enregistrée dès N1 (demande du joueur).

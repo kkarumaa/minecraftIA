@@ -22,7 +22,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
 - **Objectif de la session** — Lancer le chantier du déplacement (demande du joueur), dans un worktree séparé de `main`.
-- **Réalisé** — Proposition de conception [deplacement.md](../deplacement.md), révisée sur remarque du joueur (pas à pas trop lent) : balayage du terrain par le bloc visé de F3, marche continue surveillée par lectures réduites, accroupi seulement près des bords, budget de charge machine mesuré ; décisions proposées DP1–DP9, lots N0–N4, questions QD1–QD6. Aucun code modifié.
+- **Réalisé** — Proposition de conception [deplacement.md](../deplacement.md), révisée sur remarque du joueur (pas à pas trop lent) : balayage du terrain par le bloc visé de F3, marche continue surveillée par lectures réduites, accroupi seulement près des bords, budget de charge machine mesuré ; décisions proposées DP1–DP9, lots N0–N4, questions QD1–QD6. Le joueur accepte de commencer par cette approche (avec réserve) et demande d’enregistrer le terrain découvert : carte persistante dès N1 (migration de la mémoire 3 → 4). Aucun code modifié.
 - **Vérifications** — Aucune (documentation seule) ; aucun essai en jeu.
 - **Décisions** — Aucune : DP1–DP9 attendent l’accord du joueur.
 - **Non terminé / blocages** — Réponses du joueur à QD1–QD6. Les changements non commités de `main` (annulation qui referme le menu) ne sont pas dans cette branche.
