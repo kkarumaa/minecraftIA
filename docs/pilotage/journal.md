@@ -18,6 +18,116 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Fusion du déplacement dans main
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : revenir sur l’arbre principal avant la mission complète.
+- **Réalisé** — Branche `deplacement` fusionnée dans `main` ; conflits résolus (imports de `goals.py`, sections d’`execution-ecran.md` et journal) ; sections du déplacement renumérotées 10.85 à 10.93 (main avait ajouté 10.83 et 10.84), renvois mis à jour dans le code, les tests et la documentation.
+- **Vérifications** — Simulation sur le résultat de la fusion : ruff propre, unittest 2588 tests OK (2 ignorés), compileall OK, pip check OK. Aucun essai en jeu.
+- **Décisions** — Néant.
+- **Non terminé / blocages** — Rien de poussé ; le worktree `deplacement` est conservé.
+- **Passation** — Mission complète par une manageuse MCP réelle (claude -p + agent local), sommeil compris, depuis main.
+
+## 2026-12-17 — Sous-missions de bout en bout avec déplacement (worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : mission de bout en bout pilotée par la manageuse, avec déplacement.
+- **Réalisé** — Essai en jeu de deux sous-missions (fabrication, cuisson avec dépôt) vers des stations éloignées. Deux défauts corrigés : visée refusée par un mur inconnu (le bloc visé est appris, l’approche reprend jusqu’à une colonne d’où la station est visible : `route.visible`, `ScreenControl._learn_obstruction`, `GoalRun.station`) ; demi-bloc franchi pris pour une chute (`terrain.same_floor`, surveillance, `prove_segment`, `verify_walk`, itinéraire). Tests ajoutés dans `test_route.py` et `test_screen_walk.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2487 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés. Minecraft 1.20.6 vanilla, FTB, solo ([10.93](../execution-ecran.md#1093-sous-missions-de-bout-en-bout-avec-déplacement)) : 5 entonnoirs en 30,6 s et 8 lingots déposés en 122,9 s ; monde restauré IDENTIQUE.
+- **Décisions** — Un demi-bloc (≤ 0,6 bloc) sur un même plancher n’est ni une chute ni une montée ; depuis un demi-bloc, tronçons seulement.
+- **Non terminé / blocages** — Manageuse MCP réelle avec agent local sur cette scène, sommeil en mission, dalle, départ hors de l’origine ; branche non fusionnée ni poussée (main garde 4 fichiers non commités qui touchent `goals.py`).
+- **Passation** — Mission complète par une manageuse MCP réelle (claude -p + agent local), sommeil compris.
+
+## 2026-12-17 — Marche d’un bloc : montée et descente (worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : montées d’un bloc.
+- **Réalisé** — Mesures en jeu du saut et de la descente ; capacité interne `step_segment` (`engine.py`), `StepMonitor`/`prove_step` (`screen_walk.py`), `ScreenWalker.step`, `ScreenControl._step` ; itinéraire à plusieurs hauteurs (`route.next_move`) employé par `GoalRun.station` ; correctif de `TerrainMap.walked` (sol déduit seulement sous un corps à une colonne). Tests `tests/test_step_segment.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2481 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.92](../execution-ecran.md#1092-marche-dun-bloc-montée-par-saut-et-descente-step_segment)) : montée 5/5 identique, descente réglée ; coffre ouvert par le but après une montée (2 passes) et après une descente (2 passes) ; monde restauré IDENTIQUE.
+- **Décisions** — `step_segment` interne distinct de `walk_segment` (paramètre `to` à trois coordonnées, protocole v1 inchangé) ; jamais de descente vers un sol inconnu ; marche d’un bloc seulement de côté (pas en diagonale).
+- **Non terminé / blocages** — Demi-blocs (dalle, lit), départ hors de l’origine, mission de bout en bout ; branche non fusionnée ni poussée.
+- **Passation** — Mission de la ferme à fer de bout en bout par la manageuse, avec déplacement.
+
+## 2026-12-17 — Balayage du regard à l’arrêt (DP2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : balayage du regard pour apprendre plusieurs cases à l’arrêt.
+- **Réalisé** — `ScreenControl._sweep` après un arrêt `path_blocked` (six regards, lecture réduite, sondes). Correctif de `screen_menus` : boutons non classés avec curseur système masqué = vue de jeu (paroi de pierre prise pour un menu). Tests `SweepTests`, `test_screen_menus`.
+- **Vérifications** — Simulation : ruff propre, unittest 2466 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.91](../execution-ecran.md#1091-balayage-du-regard-à-larrêt-contre-un-obstacle-dp2-du-déplacement)) : mur inconnu 40 s (au lieu de 47), mur connu 17 s sans heurt (au lieu de 38) ; variante à dix regards écartée ; monde restauré IDENTIQUE.
+- **Décisions** — Six directions (±30°, ±55°, ±80°, tangage 12°) ; le classifieur s’appuie sur la souris capturée pour écarter un faux menu (changement de lecture partagée, à signaler au joueur).
+- **Non terminé / blocages** — Montées par saut, mission de bout en bout ; branche non fusionnée ni poussée.
+- **Passation** — Montées d’un bloc (touche de saut à qualifier), puis mission de la ferme à fer de bout en bout.
+
+## 2026-12-17 — Contournement par itinéraire sur la carte (DP2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : contournement par plus court chemin sur la carte.
+- **Réalisé** — `src/minecraftia/route.py` (A*, prochain tronçon dégagé) ; `GoalRun.station` l’utilise avec la carte de la session (`ScreenGoalEnv.terrain`), un tronçon sans avance toléré une fois ; `screen_walk.swept_columns` partagé. Tests `tests/test_route.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2455 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.90](../execution-ecran.md#1090-contournement-dun-obstacle-par-itinéraire-sur-la-carte-dp2-du-déplacement)) : coffre ouvert derrière un mur inconnu (47 s) puis connu en partie (38 s), aucun effet incertain ; monde restauré IDENTIQUE.
+- **Décisions** — Colonne inconnue permise à coût 1,5 (marche accroupie) ; pas de montée (même hauteur) ; deux tronçons sans avance consécutifs arrêtent le but.
+- **Non terminé / blocages** — Balayage à l’arrêt (contournement case par case aujourd’hui), montées, mission de bout en bout ; branche non fusionnée ni poussée.
+- **Passation** — Balayage du regard à l’arrêt, puis montées par saut.
+
+## 2026-12-17 — Approche d’une station (N3, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : continuer avec `navigate` vers une station.
+- **Réalisé** — `src/minecraftia/approach.py` ; `GoalRun.station` (`goals.py`) utilise `walk_segment` hors de portée quand l’environnement l’offre (`ScreenGoalEnv.walk_offered`), sinon l’ancien `navigate` ; arrêt `path_blocked` sans avance. Tests `tests/test_approach.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2445 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.89](../execution-ecran.md#1089-approche-dune-station-par-le-but-n3-du-déplacement)) : coffre déclaré ouvert par le but depuis deux directions (tronçon, visée, ouverture confirmés) ; une montée sur un bloc non plein classée incertaine ; monde restauré IDENTIQUE.
+- **Décisions** — `navigate` (protocole v1) inchangé : l’approche est planifiée dans le but, par la capacité interne `walk_segment`. Attention à la fusion : `goals.py` et `tests/test_goals.py` ont des changements non commités dans `main` (annulation qui referme le menu), hors de cette branche.
+- **Non terminé / blocages** — Contournement et montées, démarrage hors de l’origine, mission de bout en bout par la manageuse ; branche non fusionnée ni poussée.
+- **Passation** — DP2 (plus court chemin sur la carte) puis mission de la ferme à fer de bout en bout.
+
+## 2026-12-17 — `walk_segment` exposé au moteur, regard tourné (N2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : exposer la marche au moteur et tourner le regard.
+- **Réalisé** — Capacité interne `walk_segment` (`engine.py` : règle, préconditions `plan_walk_segment`, vérification `verify_walk`), exécution au backend écran (`ScreenControl._walk` : carte, `look_by`, `ScreenWalker`, `effect_proven`), carte du terrain de session. Correctifs issus de l’essai : Maj tenu 0,6 s accroupi, case de départ quittée, lecture isolée illisible tolérée 0,2 s. Tests `tests/test_walk_segment.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2434 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.88](../execution-ecran.md#1088-tronçon-de-marche-par-le-moteur-walk_segment-n2-du-déplacement)) : 8 tronçons par `Engine.propose`, deux passes identiques après correctif ; une chute dans la fosse avant correctif (classée incertaine par le moteur) ; monde restauré IDENTIQUE.
+- **Décisions** — `walk_segment` interne (protocole v1 inchangé, `walk ms` non qualifié à l’écran) ; accroupi sur terrain inconnu ; regard baissé de 35° pendant la marche.
+- **Non terminé / blocages** — Corrections de cap, plafond de cadence, carte enregistrée en mémoire en session, balayage, N3 ; branche non fusionnée ni poussée.
+- **Passation** — N3 : `navigate` découpé en tronçons vers une station, puis `target`.
+
+## 2026-12-17 — Marche continue surveillée (N2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : continuer avec la marche surveillée.
+- **Réalisé** — `src/minecraftia/screen_walk.py`, `ScreenInputs.hold_during` (`runtime/screen_control.py`), `runtime/screen_walk.py` ; tests `tests/test_screen_walk.py` (marche simulée avec physique mesurée : mur, bord, chute, perte de focus, maintien invalide). Calibration de glissade mesurée en jeu.
+- **Vérifications** — Simulation : ruff propre, unittest 2420 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.87](../execution-ecran.md#1087-marche-continue-surveillée-n2-du-déplacement)) : ligne droite debout prouvée 3/3 à 0,04 bloc, mur `path_blocked`, fosse accroupi arrêt au bord sans chute (2/2), accroupi prouvé ; monde restauré IDENTIQUE.
+- **Décisions** — Arrêt constaté sur une fenêtre de 0,15 s (la fin de glissade est trop lente pour deux lectures voisines) ; `move_max_seconds` 12 s ; accroupissement relâché seulement après l’arrêt constaté.
+- **Non terminé / blocages** — `walk` non exposé au moteur ; regard non tourné automatiquement ; branche non fusionnée ni poussée.
+- **Passation** — Exposer le tronçon au moteur (validation, journal, qualification), tourner le regard vers le tronçon par `screen_aim`, puis N3.
+
+## 2026-12-17 — Carte du terrain et mémoire version 4 (N1, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : carte du terrain et migration de la mémoire.
+- **Réalisé** — `src/minecraftia/terrain.py` (cases pleines, vides, inconnues ; sondes par lancer de rayon ; preuves de marche ; eau traitée comme un trou ; contradictions), `WorldMemory.save_terrain`, `load_terrain`, `terrain_summary`, `clear_terrain` (table `terrain`, migration paresseuse 3 → 4), `mc.py memory --terrain` et `--clear-terrain`, `--backend screen`. Tests `tests/test_terrain.py`. Conception mise à jour ([deplacement.md](../deplacement.md#état-de-n1-2026-12-17)).
+- **Vérifications** — Simulation seulement : ruff propre, unittest 2398 tests dont le même échec hors périmètre que la session précédente (fins de ligne CRLF de `tests/data/options_default_qwerty.txt` dans le worktree), 28 ignorés, compileall OK, pip check OK. Aucun essai en jeu.
+- **Décisions** — Migration paresseuse : une mémoire existante n’est modifiée qu’au premier enregistrement de terrain (les tests existants de la version 3 restent valides). Le résumé de `memory --terrain` ne liste aucune coordonnée.
+- **Non terminé / blocages** — Boucle de marche (N2) non branchée ; carte non qualifiée en jeu ; branche non fusionnée ni poussée.
+- **Passation** — Brancher `ScreenTracker` et `TerrainMap.record` dans une marche surveillée, enregistrer par lots, puis qualifier en jeu.
+
+## 2026-12-17 — Lecture réduite de F3 (N1, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — QD7 tranchée par le joueur (l’eau est contournée comme un trou) ; lancer la lecture réduite.
+- **Réalisé** — `src/minecraftia/screen_track.py` (bande étalonnée, cellules utiles seules, recoupements de la lecture complète, identifiant brut du bloc visé), `Win32FrameSource.grab_band`, `runtime/screen_tracker.py` ; tests `tests/test_screen_track.py` et `BandCaptureTests`. Conception mise à jour ([deplacement.md](../deplacement.md)).
+- **Vérifications** — Simulation : ruff propre, unittest 2381 tests dont 1 échec hors périmètre (`test_client_profile.test_required_action_absent_or_unrecognized` : Git du worktree a converti `tests/data/options_default_qwerty.txt` en CRLF ; le même test passe dans le dépôt principal), 28 ignorés, compileall OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.86](../execution-ecran.md#1086-lecture-réduite-de-f3-n1-du-déplacement)) : 11 ms par lecture, 90/s, 73 sondes/s, glissade 0,47 bloc ; monde restauré IDENTIQUE.
+- **Décisions** — QD7 : eau contournée comme un trou, pas de détection visuelle pour l’instant.
+- **Non terminé / blocages** — Carte du terrain et migration de la mémoire (N1) ; branche `deplacement` non fusionnée ni poussée ; changements non commités de `main` (annulation qui referme le menu) toujours hors de cette branche.
+- **Passation** — Construire la carte du terrain à partir des sondes (`TrackReading`), puis la migration 3 → 4.
+
+## 2026-12-17 — Conception du déplacement (worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Lancer le chantier du déplacement (demande du joueur), dans un worktree séparé de `main`.
+- **Réalisé** — Proposition de conception [deplacement.md](../deplacement.md), révisée sur remarque du joueur (pas à pas trop lent) : balayage du terrain par le bloc visé de F3, marche continue surveillée par lectures réduites, accroupi seulement près des bords, budget de charge machine mesuré ; décisions proposées DP1–DP9, lots N0–N4, questions QD1–QD6. Le joueur accepte de commencer par cette approche (avec réserve) et demande d’enregistrer le terrain découvert : carte persistante dès N1 (migration de la mémoire 3 → 4). Aucun code modifié.
+- **Vérifications** — Minecraft 1.20.6 vanilla, FTB, solo : mesures N0 autorisées par le joueur ([10.85](../execution-ecran.md#1085-mesures-n0-du-déplacement-sans-modification-du-moteur)) ; monde restauré IDENTIQUE avant et après. Pas de code du moteur modifié, donc pas de suite de tests relancée.
+- **Décisions** — Aucune : DP1–DP9 attendent l’accord du joueur.
+- **Non terminé / blocages** — Réponses du joueur à QD1–QD6. Les changements non commités de `main` (annulation qui referme le menu) ne sont pas dans cette branche.
+- **Passation** — N0 fait : vitesse 4,31/1,30 bloc/s, portée F3 20, lecture complète 0,157 s (trop lente pour marcher debout près d’un bord), relâcher Maj après l’arrêt, eau invisible au bloc visé (QD7 ouverte). Suite : N1 (lecture réduite, sondes, identifiant du bloc visé, carte persistante) en simulation.
+
 ## 2026-12-17 — Buts à choix, lot 3 : choix de variante qualifié en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur ; agent local Ollama `qwen3.5:9b` (`gpu-standard`).

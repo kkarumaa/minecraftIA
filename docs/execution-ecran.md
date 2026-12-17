@@ -1460,3 +1460,169 @@ Premier essai (`5e4af26`) : `blocked` / `engine_refused` en 12,2 s, 3 actions, r
 Deuxième essai (`1b653c3`, un seul vrai choix à la fois, relecture après le choix) : `succeeded` / `goal_reached` en 16,5 s, 8 actions. Une question, options planches de chêne ou d’épicéa, réponse `minecraft:spruce_planks` en 4,7 s (chargement des poids compris, génération ≈ 74 jetons/s jeu lancé contre ≈ 126 sans jeu), relecture puis replanification, prise de 10 bûches d’épicéa, 2 fabrications de planches, coffre. Inventaire relu par l’opérateur : 1 coffre et 8 bûches d’épicéa ; le chêne est resté dans la source. Le jeu est resté à 120 images/s.
 
 Constat : le choix de variante tranché par le modèle local est qualifié en vanilla solo pour ce cas. Non mesurés : choix de plus de 5 s (fermeture et réouverture de la source), `sleep_or_continue` en jeu, `max_open_gap` réel, moddé et serveur.
+
+### 10.85 Mesures N0 du déplacement (sans modification du moteur)
+
+Essai du 2026-12-17 autorisé par le joueur, sur `2af09a4` (branche `deplacement`) : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché, `vsync` et `maxFps` 120, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). Script d’opérateur local (`captures/deplacement/mesure_marche.py`, ignoré) : lecteur réel (`observe_report`), touches lues dans `options.txt` (`key.forward` W physique, `key.sneak` Maj gauche), décor et téléportations par commandes de l’opérateur. Machine de mesure : Ryzen 9 7950X3D, RTX 4090 (un PC modeste n’a pas été mesuré). Conception : [deplacement.md](deplacement.md).
+
+| Mesure | Résultat |
+| --- | --- |
+| Lecture complète en vue de jeu | médiane 0,157 s (max 0,179), dont 0,031 s par capture GDI (deux par lecture) ; ≈ 6 lectures/s ; la boucle occupe **81 % d’un cœur** |
+| FPS du jeu (F3) pendant une boucle de lectures | 119 au repos, 119 pendant la boucle (plafond 120) : aucun effet mesurable sur cette machine |
+| Portée du bloc visé de F3 | lu à 4,5, 9,5, 14,5, 17,5, 18,5 et 19,5 blocs (face avant) ; rien à 20,5 et 24,5 : portée **20** confirmée |
+| Balayage (rotation continue ≈ 1,15 s, lecture en parallèle) | 6 trames, 6 sondes valides et cohérentes (sol `y = -61`) en lacet comme en tangage ; angles et bloc visé concordent sur chaque trame |
+| Vitesse debout (maintien 0,1 à 1,2 s) | **4,31 blocs/s**, distance ≈ 4,31 × maintien (le délai de départ compense la glissade) ; aucune dérive latérale, `y` inchangé |
+| Vitesse accroupi (0,2 à 1,6 s) | **1,30 bloc/s** (pente entre 0,8 et 1,6 s) |
+| Premier mouvement lu / arrêt lu | 0,15 à 0,36 s après l’appui ; 0,39 à 0,59 s après le relâchement |
+| Avance entre la dernière lecture avant le relâchement et l’arrêt | debout 0,90 (0,8 s) et **1,34 bloc** (1,2 s) ; accroupi 0,27 à 0,40 bloc |
+| Accroupi vers une fosse de 3 blocs | le joueur **reste au bord** (z −5,295, bord à −5) tant que Maj est tenu ; **chute** si Maj est relâché juste après la touche d’avance (élan résiduel) ; **aucune chute** (deux essais) si Maj est relâché 0,6 s après |
+| Dalle sur le trajet, debout | montée automatique : `y` −60 → −59,734 → −59,5, sans saut |
+| Eau au sol | le bloc visé de F3 **traverse l’eau** (le bloc d’herbe derrière est lu) ; la section « Targeted Fluid » est repoussée **sous le bas de l’écran** par la liste d’étiquettes de `grass_block` à l’échelle 4 et 1104 px de haut |
+| Type du bloc visé | lu par F3 (`minecraft:grass_block`, `stone`…) mais rendu inconnu par le lecteur, qui ne nomme que les types des stations (`F3Format.block_type`) |
+
+Constats pour la conception :
+
+- La lecture complète est trop lente pour surveiller une marche debout près d’un bord : 1,3 bloc parcouru entre la dernière trame lue et l’arrêt. Une lecture réduite (lignes utiles de F3) est indispensable avant la marche debout ; d’ici là, accroupi à proximité de tout bord.
+- L’ordre de relâchement est une règle de sécurité : touche d’avance d’abord, attente de l’arrêt (deux lectures identiques, au moins 0,6 s mesurées ici), Maj ensuite.
+- Un joueur accroupi immobilisé alors que la touche d’avance est tenue signale un bord atteint (arrêt prouvé sans chute).
+- L’eau n’est pas détectée par le bloc visé ; un rayon qui la traverse marque la case comme vide, donc comme un trou à éviter (échec fermé pour l’eau au niveau du sol), mais l’eau au-dessus du sol ne serait pas vue. La ligne de fluide n’est pas fiable à l’échelle 4 en 1104 px. Question ouverte.
+- La carte du terrain demande le type du bloc visé (dalle, tapis, herbe haute) : le lecteur doit rendre l’identifiant lu, pas seulement les types des stations.
+
+### 10.86 Lecture réduite de F3 (N1 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` (lecture réduite non commitée au moment de l’essai, commitée ensuite avec ce compte rendu) : mêmes conditions que 10.85 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/mesure_suivi.py` (ignoré).
+
+Livré : `minecraftia/screen_track.py` (bande étalonnée sur une lecture complète, lecture des seules cellules utiles, mêmes recoupements que la lecture complète, identifiant brut du bloc visé), `Win32FrameSource.grab_band` (mêmes gardes que `grab`) et `runtime/screen_tracker.py` (`ScreenTracker` : étalonnage, lecture, oubli de l’étalonnage sur toute lecture inutilisable). Aucun changement du protocole, de la configuration ni de la lecture complète.
+
+| Mesure | Lecture complète | Lecture réduite |
+| --- | --- | --- |
+| Durée médiane (max) | 0,151 s | **0,011 s** (0,014) |
+| Bande capturée | 2 × 2752×1104 | 2752×148 (vue horizontale, sans bloc visé) |
+| Lectures utilisables | — | 50/50 à l’arrêt ; 611/611 en marche |
+| Cadence en boucle | ≈ 6/s | **≈ 90/s**, 50 % d’un cœur |
+| Avance entre la dernière lecture avant le relâchement et l’arrêt, debout | 0,90 à 1,34 bloc | **0,47 bloc** (identique sur trois essais : glissade du jeu seule) |
+| Balayage d’≈ 1,07 s (lacet, puis tangage) | 6 sondes | **73 sondes**, toutes valides, sur le sol (`y = -61`), identifiant `minecraft:grass_block` lu |
+
+Constats : la lecture réduite rend la surveillance d’une marche debout possible (la distance d’arrêt mesurée, 0,47 bloc, devient la marge minimale avant un bord) ; la cadence doit être plafonnée pour ne pas occuper un demi-cœur inutilement. La bande est étalonnée sur une trame sans bloc visé quand le regard est horizontal : le bloc visé n’y est alors pas suivi (champ inconnu, jamais « rien n’est visé ») ; pour sonder, l’étalonnage se fait regard vers le sol. Tests en simulation : `tests/test_screen_track.py`, `BandCaptureTests` de `tests/test_screen_source.py`.
+
+### 10.87 Marche continue surveillée (N2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.85 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_marche.py` (ignoré) ; moniteur de relâchement de session actif.
+
+Livré : `minecraftia/screen_walk.py` (mode par tronçon sur la carte, surveillance à chaque lecture réduite, constat d’arrêt, preuve), `ScreenInputs.hold_during` (maintien surveillé : garde et arrêt d’urgence à chaque tour, relâchement de tout après échec, échéance du moniteur armée) et `runtime/screen_walk.py` (`ScreenWalker` : touches `key.forward` et `key.sneak` lues dans `options.txt`, accroupissement pressé d’abord et relâché seulement après l’arrêt constaté, carte du terrain enrichie à chaque lecture). `walk` n’est pas encore exposé au moteur.
+
+| Essai | Résultat |
+| --- | --- |
+| Ligne droite debout, 6 blocs, regard à 35° vers le sol (3 essais après étalonnage) | **prouvé** 3/3, arrivée à **0,04 bloc** de la cible, ≈ 130 lectures par tronçon, aucune inutilisable |
+| Contre un mur (debout) | **arrêté** `path_blocked`, position inchangée en hauteur, prouvé par lecture complète |
+| Vers une fosse, accroupi (2 essais) | **arrêté au bord** `path_blocked`, 0,297 bloc au-delà du bord, **aucune chute** |
+| Ligne droite accroupi, 3 blocs | **prouvé**, 0,07 bloc d’écart |
+| Carte remplie pendant les marches | cases du trajet `walkable` ; aucune case douteuse |
+
+Mesures en jeu reprises dans `WalkCalibration` : glissade debout **0,255 bloc** (dernière lecture avant le relâchement → arrêt constaté, identique sur 6 essais ; la valeur 0,47 de 10.86 incluait la latence d’un fil de lecture séparé), accroupi **0,074**. Constat corrigé pendant l’essai : la fin de glissade est lente (moins de 0,002 bloc entre deux lectures à 90/s) ; l’arrêt est désormais constaté sur une fenêtre de 0,15 s. Borne `move_max_seconds` portée à 12 s (un tronçon accroupi de 7 blocs en demande ≈ 9). Tests en simulation : `tests/test_screen_walk.py`.
+
+### 10.88 Tronçon de marche par le moteur (`walk_segment`, N2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.85 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_moteur.py` (ignoré) : `Engine.propose("walk_segment", {"to": [x, z]}, …, internal=True)` sur `build_screen_control` avec la configuration de qualification, départ à l’origine, regard initial tourné de 90° par rapport au premier tronçon.
+
+Livré : capacité **interne** `walk_segment` (comme `craft` : jamais au catalogue de la manageuse, protocole v1 inchangé ; `walk ms` du catalogue reste non qualifié au backend écran). Moteur : préconditions (vue de jeu, longueur 0,4 à 12 blocs, arrivée dans la zone avec 0,5 de marge, de nuit vers le lit) et vérification de l’effet indépendante du backend (`verify_walk` : même hauteur, avance entre 0 et l’arrivée + 0,35, écart latéral ≤ 0,5). Backend écran : mode choisi sur la carte (**accroupi sur terrain inconnu**, refus `route_unsupported` sur un trou ou un obstacle connu), regard tourné vers l’arrivée et baissé de 35° par `look_by` (sondes du sol devant le joueur), marche par `ScreenWalker`, preuve par `effect_proven`. Les sessions `screen-session`, `json --screen` et `mcp --screen` l’offrent aux sous-missions (`INTERNAL_QUALIFIED`) ; aucun but ne le propose encore (N3).
+
+| Tronçon (2 passes identiques) | Résultat |
+| --- | --- |
+| Origine → nord, terrain inconnu, regard tourné de 90° | accroupi ; **arrêt contre le coffre** déclaré sur le trajet (`path_blocked`), effet confirmé, coffre appris comme obstacle |
+| Retour sur le sol sondé à l’aller | **debout** (terrain connu), arrivée prouvée |
+| Ouest, puis nord vers un mur | accroupi ; arrêt contre un bloc du monde en `z = 12` (`path_blocked`), confirmé |
+| Retours vers l’origine | accroupi, arrivées prouvées ; une lecture isolée illisible tolérée |
+| Est, fosse inconnue | accroupi ; **arrêt au bord sans chute**, confirmé |
+| Est, fosse désormais connue | **refus sans entrée** `hole_on_path` |
+
+Défauts trouvés et corrigés pendant l’essai : (1) au bord d’une fosse, la position est retenue alors que l’élan persiste : relâcher Maj dès l’immobilité lue (0,15 s) a fait **tomber** le joueur dans la fosse — effet classé incertain par le moteur, aucune confirmation ; correctif : Maj tenu au moins **0,6 s** après l’avance (valeur sûre de N0), aucune chute ensuite (2/2) ; (2) un joueur collé à un coffre chevauche sa case : une case occupée au départ dont le tronçon s’éloigne n’entre plus dans le contrôle du trajet ; (3) une lecture réduite isolée illisible arrêtait la marche : jusqu’à 0,2 s sans lecture utilisable est toléré ; (4) le moteur exige un bloc visé lisible : regard initial vers le sol. Tests en simulation : `tests/test_walk_segment.py`, `tests/test_screen_walk.py`.
+
+### 10.89 Approche d’une station par le but (N3 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.85 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_station.py` (ignoré) : `Engine` + `ScreenGoalEnv` + `GoalRun.station(coffre déclaré)`, après un premier tronçon d’éloignement depuis l’origine.
+
+Livré : `minecraftia/approach.py` (`approach_column` : colonne d’arrivée sur la ligne vers la station, à 3 blocs horizontaux de son centre et à portée de visée, étape intermédiaire au-delà de 12 blocs) ; dans `goals.GoalRun.station`, hors de portée et si l’environnement offre `walk_segment` (`ScreenGoalEnv.walk_offered`), un tronçon remplace l’ancien `navigate` ; un tronçon confirmé qui avance de moins de 0,3 bloc arrête le but `path_blocked` (aucun contournement) ; un tronçon refusé donne `not_in_position` (`needed: walk_segment`). Sans `walk_segment` (simulation, Forge), le pas `navigate` d’origine est conservé. Protocole v1 inchangé.
+
+| Essai | Résultat |
+| --- | --- |
+| Éloignement de 7 blocs vers le sud-ouest, puis `station(coffre)` | **ouvert** : `walk_segment` → `target` → `open`, tous confirmés, 11,3 s ; fermeture confirmée |
+| Éloignement de 6,4 blocs vers le sud-est, puis `station(coffre)` | **ouvert** : mêmes trois pas confirmés, 11,5 s ; fermeture confirmée |
+| Éloignement vers le nord-est | le tronçon d’éloignement **monte sur un bloc non plein** (hauteur lue −59,4375 : 0,5625 bloc, celle d’un lit) : arrêt `y_changed`, effet **incertain**, aucune autre entrée ; le but refuse ensuite (attente à réconcilier) |
+
+Limite constatée : la marche automatique du jeu franchit les blocs de moins d’un demi-bloc et plus (lit, dalle) ; sur terrain inconnu la surveillance de `y` arrête alors le tronçon en incertain. Le contournement et les montées prévues restent à faire (plus court chemin sur la carte, DP2). Tests en simulation : `tests/test_approach.py`.
+
+### 10.90 Contournement d’un obstacle par itinéraire sur la carte (DP2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.85 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_route.py` (ignoré) : mur de pierre de 7 blocs de large et 2 de haut posé entre le départ (8 blocs au sud) et le coffre déclaré, puis `GoalRun.station(coffre)` deux fois sur la même session (même carte).
+
+Livré : `minecraftia/route.py` (`next_column` : A* sur les colonnes à la hauteur des pieds, trous et obstacles connus évités, colonnes inconnues permises à coût 1,5, pas de coin coupé, arrivées limitées à la zone ; seul le prochain tronçon dégagé le plus lointain est rendu, la carte est relue et l’itinéraire recalculé après chaque tronçon). `GoalRun.station` l’utilise quand l’environnement expose une carte (`ScreenGoalEnv.terrain`) ; un tronçon sans avance est toléré une fois (obstacle appris, nouvel itinéraire), deux fois de suite arrêtent `path_blocked`. `screen_walk.swept_columns` est partagé avec `choose_mode`.
+
+| Passe | Résultat |
+| --- | --- |
+| Mur inconnu | **ouvert** : 10 tronçons (4 arrêts contre le mur, appris en marchant), contournement par l’ouest, puis `target` et `open` confirmés ; 47 s ; fermeture confirmée |
+| Même carte, mur connu à l’ouest | **ouvert** : 8 tronçons, contournement par l’est (partie du mur encore inconnue : 3 arrêts), 38 s ; fermeture confirmée |
+
+Aucun effet incertain, aucune chute ; tous les tronçons accroupis (terrain inconnu au-delà de l’arrivée). Limite constatée : un arrêt contre le mur n’apprend que la case visée devant le joueur, d’où un contournement case par case (deux tronçons par colonne du mur). Piste : balayage du regard à l’arrêt pour apprendre plusieurs cases d’un coup. Tests en simulation : `tests/test_route.py`.
+
+### 10.91 Balayage du regard à l’arrêt contre un obstacle (DP2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions et même mur que 10.90 (monde restauré avant et après, IDENTIQUE), script local `captures/deplacement/essai_route.py`.
+
+Livré : après un tronçon arrêté `path_blocked`, `ScreenControl._sweep` tourne le regard de part et d’autre du tronçon (`SWEEP_OFFSETS` : ±30°, ±55°, ±80°, tangage 12°) par `look_by`, fait une lecture réduite par direction et intègre la sonde à la carte. Aucune touche de marche ; un regard non prouvé ou une lecture illisible arrête le balayage sans erreur (la marche est déjà jugée) ; un arrêt d’urgence ou une perte de focus remonte.
+
+| Passe | Sans balayage (10.90) | Avec balayage |
+| --- | --- | --- |
+| Mur inconnu | 10 tronçons, 4 heurts, 47 s | **6 tronçons, 2 heurts, 40 s** (deux balayages de 4,7 s, 28 cases chacun) |
+| Même carte | 8 tronçons, 3 heurts, 38 s | **3 tronçons, aucun heurt, 17 s** |
+
+Variante mesurée puis écartée : dix directions plus rasantes (jusqu’à ±86°) apprennent 66 à 94 cases par balayage mais pas moins de heurts, pour 7,2 s par balayage (45 s au total). Collé à une paroi, un rayon rasant passe devant les cases du mur et ne les touche qu’au loin ; la résolution du balayage reste d’environ une case sur deux le long du mur.
+
+**Défaut du classifieur d’interface trouvé et corrigé** : face à une paroi de pierre qui remplit la vue, un motif de la texture était pris pour un bouton de menu (« écran inconnu ») et le moteur refusait toute action en pleine vue de jeu. Tout écran du jeu libère la souris : des boutons non classés avec le curseur système masqué sont désormais lus comme la vue de jeu (`screen_menus._read_without_slots`, confiance 0,7) ; avec le curseur visible, l’écran reste inconnu. Les écrans reconnus (pause, mort, lit, chat) ne changent pas. Tests en simulation : `tests/test_walk_segment.py` (`SweepTests`), `tests/test_screen_menus.py`.
+
+### 10.92 Marche d’un bloc : montée par saut et descente (`step_segment`)
+
+Essais du 2026-12-17 autorisés par le joueur, code de la branche `deplacement` : mêmes conditions que 10.85 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Scripts locaux `captures/deplacement/mesure_saut.py` et `essai_bloc.py` (ignorés).
+
+**Mesures** (marche d’un bloc vers la colonne voisine, départ au centre, debout) :
+
+| Geste | Résultat |
+| --- | --- |
+| Montée : avance et saut pressés ensemble, saut relâché à 0,5 bloc de hauteur, avance relâchée à l’atterrissage | atterrissage lu à 0,85 bloc d’avance (0,40 s), arrêt à **1,21** (0,21 au-delà du centre visé) : **5/5 identiques** ; sommet du saut 1,25 |
+| Descente, avance tenue jusqu’à l’atterrissage | arrêt à 1,93 : l’élan en l’air emporte le joueur **une colonne trop loin** (2/2) |
+| Descente, avance relâchée à 0,55 (lue 0,63) | chute, arrêt à **0,89** (2/2) ; relâchée à 0,65 ou 0,75 (lue 0,83) : arrêt à 1,25 (4/4) |
+
+Règle retenue : descente relâchée 0,2 bloc avant le point de chute (bord de la colonne de départ + demi-largeur du corps) ; la glissade au sol porte le joueur au-delà du bord à faible vitesse.
+
+Livré : capacité **interne** `step_segment` (`to : [x, y, z]`, pieds à l’arrivée ; colonne voisine de côté, un bloc plus haut ou plus bas ; protocole v1 inchangé). Moteur : `plan_step_segment` (pieds à une hauteur entière, zone, nuit) et `verify_step` (pieds à la hauteur d’arrivée dans la colonne visée, ou à la hauteur de départ sans avoir quitté la colonne de départ). Surveillance pure `StepMonitor` et preuve `prove_step` ; `ScreenWalker.step` (touche `key.jump` lue dans `options.txt`) ; `ScreenControl._step`. Itinéraire : `route.next_move`, A* sur les cases des pieds — montée si le bloc de la marche est connu plein, descente seulement vers une colonne connue praticable un bloc plus bas (jamais une chute dans l’inconnu). Le but `station` l’emploie si le backend offre `step_segment`.
+
+| Essai par `GoalRun.station(coffre)` | Résultat (2 passes, même carte) |
+| --- | --- |
+| Bande d’un bloc de haut (3 de profondeur) entre le départ et le coffre | **ouvert** : arrêt accroupi contre la marche, balayage, **montée prouvée** (arrivée à 0,19 du centre), coffre visé depuis le haut ; 23 s puis 14 s |
+| Départ sur un plateau d’un bloc, coffre hors de portée | **ouvert** : arrêt accroupi au bord, balayage, **descente prouvée** (arrivée à 0,01 du centre), tronçon puis visée ; 19 s, deux fois |
+
+**Défaut de la carte trouvé et corrigé** : arrêté accroupi au bord, le corps chevauche deux colonnes et la marche marquait le sol des deux comme plein, alors qu’une seule porte le joueur (la colonne au-dessus du vide passait pour praticable ; seul le mode accroupi a évité la chute). Le sol n’est plus déduit de la marche que si le corps ne couvre qu’une colonne. Tests en simulation : `tests/test_step_segment.py`, `tests/test_terrain.py`.
+
+### 10.93 Sous-missions de bout en bout avec déplacement
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : Minecraft Java 1.20.6 vanilla, solo, FTB, 2752×1104, échelle 4, F3 affiché, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). Configuration locale (ignorée) : coffre source à portée de l’origine ; établi à environ 7 blocs, **derrière un mur de pierre de deux blocs de haut** posé par commande ; four à environ 7 blocs de l’autre côté ; coffre de dépôt à environ 7 blocs. Manageuse : script d’opérateur sur `mc.py json --screen` (même circuit que 10.76), deux `delegate` avec `criteria.goal`, sans aucune indication de trajet.
+
+**Défauts trouvés en jeu et corrigés** :
+
+1. **Station à portée mais masquée** : l’itinéraire passait par le mur, inconnu de la carte ; le tronçon s’arrêtait contre lui, puis la visée de l’établi était refusée (`target_obstructed`, un autre bloc visé). Correction : le refus `target_obstructed` inscrit le bloc visé par F3 comme plein sur la carte ; le but reprend l’approche quand la carte montre un bloc plein entre l’œil et la station (`route.visible`), et l’itinéraire ne s’arrête qu’à une colonne d’où la station est visible.
+2. **Demi-bloc sur le trajet** : le joueur monte de 0,5625 bloc sur un lit du monde (franchi par le jeu sans saut), le tronçon était déclaré incertain (`y_changed`) et la sous-mission arrêtée. Correction : sur un même plancher, la surveillance, la preuve du tronçon (`prove_segment`), l’effet du moteur (`verify_walk`) et l’itinéraire acceptent un demi-bloc jusqu’à 0,6 bloc (`terrain.same_floor`) ; une chute ou une montée d’un bloc arrête toujours le tronçon. Depuis un demi-bloc, l’itinéraire ne propose que des tronçons (pas de marche d’un bloc).
+
+Une attente restée incertaine (défaut 2) a été abandonnée par `mc.py abandon` dans la mémoire d’essai (copie locale, ignorée).
+
+Résultat de l’essai final :
+
+| Sous-mission | Résultat |
+| --- | --- |
+| Fabriquer 5 entonnoirs (coffre source, établi derrière le mur) | **`succeeded`**, 5 entonnoirs, 14 actions, 30,6 s : coffre, tronçon, visée refusée par le mur (appris), second tronçon autour du mur, visée, trois fabrications en lots |
+| Cuire 8 fer brut, dépôt dans le coffre éloigné | **`succeeded`**, 8 lingots déposés, 17 actions, 122,9 s (80 s de cuisson attendues par lectures sans entrée) : retour au coffre source, tronçon vers le four par-dessus le lit, cuisson, tronçon vers le coffre de dépôt, dépôt |
+
+Constats :
+
+- Les sous-missions sans choix enchaînent stations éloignées et déplacement sans aide de la manageuse ; le premier passage découvre le mur, la carte le garde pour la suite de la session.
+- La première visée bute encore sur un mur inconnu : la carte n’apprend un obstacle qu’en le heurtant ou en le visant.
+- Non mesurés : manageuse MCP réelle avec agent local sur cette scène, sommeil en cours de mission, départ hors de l’origine, dalle (seul le lit a été franchi).

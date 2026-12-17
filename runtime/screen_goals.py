@@ -133,6 +133,19 @@ class ScreenGoalEnv:
 
     # -- pas ---------------------------------------------------------------------------------------------
 
+    @property
+    def terrain(self):
+        """Carte du terrain de la session (``ScreenControl.terrain``) : itinéraire de l'approche (DP2)."""
+        return getattr(self.control, "terrain", None)
+
+    def walk_offered(self):
+        """``walk_segment`` offert au but (N3 du déplacement) : capacité interne permise par le moteur."""
+        return self.engine.permits("walk_segment", internal=True)
+
+    def step_offered(self):
+        """``step_segment`` (marche d'un bloc) offert au but : capacité interne permise par le moteur."""
+        return self.engine.permits("step_segment", internal=True)
+
     def propose(self, name, args):
         """Un pas proposé au moteur sur une observation neuve ; jamais renvoyé. ``batch`` : détail du lot du backend."""
         internal = name in ("craft", "smelt", "collect")

@@ -365,8 +365,14 @@ def memory_query(args):
 
     if not args.memory.is_file():
         raise ValueError("Le fichier de mémoire n’existe pas.")
-    return {"facts": WorldMemory(args.memory).query(
-        f"{args.backend}.{args.world}", args.dimension, kind=args.kind, session_id=args.session_id,
+    world = WorldMemory(args.memory)
+    world_id = f"{args.backend}.{args.world}"
+    if args.clear_terrain:
+        return {"terrain_cleared": world.clear_terrain(world_id, args.dimension)}
+    if args.terrain:
+        return {"terrain": world.terrain_summary(world_id, args.dimension)}
+    return {"facts": world.query(
+        world_id, args.dimension, kind=args.kind, session_id=args.session_id,
         max_age=args.max_age, limit=args.limit, history=args.history,
     )}
 
@@ -510,13 +516,16 @@ def main():
     memory = commands.add_parser("memory", help="Consulter la mémoire locale sans lancer Minecraft.")
     memory.add_argument("--memory", type=Path, default=ROOT / "reports" / "worlds.sqlite3")
     memory.add_argument("--world", required=True)
-    memory.add_argument("--backend", choices=("simulation", "forge"), required=True)
+    memory.add_argument("--backend", choices=("simulation", "forge", "screen"), required=True)
     memory.add_argument("--dimension", default="minecraft:overworld")
     memory.add_argument("--kind", choices=("observation", "place", "inventory"))
     memory.add_argument("--session-id")
     memory.add_argument("--max-age", type=float)
     memory.add_argument("--limit", type=int, default=100)
     memory.add_argument("--history", action="store_true")
+    terrain = memory.add_mutually_exclusive_group()
+    terrain.add_argument("--terrain", action="store_true", help="Résumé de la carte du terrain enregistrée.")
+    terrain.add_argument("--clear-terrain", action="store_true", help="Effacer la carte du terrain de ce monde.")
     abandon = commands.add_parser(
         "abandon", help="Abandonner une attente laissée par un processus terminé (opérateur ; effet noté inconnu).")
     abandon.add_argument("--memory", type=Path, default=ROOT / "reports" / "worlds.sqlite3")

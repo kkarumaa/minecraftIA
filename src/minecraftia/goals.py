@@ -45,6 +45,7 @@ import math
 from collections import Counter, namedtuple
 from dataclasses import dataclass, field
 
+from .approach import approach_column
 from .crafting_plan import (
     FUEL_TICKS,
     PlanTooLarge,
@@ -57,11 +58,15 @@ from .crafting_plan import (
     slots_needed,
 )
 from .day_clock import finishes_before_night, sleep_advice
-from .engine import ITEM, Stopped
+from .engine import ITEM, WALK_ZONE_MARGIN, Stopped
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
+from .route import next_move, visible
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
+
+MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
+MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
 
 DEFAULT_MAX_ACTIONS = 80
 DEFAULT_MAX_SECONDS = 1800.0
@@ -666,6 +671,7 @@ class GoalRun:
         self.chooser, self.objective = chooser, objective  # décideur de choix (``AgentChoiceDecider``) et objectif
         self.resume = resume  # instantané de ``smelting.job_snapshot`` d'une cuisson à reprendre (``SmeltGoal.resume``)
         self.actions = 0
+        self.stalled = 0  # tronçons d'approche consécutifs sans avance
         self.reads = 0
         self.waits = 0
         self.steps = []
@@ -1033,14 +1039,64 @@ class GoalRun:
         if aimed and near(reading, block):
             self.act("open", {})
             return True
+        terrain = getattr(env, "terrain", None)
+        hidden = terrain is not None and not visible(terrain, reading.position, block)
+        if (not near(reading, block) or hidden) and self._walk_offered():
+            # Hors de portée, ou à portée mais la carte montre un bloc plein entre l'œil et la station : approcher.
+            self._approach(reading, block, kind)
+            return False
         name = "target" if near(reading, block) else "navigate"
         try:
             self.act(name, {"target": list(block)})
         except _Stop as stop:
+            if (name == "target" and stop.status == "blocked" and terrain is not None and self._walk_offered()
+                    and not visible(terrain, reading.position, block)):
+                # Visée refusée et la carte, complétée par ce refus, montre un bloc plein devant la station.
+                self._approach(reading, block, kind)
+                return False
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
                 raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
             raise
         return False
+
+    def _walk_offered(self):
+        offered = getattr(self.env, "walk_offered", None)
+        return bool(offered is not None and offered())
+
+    def _approach(self, reading, block, kind):
+        """Hors de portée, sur un backend qui offre ``walk_segment`` (N3 du déplacement) : un pas vers une colonne à
+        portée de la station. Avec la carte du terrain : itinéraire (``route.next_move``), tronçon en ligne droite ou
+        marche d'un bloc si le backend offre ``step_segment`` ; sans carte : ligne droite (``approach_column``). Deux
+        pas confirmés de suite sans avance (un seul sans carte) arrêtent le but ``path_blocked``."""
+        start = reading.position
+        terrain = getattr(self.env, "terrain", None)
+        name = "walk_segment"
+        try:
+            if terrain is None:
+                args = {"to": list(approach_column(start, block))}
+            else:  # carte du terrain : itinéraire qui évite trous et obstacles connus (DP2), marches d'un bloc
+                zone = getattr(self.env.config, "zone", None)
+                contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+                steps = getattr(self.env, "step_offered", None)
+                name, to = next_move(terrain, start, block, contains=contains,
+                                     steps=bool(steps is not None and steps()))
+                args = {"to": to}
+        except Uncertain as error:
+            raise _Stop("blocked", "not_in_position", station=kind, needed=name, detail=str(error)) from error
+        try:
+            self.act(name, args)
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
+            raise
+        after = self.read(self.env.observe).reading.position
+        if math.hypot(after[0] - start[0], after[2] - start[2]) >= MIN_APPROACH_PROGRESS:
+            self.stalled = 0
+            return
+        # Sans avance : un obstacle appris par la carte peut ouvrir un autre itinéraire ; deux fois de suite, arrêt.
+        self.stalled += 1
+        if terrain is None or self.stalled >= MAX_STALLED_SEGMENTS:
+            raise _Stop("blocked", "path_blocked", station=kind, position_reached=list(after))
 
     # -- phases : ``craft`` ------------------------------------------------------------------------
 
