@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Balayage du regard à l’arrêt (DP2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : balayage du regard pour apprendre plusieurs cases à l’arrêt.
+- **Réalisé** — `ScreenControl._sweep` après un arrêt `path_blocked` (six regards, lecture réduite, sondes). Correctif de `screen_menus` : boutons non classés avec curseur système masqué = vue de jeu (paroi de pierre prise pour un menu). Tests `SweepTests`, `test_screen_menus`.
+- **Vérifications** — Simulation : ruff propre, unittest 2466 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.89](../execution-ecran.md#1089-balayage-du-regard-à-larrêt-contre-un-obstacle-dp2-du-déplacement)) : mur inconnu 40 s (au lieu de 47), mur connu 17 s sans heurt (au lieu de 38) ; variante à dix regards écartée ; monde restauré IDENTIQUE.
+- **Décisions** — Six directions (±30°, ±55°, ±80°, tangage 12°) ; le classifieur s’appuie sur la souris capturée pour écarter un faux menu (changement de lecture partagée, à signaler au joueur).
+- **Non terminé / blocages** — Montées par saut, mission de bout en bout ; branche non fusionnée ni poussée.
+- **Passation** — Montées d’un bloc (touche de saut à qualifier), puis mission de la ferme à fer de bout en bout.
+
 ## 2026-12-17 — Contournement par itinéraire sur la carte (DP2, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

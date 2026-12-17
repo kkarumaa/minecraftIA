@@ -7,6 +7,7 @@ import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -210,6 +211,61 @@ class ScreenWalkTests(StationCase):
             self.control.execute(action, before)
         with self.assertRaises(Uncertain):
             self.control.effect_proven(action, before, before)
+
+
+class FakeTracker:
+    def __init__(self, usable=True):
+        self.layout, self.reads, self.usable = None, 0, usable
+
+    def read(self):
+        self.reads += 1
+        field = SimpleNamespace(ok=False, value=None)
+        return SimpleNamespace(usable=self.usable, position=SimpleNamespace(ok=True, value=(100.5, 65.0, 103.2)),
+                               yaw=field, pitch=field, target_block=field, target_id=field)
+
+
+class SweepTests(ScreenWalkTests):
+    def test_a_blocked_stop_sweeps_both_sides_and_feeds_the_map(self):
+        self.control._tracker = tracker = FakeTracker()
+        FakeWalker.result = self.result(status="stopped", reason="path_blocked")
+        self.control.execute(Action("walk_segment", target=(100.5, 65.0, 103.5)), self.engine.observe())
+        self.assertEqual(len(self.looks), 1 + len(screen_control.SWEEP_OFFSETS))
+        yaws = [yaw for yaw, _ in self.looks[1:]]
+        self.assertEqual(yaws, [((offset + 180.0) % 360.0) - 180.0 for offset in screen_control.SWEEP_OFFSETS])
+        self.assertTrue(all(pitch == screen_control.SWEEP_PITCH for _, pitch in self.looks[1:]))
+        self.assertEqual(tracker.reads, len(screen_control.SWEEP_OFFSETS))
+        self.assertEqual(self.control.last_sweep["looks"], len(screen_control.SWEEP_OFFSETS))
+        self.assertGreater(self.control.last_sweep["cells"], 0)
+
+    def test_an_arrival_does_not_sweep(self):
+        self.control._tracker = FakeTracker()
+        FakeWalker.result = self.result()
+        self.control.execute(Action("walk_segment", target=(100.5, 65.0, 103.5)), self.engine.observe())
+        self.assertEqual(len(self.looks), 1)
+        self.assertIsNone(self.control.last_sweep)
+
+    def test_an_unproven_look_ends_the_sweep_quietly(self):
+        self.control._tracker = tracker = FakeTracker()
+        looks = iter([LookResult("aligned", "", 1, (0.0, 35.0)), LookResult("unverified", "f3", 1)])
+        self.control.look_by = lambda to: next(looks)
+        FakeWalker.result = self.result(status="stopped", reason="path_blocked")
+        self.control.execute(Action("walk_segment", target=(100.5, 65.0, 103.5)), self.engine.observe())
+        self.assertEqual((tracker.reads, self.control.last_sweep["reason"]), (0, "look_unverified"))
+
+    def test_an_emergency_stop_during_the_sweep_is_raised(self):
+        self.control._tracker = FakeTracker()
+        calls = []
+
+        def look(to):
+            calls.append(to)
+            if len(calls) > 1:
+                raise screen_control.InputAborted("focus_lost", "focus perdu", emitted=1, completed=False, ended_at=1.0)
+            return LookResult("aligned", "", 1, to)
+        self.control.look_by = look
+        FakeWalker.result = self.result(status="stopped", reason="path_blocked")
+        with self.assertRaises(screen_control.InputAborted):
+            self.control.execute(Action("walk_segment", target=(100.5, 65.0, 103.5)), self.engine.observe())
+        self.assertEqual(self.control.last_walk.reason, "path_blocked")
 
 
 if __name__ == "__main__":

@@ -222,6 +222,18 @@ class TestRecognition(unittest.TestCase):
             self.assertEqual(read(fx.Fixture("low", canvas.freeze(), 4), cursor=cursor, prof=prof).interface.value,
                              Interface.OTHER_SCREEN)
 
+    def test_a_button_like_texture_with_the_mouse_captured_is_the_world(self):
+        """Paroi de pierre qui remplit la vue (10.89) : un motif de bouton isolé, souris capturée par le jeu (curseur
+        système masqué), n'est pas un menu ; le même motif avec le curseur visible reste un écran inconnu."""
+        prof = profile(4, (2752, 1104))
+        canvas = fx.Canvas(2752, 1104, (28, 28, 30))
+        canvas.rect(100, 700, 800, 80, fx.BUTTON)
+        frame = fx.Fixture("stone_wall", canvas.freeze(), 4)
+        self.assertEqual(read(frame, cursor=CursorState(True, (640, 360)), prof=prof).interface.value,
+                         Interface.OTHER_SCREEN)
+        reading = read(frame, cursor=HIDDEN, prof=prof)
+        self.assertEqual((reading.interface.value, reading.label), (Interface.WORLD, "world"))
+
     def test_night_relaxation_never_makes_a_bed_of_other_screens(self):
         cursor = CursorState(True, (640, 360))
         prof = profile(4, (2752, 1104))

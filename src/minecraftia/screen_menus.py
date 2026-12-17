@@ -445,6 +445,12 @@ def _read_without_slots(pixels, scale, style, cursor, captured_at):
         return screen(Interface.OTHER_SCREEN, "death", "deux boutons centrés sur fond rouge : écran de mort")
     if bar is None and len(rows) >= 3 and centered:
         return screen(Interface.PAUSE, "pause", "pile de boutons centrés : menu de pause")
+    if buttons and bar is None and cursor is not None and not cursor.showing:
+        # Tout écran du jeu libère la souris (curseur système visible). Des « boutons » non classés avec la souris
+        # capturée sont une texture du monde (paroi de pierre qui remplit la vue, 10.89), pas un menu.
+        return InterfaceReading(Field.valid(Interface.WORLD, Source.SCREEN, 0.7, captured_at,
+                                            f"aucun menu reconnu ({len(buttons)} motif(s) de bouton non classé(s) "
+                                            "pris dans le décor), curseur système masqué"), None, None, "world")
     if buttons or bar is not None:
         why = (f"boutons {len(buttons)}, lignes {len(rows)}, centrées {centered}, barre {bar is not None}, "
                f"barre sombre {bar is None and chat_bar(pixels, scale, style.chat, dark=True) is not None}")

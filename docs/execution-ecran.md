@@ -1544,3 +1544,18 @@ Livré : `minecraftia/route.py` (`next_column` : A* sur les colonnes à la haute
 | Même carte, mur connu à l’ouest | **ouvert** : 8 tronçons, contournement par l’est (partie du mur encore inconnue : 3 arrêts), 38 s ; fermeture confirmée |
 
 Aucun effet incertain, aucune chute ; tous les tronçons accroupis (terrain inconnu au-delà de l’arrivée). Limite constatée : un arrêt contre le mur n’apprend que la case visée devant le joueur, d’où un contournement case par case (deux tronçons par colonne du mur). Piste : balayage du regard à l’arrêt pour apprendre plusieurs cases d’un coup. Tests en simulation : `tests/test_route.py`.
+
+### 10.89 Balayage du regard à l’arrêt contre un obstacle (DP2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions et même mur que 10.88 (monde restauré avant et après, IDENTIQUE), script local `captures/deplacement/essai_route.py`.
+
+Livré : après un tronçon arrêté `path_blocked`, `ScreenControl._sweep` tourne le regard de part et d’autre du tronçon (`SWEEP_OFFSETS` : ±30°, ±55°, ±80°, tangage 12°) par `look_by`, fait une lecture réduite par direction et intègre la sonde à la carte. Aucune touche de marche ; un regard non prouvé ou une lecture illisible arrête le balayage sans erreur (la marche est déjà jugée) ; un arrêt d’urgence ou une perte de focus remonte.
+
+| Passe | Sans balayage (10.88) | Avec balayage |
+| --- | --- | --- |
+| Mur inconnu | 10 tronçons, 4 heurts, 47 s | **6 tronçons, 2 heurts, 40 s** (deux balayages de 4,7 s, 28 cases chacun) |
+| Même carte | 8 tronçons, 3 heurts, 38 s | **3 tronçons, aucun heurt, 17 s** |
+
+Variante mesurée puis écartée : dix directions plus rasantes (jusqu’à ±86°) apprennent 66 à 94 cases par balayage mais pas moins de heurts, pour 7,2 s par balayage (45 s au total). Collé à une paroi, un rayon rasant passe devant les cases du mur et ne les touche qu’au loin ; la résolution du balayage reste d’environ une case sur deux le long du mur.
+
+**Défaut du classifieur d’interface trouvé et corrigé** : face à une paroi de pierre qui remplit la vue, un motif de la texture était pris pour un bouton de menu (« écran inconnu ») et le moteur refusait toute action en pleine vue de jeu. Tout écran du jeu libère la souris : des boutons non classés avec le curseur système masqué sont désormais lus comme la vue de jeu (`screen_menus._read_without_slots`, confiance 0,7) ; avec le curseur visible, l’écran reste inconnu. Les écrans reconnus (pause, mort, lit, chat) ne changent pas. Tests en simulation : `tests/test_walk_segment.py` (`SweepTests`), `tests/test_screen_menus.py`.

@@ -134,7 +134,7 @@ from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import IdentityConfig, Uncertain
-from minecraftia.terrain import TerrainMap
+from minecraftia.terrain import STANDING_EYE, TerrainMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -168,6 +168,12 @@ INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.84).
 WALK_PITCH = 35.0
+# Balayage à l'arrêt contre un obstacle (DP2) : écarts de lacet autour du tronçon, d'un côté puis de l'autre, et
+# tangage légèrement baissé (le rayon reste à hauteur du corps sur quelques blocs) ; une sonde par direction.
+# Six directions (10.89) : dix directions plus rasantes apprennent plus de cases mais ne réduisent pas les heurts et
+# coûtent 7 s au lieu de 4,7 s par balayage.
+SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
+SWEEP_PITCH = 12.0
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
@@ -946,7 +952,7 @@ class ScreenControl:
         self.terrain = TerrainMap()
         self.walk_calibration = DEFAULT_CALIBRATION
         self._tracker = None
-        self.last_walk = None
+        self.last_walk, self.last_sweep = None, None
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1263,7 +1269,7 @@ class ScreenControl:
         ``target``), puis ``ScreenWalker`` (maintien surveillé, arrêt constaté, preuve par lecture complète). La
         carte du terrain de la session s'enrichit à chaque lecture."""
         self._internal_request(action)
-        self.last_walk = None
+        self.last_walk, self.last_sweep = None, None
         position = before.reading.position
         end = (action.target[0], action.target[2])
         try:
@@ -1292,6 +1298,39 @@ class ScreenControl:
                       f"Tronçon {result.mode} : {result.status} ({result.released}), {result.readings} lectures.")
         if result.status == "uncertain":
             raise Uncertain(f"Tronçon non prouvé ({result.reason}) : relire sans renvoyer.")
+        if result.reason == "path_blocked":
+            self._sweep(heading((position[0], position[2]), end))
+
+    def _sweep(self, yaw):
+        """Après un arrêt contre un obstacle : regard tourné de part et d'autre du tronçon (``SWEEP_OFFSETS``), une
+        lecture réduite par direction, sonde intégrée à la carte. Aucune touche de marche ; le monde n'est pas modifié.
+        Un regard non prouvé ou une lecture inutilisable arrête le balayage sans erreur (la marche est déjà jugée) ;
+        un arrêt d'urgence ou une perte de focus (``InputAborted``) remonte."""
+        started, looks, cells, why = time.monotonic(), 0, 0, "done"
+        for offset in SWEEP_OFFSETS:
+            target = (yaw + offset + 180.0) % 360.0 - 180.0
+            try:
+                look = self.look_by(to=(target, SWEEP_PITCH))
+            except InputAborted:
+                raise
+            except (InputRefused, Uncertain) as error:
+                why = f"look: {error}"
+                break
+            looks += 1
+            if look.status != "aligned":
+                why = f"look_{look.status}"
+                break
+            self._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
+            try:
+                reading = self._tracker.read()
+                if reading.usable:
+                    cells += len(self.terrain.record(reading, time.time(), eye_height=STANDING_EYE))
+            except Uncertain:
+                continue  # une sonde illisible ou incohérente n'apprend rien
+        self.last_sweep = {"looks": looks, "cells": cells, "reason": why,
+                           "seconds": round(time.monotonic() - started, 3)}
+        self._journal("verification", "walk_segment", "sweep",
+                      f"Balayage à l'arrêt : {looks} regards, {cells} cases observées ({why}).")
 
     def read_smelt_status(self):
         """Lecture seule demandée par ``Engine.query`` : ``smelt_status`` en dictionnaire."""
