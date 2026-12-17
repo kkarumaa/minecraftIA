@@ -17,6 +17,11 @@ Mesures en jeu, vanilla 1.20.6 solo, détail en [10.83](execution-ecran.md#1083-
   - **l’eau n’est pas vue** par le bloc visé (le rayon la traverse) et la ligne de fluide sort de l’écran sous une longue liste d’étiquettes : une case traversée sans bloc est traitée comme un trou (échec fermé), l’eau au-dessus du sol reste non détectée (QD7) ;
   - la carte exige l’**identifiant du bloc visé** (dalle, tapis, herbe haute), que le lecteur ne rend aujourd’hui que pour les stations.
 
+## État de N1 (2026-12-17)
+
+- **Lecture réduite livrée et qualifiée en jeu** ([10.84](execution-ecran.md#1084-lecture-réduite-de-f3-n1-du-déplacement)) : 11 ms au lieu de 151 ms, ≈ 90 lectures/s, 73 sondes par seconde de balayage, glissade debout mesurée à 0,47 bloc.
+- **Reste en N1** : carte du terrain (sondes vers cases sol/air/inconnue, eau traitée comme un trou), enregistrement dans la mémoire (migration 3 → 4), consultation par `memory`, plafond de cadence.
+
 ## Pourquoi maintenant
 
 Les stations (coffres, établi, four, lit) ne sont utilisables que si le joueur est déjà à portée, et le démarrage exige l’origine configurée (`not_at_origin`). La mission de référence (rayon de 20 blocs, coffres dispersés, dépôt près des lits, sommeil dès la nuit) ne peut donc pas aller de bout en bout. Le déplacement est le principal manque du produit.
@@ -124,4 +129,4 @@ Chaque lot commence par la simulation ; chaque série d’entrées en jeu reste 
 - **QD4 — Charge machine** : valider le principe d’un plafond configurable (cadence de lecture, perte de FPS tolérée, par défaut 10 %) ?
 - **QD5 — Essais N0** : autorisés et réalisés le 2026-12-17 (10.83).
 - **QD6 — Carte du terrain** : décidé le 2026-12-17, enregistrée dès N1 (demande du joueur).
-- **QD7 — Eau et fluides** : le bloc visé traverse l’eau et la ligne de fluide sort de l’écran à l’échelle 4 (N0). Accepter dans un premier temps de traiter toute case sans bloc comme un trou à éviter et de refuser les trajets près de l’eau déclarée, ou chercher une détection visuelle de l’eau (couleur sous le réticule, à qualifier par pack de ressources) ?
+- **QD7 — Eau et fluides** : décidé le 2026-12-17 : l’eau est contournée comme un trou (toute case traversée par un rayon sans bloc est une case à éviter) ; pas de détection visuelle pour l’instant.

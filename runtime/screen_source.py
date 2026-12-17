@@ -163,3 +163,28 @@ class Win32FrameSource:
         cursor = self._cursor(after.client_box)
         self.seq += 1
         return CapturedFrame(self.seq, frame, after, cursor, captured_at, captured_wall)
+
+    def grab_band(self, top, height):
+        """Bande horizontale de la zone client (lecture réduite de F3, docs/deplacement.md) : rangées ``top`` à
+        ``top + height`` sur toute la largeur, avec les mêmes gardes que ``grab`` (arrêt d'urgence, même fenêtre au
+        premier plan avant et après la capture). La trame rendue a la hauteur de la bande."""
+        before = self._checked_identity()
+        self._stop()
+        left, client_top, right, bottom = before.client_box
+        if (type(top) is not int or type(height) is not int or top < 0 or height < 1
+                or client_top + top + height > bottom):
+            raise Uncertain("Bande hors de la zone client : trame refusée.")
+        captured_at = self.clock()
+        captured_wall = self.wall()
+        try:
+            frame = self.api.capture((left, client_top + top, right, client_top + top + height))
+        except (ControlError, OSError) as exc:
+            raise Uncertain(f"Capture impossible : {exc}") from exc
+        if not frame_ok(frame) or (frame.width, frame.height) != (right - left, height):
+            raise Uncertain("Capture incohérente avec la bande demandée : trame rejetée.")
+        self._stop()
+        after = self._checked_identity()
+        if after != before:
+            raise Uncertain("La fenêtre a changé pendant la capture : trame rejetée.")
+        self.seq += 1
+        return CapturedFrame(self.seq, frame, after, CursorState(False, None), captured_at, captured_wall)

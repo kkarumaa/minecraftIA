@@ -73,6 +73,53 @@ class SourceCase(unittest.TestCase):
                                 sleep=self.clock.advance, **kw)
 
 
+class BandCaptureTests(SourceCase):
+    """Bande de la lecture réduite (docs/deplacement.md, N1) : mêmes gardes que ``grab``, rectangle de la bande."""
+
+    def setUp(self):
+        super().setUp()
+        self.boxes = []
+        capture = self.api.capture
+
+        def recording(box):
+            self.boxes.append(box)
+            return capture(box)
+        self.api.capture = recording
+        self.api.frame = solid(8, 2)
+
+    def test_band_box_is_relative_to_the_client_area(self):
+        shot = self.source.grab_band(1, 2)
+        self.assertEqual(self.boxes, [(100, 81, 108, 83)])
+        self.assertEqual((shot.frame.width, shot.frame.height), (8, 2))
+        self.assertFalse(shot.cursor.showing)
+        self.assertEqual(shot.captured_at, 100.0)
+
+    def test_band_outside_the_client_area_is_refused_before_capture(self):
+        for top, height in ((3, 2), (-1, 2), (0, 0), (0.5, 2)):
+            with self.subTest(top=top, height=height), self.assertRaises(Uncertain):
+                self.source.grab_band(top, height)
+        self.assertEqual(self.boxes, [])
+
+    def test_band_of_unexpected_size_is_rejected(self):
+        self.api.frame = solid(8, 4)
+        with self.assertRaises(Uncertain):
+            self.source.grab_band(1, 2)
+
+    def test_band_keeps_focus_stop_and_window_guards(self):
+        from minecraftia.state import FocusLost
+        self.api.state["foreground"] = False
+        with self.assertRaises(FocusLost):
+            self.source.grab_band(1, 2)
+        self.api.state["foreground"] = True
+        self.api.stop_message = "Arrêt demandé."
+        with self.assertRaises(Stopped):
+            self.source.grab_band(1, 2)
+        self.api.stop_message = None
+        self.api.on_capture = lambda: self.api.state.update(title="Autre")
+        with self.assertRaises(Uncertain):
+            self.source.grab_band(1, 2)
+
+
 class FrameProductionTests(SourceCase):
     def test_produces_valid_captured_frame(self):
         shot = self.source.grab()

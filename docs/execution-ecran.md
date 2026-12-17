@@ -1467,3 +1467,20 @@ Constats pour la conception :
 - Un joueur accroupi immobilisé alors que la touche d’avance est tenue signale un bord atteint (arrêt prouvé sans chute).
 - L’eau n’est pas détectée par le bloc visé ; un rayon qui la traverse marque la case comme vide, donc comme un trou à éviter (échec fermé pour l’eau au niveau du sol), mais l’eau au-dessus du sol ne serait pas vue. La ligne de fluide n’est pas fiable à l’échelle 4 en 1104 px. Question ouverte.
 - La carte du terrain demande le type du bloc visé (dalle, tapis, herbe haute) : le lecteur doit rendre l’identifiant lu, pas seulement les types des stations.
+
+### 10.84 Lecture réduite de F3 (N1 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` (lecture réduite non commitée au moment de l’essai, commitée ensuite avec ce compte rendu) : mêmes conditions que 10.83 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/mesure_suivi.py` (ignoré).
+
+Livré : `minecraftia/screen_track.py` (bande étalonnée sur une lecture complète, lecture des seules cellules utiles, mêmes recoupements que la lecture complète, identifiant brut du bloc visé), `Win32FrameSource.grab_band` (mêmes gardes que `grab`) et `runtime/screen_tracker.py` (`ScreenTracker` : étalonnage, lecture, oubli de l’étalonnage sur toute lecture inutilisable). Aucun changement du protocole, de la configuration ni de la lecture complète.
+
+| Mesure | Lecture complète | Lecture réduite |
+| --- | --- | --- |
+| Durée médiane (max) | 0,151 s | **0,011 s** (0,014) |
+| Bande capturée | 2 × 2752×1104 | 2752×148 (vue horizontale, sans bloc visé) |
+| Lectures utilisables | — | 50/50 à l’arrêt ; 611/611 en marche |
+| Cadence en boucle | ≈ 6/s | **≈ 90/s**, 50 % d’un cœur |
+| Avance entre la dernière lecture avant le relâchement et l’arrêt, debout | 0,90 à 1,34 bloc | **0,47 bloc** (identique sur trois essais : glissade du jeu seule) |
+| Balayage d’≈ 1,07 s (lacet, puis tangage) | 6 sondes | **73 sondes**, toutes valides, sur le sol (`y = -61`), identifiant `minecraft:grass_block` lu |
+
+Constats : la lecture réduite rend la surveillance d’une marche debout possible (la distance d’arrêt mesurée, 0,47 bloc, devient la marge minimale avant un bord) ; la cadence doit être plafonnée pour ne pas occuper un demi-cœur inutilement. La bande est étalonnée sur une trame sans bloc visé quand le regard est horizontal : le bloc visé n’y est alors pas suivi (champ inconnu, jamais « rien n’est visé ») ; pour sonder, l’étalonnage se fait regard vers le sol. Tests en simulation : `tests/test_screen_track.py`, `BandCaptureTests` de `tests/test_screen_source.py`.

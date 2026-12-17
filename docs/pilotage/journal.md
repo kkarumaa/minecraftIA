@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Lecture réduite de F3 (N1, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — QD7 tranchée par le joueur (l’eau est contournée comme un trou) ; lancer la lecture réduite.
+- **Réalisé** — `src/minecraftia/screen_track.py` (bande étalonnée, cellules utiles seules, recoupements de la lecture complète, identifiant brut du bloc visé), `Win32FrameSource.grab_band`, `runtime/screen_tracker.py` ; tests `tests/test_screen_track.py` et `BandCaptureTests`. Conception mise à jour ([deplacement.md](../deplacement.md)).
+- **Vérifications** — Simulation : ruff propre, unittest 2381 tests dont 1 échec hors périmètre (`test_client_profile.test_required_action_absent_or_unrecognized` : Git du worktree a converti `tests/data/options_default_qwerty.txt` en CRLF ; le même test passe dans le dépôt principal), 28 ignorés, compileall OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.84](../execution-ecran.md#1084-lecture-réduite-de-f3-n1-du-déplacement)) : 11 ms par lecture, 90/s, 73 sondes/s, glissade 0,47 bloc ; monde restauré IDENTIQUE.
+- **Décisions** — QD7 : eau contournée comme un trou, pas de détection visuelle pour l’instant.
+- **Non terminé / blocages** — Carte du terrain et migration de la mémoire (N1) ; branche `deplacement` non fusionnée ni poussée ; changements non commités de `main` (annulation qui referme le menu) toujours hors de cette branche.
+- **Passation** — Construire la carte du terrain à partir des sondes (`TrackReading`), puis la migration 3 → 4.
+
 ## 2026-12-17 — Conception du déplacement (worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
