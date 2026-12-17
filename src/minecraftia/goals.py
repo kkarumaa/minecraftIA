@@ -69,6 +69,9 @@ STATUS_RETRIES = 3  # lectures illisibles consécutives de l'état du four avant
 EVIDENCE_STEPS = 60  # pas conservés au plus dans le compte rendu
 PREFERRED_FUEL = "minecraft:coal"
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
+# Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
+NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable")
+CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 
 
@@ -552,12 +555,70 @@ class GoalRun:
             self._budget()
             self.advance()
         except _Stop as stop:
-            return self._finish(stop)
+            return self._finish(self._close_on_block(stop))
         except Uncertain as error:  # lecture impossible ou arrêt d'urgence : aucun pas n'est repris
             code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
             reason = code if code in ("stopped", "focus_lost") else "observation_unavailable"
             return self._finish(_Stop("blocked", reason, detail=str(error)))
         return None
+
+    def _close_on_block(self, stop):
+        """Un but ``blocked`` qui laisse un menu connu ouvert (coffre, établi, four, inventaire) le ferme lui-même par
+        **un seul** ``close`` (même circuit de validation), sur une lecture neuve, curseur prouvé vide. Jamais après
+        un arrêt, une perte de focus, un délai mural épuisé ou un état illisible ; jamais après ``uncertain``. Un
+        ``close`` qui a lui-même échoué n'est pas retenté. La fermeture dépasse ``max_actions`` d'une action au
+        plus (action réservée, comptée par ``announce_goal``). Le motif d'origine est conservé ; le compte rendu porte
+        ``close_on_block`` (issue) et, si le menu reste ouvert, ``menu_left_open``."""
+        if (stop.status != "blocked" or stop.reason in NO_CLOSE_REASONS or self.phase in CLOSED_PHASES
+                or stop.evidence.get("step") == "close"):
+            return stop
+        try:
+            observation = self.read(self.env.observe)
+        except Uncertain as error:
+            code = "stopped" if isinstance(error, Stopped) else "observation_unavailable"
+            stop.evidence["close_on_block"] = {"status": "skipped", "reason": code}
+            return stop
+        if observation.reading.screen == "jeu":
+            return stop
+        menu = observation.menu_kind
+
+        def left(reason):
+            stop.evidence["close_on_block"] = {"status": "skipped", "reason": reason}
+            stop.evidence["menu_left_open"] = {"menu": menu, "reason": reason}
+            return stop
+
+        if menu not in LEFTOVER_MENUS:
+            return left("unclosable_menu")
+        if getattr(observation, "cursor_empty", False) is not True:
+            return left("carried_stack")
+        self.steps.append({"n": self.actions, "name": "close_on_block", "menu": menu, "blocked": stop.reason})
+        try:
+            self.act("close", {})
+        except _Stop as failed:
+            outcome = {"menu": menu, "engine_reason": failed.evidence.get("engine_reason"),
+                       "code": failed.evidence.get("code")}
+            if failed.status == "uncertain":  # preuve manquante : effet en attente, jamais de seconde tentative
+                return _Stop("uncertain", "effect_unverified", missing=stop.missing, produced=stop.produced,
+                             **{**stop.evidence, "blocked_reason": stop.reason,
+                                "close_on_block": {"status": "unverified", **outcome}})
+            if failed.reason in ("stopped", "focus_lost"):
+                return _Stop("blocked", failed.reason, missing=stop.missing, produced=stop.produced,
+                             **{**stop.evidence, "blocked_reason": stop.reason,
+                                "close_on_block": {"status": "interrupted", **outcome}})
+            stop.evidence["close_on_block"] = {"status": "refused", **outcome}
+            stop.evidence["menu_left_open"] = {"menu": menu, "reason": "close_refused"}
+            return stop
+        except Uncertain as error:  # refus avant toute entrée (arrêt, attente à réconcilier…)
+            code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "") or "refused"
+            if code == "stopped":
+                return _Stop("blocked", "stopped", missing=stop.missing, produced=stop.produced,
+                             **{**stop.evidence, "blocked_reason": stop.reason,
+                                "close_on_block": {"status": "interrupted", "menu": menu}})
+            stop.evidence["close_on_block"] = {"status": "refused", "menu": menu, "code": code}
+            stop.evidence["menu_left_open"] = {"menu": menu, "reason": "close_refused"}
+            return stop
+        stop.evidence["close_on_block"] = {"status": "closed", "menu": menu}
+        return stop
 
     def abort(self, reason, status="blocked", **evidence):
         """Arrête le but à la frontière de pas : **aucune entrée n'est envoyée**. Rend le compte rendu partiel (produits
@@ -950,6 +1011,7 @@ def announce_goal(goal, book, *, remaining_cook=None):
         except (Uncertain, ValueError):
             cook = SMELT_MAX * cooking / 20
         actions = 18 + (0 if goal.destination == "player" else 6)
+    actions += 1  # action réservée : fermeture du menu resté ouvert par un but bloqué (``close_on_block``)
     deadline = round(ANNOUNCE_OVERHEAD + ACTION_SECONDS * actions + cook, 1)
     return {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
             "actions_bound": actions, "cook_seconds": round(cook, 1)}

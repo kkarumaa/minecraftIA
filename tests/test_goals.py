@@ -327,7 +327,9 @@ class CraftGoalTests(unittest.TestCase):
         self.assertEqual((report.status, report.reason), ("blocked", "engine_refused"))
         self.assertEqual(report.evidence["step"], "craft")
         self.assertEqual(env.counts["craft"], 2)  # un seul essai du second pas, jamais renvoyé
-        self.assertEqual(env.screen, "autre")  # rien n'est fermé ni repris après l'arrêt
+        self.assertEqual(env.screen, "jeu")  # le but bloqué ferme lui-même l'établi resté ouvert (``close_on_block``)
+        self.assertEqual(env.counts["close"], 2)  # source fermée, puis établi fermé au blocage
+        self.assertEqual(report.evidence["close_on_block"], {"status": "closed", "menu": "crafting"})
 
     def test_an_uncertain_effect_stops_the_goal_as_uncertain(self):
         unsure = Outcome("uncertain", "effet non prouvé", "effect_unverified", {"batch": {"reason": "unresolved"}})
@@ -356,7 +358,7 @@ class CraftGoalTests(unittest.TestCase):
         env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
         report = run_goal(env, self.GOAL, max_actions=3)
         self.assertEqual((report.status, report.reason, report.actions_used),
-                         ("blocked", "actions_budget_exhausted", 3))
+                         ("blocked", "actions_budget_exhausted", 4))  # 3 pas + l'action réservée à la fermeture
 
     def test_the_wall_clock_budget_bounds_the_goal(self):
         env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
@@ -544,6 +546,157 @@ class LeftoverMenuTests(unittest.TestCase):
         self.assertEqual((report.status, report.reason), ("blocked", "actions_budget_exhausted"))
         self.assertEqual([name for name, _ in env.log], ["close"])
         self.assertEqual(report.actions_used, 1)
+
+
+class CloseOnBlockTests(unittest.TestCase):
+    """Un but ``blocked`` qui laisse un menu connu ouvert le ferme par un seul ``close`` (motif d'origine conservé) ;
+    jamais après un arrêt, une perte de focus, un effet incertain ou un délai mural épuisé."""
+
+    SMELT = {"kind": "smelt", "item": RAW, "quantity": 8, "source": list(CHEST), "destination": "player"}
+    CRAFT = {"kind": "craft", "item": "hopper", "quantity": 5, "source": list(CHEST)}
+
+    def night(self):
+        from minecraftia.day_clock import DayEstimate
+        return DayEstimate(True, "test", 0.0, 12900.0, 12900.0)
+
+    def test_a_choice_unqualified_block_closes_the_chest(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], day=self.night())
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(report.evidence["phase"], "inspect_source")
+        self.assertEqual(env.screen, "jeu")
+        self.assertEqual(env.counts["close"], 1)
+        self.assertEqual(report.evidence["close_on_block"], {"status": "closed", "menu": "chest"})
+        self.assertNotIn("menu_left_open", report.evidence)
+        self.assertEqual(report.actions_used, sum(env.counts.values()))
+        self.assertIn("close_on_block", [step["name"] for step in report.evidence["steps"]])
+
+    def test_a_blocked_goal_with_the_table_open_closes_it(self):
+        refusal = Outcome("refused", "matériaux absents", "precondition")
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)], fail={("craft", 1): refusal})
+        report = run_goal(env, self.CRAFT)
+        self.assertEqual((report.status, report.reason), ("blocked", "engine_refused"))
+        self.assertEqual((env.screen, env.counts["close"]), ("jeu", 2))  # source fermée, puis établi fermé au blocage
+        self.assertEqual(report.evidence["close_on_block"]["menu"], "crafting")
+
+    def test_a_blocked_goal_with_the_furnace_open_closes_it(self):
+        refusal = Outcome("refused", "refus", "precondition")
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], fail={("smelt", 1): refusal})
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "engine_refused"))
+        self.assertEqual(report.evidence["step"], "smelt")
+        self.assertEqual((env.screen, report.evidence["close_on_block"]["menu"]), ("jeu", "furnace"))
+
+    def test_an_emergency_stop_or_lost_focus_sends_no_input(self):
+        for code in ("stopped", "focus_lost"):
+            with self.subTest(code=code):
+                env = SimEnv(chest=[(RAW, 8), (COAL, 5)], fail={("transfer_exact", 1): Outcome("refused", "x", code)})
+                report = run_goal(env, self.SMELT)
+                self.assertEqual((report.status, report.reason), ("blocked", code))
+                self.assertEqual(env.counts["close"], 0)
+                self.assertEqual(env.screen, "coffre")
+                self.assertNotIn("close_on_block", report.evidence)
+
+    def test_an_uncertain_end_sends_no_input(self):
+        unsure = Outcome("uncertain", "effet non prouvé", "effect_unverified", {"batch": {"reason": "unresolved"}})
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], fail={("transfer_exact", 1): unsure})
+        report = run_goal(env, self.SMELT)
+        self.assertEqual(report.status, "uncertain")
+        self.assertEqual(env.counts["close"], 0)
+
+    def test_the_wall_budget_sends_no_input(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        ticks = iter(range(0, 100000, 400))
+        env.now = lambda: float(next(ticks))
+        report = run_goal(env, self.CRAFT, max_seconds=500)
+        self.assertEqual(report.reason, "wall_budget_exhausted")
+        self.assertEqual(env.counts["close"], 0)
+
+    def test_an_unreadable_state_sends_no_input(self):
+        env = SimEnv(chest=[(IRON, 10)])
+        env.contents[CHEST][5] = False
+        report = run_goal(env, self.CRAFT)
+        self.assertEqual(report.reason, "inventory_unreadable")
+        self.assertEqual(env.counts["close"], 1)  # menu de coffre lu et connu : fermé
+
+        env = SimEnv(chest=[(IRON, 10)])
+        real_observe, real_inventory, read = env.observe, env.inventory, []
+
+        def inventory():
+            read.append(1)
+            return real_inventory()
+
+        def flaky():
+            if read:  # la lecture neuve du blocage échoue
+                raise Uncertain("illisible")
+            return real_observe()
+
+        env.observe, env.inventory = flaky, inventory
+        env.contents[CHEST][5] = False
+        report = run_goal(env, self.CRAFT)
+        self.assertEqual((report.status, env.counts["close"]), ("blocked", 0))
+        self.assertEqual(report.evidence["close_on_block"], {"status": "skipped", "reason": "observation_unavailable"})
+
+    def test_a_carried_stack_prevents_the_close_and_is_reported(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], day=self.night())
+        env.cursor_empty = False
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(env.counts["close"], 0)
+        self.assertEqual(report.evidence["menu_left_open"], {"menu": "chest", "reason": "carried_stack"})
+
+    def test_a_failed_close_proof_ends_uncertain_without_a_second_attempt(self):
+        unproven = Outcome("uncertain", "Aucune observation distincte.", "",
+                           {"batch": {"reason": "close_unproven"}})
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], day=self.night(), fail={("close", 1): unproven})
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("uncertain", "effect_unverified"))
+        self.assertEqual(report.evidence["blocked_reason"], "choice_unqualified")
+        self.assertEqual(report.evidence["close_on_block"]["status"], "unverified")
+        self.assertEqual(env.counts["close"], 1)
+
+    def test_a_refused_close_stays_blocked_and_names_the_open_menu(self):
+        refusal = Outcome("refused", "refus", "precondition")
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], day=self.night(), fail={("close", 1): refusal})
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
+        self.assertEqual(report.evidence["menu_left_open"], {"menu": "chest", "reason": "close_refused"})
+        self.assertEqual(report.evidence["close_on_block"]["status"], "refused")
+        self.assertEqual(env.counts["close"], 1)
+
+    def test_a_close_that_failed_by_itself_is_not_retried(self):
+        refusal = Outcome("refused", "refus", "precondition")
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)], fail={("close", 1): refusal})
+        report = run_goal(env, self.CRAFT)
+        self.assertEqual(report.evidence["step"], "close")
+        self.assertEqual(env.counts["close"], 1)
+
+    def test_the_action_budget_still_allows_the_closing(self):
+        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
+        report = run_goal(env, self.CRAFT, max_actions=3)
+        self.assertEqual((report.status, report.reason), ("blocked", "actions_budget_exhausted"))
+        self.assertEqual(report.actions_used, 4)  # 3 pas du but + 1 action réservée à la fermeture
+        self.assertEqual((env.screen, env.counts["close"]), ("jeu", 1))
+
+    def test_a_block_in_the_game_view_adds_no_action(self):
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)])
+        env.config.chests = [DEPOT]  # source non déclarée : but invalide, aucune lecture
+        report = run_goal(env, self.SMELT)
+        self.assertEqual(report.reason, "invalid_goal")
+        refusal = Outcome("refused", "hors de portée", "precondition")
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)], fail={("target", 1): refusal})
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "not_in_position"))
+        self.assertEqual(env.counts["close"], 0)
+        self.assertEqual(report.actions_used, 1)
+        self.assertNotIn("close_on_block", report.evidence)
+
+    def test_a_goal_that_ends_after_its_own_closing_does_not_close_again(self):
+        env = SimEnv(chest=[(HOPPER, 5)])
+        report = run_goal(env, self.CRAFT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(env.counts["close"], 1)
+        self.assertNotIn("close_on_block", report.evidence)
 
 
 if __name__ == "__main__":

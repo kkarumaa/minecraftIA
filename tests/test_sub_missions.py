@@ -259,7 +259,7 @@ class Scenarios(Fixture):
         overdue = lambda: self.clock.now >= started + replies_deadline()  # noqa: E731
 
         def replies_deadline():
-            return 218.0
+            return 224.0
 
         script = [delegate("sub", SMELT), Item("state"), Item("state", when=overdue),
                   Item("execute", {"request_id": "late", "action": {"name": "close", "args": {}},
@@ -383,6 +383,29 @@ class Scenarios(Fixture):
         self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("blocked", "choice_unqualified"))
         self.assertEqual(final["result"]["report"]["evidence"]["choices"][0]["kind"], "variant")
         self.assertNotIn("craft", [name for name, _ in rig.sim.executed])
+        # Le but bloqué ferme lui-même le coffre resté ouvert (une seule fermeture), motif d'origine conservé.
+        self.assertIsNone(rig.sim.open_chest)
+        self.assertEqual([name for name, _ in rig.sim.executed].count("close"), 1)
+        self.assertEqual(final["result"]["report"]["evidence"]["close_on_block"], {"status": "closed", "menu": "chest"})
+
+    def test_a_failed_close_proof_on_a_blocked_goal_ends_unverified_without_a_second_close(self):
+        rig = self.rig(chest=[(IRON, 25), (OAK, 10), ("minecraft:birch_log", 10)])
+        real = rig.sim.execute
+
+        def sticky(action, before):  # la fermeture ne ferme rien : la preuve (retour en vue de jeu) échoue
+            if action.label == "close":
+                rig.sim.executed.append((action.label, action.item))
+                return
+            real(action, before)
+
+        rig.sim.execute = sticky
+        replies = self.serve(rig, [delegate(), *statuses(60)])
+        final = replies[-1].value
+        report = final["result"]["report"]
+        self.assertEqual((final["status"], report["status"], report["reason"]), ("unverified", "uncertain",
+                                                                                "effect_unverified"))
+        self.assertEqual(report["evidence"]["blocked_reason"], "choice_unqualified")
+        self.assertEqual([name for name, _ in rig.sim.executed].count("close"), 1)
 
     def test_an_unproven_step_stays_reconcilable_and_the_goal_row_does_not_take_the_unresolved_slot(self):
         rig = self.rig(chest=CRAFT_STOCK)
@@ -455,7 +478,7 @@ class TestDirect(Fixture, unittest.TestCase):
         self.assertEqual(live["status"], "in_progress")
         self.assertIsInstance(live["result"]["phase"], str)
         self.assertGreater(live["result"]["remaining_seconds"], 0)
-        self.assertEqual(live["result"]["announced"]["deadline_seconds"], 218.0)
+        self.assertEqual(live["result"]["announced"]["deadline_seconds"], 224.0)
 
     def test_the_status_is_the_stored_row_with_the_live_overlay(self):
         rig = self.rig(chest=CRAFT_STOCK)
