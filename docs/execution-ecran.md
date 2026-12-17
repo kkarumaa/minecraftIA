@@ -1400,3 +1400,13 @@ Essai du 2026-12-17 autorisé par le joueur, sur `ac2d586` : Minecraft Java 1.20
 - **Transfert avec infobulle en un passage** : décision → infobulle confirmée sur la trame survolée (0,11 s) → Maj + clic (0,38 s) → preuve garée (0,43 s), soit ≈ 0,8 s par transfert contre ≈ 1,7 s en 10.76, le pointeur n’allant qu’une fois sur la case.
 - **Fabrication en lots dans Minecraft** : 40 planches avec 35 cases libres et taille inconnue → refus du lot entier (`room_insufficient`, sans clic), puis lot de 8 fabrications (32 planches) prouvé, puis 2 (8 planches) ; ensuite 5 coffres (40 planches) et 5 entonnoirs, chaque lot prouvé par la lecture exacte.
 - Restent à mesurer : grande infobulle masquant le menu, regarage après un refus en jeu, autres échelles, Forge 1.20.1, serveur.
+
+### 10.79 Reprise d’une cuisson avec le menu du four resté ouvert
+
+Essai du 2026-12-17 autorisé par le joueur, sur `69ba5d2` : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), scène de 10.76.
+
+1. Premier `delegate` `smelt` 8 fer brut : **`blocked` `choice_unqualified`** à la phase `inspect_source`, après l’ouverture du coffre : le coffre contenait aussi 10 bûches, donc deux combustibles possibles (charbon ou bûches) et le moteur n’a pas choisi. Comportement voulu (buts sans choix seulement), défaut de la scène : en 10.76, la fabrication consommait les bûches avant la cuisson. Le but bloqué a **laissé le coffre ouvert**. L’opérateur a fermé le coffre et retiré les bûches par commande.
+2. Second `delegate` `smelt` : fichier d’arrêt créé par le script d’opérateur 30 s après, pendant la cuisson ; serveur fermé, **menu du four resté ouvert** (relu `furnace`). Fichier d’arrêt attribué au script, levé par `reset-stop`.
+3. Nouveau serveur, `delegate` avec `resume`, **sans aucune entrée de l’opérateur** : **`succeeded`** en 42,5 s, 4 actions (fermeture du four resté ouvert, réouverture, attente de la fin de cuisson, récupération de 8 lingots avec conservation exacte, fermeture). Aucune duplication.
+
+Constats : la fermeture d’un menu resté ouvert au démarrage d’un but est qualifiée pour le four en vanilla solo. Un but **bloqué** en cours de route laisse le menu qu’il avait ouvert (le but suivant le ferme désormais au démarrage). Non mesurés : coffre, établi et inventaire laissés ouverts ; joueur hors de l’origine à la fermeture.
