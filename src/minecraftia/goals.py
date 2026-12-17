@@ -303,8 +303,11 @@ def subset_sum(stacks, target):
 
 def find_choices(book, bom, stock):
     """Moments de choix de la nomenclature ``bom`` : un ingrédient (tag) qui accepte plusieurs variantes dont **au moins
-    deux** suffiraient chacune à elles seules, en stock ou fabricables depuis ``stock`` (essence de bois, par exemple).
-    Liste de ``{"kind": "variant", "recipe", "item", "options"}`` ; vide si le stock force la variante."""
+    deux** suffiraient chacune à elles seules, en stock ou fabricables depuis ``stock`` (essence de bois, par exemple),
+    **et qui consomment des objets du stock différents** : deux options qui consomment exactement les mêmes objets
+    (bûche ou bois fabriqué depuis cette bûche) ne sont qu'une seule option, la variante en stock d'abord. Liste de
+    ``{"kind": "variant", "recipe", "item", "options"}`` dans l'ordre de la nomenclature (composants d'abord) ; vide si
+    le stock force la variante."""
     choices = []
     for step in bom.steps:
         recipe = book.recipes[step.recipe_id]
@@ -313,19 +316,25 @@ def find_choices(book, bom, stock):
             if len(options) < 2:
                 continue
             need = per * step.times
-            usable = []
+            usable = {}  # option -> (objets du stock consommés, fabrications, option) ; clé de classement
             for option in options:
                 if stock.get(option, 0) >= need:
-                    usable.append(option)
+                    usable[option] = (frozenset((option,)), 0, option)
                     continue
                 try:
-                    if bill_of_materials(book, option, need, dict(stock)).complete:
-                        usable.append(option)
+                    made = bill_of_materials(book, option, need, dict(stock))
                 except (Uncertain, PlanTooLarge):
                     continue
-            if len(usable) >= 2:
+                if made.complete:
+                    usable[option] = (frozenset(item for item, _ in made.from_stock), len(made.steps), option)
+            distinct = {}
+            for option, (consumed, crafts, _) in usable.items():
+                kept = distinct.get(consumed)
+                if kept is None or (crafts, option) < (usable[kept][1], kept):
+                    distinct[consumed] = option
+            if len(distinct) >= 2:
                 choices.append({"kind": "variant", "recipe": step.recipe_id, "item": step.item,
-                                "options": sorted(usable)})
+                                "options": sorted(distinct.values())})
     return choices
 
 
@@ -679,6 +688,9 @@ class GoalRun:
         # réponse, planification à refaire une fois tranchés, contexte transmis au modèle, journal des choix.
         self.decisions = {"variants": {}, "fuel": None, "sleep": None}
         self.pending, self.replan, self.choice_context = [], None, {}
+        # Un appel au modèle dure sans lecture du jeu : ``refresh`` demande une lecture neuve avant la première entrée
+        # qui suit (phase ``refresh``, qui reprend ensuite à la phase ``refresh_to``).
+        self.refresh, self.refresh_to = False, None
         self.stock_seen = Counter()
         self.choice_log = []
 
@@ -873,18 +885,23 @@ class GoalRun:
             self.choice_context = stop.evidence.pop("context", {})
             choices = stop.evidence["choices"]
             basis = self._undecidable(choices)
-            if basis is None and len(self.choice_log) + len(choices) > MAX_CHOICES:
+            if basis is None and len(self.choice_log) + 1 > MAX_CHOICES:
                 basis = {"choice_basis": "too_many_choices", "max_choices": MAX_CHOICES}
             if basis is not None:
                 stop.evidence.update(basis)
                 raise stop from None
-            self.pending, self.replan, self.phase = list(choices), build, "choose"
+            # Un seul choix à la fois : le dernier de la nomenclature, le plus proche du produit final ; sa décision
+            # peut rendre les autres sans objet (étape qui disparaît), la replanification les repose ou les écarte.
+            self.pending, self.replan, self.phase = [choices[-1]], build, "choose"
 
     def _forced(self, choice):
         """Option que le code impose sans interroger le modèle, ``(option, motif)``, ou ``None``. Sommeil : la session
         n'autorise aucun lit (``config.bed`` absent) : ``sleep`` ne pourrait jamais s'exécuter, on continue."""
         if choice["kind"] == "sleep_or_continue" and getattr(self.env.config, "bed", None) is None:
             return "continue", "Aucun lit autorisé dans la configuration de la session : le sommeil est exclu."
+        options = option_ids(choice)
+        if len(options) == 1:
+            return options[0], "Une seule option distincte : aucun choix à faire."
         return None
 
     def _undecidable(self, choices):
@@ -909,6 +926,35 @@ class GoalRun:
         if not self.pending:
             build, self.replan = self.replan, None
             self._planning(build)
+            if self.phase != "choose" and self.refresh:
+                self.refresh_to, self.phase = self.phase, "refresh"  # le plan est prêt : lecture neuve d'abord
+
+    def _refresh(self):
+        """Après un appel au modèle (sans lecture du jeu pendant plusieurs secondes), repart d'une **lecture neuve**
+        avant la première entrée (invariant 1 d'AGENTS.md). Coffre source ouvert : s'il est toujours identifié à
+        l'écran, l'inventaire est relu et le but replanifié sur cette lecture ; sinon la mémoire du menu a expiré
+        (``max_open_gap`` : le coffre ouvert n'est plus identifié, donc ``transfer_exact`` n'est plus offert) et le
+        coffre est fermé puis rouvert (nouvelle visée), jamais deviné. Établi ou four ouvert : lecture seule."""
+        self.refresh, target = False, self.refresh_to
+        observation = self.read(self.env.observe)
+        if target != "take":
+            self.phase = target
+            return
+        screen = observation.reading.screen
+        if screen != "jeu" and observation.menu_kind == "chest" and observation.open_chest == self.goal.source:
+            inventory = self.read(self.env.inventory)
+            self.source_inv = inventory
+            if isinstance(self.goal, CraftGoal):
+                self._plan_craft(inventory)
+            else:
+                self._plan_smelt(inventory)
+            return
+        if screen != "jeu":
+            if observation.menu_kind != "chest" or getattr(observation, "cursor_empty", False) is not True:
+                raise _Stop("blocked", "unexpected_screen", screen=screen, menu=observation.menu_kind)
+            self.steps.append({"n": self.actions, "name": "reopen_source", "reason": "open_chest_unidentified"})
+            self.act("close", {})
+        self.phase = "open_source"
 
     def _check_stop(self):
         check = getattr(self.env, "check_stop", None)
@@ -934,6 +980,7 @@ class GoalRun:
         timeout = min(self.chooser.timeout(), left)
         began = self.env.now()
         outcome = self.chooser.choose(choice, self.objective, self._context(choice), timeout)
+        self.refresh = True
         seconds = round(self.env.now() - began, 3)
         outcome = outcome if isinstance(outcome, dict) else {}
         option = outcome.get("option")

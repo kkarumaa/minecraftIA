@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Buts à choix, lot 3 : premier essai en jeu et corrections
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur et chef de projet ; développement Sonnet ; agent local Ollama `qwen3.5:9b` (`gpu-standard`).
+- **Objectif de la session** — Qualifier en jeu un choix `variant` tranché par le modèle local (accord du joueur).
+- **Réalisé** — Essai (vanilla 1.20.6 solo, FTB, `MinecraftIA-Qualification` restauré avant et après, IDENTIQUE) : coffre à fabriquer, source avec 10 bûches de chêne et 10 d'épicéa, objectif « en planches d'épicéa ». Le modèle a retenu l'épicéa et le plan était juste, mais trois questions ont été posées (dont une fausse, bûche contre bois fabriqué depuis elle, répondue « chêne » en 7,5 s, chargement compris) et la première prise a été refusée (« Capacité indisponible ») : sans lecture pendant ≈ 9,4 s de choix, la mémoire d'identité du coffre ouvert expire (`max_open_gap` 5 s, `screen_reader._hands_and_chest`), `menu.open_chest` est masqué et `transfer_exact` retiré. Corrections (`goals.py`) : `find_choices` regroupe les options qui consomment les mêmes objets du stock ; un seul choix à la fois, le plus proche du produit, replanification après chaque décision ; phase `refresh` après un appel au modèle (relecture et replanification si le coffre est toujours identifié, sinon `close` puis réouverture). Tests `test_goal_choices.py` (+10). Doc fabrication-cuisson.
+- **Vérifications** — Minecraft : constats ci-dessus. Simulation : ruff propre, unittest 2462 OK (2 ignorés), compileall et pip check OK, git diff --check propre.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Rejouer l'essai en jeu (accord du joueur) ; qualifier `max_open_gap` 5 s ; garder le menu identifié pendant l'appel demanderait des lectures concurrentes (changement d'architecture, à discuter).
+- **Passation** — Relancer `choix_e85.py` (opérateur, ignoré) après accord.
+
 ## 2026-12-17 — Buts à choix, lot 2 : le modèle local tranche dans les sous-missions
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.

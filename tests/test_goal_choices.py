@@ -1,6 +1,7 @@
 """Buts à choix, lot 2 : le modèle local tranche les sortes qualifiées (``goals.AgentChoiceDecider``), **en
 simulation** : faux agent, aucun Ollama, aucune entrée, aucune fenêtre Minecraft."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -9,17 +10,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import recipe_fixtures as rf
 from minecraftia import goals
 from minecraftia.day_clock import DayEstimate
 from minecraftia.engine import Stopped
 from minecraftia.goals import (
     AgentChoiceDecider,
     GoalRun,
+    Outcome,
     agent_choice_decider,
     announce_goal,
     parse_goal,
     run_goal,
 )
+from minecraftia.recipes import RecipeBook
 from test_goals import CHEST, COAL, HOPPER, IRON, RAW, SimEnv
 from test_sub_missions import Fixture, delegate, statuses
 
@@ -129,7 +133,7 @@ class VariantChoiceTests(unittest.TestCase):
         at = phases.index("choose")
         self.assertEqual((calls[at - 1], calls[at]), (0, 0))  # la phase est annoncée avant l'appel
         self.assertEqual(calls[at + 1], 1)  # l'appel se fait pendant le pas ``choose``, sans autre pas de jeu
-        self.assertEqual(phases[at + 1], "take")
+        self.assertEqual(phases[at + 1:at + 3], ["refresh", "take"])  # lecture neuve avant la première prise
         self.assertEqual(env.log[-1][0], "close")
 
     def test_a_chosen_variant_that_the_stock_cannot_supply_blocks_with_a_reason(self):
@@ -497,6 +501,200 @@ class SubMissionChoiceTests(Fixture, unittest.TestCase):
         report = replies[-1].value["result"]["report"]
         self.assertEqual((report["reason"], report["evidence"]["choice_basis"]),
                          ("choice_unqualified", "no_local_agent"))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Choix réels seulement, un à la fois, et lecture neuve après un choix (essai en jeu du 2026-12-17)
+# ---------------------------------------------------------------------------------------------------
+
+OAK_LOG, OAK_WOOD, STRIPPED_OAK = "minecraft:oak_log", "minecraft:oak_wood", "minecraft:stripped_oak_log"
+SPRUCE_WOOD = "minecraft:spruce_wood"
+CHEST_GOAL = {"kind": "craft", "item": "minecraft:chest", "quantity": 1, "source": list(CHEST)}
+
+
+def wood_book():
+    """Recettes vanilla de test, plus le bois écorcé fabriqué depuis la bûche (``oak_wood`` : 4 bûches, 3 bois) : il
+    entre dans le tag des bûches de son essence comme en 1.20.6."""
+    files = rf.vanilla_files()
+    for wood in ("oak", "spruce"):
+        files[f"data/minecraft/recipes/{wood}_wood.json"] = rf.shaped(
+            f"{wood}_wood", ["##", "##"], {"#": rf.item(f"{wood}_log")}, 3)
+        files[f"data/minecraft/tags/items/{wood}_logs.json"] = rf.tag_doc(
+            f"minecraft:{wood}_log", f"minecraft:{wood}_wood", f"minecraft:stripped_{wood}_log")
+    book = RecipeBook()
+    for name, document in files.items():
+        book.add_member(name, json.dumps(document).encode())
+    return book
+
+
+def wood_env(chest, env_class=SimEnv):
+    env = env_class(chest=chest)
+    env.book = wood_book()
+    return env
+
+
+class GapEnv(SimEnv):
+    """``SimEnv`` dont l'identité du coffre ouvert expire comme la mémoire du menu de la lecture d'écran : au-delà de
+    ``max_open_gap`` sans lecture, ``open_chest`` n'est plus identifié et ``transfer_exact`` n'est plus offert
+    (``Engine.permits`` : « Capacité indisponible dans cette session. »). Chaque pas relit d'abord, comme
+    ``ScreenGoalEnv.propose``. ``trace`` : lectures, entrées et appels au modèle dans l'ordre."""
+
+    MAX_OPEN_GAP = 5.0
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.identified, self.seen_at, self.trace = True, None, []
+
+    def touch(self):
+        if self.screen == "coffre":
+            if self.seen_at is not None and self.clock - self.seen_at > self.MAX_OPEN_GAP:
+                self.identified = False
+            self.seen_at = self.clock
+
+    def observe(self):
+        self.touch()
+        self.trace.append(("observe", self.clock))
+        state = super().observe()
+        if self.screen == "coffre" and not self.identified:
+            state.open_chest = None
+        return state
+
+    def inventory(self):
+        self.touch()
+        self.trace.append(("inventory", self.clock))
+        return super().inventory()
+
+    def propose(self, name, args):
+        self.observe()
+        self.trace.append(("input", name, self.clock))
+        return super().propose(name, args)
+
+    def do_open(self, args):
+        outcome = super().do_open(args)
+        self.identified, self.seen_at = True, self.clock  # le coffre vient d'être visé : identité neuve
+        return outcome
+
+    def do_transfer_exact(self, args):
+        if not self.identified:
+            return Outcome("refused", "Capacité indisponible dans cette session.", "")
+        return super().do_transfer_exact(args)
+
+
+class TracingAgent(FakeAgent):
+    def choose(self, choice, objective, context, *, timeout_seconds=None):
+        outcome = super().choose(choice, objective, context, timeout_seconds=timeout_seconds)
+        self.env.trace.append(("choice", self.env.clock))
+        return outcome
+
+
+class RealChoicesTests(unittest.TestCase):
+    STOCK = [(OAK_LOG, 10), ("minecraft:spruce_log", 10)]
+
+    def test_a_wood_made_from_the_same_log_is_not_a_second_option(self):
+        env = wood_env(self.STOCK)
+        env.station = ("chest", CHEST)
+        inventory = env.inventory()
+        with self.assertRaises(goals._Stop) as raised:
+            goals.plan_craft(env.book, parse_goal(CHEST_GOAL, env.config), inventory, inventory, env.version)
+        # Un seul choix réel : l'essence des planches ; ``oak_log`` ou ``oak_wood`` consomme la même bûche.
+        self.assertEqual(raised.exception.evidence["choices"], [
+            {"kind": "variant", "recipe": "minecraft:chest", "item": "minecraft:chest",
+             "options": [OAK_PLANKS, SPRUCE_PLANKS]}])
+
+    def test_a_wood_in_stock_beside_its_log_is_a_distinct_option(self):
+        env = wood_env([(OAK_LOG, 10), (OAK_WOOD, 10)])
+        stock = {OAK_LOG: 10, OAK_WOOD: 10}
+        bom = goals.bill_of_materials(env.book, OAK_PLANKS, 8, stock)
+        (choice,) = goals.find_choices(env.book, bom, stock)
+        self.assertEqual(choice["options"], [OAK_LOG, OAK_WOOD])
+
+    def test_the_oak_spruce_case_asks_the_model_once_with_the_two_woods(self):
+        env = wood_env(self.STOCK)
+        agent = FakeAgent({"variant": [SPRUCE_PLANKS]})  # une deuxième question lèverait une erreur du faux agent
+        report = run(env, CHEST_GOAL, agent, objective="Fabriquer un coffre en planches d'épicéa.")
+        self.assertEqual((report.status, report.reason), ("succeeded", "goal_reached"), report.to_dict())
+        self.assertEqual(len(agent.calls), 1)
+        self.assertEqual(agent.calls[0]["choice"]["options"], [OAK_PLANKS, SPRUCE_PLANKS])
+        crafts = [args for name, args in env.log if name == "craft"]
+        self.assertEqual([(c["item"], c["times"]) for c in crafts], [(SPRUCE_PLANKS, 2), ("minecraft:chest", 1)])
+        self.assertEqual(env.stock()["minecraft:chest"], 1)
+
+    def test_a_choice_made_moot_by_an_earlier_decision_is_never_asked(self):
+        # Chêne : bûche ou bûche écorcée (deux consommations différentes) ; épicéa : une seule bûche. Le coffre prend
+        # l'essence d'abord ; l'épicéa rend sans objet le choix de la matière des planches de chêne.
+        env = wood_env(self.STOCK + [(STRIPPED_OAK, 10)])
+        agent = FakeAgent({"variant": [SPRUCE_PLANKS]})
+        report = run(env, CHEST_GOAL, agent)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual([call["choice"]["item"] for call in agent.calls], ["minecraft:chest"])
+        self.assertEqual(len(report.evidence["choices_made"]), 1)
+
+    def test_the_remaining_choice_is_asked_after_the_first_one_and_replanned(self):
+        env = wood_env(self.STOCK + [(STRIPPED_OAK, 10)])
+        agent = FakeAgent({"variant": [OAK_PLANKS, STRIPPED_OAK]})
+        report = run(env, CHEST_GOAL, agent)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual([call["choice"]["item"] for call in agent.calls], ["minecraft:chest", OAK_PLANKS])
+        self.assertEqual(agent.calls[1]["choice"]["options"], [OAK_LOG, STRIPPED_OAK])
+        crafts = [args for name, args in env.log if name == "craft"]
+        self.assertEqual(crafts[0]["prefer"], [STRIPPED_OAK])
+
+    def test_a_single_distinct_option_is_taken_by_the_code_without_calling_the_model(self):
+        env = wood_env(self.STOCK)
+        agent = FakeAgent({"variant": [SPRUCE_PLANKS]})
+        agent.env = env
+        goal_run = GoalRun(parse_goal(CHEST_GOAL, env.config), env, chooser=agent_choice_decider(agent), objective="x")
+        choice = {"kind": "variant", "recipe": "r", "item": "a", "options": [SPRUCE_PLANKS]}
+        goal_run.pending, goal_run.replan, goal_run.phase = [choice], lambda: None, "choose"
+        goal_run.step()
+        self.assertEqual(agent.calls, [])
+        entry = goal_run.choice_log[0]
+        self.assertEqual((entry["option"], entry["by"], entry["seconds"]), (SPRUCE_PLANKS, "code", 0.0))
+        self.assertFalse(goal_run.refresh)  # aucun appel au modèle : rien à relire
+
+
+class FreshReadAfterChoiceTests(unittest.TestCase):
+    STOCK = [(OAK_LOG, 10), ("minecraft:spruce_log", 10)]
+
+    def run_goal(self, cost):
+        env = wood_env(self.STOCK, GapEnv)
+        agent = TracingAgent({"variant": [SPRUCE_PLANKS]}, cost=cost)
+        return env, run(env, CHEST_GOAL, agent, objective="Fabriquer un coffre en planches d'épicéa.")
+
+    def test_the_simulation_reproduces_the_refusal_after_a_long_choice(self):
+        env = wood_env(self.STOCK, GapEnv)
+        env.aim, env.screen, env.station = ("chest", CHEST), "coffre", ("chest", CHEST)
+        env.seen_at = env.clock
+        env.clock += 9.4  # la phase de choix : plus de ``max_open_gap`` sans lecture
+        outcome = env.propose("transfer_exact", {"direction": "take", "item": "minecraft:spruce_log", "quantity": 10})
+        self.assertEqual((outcome.status, outcome.reason), ("refused", "Capacité indisponible dans cette session."))
+
+    def test_a_long_choice_reopens_the_chest_instead_of_taking_blind(self):
+        env, report = self.run_goal(cost=9.4)
+        self.assertEqual((report.status, report.reason), ("succeeded", "goal_reached"), report.to_dict())
+        self.assertEqual(inputs(env)[:4], ["target", "open", "close", "target"])
+        self.assertEqual(inputs(env)[4], "open")
+        self.assertEqual(inputs(env).index("transfer_exact"), 5)
+        step = next(step for step in report.evidence["steps"] if step["name"] == "reopen_source")
+        self.assertEqual(step["reason"], "open_chest_unidentified")
+        self.assertEqual(env.stock()["minecraft:chest"], 1)
+
+    def test_a_short_choice_reads_again_and_does_not_reopen(self):
+        env, report = self.run_goal(cost=2.0)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(inputs(env)[:3], ["target", "open", "transfer_exact"])  # le coffre reste ouvert
+        self.assertNotIn("reopen_source", [step["name"] for step in report.evidence["steps"]])
+
+    def test_a_fresh_reading_always_follows_the_choice_before_the_first_entry(self):
+        for cost in (2.0, 9.4):
+            with self.subTest(cost=cost):
+                env, _ = self.run_goal(cost)
+                trace = env.trace
+                chosen = next(i for i, event in enumerate(trace) if event[0] == "choice")
+                first_input = next(i for i, event in enumerate(trace) if i > chosen and event[0] == "input")
+                reads = [event for event in trace[chosen + 1:first_input] if event[0] in ("observe", "inventory")]
+                self.assertTrue(reads, trace)
+                self.assertGreaterEqual(reads[0][1], trace[chosen][1])
 
 
 if __name__ == "__main__":
