@@ -265,6 +265,19 @@ class TestRaisedLookSleep(SkyCase):
         self.assertEqual(sleep["status"], "confirmed", sleep)
         self.assertNotIn("clock", sleep)
 
+    def test_a_restored_time_from_the_world_memory_never_decides_the_sleep(self):
+        for low, high in ((13300, 13400), (3000, 3050)):  # nuit « établie » ou jour « certain » : sans effet
+            with self.subTest(low=low):
+                self.set_clock(low, high)
+                self.control.observer.day_clock._origin = "restored"
+                self.assertIsNotNone(self.control.day_estimate().night())
+                self.run_session("sleep")
+                (sleep,) = self.results()
+                self.assertEqual(len(self.looks), 2)  # le ciel levé est lu comme pour une session neuve
+                self.assertNotIn("clock", sleep)
+                self.assertNotEqual(sleep.get("code"), "not_night")
+                self.setUp()
+
     def test_an_abandoned_base_reads_the_sky(self):
         self.control.observer.day_clock.reset("test : base abandonnée")
         self.assertFalse(self.control.day_estimate().known)

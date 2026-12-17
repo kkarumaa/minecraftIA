@@ -2866,7 +2866,10 @@ def _sleep_command(control, engine, config, desktop, rest):
         if blocker is not None:
             return {"status": "refused", "code": blocker[0], "reason": blocker[1], "day": _day(control)}
         estimate = getattr(control, "day_estimate", None)
-        known = estimate().night() if estimate is not None else None
+        current = estimate() if estimate is not None else None
+        # Une heure reprise de la mémoire du monde (``origin: restored``) ne décide rien ici, ni clic ni refus : seule
+        # une base d'un réveil observé le fait ; sinon le ciel levé est lu comme pour une session neuve.
+        known = current.night() if current is not None and getattr(current, "origin", "wake") != "restored" else None
         if known is False:
             return {"status": "refused", "code": "not_night", "day": _day(control),
                     "reason": "L'heure estimée dit certainement « jour » : le jeu refuserait (« You can only sleep at "

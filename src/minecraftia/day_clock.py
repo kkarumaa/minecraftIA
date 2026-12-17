@@ -16,11 +16,19 @@ par du temps de jeu **borné**. Principes :
 - la météo n'est pas lue : sans elle, le début de la nuit est encadré par 12010 (pluie) et 12542 (temps clair), valeurs
   vanilla **à qualifier** en jeu. Un orage de jour n'est pas modélisé (la phase reste « jour »).
 
+- la base peut être **gardée dans la mémoire du monde** (``attach``, ``store`` de ``memory.DayClockStore``) et reprise
+  au démarrage suivant d'un processus : borne basse inchangée, borne haute augmentée de ``20 x`` le temps **mural**
+  écoulé (le jeu a pu tourner, être en pause ou fermé) ; trop large, horloge murale reculée, autre mode ou
+  enregistrement illisible : rien n'est repris et le motif le dit. Une base reprise (``origin`` ``restored``) est
+  recoupée par le ciel comme les autres et remplacée par tout réveil observé ; elle ne dispense d'aucune observation
+  exigée par une action.
+
 Sur serveur, le temps de jeu peut être modifié (commande, sommeil d'autres joueurs, lag) : aucune garantie, c'est
 documenté dans ``docs/fabrication-cuisson.md``. Toutes les durées et marges sont des hypothèses de simulation.
 """
 
 import math
+import time
 from dataclasses import dataclass
 
 from .screen_observation import (
@@ -43,6 +51,7 @@ DAY_START = 0  # le tick 0 (24000) est l'aube : le jour recommence
 CONTINUOUS_GAP = 2.0  # s : au-delà, l'intervalle entre deux lectures n'est plus considéré comme observé en continu
 MAX_HALF_WIDTH = 1200  # ticks (une minute) : au-delà, l'estimation est abandonnée
 DRIFT = 0.01  # dérive nominale du jeu sous 20 TPS (hypothèse de simulation)
+SAVE_INTERVAL = 30.0  # s (horloge murale) : au plus une écriture dans la mémoire par intervalle, sauf changement d'état
 RUNNING = frozenset({Interface.WORLD, Interface.INVENTORY, Interface.CHEST, Interface.FURNACE, Interface.CRAFTING,
                      Interface.CHAT})
 
@@ -88,6 +97,7 @@ class DayEstimate:
     at: float | None = None
     low: float | None = None
     high: float | None = None
+    origin: str = "wake"  # ``wake`` : compteur d'un réveil observé ; ``restored`` : reprise de la mémoire du monde
 
     @property
     def tick(self):
@@ -143,7 +153,8 @@ class DayEstimate:
         if not self.known:
             return {"known": False, "reason": self.reason}
         night = self.night(raining)
-        return {"known": True, "reason": self.reason, "tick": self.tick, "uncertainty_ticks": self.uncertainty_ticks,
+        return {"known": True, "reason": self.reason, "origin": self.origin, "tick": self.tick,
+                "uncertainty_ticks": self.uncertainty_ticks,
                 "night": night, "seconds_to_night": self.seconds_to_night(raining).to_dict(),
                 "seconds_to_day": self.seconds_to_day().to_dict(),
                 "night_start_ticks": {"clear": SLEEP_START_CLEAR, "rain": SLEEP_START_RAIN},
@@ -228,20 +239,99 @@ class DayClock:
     continue), ``None`` inconnu (par défaut : la pause élargit l'intervalle)."""
 
     def __init__(self, *, pause_stops_time=None, max_half_width=MAX_HALF_WIDTH, continuous_gap=CONTINUOUS_GAP,
-                 drift=DRIFT):
+                 drift=DRIFT, store=None, wall=time.time, mono=None, save_interval=SAVE_INTERVAL):
         if (pause_stops_time not in (None, True, False) or type(max_half_width) not in (int, float)
                 or max_half_width <= 0 or type(continuous_gap) not in (int, float) or continuous_gap <= 0
-                or type(drift) not in (int, float) or not 0 <= drift < 0.5):
+                or type(drift) not in (int, float) or not 0 <= drift < 0.5 or not callable(wall)
+                or (mono is not None and not callable(mono))
+                or type(save_interval) not in (int, float) or save_interval < 0
+                or (store is not None and not all(hasattr(store, name) for name in ("load", "save", "clear")))):
             raise Uncertain("DayClock : paramètres invalides.")
         self.pause_stops_time, self.max_half_width = pause_stops_time, max_half_width
         self.continuous_gap, self.drift = continuous_gap, drift
+        self.store, self.wall, self.mono, self.save_interval = store, wall, mono, save_interval
+        self.store_error = None  # dernier échec d'écriture ou de lecture de la mémoire (la lecture de l'heure continue)
+        self._restore_tried = store is None
+        self._saved_key = self._saved_wall = None
         self.reset("aucun réveil observé")
         self._generic = True  # motif encore générique : le premier motif précis de la lecture le remplace
 
+    @property
+    def mode(self):
+        return {True: "solo", False: "serveur", None: "inconnu"}[self.pause_stops_time]
+
+    def attach(self, store):
+        """Branche la mémoire du monde ; la reprise est tentée une fois, à la première lecture ou estimation."""
+        if not all(hasattr(store, name) for name in ("load", "save", "clear")):
+            raise Uncertain("DayClock : mémoire de l'heure invalide.")
+        self.store, self._restore_tried = store, False
+        self._saved_key = self._saved_wall = None
+
     def reset(self, reason):
+        if getattr(self, "_low", None) is not None and self.store is not None:
+            self._store_call(self.store.clear)  # la base est abandonnée : ne jamais la reprendre plus tard
+        self._saved_key = self._saved_wall = None
         self._low = self._high = self._at = None
         self._state, self._session, self._reason = None, None, reason
         self._reset_now, self._generic = True, False
+        self._origin = "wake"
+
+    def _store_call(self, call, *args):
+        try:
+            result = call(*args)
+        except Uncertain as error:
+            self.store_error = str(error)
+            return None
+        self.store_error = None
+        return result
+
+    def _restore(self, now):
+        """Reprise unique de la dernière estimation du même monde (``store``), élargie du temps mural écoulé. Sans
+        enregistrement, rien ne change ; sinon la base est reprise ou le motif du refus devient celui de l'inconnu."""
+        self._restore_tried = True
+        record = self._store_call(self.store.load)
+        if record is None:
+            return
+
+        def refuse(reason):
+            self._reason, self._generic = reason, False
+
+        try:
+            low, high, seen = float(record["low"]), float(record["high"]), float(record["observed_unix"])
+            mode = record.get("mode")
+            if not all(math.isfinite(value) for value in (low, high, seen)) or high < low:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return refuse("heure de la mémoire du monde illisible : recaler sur un réveil")
+        elapsed = self.wall() - seen
+        if not math.isfinite(elapsed) or elapsed < 0:
+            return refuse("horloge murale reculée depuis l'heure gardée en mémoire : recaler sur un réveil")
+        if mode in ("solo", "serveur") and self.mode in ("solo", "serveur") and mode != self.mode:
+            return refuse(f"heure de la mémoire gardée en mode {mode}, session en mode {self.mode} : recaler sur un "
+                          "réveil")
+        high += elapsed * TICKS_PER_SECOND
+        if (high - low) / 2 > self.max_half_width:
+            return refuse(f"heure de la mémoire trop ancienne ({int(elapsed)} s écoulées) : recaler sur un réveil")
+        self._low, self._high, self._at = low, high, now
+        self._state, self._origin = "unobserved", "restored"
+        self._reason = f"heure reprise de la mémoire du monde, {int(elapsed)} s écoulées"
+        self._generic = False
+
+    def _persist(self, at):
+        """Écrit l'estimation courante : au changement d'état (origine, mode, session) ou toutes les ``save_interval`` s
+        murales. Un échec n'arrête pas la lecture (``store_error``)."""
+        if self.store is None or not self.based:
+            return
+        wall = self.wall()
+        key = (self._origin, self.mode, self._session)
+        if (self._saved_key == key and self._saved_wall is not None
+                and 0 <= wall - self._saved_wall < self.save_interval):
+            return
+        stamp = wall - (max(0.0, self.mono() - at) if self.mono is not None else 0.0)
+        self._saved_key, self._saved_wall = key, wall
+        self._store_call(self.store.save, {
+            "low": self._low, "high": self._high, "observed_unix": stamp, "mode": self.mode,
+            "origin": self._origin, "session_id": self._session})
 
     @property
     def based(self):
@@ -251,13 +341,20 @@ class DayClock:
         """Une lecture a échoué ou la garde a refusé (focus perdu, trame illisible) : l'état n'est plus observé."""
         self._state = "unobserved"
 
+    @staticmethod
+    def _reading_time(read):
+        tick_field = read.observation.world.day_tick
+        return tick_field.captured_at if tick_field.captured_at is not None else read.observation.captured_at
+
     def update(self, read):
         """Intègre une lecture complète (``ScreenRead``). Ne lève rien et n'émet aucune entrée."""
         self._reset_now = False
         observation = read.observation
+        if not self._restore_tried and not self.based:
+            self._restore(self._reading_time(read))
         world = observation.world
         tick_field = world.day_tick
-        at = tick_field.captured_at if tick_field.captured_at is not None else observation.captured_at
+        at = self._reading_time(read)
         if self._session is not None and observation.session_id != self._session:
             self.reset("session d'observation différente")
         self._session = observation.session_id
@@ -274,11 +371,12 @@ class DayClock:
                 self.reset("écran du lit : le sommeil fait sauter l'heure du jeu")
             else:
                 self._advance(at, state)
-                self._reason = "compteur extrapolé depuis le dernier réveil observé"
+                if self._origin != "restored":
+                    self._reason = "compteur extrapolé depuis le dernier réveil observé"
         if tick_field.ok and type(tick_field.value) is int:
             margin = tick_margin(tick_field.value)
             self._low, self._high = tick_field.value - margin, tick_field.value + margin
-            self._reason = "compteur depuis le dernier réveil observé"
+            self._reason, self._origin = "compteur depuis le dernier réveil observé", "wake"
         elif tick_field.quality is Quality.INCONSISTENT:
             self.reset(f"lecture incohérente : {tick_field.evidence}")
         elif not self.based and self._generic:
@@ -288,6 +386,7 @@ class DayClock:
         if self.based and (self._high - self._low) / 2 > self.max_half_width:
             self.reset("incertitude de l'heure trop grande : recaler sur un réveil")
         self._at, self._state = at, state
+        self._persist(at)
 
     def _advance(self, at, state):
         dt = at - self._at
@@ -319,6 +418,8 @@ class DayClock:
     def estimate(self, now):
         """``DayEstimate`` à l'instant ``now`` (horloge des lectures). Passé la dernière lecture, le temps écoulé est
         compté comme non observé sauf s'il tient dans ``continuous_gap`` après une vue de jeu."""
+        if not self._restore_tried and not self.based:
+            self._restore(now)
         if not self.based:
             return DayEstimate(False, self._reason)
         dt = max(0.0, now - self._at)
@@ -326,9 +427,9 @@ class DayClock:
         low, high = self._low + low, self._high + high
         if (high - low) / 2 > self.max_half_width:
             return DayEstimate(False, "incertitude de l'heure trop grande : recaler sur un réveil")
-        return DayEstimate(True, self._reason, now, low, high)
+        return DayEstimate(True, self._reason, now, low, high, self._origin)
 
 
-__all__ = ["CONTINUOUS_GAP", "DRIFT", "MAX_HALF_WIDTH", "SLEEP_LAST_CLEAR", "SLEEP_LAST_RAIN", "SLEEP_START_CLEAR",
-           "SLEEP_START_RAIN",
+__all__ = ["CONTINUOUS_GAP", "DRIFT", "MAX_HALF_WIDTH", "SAVE_INTERVAL", "SLEEP_LAST_CLEAR", "SLEEP_LAST_RAIN",
+           "SLEEP_START_CLEAR", "SLEEP_START_RAIN",
            "DayClock", "DayEstimate", "SleepAdvice", "Span", "TaskVerdict", "finishes_before_night", "sleep_advice"]

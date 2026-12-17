@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Heure du jeu gardée dans la mémoire du monde
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Reprendre l'heure estimée au démarrage suivant (décision du joueur : missions de plus d'une nuit).
+- **Réalisé** — Table additive `day_clock` (une ligne par monde, créée à la première écriture, `user_version` inchangée) via `memory.DayClockStore` ; `DayClock` écrit au plus toutes les 30 s (ou au changement d'origine, de mode ou de session), efface la ligne quand la base est abandonnée, et reprend au démarrage en élargissant la borne haute de 20 ticks par seconde murale (rien au-delà de `max_half_width`, horloge qui recule, mode solo/serveur différent). `DayEstimate.origin` (`wake` / `restored`, additif dans `context.observation.day_clock`). `sleep` : une base reprise ne dispense jamais du regard levé. Branchement dans `ManagedSession`. Tests `test_day_memory.py` (17), `test_sleep_sky.py` (+1). Docs README, fabrication-cuisson (E8.4), manager.
+- **Vérifications** — Simulation : ruff propre, unittest 2606 OK (2 ignorés ; le diff des tests par module contre `cfacb44` ne montre que les 18 ajoutés), compileall et pip check OK, git diff --check propre.
+- **Décisions** — Joueur : heure gardée en mémoire ; en solo, sauvegarde et relance permises pour lire `DayTime` de `level.dat` ; sur un serveur, la nuit se règle avec le joueur ; jamais la mémoire du processus Java.
+- **Non terminé / blocages** — Avec `max_half_width` = 1200 ticks, la reprise ne vaut qu'environ 2 minutes murales : utile pour des relances rapprochées, pas entre deux missions espacées. Lecture de `level.dat` en solo et nuit sur serveur : lots à venir. Aucun essai en jeu.
+- **Passation** — Qualifier en jeu quand le jeu écrit `DayTime`, puis le lot `level.dat`.
+
 ## 2026-12-17 — Fusion du déplacement dans main
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

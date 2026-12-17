@@ -74,6 +74,15 @@ _TERRAIN_SCHEMA = """CREATE TABLE terrain (
 )"""
 MAX_TERRAIN_CELLS = 200_000
 
+# Heure du jeu gardée par monde (docs/fabrication-cuisson.md, E8.4) : une seule ligne par monde, table créée au premier
+# enregistrement (``IF NOT EXISTS``), **sans changement de ``user_version``** : une mémoire existante s'ouvre telle
+# quelle, l'ancien code ignore la table. Planification seulement : jamais une preuve pour une action.
+_DAY_CLOCK_SCHEMA = """CREATE TABLE IF NOT EXISTS day_clock (
+    world_id TEXT PRIMARY KEY,
+    low REAL NOT NULL, high REAL NOT NULL, observed_unix REAL NOT NULL,
+    mode TEXT NOT NULL, origin TEXT NOT NULL, session_id TEXT
+)"""
+
 
 def _identifier(value, label):
     if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value.strip() != value
@@ -226,6 +235,22 @@ def _limit(value):
     if type(value) is not int or not 1 <= value <= 1000:
         raise Uncertain("La limite de mémoire doit être comprise entre 1 et 1000.")
     return value
+
+
+class DayClockStore:
+    """Heure du jeu d'un monde dans la mémoire (contrat de ``DayClock.attach``)."""
+
+    def __init__(self, memory, world_id):
+        self.memory, self.world_id = memory, world_id
+
+    def load(self):
+        return self.memory.load_day_clock(self.world_id)
+
+    def save(self, record):
+        self.memory.save_day_clock(self.world_id, record)
+
+    def clear(self):
+        self.memory.clear_day_clock(self.world_id)
 
 
 class WorldMemory:
@@ -417,6 +442,42 @@ class WorldMemory:
             if db.execute("PRAGMA user_version").fetchone()[0] < 4:
                 return 0
             return db.execute("DELETE FROM terrain WHERE world_id = ? AND dimension = ?", scope).rowcount
+
+    def save_day_clock(self, world_id, record):
+        """Garde la dernière estimation de l'heure du jeu du monde (``DayClock``) : bornes ``low``/``high`` du compteur,
+        horloge murale ``observed_unix``, ``mode``, ``origin`` et ``session_id``. Remplace la ligne du monde."""
+        world_id = _identifier(world_id, "monde")
+        try:
+            values = (world_id, float(record["low"]), float(record["high"]), float(record["observed_unix"]),
+                      str(record["mode"]), str(record["origin"]), record.get("session_id"))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise Uncertain("Estimation de l'heure du jeu invalide pour la mémoire.") from exc
+        if not all(math.isfinite(value) for value in values[1:4]) or values[2] < values[1]:
+            raise Uncertain("Estimation de l'heure du jeu invalide pour la mémoire.")
+        with self._connect(write=True) as db:
+            db.execute(_DAY_CLOCK_SCHEMA)
+            db.execute("INSERT OR REPLACE INTO day_clock VALUES (?, ?, ?, ?, ?, ?, ?)", values)
+
+    def load_day_clock(self, world_id):
+        """Dernière estimation gardée pour ce monde (dictionnaire), ou ``None`` : monde sans heure ou table absente."""
+        world_id = _identifier(world_id, "monde")
+        with self._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'day_clock'").fetchone() is None:
+                return None
+            row = db.execute("SELECT * FROM day_clock WHERE world_id = ?", (world_id,)).fetchone()
+        return None if row is None else {key: row[key] for key in row.keys() if key != "world_id"}
+
+    def clear_day_clock(self, world_id):
+        """Oublie l'heure gardée du monde (base abandonnée) ; rend le nombre de lignes effacées."""
+        world_id = _identifier(world_id, "monde")
+        with self._connect(write=True) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'day_clock'").fetchone() is None:
+                return 0
+            return db.execute("DELETE FROM day_clock WHERE world_id = ?", (world_id,)).rowcount
+
+    def day_clock_store(self, world_id):
+        """Magasin de l'heure du jeu d'un monde, au contrat de ``DayClock`` (``load``, ``save``, ``clear``)."""
+        return DayClockStore(self, _identifier(world_id, "monde"))
 
     def query(self, world_id, dimension, *, kind=None, session_id=None,
               max_age=None, limit=100, history=False):

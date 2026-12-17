@@ -179,8 +179,17 @@ class ManagedSession(SubMissionMixin):
         self.dimension = engine.config.dimension
         self.source = source
         self.agent = agent
+        self._attach_day_memory()
         self.focus_lost_at = None  # monotonic du dernier refus ``focus_lost`` (ajout v1, 2026-12-15)
         self.init_sub_missions()  # E8.5 lot 2 : une sous-mission restée ``in_progress`` passe à ``interrupted``
+
+    def _attach_day_memory(self):
+        """Branche l'heure du jeu sur la mémoire du monde (backend écran) : la dernière estimation est gardée et reprise
+        au démarrage suivant, pour ce monde seulement. Sans effet pour un backend sans horloge du jeu."""
+        attach = getattr(self.engine.backend, "attach_day_memory", None)
+        store = getattr(self.memory, "day_clock_store", None)
+        if callable(attach) and callable(store):
+            attach(store(self.world))
 
     @property
     def scope(self):

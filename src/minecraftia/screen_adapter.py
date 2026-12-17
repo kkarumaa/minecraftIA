@@ -88,7 +88,7 @@ class ScreenAdapter:
         self.memory = Memory()
         # Heure du jeu estimée (E8.4), exposée par ``context()`` (clé additive ``day_clock``). ``pause_stops_time`` :
         # ``True`` monde solo, ``False`` serveur, ``None`` inconnu (la pause élargit seulement l'incertitude).
-        self.day_clock = DayClock(pause_stops_time=pause_stops_time)
+        self.day_clock = DayClock(pause_stops_time=pause_stops_time, mono=self.clock)
         self.last_read: ScreenRead | None = None
         self.last_burst: tuple | None = None  # (première, seconde) trame de la dernière lecture
         self.sky_night: SkyRead | None = None  # nuit lue dans le ciel levé, valide ``SKY_VALIDITY`` s (E8.4)
@@ -256,6 +256,11 @@ class ScreenAdapter:
             # métadonnées, présente seulement dans ce cas).
             return replace(observation, metadata={**(observation.metadata or {}), "sleep_and_wake_confirmed": True})
         return observation
+
+    def attach_day_memory(self, store):
+        """Branche la mémoire du monde sur l'horloge du jeu : dernière estimation gardée à chaque lecture (écritures
+        bornées) et reprise au démarrage si aucune base n'existe (``DayClock.attach``). Aucune entrée."""
+        self.day_clock.attach(store)
 
     def day_estimate(self):
         """Heure du jeu estimée maintenant (``day_clock.DayEstimate``) ; inconnue sans base fiable. Lecture seule."""
