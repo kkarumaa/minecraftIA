@@ -1500,3 +1500,20 @@ Livré : `minecraftia/screen_walk.py` (mode par tronçon sur la carte, surveilla
 | Carte remplie pendant les marches | cases du trajet `walkable` ; aucune case douteuse |
 
 Mesures en jeu reprises dans `WalkCalibration` : glissade debout **0,255 bloc** (dernière lecture avant le relâchement → arrêt constaté, identique sur 6 essais ; la valeur 0,47 de 10.84 incluait la latence d’un fil de lecture séparé), accroupi **0,074**. Constat corrigé pendant l’essai : la fin de glissade est lente (moins de 0,002 bloc entre deux lectures à 90/s) ; l’arrêt est désormais constaté sur une fenêtre de 0,15 s. Borne `move_max_seconds` portée à 12 s (un tronçon accroupi de 7 blocs en demande ≈ 9). Tests en simulation : `tests/test_screen_walk.py`.
+
+### 10.86 Tronçon de marche par le moteur (`walk_segment`, N2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.83 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_moteur.py` (ignoré) : `Engine.propose("walk_segment", {"to": [x, z]}, …, internal=True)` sur `build_screen_control` avec la configuration de qualification, départ à l’origine, regard initial tourné de 90° par rapport au premier tronçon.
+
+Livré : capacité **interne** `walk_segment` (comme `craft` : jamais au catalogue de la manageuse, protocole v1 inchangé ; `walk ms` du catalogue reste non qualifié au backend écran). Moteur : préconditions (vue de jeu, longueur 0,4 à 12 blocs, arrivée dans la zone avec 0,5 de marge, de nuit vers le lit) et vérification de l’effet indépendante du backend (`verify_walk` : même hauteur, avance entre 0 et l’arrivée + 0,35, écart latéral ≤ 0,5). Backend écran : mode choisi sur la carte (**accroupi sur terrain inconnu**, refus `route_unsupported` sur un trou ou un obstacle connu), regard tourné vers l’arrivée et baissé de 35° par `look_by` (sondes du sol devant le joueur), marche par `ScreenWalker`, preuve par `effect_proven`. Les sessions `screen-session`, `json --screen` et `mcp --screen` l’offrent aux sous-missions (`INTERNAL_QUALIFIED`) ; aucun but ne le propose encore (N3).
+
+| Tronçon (2 passes identiques) | Résultat |
+| --- | --- |
+| Origine → nord, terrain inconnu, regard tourné de 90° | accroupi ; **arrêt contre le coffre** déclaré sur le trajet (`path_blocked`), effet confirmé, coffre appris comme obstacle |
+| Retour sur le sol sondé à l’aller | **debout** (terrain connu), arrivée prouvée |
+| Ouest, puis nord vers un mur | accroupi ; arrêt contre un bloc du monde en `z = 12` (`path_blocked`), confirmé |
+| Retours vers l’origine | accroupi, arrivées prouvées ; une lecture isolée illisible tolérée |
+| Est, fosse inconnue | accroupi ; **arrêt au bord sans chute**, confirmé |
+| Est, fosse désormais connue | **refus sans entrée** `hole_on_path` |
+
+Défauts trouvés et corrigés pendant l’essai : (1) au bord d’une fosse, la position est retenue alors que l’élan persiste : relâcher Maj dès l’immobilité lue (0,15 s) a fait **tomber** le joueur dans la fosse — effet classé incertain par le moteur, aucune confirmation ; correctif : Maj tenu au moins **0,6 s** après l’avance (valeur sûre de N0), aucune chute ensuite (2/2) ; (2) un joueur collé à un coffre chevauche sa case : une case occupée au départ dont le tronçon s’éloigne n’entre plus dans le contrôle du trajet ; (3) une lecture réduite isolée illisible arrêtait la marche : jusqu’à 0,2 s sans lecture utilisable est toléré ; (4) le moteur exige un bloc visé lisible : regard initial vers le sol. Tests en simulation : `tests/test_walk_segment.py`, `tests/test_screen_walk.py`.

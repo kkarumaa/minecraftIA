@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — `walk_segment` exposé au moteur, regard tourné (N2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : exposer la marche au moteur et tourner le regard.
+- **Réalisé** — Capacité interne `walk_segment` (`engine.py` : règle, préconditions `plan_walk_segment`, vérification `verify_walk`), exécution au backend écran (`ScreenControl._walk` : carte, `look_by`, `ScreenWalker`, `effect_proven`), carte du terrain de session. Correctifs issus de l’essai : Maj tenu 0,6 s accroupi, case de départ quittée, lecture isolée illisible tolérée 0,2 s. Tests `tests/test_walk_segment.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2434 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.86](../execution-ecran.md#1086-tronçon-de-marche-par-le-moteur-walk_segment-n2-du-déplacement)) : 8 tronçons par `Engine.propose`, deux passes identiques après correctif ; une chute dans la fosse avant correctif (classée incertaine par le moteur) ; monde restauré IDENTIQUE.
+- **Décisions** — `walk_segment` interne (protocole v1 inchangé, `walk ms` non qualifié à l’écran) ; accroupi sur terrain inconnu ; regard baissé de 35° pendant la marche.
+- **Non terminé / blocages** — Corrections de cap, plafond de cadence, carte enregistrée en mémoire en session, balayage, N3 ; branche non fusionnée ni poussée.
+- **Passation** — N3 : `navigate` découpé en tronçons vers une station, puis `target`.
+
 ## 2026-12-17 — Marche continue surveillée (N2, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

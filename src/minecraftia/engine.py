@@ -69,7 +69,14 @@ INTERNAL_RULES = {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "quantity": integer(1, 64),
         "fuel": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True}}),
     "collect": ("Prendre la sortie du four ouvert par le moteur quand tout est cuit ou l'échéance passée.", {}),
+    # Déplacement (docs/deplacement.md, N2) : une ligne droite surveillée vers le centre d'une colonne de blocs, à la
+    # hauteur lue. Interne : la manageuse ne pilote jamais les touches (principe 5) ; ``navigate`` s'en servira (N3).
+    "walk_segment": ("Marcher en ligne droite surveillée jusqu'au centre d'une colonne de blocs, à la même hauteur.", {
+        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
 }
+WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
+WALK_SEGMENT_MIN = 0.4
+WALK_ZONE_MARGIN = 0.5
 INTERNAL_READS = {"smelt_status": "Lire sans entrée l'état de la cuisson mémorisée du four ouvert par le moteur."}
 INTERNAL_EVIDENCE = {
     "craft": ("Établi ouvert par le moteur (menu d'établi reconnu), curseur vide, grille et résultat vides, stock et "
@@ -77,6 +84,10 @@ INTERNAL_EVIDENCE = {
               "Lot prouvé par une lecture complète distincte : consommation et produits exacts, grille vide."),
     "smelt": ("Four ouvert par le moteur, curseur vide, entrée, combustible et place vérifiés.",
               "Chargement exact prouvé, démarrage prouvé (flamme, flèche ou conservation), tâche mémorisée."),
+    "walk_segment": ("Vue de jeu, position et angles lus, départ et arrivée dans la zone avec marge, longueur bornée. "
+                     "De nuit, l'arrivée doit rapprocher du lit.",
+                     "Lecture distincte : même hauteur, avance le long de la ligne sans la dépasser, écart latéral "
+                     "borné, dans la zone ; arrivée ou arrêt prouvé par le backend (motif rendu)."),
     "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
                 "Sortie prise par un Maj + clic, conservation prouvée par lecture complète."),
 }
@@ -302,7 +313,7 @@ def parameters(name, args):
             valid = (isinstance(value, (list, tuple)) and len(value) <= spec["maxItems"]
                      and all(isinstance(part, str) and ITEM.fullmatch(part) for part in value))
         elif spec["type"] == "array":
-            valid = all(type(part) is int for part in vector(value, 3))
+            valid = all(type(part) is int for part in vector(value, spec.get("maxItems", 3)))
         else:
             valid = isinstance(value, str) and (
                 value in spec["enum"] if "enum" in spec else bool(ITEM.fullmatch(value))
@@ -316,6 +327,26 @@ def block_center(block):
     return tuple(value + 0.5 for value in block)
 
 
+def walk_end(reading, to):
+    return (to[0] + 0.5, reading.position[1], to[1] + 0.5)
+
+
+def plan_walk_segment(config, reading, to):
+    """Préconditions d'un tronçon (``walk_segment``) ; ``Action`` dont ``target`` est l'arrivée ``(x, y, z)``."""
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
+        raise Uncertain("Un tronçon de marche exige la vue de jeu avec position et angles lus.")
+    end = walk_end(reading, to)
+    length = math.hypot(end[0] - reading.position[0], end[2] - reading.position[2])
+    if not WALK_SEGMENT_MIN <= length <= WALK_SEGMENT_MAX:
+        raise Uncertain(f"Tronçon de {length:.2f} bloc hors des bornes ({WALK_SEGMENT_MIN} à {WALK_SEGMENT_MAX}).")
+    if not config.zone.contains(end, WALK_ZONE_MARGIN):
+        raise Uncertain("L'arrivée du tronçon sort de la zone autorisée (avec marge).")
+    if reading.phase == "nuit" and config.bed is not None and (
+            bed_distance(config, end) >= bed_distance(config, reading.position)):
+        raise Uncertain("De nuit, seul un trajet qui rapproche du lit est permis.")
+    return Action("walk_segment", target=end, seconds=0.0)
+
+
 def plan_observed(config, state, name, args, opened=None):
     """Action planifiée pour ``name`` d'après ``state``. ``opened`` : ``(type, bloc)`` de l'établi ou du four ouvert
     **par le moteur** (``Engine.opened``), exigé par les capacités internes ``craft``, ``smelt`` et ``collect``."""
@@ -323,6 +354,8 @@ def plan_observed(config, state, name, args, opened=None):
     check_state(config, reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
+    if name == "walk_segment":
+        return plan_walk_segment(config, reading, args["to"])
     if name in INTERNAL_RULES:
         menu = INTERNAL_MENU[name]
         kind = {"crafting": "crafting_table", "furnace": "furnace"}[menu]
@@ -388,6 +421,24 @@ def plan_observed(config, state, name, args, opened=None):
     return replace(action, target=reading.target) if name in {"open", "sleep"} else action
 
 
+WALK_LATERAL = 0.5  # écart latéral admis à la ligne (couloir de surveillance 0,35 + incertitude)
+WALK_OVERSHOOT = 0.35  # dépassement admis de l'arrivée
+
+
+def verify_walk(old, new, end):
+    """Effet observé d'un tronçon, indépendant du backend : vue de jeu, même hauteur, avance le long de la ligne
+    entre zéro (arrêt immédiat) et l'arrivée plus ``WALK_OVERSHOOT``, écart latéral borné. Un arrêt avant l'arrivée
+    (mur, bord) est un effet connu : la nouvelle position le montre à l'appelant."""
+    start = old.position
+    vx, vz = end[0] - start[0], end[2] - start[2]
+    length = math.hypot(vx, vz)
+    dx, dz = new.position[0] - start[0], new.position[2] - start[2]
+    progress, lateral = (dx * vx + dz * vz) / length, abs(dx * vz - dz * vx) / length
+    if (new.screen != "jeu" or abs(new.position[1] - start[1]) > POSITION_ERROR
+            or not -POSITION_ERROR <= progress <= length + WALK_OVERSHOOT or lateral > WALK_LATERAL):
+        raise Uncertain("Le déplacement observé ne correspond pas au tronçon prévu.")
+
+
 def verify_observed(config, before, after, action):
     old, new = before.reading, after.reading
     old_meta, new_meta = before.metadata or {}, after.metadata or {}
@@ -430,6 +481,8 @@ def verify_observed(config, before, after, action):
                 del expected[action.item]
             if known_counts(later) != expected:
                 raise Uncertain("Les deux inventaires ne confirment pas le transfert exact.")
+    elif action.label == "walk_segment":
+        verify_walk(old, new, action.target)
     elif action.label in INTERNAL_RULES:
         # Capacités internes : le menu reste le même (type et fenêtre), rien ne bouge ; l'effet lui-même est prouvé par
         # le backend (``effect_proven``, lecture complète du lot) dans ``Engine.confirm``.
@@ -483,6 +536,8 @@ class Engine:
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
         n'existent que pour lui) ; le catalogue de la manageuse n'en passe jamais."""
+        if name == "walk_segment":
+            return internal and name in getattr(self.backend, "internal_capabilities", ())
         if name in INTERNAL_RULES or name in INTERNAL_READS:
             offered = getattr(self.backend, "internal_capabilities", ())
             stations = self.config.crafting_tables if name == "craft" else self.config.furnaces
@@ -509,7 +564,8 @@ class Engine:
                 entries.append({
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
-                    "reconcile": "Relire sans clic l'effet du lot ; jamais de renvoi.",
+                    "reconcile": ("Relire la position ; jamais de renvoi." if name == "walk_segment"
+                                  else "Relire sans clic l'effet du lot ; jamais de renvoi."),
                     "qualification": getattr(self.backend, "qualification", "backend_declared"),
                     "parameters": {"type": "object", "properties": specs,
                                    "required": [key for key, spec in specs.items() if not spec.get("optional")],

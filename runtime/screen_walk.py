@@ -87,7 +87,8 @@ class ScreenWalker:
                 reason = state["monitor"].step(reading, now)
                 if reason is None:
                     return set(codes)
-                state["released"], state["watch"] = reason, StopWatch(now, self.limits)
+                settle = self.limits.sneak_settle if mode == SNEAKING else 0.0
+                state["released"], state["watch"] = reason, StopWatch(now, self.limits, settle)
                 last = state["monitor"].last
                 state["release_progress"] = None if last is None else segment.along(last.position.value)[0]
                 return kept
@@ -104,4 +105,5 @@ class ScreenWalker:
         if final is not None and state["release_progress"] is not None:
             glide = segment.along(final)[0] - state["release_progress"]
         return prove_segment(segment, state["released"], final, limits=self.limits, zone_ok=self.zone_ok,
-                             readings=state["readings"], duration=duration, glide=glide)
+                             readings=state["readings"], duration=duration, glide=glide,
+                             unusable=state["monitor"].unusable if state["monitor"] is not None else 0)

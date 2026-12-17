@@ -45,6 +45,8 @@ from uuid import uuid4
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
+from runtime.screen_tracker import ScreenTracker
+from runtime.screen_walk import ScreenWalker
 
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.engine import (
@@ -129,8 +131,10 @@ from minecraftia.screen_target import (
     aim_at_block,
 )
 from minecraftia.screen_text import TemplateGlyphReader
+from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import IdentityConfig, Uncertain
+from minecraftia.terrain import TerrainMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -158,8 +162,12 @@ SESSION_QUALIFIED = ("open", "close", "transfer_exact", "target")
 # Session d'opérateur seulement (E8.4) : ``sleep`` s'y ajoute ; ``json`` et ``mcp --screen`` gardent SESSION_QUALIFIED.
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
-# (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. Simulation seulement.
-INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status")
+# (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. ``craft``, ``smelt``, ``collect`` :
+# simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (docs/execution-ecran.md 10.86).
+INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment")
+# Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
+# réduite est alors une sonde du terrain devant le joueur, 10.84).
+WALK_PITCH = 35.0
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
@@ -934,6 +942,11 @@ class ScreenControl:
         self.last_hover = None
         self.last_refusal_detail = ""
         self.learn_quantities = None
+        # Déplacement (N2) : carte du terrain de la session, suivi par lecture réduite, dernier tronçon.
+        self.terrain = TerrainMap()
+        self.walk_calibration = DEFAULT_CALIBRATION
+        self._tracker = None
+        self.last_walk = None
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -980,9 +993,9 @@ class ScreenControl:
     def internal_capabilities(self):
         """Capacités internes offertes : qualifiées pour cette session et un menu lu (``close`` offert par la dernière
         lecture : menu reconnu, curseur lu). Lues par ``Engine.permits(..., internal=True)``."""
-        if "close" not in self.observer.capabilities:
-            return ()
-        return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal)
+        offered = self.observer.capabilities
+        return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
+                     and ("walk" in offered if name == "walk_segment" else "close" in offered))
 
     def capability_limits(self, name):
         limits = dict(self.observer.capability_limits(name))
@@ -1097,6 +1110,9 @@ class ScreenControl:
         ``transfer_exact`` (E6.5) : Maj + clic gardé de la pile entière (``transfer_slot``), prouvé par relecture. Un
         refus sans entrée lève ``InputRefused`` (le moteur rend ``refused``) ; une entrée émise dont l'effet n'est pas
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
+        if getattr(action, "label", None) == "walk_segment":
+            self._walk(action, before)
+            return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
             return
@@ -1171,6 +1187,9 @@ class ScreenControl:
             raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
         if name == "collect":
             return None, ()
+        if name == "walk_segment":
+            self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
+            return None, ()
         book = self._recipes()
         if name == "smelt":
             return book, ()
@@ -1217,6 +1236,11 @@ class ScreenControl:
     def effect_proven(self, action, before, after):
         """Preuve de l'effet d'une capacité interne, lue dans le dernier lot : ``Uncertain`` sinon. Appelée par
         ``Engine.confirm`` après la vérification de l'observation distincte (même menu, même fenêtre)."""
+        if action.label == "walk_segment":
+            walk = self.last_walk
+            if walk is None or walk.status not in ("proven", "stopped"):
+                raise Uncertain("Le tronçon n'est pas prouvé par une lecture complète.")
+            return
         result = self.last_batch
         if (result is None or result.action != action.label or self.batch_pending is not None
                 or self.suspended is not None):
@@ -1230,6 +1254,44 @@ class ScreenControl:
             proven = result.status in ("done", "partial")
         if not proven:
             raise Uncertain(f"{action.label} non prouvé ({result.status} : {result.reason}).")
+
+    # -- tronçon de marche (docs/deplacement.md, N2) --------------------------------------------------------
+
+    def _walk(self, action, before):
+        """``walk_segment`` : mode choisi sur la carte (accroupi si le terrain est inconnu ; refus si une case connue du
+        trajet est un trou ou un obstacle), regard tourné vers l'arrivée par ``look_by`` (même circuit que
+        ``target``), puis ``ScreenWalker`` (maintien surveillé, arrêt constaté, preuve par lecture complète). La
+        carte du terrain de la session s'enrichit à chaque lecture."""
+        self._internal_request(action)
+        self.last_walk = None
+        position = before.reading.position
+        end = (action.target[0], action.target[2])
+        try:
+            mode = choose_mode(self.terrain, position, end, self.walk_calibration)
+        except Uncertain as error:
+            if not str(error).startswith("unknown_ground"):
+                raise InputRefused("route_unsupported", str(error)) from error
+            mode = SNEAKING  # terrain inconnu : accroupi (le jeu retient au bord), jamais de pari debout
+        look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH))
+        if look.status != "aligned":
+            if look.impulses == 0:
+                raise InputRefused(f"look_{look.status}", f"Regard vers le tronçon : {look.reason}.")
+            raise Uncertain(f"Regard vers le tronçon non prouvé ({look.status} : {look.reason}) : relire.")
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        self._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
+        walker = ScreenWalker(self.inputs, self._tracker, calibration=self.walk_calibration, terrain=self.terrain)
+        try:
+            result = walker.walk(end, mode)
+        except InputRefused:  # dont InputAborted : relâchement fait, motif du maintien
+            raise
+        except Uncertain as error:  # départ refusé par le marcheur : aucune touche de marche pressée
+            raise InputRefused("walk_refused", str(error)) from error
+        self.last_walk = result
+        self._journal("verification", "walk_segment", result.reason,
+                      f"Tronçon {result.mode} : {result.status} ({result.released}), {result.readings} lectures.")
+        if result.status == "uncertain":
+            raise Uncertain(f"Tronçon non prouvé ({result.reason}) : relire sans renvoyer.")
 
     def read_smelt_status(self):
         """Lecture seule demandée par ``Engine.query`` : ``smelt_status`` en dictionnaire."""

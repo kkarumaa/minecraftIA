@@ -55,7 +55,12 @@ class WalkLimits:
     end_tolerance: float = 0.30  # écart horizontal admis à l'arrivée (preuve DP6)
     still: float = 0.003  # écart maximal des positions sur ``still_window`` : joueur immobile
     still_window: float = 0.15  # s (la fin de la glissade est lente : deux lectures voisines ne suffisent pas)
-    stop_timeout: float = 1.5  # s pour constater l'arrêt après le relâchement
+    stop_timeout: float = 2.0  # s pour constater l'arrêt après le relâchement
+    # Accroupi : Maj reste tenu au moins ce délai après le relâchement de l'avance. Contre un bord, la position est
+    # retenue alors que l'élan persiste : relâcher Maj dès l'immobilité lue fait tomber (essai N2, 10.86) ; 0,6 s est
+    # la valeur sûre mesurée en N0 (10.83).
+    sneak_settle: float = 0.6
+    blind_max: float = 0.20  # s sans lecture utilisable tolérées pendant la marche (lecture isolée illisible)
     min_extra: float = 0.10  # longueur minimale au-delà de la glissade
 
 
@@ -98,11 +103,14 @@ def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=
             out |= _cells_under(x0 + ux * t, z0 + uz * t)
         return out
 
-    for cx, cz in sorted(columns(0.0, length)):
-        state = terrain.classify((cx, feet, cz))
-        if state != "walkable":
-            reason = {"hole": "hole_on_path", "blocked": "blocked_on_path"}.get(state, "unknown_ground")
-            raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
+    # Une case que le corps chevauche déjà au départ et dont le tronçon s'éloigne n'est pas franchie (joueur collé à
+    # un coffre ou à un mur) : elle n'entre pas dans le contrôle du trajet.
+    behind = {(cx, cz) for cx, cz in _cells_under(x0, z0) if (cx + 0.5 - x0) * ux + (cz + 0.5 - z0) * uz < 0}
+    states = {(cx, cz): terrain.classify((cx, feet, cz)) for cx, cz in sorted(columns(0.0, length) - behind)}
+    for wanted, reason in (("hole", "hole_on_path"), ("blocked", "blocked_on_path"), ("unknown", "unknown_ground")):
+        for (cx, cz), state in states.items():  # un trou connu l'emporte sur une case inconnue voisine
+            if state == wanted:
+                raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
     beyond = columns(length, length + calibration.glide + margin)
     if all(terrain.classify((cx, feet, cz)) == "walkable" for cx, cz in beyond):
         return STANDING
@@ -165,15 +173,20 @@ class WalkMonitor:
         self.zone_ok = zone_ok
         self.history = []  # (heure, avance)
         self.last = None
+        self.last_seen = None  # heure de capture de la dernière lecture utilisable
+        self.unusable = 0
 
     def step(self, reading, now):
         limits, segment = self.limits, self.segment
         if now - self.started_at > self.budget:
             return "timeout"
         if not reading.usable:
-            return "unreadable"
+            self.unusable += 1
+            seen = self.last_seen if self.last_seen is not None else self.started_at
+            return "unreadable" if now - seen > limits.blind_max else None
         if reading.captured_at is None or now - reading.captured_at > limits.max_age:
             return "stale"
+        self.last_seen = reading.captured_at
         position = reading.position.value
         self.last = reading
         if abs(position[1] - segment.start[1]) > limits.y_tolerance:
@@ -199,10 +212,11 @@ class WalkMonitor:
 
 class StopWatch:
     """Constate l'arrêt après le relâchement : toutes les lectures des ``still_window`` dernières secondes (au moins
-    deux, couvrant la fenêtre) à moins de ``still`` les unes des autres."""
+    deux, couvrant la fenêtre) à moins de ``still`` les unes des autres, et au moins ``settle`` secondes après le
+    relâchement (``sneak_settle`` accroupi)."""
 
-    def __init__(self, released_at, limits=DEFAULT_WALK_LIMITS):
-        self.released_at, self.limits, self.history = released_at, limits, []
+    def __init__(self, released_at, limits=DEFAULT_WALK_LIMITS, settle=0.0):
+        self.released_at, self.limits, self.history, self.settle = released_at, limits, [], settle
 
     def step(self, reading, now):
         """``True`` : immobile ; ``False`` : pas encore ; ``Uncertain`` au-delà du délai ou sur lecture inutilisable."""
@@ -214,7 +228,9 @@ class StopWatch:
         self.history.append((at, position))
         window = [p for t, p in self.history if t >= at - self.limits.still_window]
         covered = self.history[0][0] <= at - self.limits.still_window
-        return covered and len(window) >= 2 and all(math.dist(p, position) < self.limits.still for p in window)
+        settled = now - self.released_at >= self.settle
+        return settled and covered and len(window) >= 2 and all(
+            math.dist(p, position) < self.limits.still for p in window)
 
 
 @dataclass(frozen=True)
@@ -228,12 +244,13 @@ class SegmentResult:
     readings: int = 0
     duration: float = 0.0
     released: str = ""  # motif du relâchement
+    unusable: int = 0  # lectures inutilisables tolérées pendant la marche
     glide: float | None = None  # avance mesurée entre la dernière lecture avant le relâchement et la position finale
 
     def to_dict(self):
         return {"status": self.status, "reason": self.reason, "mode": self.mode, "readings": self.readings,
                 "duration": round(self.duration, 3), "released": self.released,
-                "glide": None if self.glide is None else round(self.glide, 3),
+                "glide": None if self.glide is None else round(self.glide, 3), "unusable": self.unusable,
                 "distance": None if self.final is None else round(math.dist(
                     (self.start[0], self.start[2]), (self.final[0], self.final[2])), 3)}
 

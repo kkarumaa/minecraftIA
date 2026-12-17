@@ -81,6 +81,16 @@ class PlanningTests(unittest.TestCase):
         with self.assertRaisesRegex(Uncertain, "unknown_ground"):
             choose_mode(terrain, (0.5, 64.5, 0.5), (0.5, 3.5))
 
+    def test_a_blocked_cell_behind_the_start_does_not_block_leaving(self):
+        terrain = TerrainMap()
+        flat(terrain, range(-1, 2), range(0, 9))
+        del terrain.cells[(0, 64, 5)]
+        terrain.observe((0, 64, 5), SOLID, "minecraft:chest", 1.0, "probe")  # coffre contre lequel le joueur s'arrête
+        start = (0.5, 64.0, 4.76)  # corps jusqu'à z = 5,06 : chevauche la case du coffre
+        self.assertEqual(choose_mode(terrain, start, (0.5, 1.5)), STANDING)
+        with self.assertRaisesRegex(Uncertain, "blocked_on_path"):
+            choose_mode(terrain, start, (0.5, 7.5))
+
     def test_segment_preconditions(self):
         start = reading((0.5, 64.0, 0.5))
         self.assertEqual(make_segment(start, (0.5, 5.5), STANDING).length, 5.0)
@@ -102,6 +112,12 @@ class MonitorTests(unittest.TestCase):
     def test_continues_then_releases_at_the_glide_distance(self):
         self.assertIsNone(self.monitor.step(reading((0.5, 64.0, 2.0), at=0.5), 0.51))
         self.assertEqual(self.monitor.step(reading((0.5, 64.0, 5.25), at=1.2), 1.21), "arrived")
+
+    def test_an_isolated_unusable_reading_is_tolerated_briefly(self):
+        self.assertIsNone(self.monitor.step(reading((0.5, 64.0, 1.0), at=0.5), 0.5))
+        self.assertIsNone(self.monitor.step(reading((0.5, 64.0, 1.0), usable=False, at=0.6), 0.6))
+        self.assertEqual(self.monitor.step(reading((0.5, 64.0, 1.0), usable=False, at=0.75), 0.75), "unreadable")
+        self.assertEqual(self.monitor.unusable, 2)
 
     def test_stop_conditions(self):
         cases = {
@@ -132,12 +148,19 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(watch.step(reading((0.5, 64.0, 5.0), at=1.0), 1.0))
         self.assertFalse(watch.step(reading((0.5, 64.0, 5.0005), at=1.1), 1.1))  # fenêtre pas encore couverte
         self.assertTrue(watch.step(reading((0.5, 64.0, 5.001), at=1.2), 1.2))
+        edge = StopWatch(1.0, settle=0.6)  # accroupi contre un bord : immobile, mais Maj tenu 0,6 s
+        for i in range(30):
+            done = edge.step(reading((0.5, 64.0, 5.0), at=1.0 + 0.011 * i), 1.0 + 0.011 * i)
+        self.assertFalse(done)
+        times = [1.0 + 0.011 * i for i in range(30, 60)]
+        flags = [edge.step(reading((0.5, 64.0, 5.0), at=t), t) for t in times]
+        self.assertEqual(times[flags.index(True)] >= 1.6, True)
         slow = StopWatch(1.0)  # fin de glissade lente : deux lectures voisines proches, mais le joueur avance
         for i in range(20):
             moving = slow.step(reading((0.5, 64.0, 5.0 + 0.0015 * i), at=1.0 + 0.011 * i), 1.0 + 0.011 * i)
         self.assertFalse(moving)
         with self.assertRaisesRegex(Uncertain, "not_stopped"):
-            StopWatch(1.0).step(reading((0.5, 64.0, 5.0)), 3.0)
+            StopWatch(1.0).step(reading((0.5, 64.0, 5.0)), 3.5)
 
     def test_proof(self):
         seg = self.segment
@@ -261,7 +284,7 @@ class WalkTests(unittest.TestCase):
         ups = {code: t for t, code, down in world.events if not down}
         self.assertEqual([code for _, code in downs], [SNEAK, FORWARD])
         self.assertLess(ups[FORWARD], ups[SNEAK])
-        self.assertGreaterEqual(ups[SNEAK] - ups[FORWARD], 0.15)  # immobilité constatée sur la fenêtre
+        self.assertGreaterEqual(ups[SNEAK] - ups[FORWARD], 0.6)  # Maj tenu après l'avance (élan contre un bord)
 
     def test_sneaking_at_an_edge_stops_without_falling(self):
         world = SimWorld(edge_z=2.0)
