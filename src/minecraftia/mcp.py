@@ -20,6 +20,8 @@ TRANSFER_PLAN = {"anyOf": [MISSION, object_schema({
 })]}
 OBJECTIVE = {"anyOf": [{"type": "object"}, {"type": "string", "minLength": 1}]}
 TEXT = {"type": "string", "minLength": 1}
+# Ajout additif v1, 2026-12-17 : préférence de nuit de la mission (réponse du joueur gardée par la mission).
+NIGHT = {"enum": ["ask", "sleep", "continue"]}
 ACTION = ACTION_SCHEMA
 CHOICE = {"anyOf": [ACTION, object_schema({
     "any_of": {"type": "array", "items": ACTION, "minItems": 1, "maxItems": 8},
@@ -57,12 +59,18 @@ def tools_for(engine, agent, managed=None):
             "memory": ("Consulter les faits persistants du monde.", {
                 "dimension": TEXT, "filters": {"type": "object"},
             }),
-            "mission_create": ("Enregistrer une demande et, si défini, un objectif de transfert précis.", {
+            "mission_create": ("Enregistrer une demande et, si défini, un objectif de transfert précis. night "
+                               "(facultatif) : préférence de nuit du joueur pour les buts de la mission : ask (le "
+                               "consulter, en solo comme sur serveur), sleep ou continue ; absent : serveur, le but "
+                               "s'arrête (night_player_decision) ; solo, le moteur tranche.", {
                 "mission_id": TEXT, "objective": TEXT,
-                "transfer": {"anyOf": [*TRANSFER_PLAN["anyOf"], {"type": "null"}]},
+                "transfer": {"anyOf": [*TRANSFER_PLAN["anyOf"], {"type": "null"}]}, "night": NIGHT,
             }),
-            "mission_plan": ("Fixer le transfert d’une mission dont l’objectif était encore à préciser.", {
-                "mission_id": TEXT, "transfer": TRANSFER_PLAN,
+            "mission_plan": ("Fixer le transfert d’une mission dont l’objectif était encore à préciser et/ou sa "
+                             "préférence de nuit (night : ask, sleep ou continue ; au moins l'un des deux). Après un "
+                             "but arrêté par night_player_decision : demander au joueur, poser night ici, puis "
+                             "relancer le but (la question n'est pas reposée).", {
+                "mission_id": TEXT, "transfer": TRANSFER_PLAN, "night": NIGHT,
             }),
             "mission_define": ("Enregistrer une révision de critères vérifiables.", {
                 "mission_id": TEXT, "revision": {"type": "integer", "minimum": 1},

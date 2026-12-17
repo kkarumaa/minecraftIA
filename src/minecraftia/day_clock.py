@@ -23,6 +23,10 @@ par du temps de jeu **borné**. Principes :
   recoupée par le ciel comme les autres et remplacée par tout réveil observé ; elle ne dispense d'aucune observation
   exigée par une action.
 
+- en **solo** (``pause_stops_time`` vrai), ``adopt_exact`` prend pour base l'heure exacte de ``level.dat`` lue pendant
+  une pause (``origin`` ``level_dat``, marge de quelques ticks : voir ``ScreenControl.sync_day_from_save``). Elle est
+  recoupée par le ciel et mémorisée comme les autres, et décide comme un réveil observé.
+
 Sur serveur, le temps de jeu peut être modifié (commande, sommeil d'autres joueurs, lag) : aucune garantie, c'est
 documenté dans ``docs/fabrication-cuisson.md``. Toutes les durées et marges sont des hypothèses de simulation.
 """
@@ -97,7 +101,9 @@ class DayEstimate:
     at: float | None = None
     low: float | None = None
     high: float | None = None
-    origin: str = "wake"  # ``wake`` : compteur d'un réveil observé ; ``restored`` : reprise de la mémoire du monde
+    # ``wake`` : compteur d'un réveil observé ; ``restored`` : reprise de la mémoire du monde ; ``level_dat`` : heure
+    # exacte lue dans ``level.dat`` pendant une pause en solo (``DayClock.adopt_exact``)
+    origin: str = "wake"
 
     @property
     def tick(self):
@@ -346,6 +352,8 @@ class DayClock:
         tick_field = read.observation.world.day_tick
         return tick_field.captured_at if tick_field.captured_at is not None else read.observation.captured_at
 
+    reading_time = _reading_time  # instant que ``update`` retient pour une lecture (``adopt_exact(at=...)``)
+
     def update(self, read):
         """Intègre une lecture complète (``ScreenRead``). Ne lève rien et n'émet aucune entrée."""
         self._reset_now = False
@@ -371,7 +379,7 @@ class DayClock:
                 self.reset("écran du lit : le sommeil fait sauter l'heure du jeu")
             else:
                 self._advance(at, state)
-                if self._origin != "restored":
+                if self._origin == "wake":
                     self._reason = "compteur extrapolé depuis le dernier réveil observé"
         if tick_field.ok and type(tick_field.value) is int:
             margin = tick_margin(tick_field.value)
@@ -387,6 +395,32 @@ class DayClock:
             self.reset("incertitude de l'heure trop grande : recaler sur un réveil")
         self._at, self._state = at, state
         self._persist(at)
+
+    def adopt_exact(self, day_time, *, at, session_id, below, above,
+                    reason="heure lue dans level.dat pendant une pause"):
+        """Base **exacte** lue dans ``level.dat`` d'un monde solo pendant la pause (mesure 10.94), origine
+        ``level_dat``. Exige ``pause_stops_time`` vrai (solo prouvé par la configuration) : le temps étant figé sous le
+        menu de pause, la valeur vaut pour l'instant ``at`` (horloge des lectures, vue de pause **lue après** le
+        fichier) avec les marges ``below`` et ``above`` (ticks) de l'imprécision d'instant de l'écriture. Rend la base
+        adoptée ; ``Uncertain`` si le mode n'est pas solo ou si les valeurs sont invalides. La base repart de l'état
+        « pause » : la sortie de pause élargit l'intervalle de ``0`` à ``20 x durée`` comme pour toute base."""
+        if self.pause_stops_time is not True:
+            raise Uncertain(f"Heure exacte refusée : le mode « {self.mode} » n'établit pas que la pause fige le temps "
+                            "(solo prouvé exigé).")
+        for value in (at, below, above):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise Uncertain("Heure exacte : instant et marges numériques finis attendus.")
+        if type(day_time) is not int or day_time < 0 or below < 0 or above < 0 or not session_id:
+            raise Uncertain("Heure exacte : DayTime entier positif, marges positives et session attendus.")
+        tick = day_time % DAY_LENGTH
+        if (below + above) / 2 > self.max_half_width:
+            raise Uncertain("Heure exacte : marge d'instant trop large, base refusée.")
+        self._low, self._high = tick - below, tick + above
+        self._at, self._state, self._session = at, "paused", session_id
+        self._reason, self._origin = reason, "level_dat"
+        self._generic = self._reset_now = False
+        self._persist(at)
+        return self.estimate(at)
 
     def _advance(self, at, state):
         dt = at - self._at

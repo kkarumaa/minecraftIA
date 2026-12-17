@@ -139,6 +139,19 @@ class TestJsonJourney(ServeCase):
         self.assertEqual(self.desktop.down, set())
         self.assertEqual(self.desktop.locks, ["lock", ("unlock", "mutex")])  # verrou unique pris puis rendu
 
+    def test_a_mission_created_with_night_keeps_the_preference_on_the_screen_backend(self):
+        self.serve([
+            self.state,
+            lambda: {"version": 1, "op": "mission_create", "mission_id": "m", "objective": "Vider le coffre",
+                     "transfer": None, "night": "sleep"},
+            lambda: {"version": 1, "op": "mission_status", "mission_id": "m"},
+        ])
+        responses = self.responses()
+        self.assertNotIn("error", {key for r in responses for key in r}, responses)
+        results = self.results()
+        self.assertEqual(results[1]["mission"]["night"], "sleep", results[1])
+        self.assertEqual(results[2]["mission"]["night"], "sleep", results[2])
+
     def test_the_memory_is_the_one_of_the_other_backends_with_a_screen_prefixed_world(self):
         from minecraftia.memory import WorldMemory
 

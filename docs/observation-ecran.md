@@ -147,6 +147,7 @@ Aucune lecture écran directe et fiable de l'heure n'est connue (à qualifier). 
 - **Estimation par compteur** (`day_tick`, `DERIVED`) : un réveil observé après un sommeil réussi fixe le tick 0. Un jour vaut 24 000 ticks (20 min à 20 TPS). Le seuil indicatif du sommeil par temps clair est d'environ 12 542 ticks (10 min 27 s après le réveil), à qualifier. Le compteur avance sur une suite de vues compatibles avec le jeu en cours au premier plan. Une pause ou une rupture dans la suite annule le recalage. La confiance décroît avec le temps écoulé depuis le réveil.
 - **Causes de dérive à documenter** : TPS du serveur < 20, autres joueurs qui dorment, commandes `/time`, orage qui permet de dormir.
 - **Concordance** : la phase reste inconnue jusqu'à ce que le visuel et le compteur concordent. Le sommeil nécessite une nuit confirmée avant l'action. Un clic droit sur un lit de jour déplace le point de réapparition, ce qui interdit de tester le lit par interaction.
+- **Heure exacte en solo** : l'écran n'affiche pas l'heure ; en solo, `ScreenControl.sync_day_from_save` la lit dans `level.dat` pendant une pause (base `level_dat` de `DayClock`, voir [fabrication-cuisson.md](fabrication-cuisson.md)). Sur serveur, aucune source.
 - **Phase inconnue** : les règles de chaque action déterminent si l'heure est une précondition. La position, la dimension, la zone, la vue et les autres éléments requis restent contrôlés.
 
 ### 1.7 Règles figées par le lot 0 (`ScreenObservation.to_engine`)

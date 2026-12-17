@@ -176,17 +176,36 @@ def _request_record(row):
             "result": None if row["result"] is None else json.loads(row["result"])}
 
 
+ABSENT = object()  # argument omis (``set_transfer`` : ne pas toucher au champ)
+
+
+def _initial_mission(stored):
+    """Mission telle qu'elle a été créée : ``initial_transfer`` et ``initial_night`` (gardés lors d'un changement de
+    plan ; ``initial_night`` nul = pas de préférence à la création) reprennent leur place."""
+    initial = dict(stored)
+    if "initial_transfer" in initial:
+        initial["transfer"] = initial.pop("initial_transfer")
+    if "initial_night" in initial:
+        night = initial.pop("initial_night")
+        if night is None:
+            initial.pop("night", None)
+        else:
+            initial["night"] = night
+    return initial
+
+
 def _mission_record(row):
     if row is None:
         return None
     mission = json.loads(row["mission"])
     mission.pop("initial_transfer", None)
+    mission.pop("initial_night", None)  # ``night`` absent des missions d'avant : la clé reste absente
     return {"mission_id": row["mission_id"], "mission": mission, "created_at": row["created_at"]}
 
 
 def _mission_conflict(mission_id, existing, requested, created_at):
     """Erreur ``mission_id_conflict`` : nomme les champs qui diffèrent, la date de création et l'objectif existant."""
-    fields = [field for field in ("objective", "transfer") if existing.get(field) != requested.get(field)]
+    fields = [field for field in ("objective", "transfer", "night") if existing.get(field) != requested.get(field)]
     objective = existing.get("objective")
     objective = objective if isinstance(objective, str) else ""
     shortened = objective if len(objective) <= 80 else objective[:79] + "…"
@@ -761,9 +780,7 @@ class WorldMemory:
         with self._connect(write=True) as db:
             existing = _mission(db, scope, mission_id)
             if existing is not None:
-                initial = json.loads(existing["mission"])
-                if "initial_transfer" in initial:
-                    initial["transfer"] = initial.pop("initial_transfer")
+                initial = _initial_mission(json.loads(existing["mission"]))
                 if _json(initial) != payload:
                     raise _mission_conflict(mission_id, initial, json.loads(payload), existing["created_at"])
                 return _mission_record(existing)
@@ -776,7 +793,9 @@ class WorldMemory:
             return _mission_record(_mission(db, _scope(world_id, dimension),
                                             _identifier(mission_id, "mission")))
 
-    def set_transfer(self, world_id, dimension, mission_id, transfer):
+    def set_transfer(self, world_id, dimension, mission_id, transfer=ABSENT, night=ABSENT):
+        """Fixe le transfert (une seule fois, ou à l'identique) et/ou la préférence de nuit (modifiable ; la valeur de
+        création reste gardée pour le rejeu de ``mission_create``). Un argument omis laisse son champ intact."""
         scope = _scope(world_id, dimension)
         mission_id = _identifier(mission_id, "mission")
         with self._connect(write=True) as db:
@@ -784,12 +803,16 @@ class WorldMemory:
             if row is None:
                 raise Uncertain("Mission inconnue dans ce monde et cette dimension.")
             mission = json.loads(row["mission"])
-            if mission["transfer"] is not None and mission["transfer"] != transfer:
-                raise Uncertain(
-                    "Le transfert est déjà fixé. Consulter les effets confirmés avant de traiter un reliquat."
-                )
-            mission.setdefault("initial_transfer", mission["transfer"])
-            mission["transfer"] = transfer
+            if transfer is not ABSENT:
+                if mission["transfer"] is not None and mission["transfer"] != transfer:
+                    raise Uncertain(
+                        "Le transfert est déjà fixé. Consulter les effets confirmés avant de traiter un reliquat."
+                    )
+                mission.setdefault("initial_transfer", mission["transfer"])
+                mission["transfer"] = transfer
+            if night is not ABSENT and mission.get("night") != night:
+                mission.setdefault("initial_night", mission.get("night"))
+                mission["night"] = night
             db.execute(
                 "UPDATE missions SET mission = ? WHERE world_id = ? AND dimension = ? AND mission_id = ?",
                 (_json(mission), *scope, mission_id),

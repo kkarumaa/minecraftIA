@@ -577,6 +577,18 @@ class TestDirect(Fixture, unittest.TestCase):
     def start(self, rig, goal=CRAFT, request_id="sub"):
         return rig.session.delegate("m", request_id, "Sous-mission", {"goal": goal})
 
+    def test_delegate_hands_the_mission_night_preference_to_the_goal(self):
+        for night in (None, "ask", "sleep", "continue"):
+            rig = self.rig(chest=CRAFT_STOCK)
+            rig.session.mission_create(f"n-{night}", "Nuit", None, *([night] if night else []))
+            rig.session.delegate(f"n-{night}", f"sub-{night}", "Sous-mission", {"goal": CRAFT})
+            self.assertEqual(rig.session.active.run.night, night)
+        rig = self.rig(chest=CRAFT_STOCK)  # lue au moment du delegate : un changement ultérieur vaut pour le suivant
+        rig.session.mission_create("later", "Nuit", None)
+        rig.session.mission_plan("later", night="sleep")
+        rig.session.delegate("later", "sub-later", "Sous-mission", {"goal": CRAFT})
+        self.assertEqual(rig.session.active.run.night, "sleep")
+
     def test_refusals_and_follow_up_cause_no_observation(self):
         rig = self.rig(chest=SMELT_STOCK)
         self.start(rig, SMELT)

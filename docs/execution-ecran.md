@@ -1626,3 +1626,19 @@ Constats :
 - Les sous-missions sans choix enchaînent stations éloignées et déplacement sans aide de la manageuse ; le premier passage découvre le mur, la carte le garde pour la suite de la session.
 - La première visée bute encore sur un mur inconnu : la carte n’apprend un obstacle qu’en le heurtant ou en le visant.
 - Non mesurés : manageuse MCP réelle avec agent local sur cette scène, sommeil en cours de mission, départ hors de l’origine, dalle (seul le lit a été franchi).
+
+### 10.94 Écriture de l’heure dans `level.dat` en solo
+
+Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). Lecture seule de `saves/<monde>/level.dat` (NBT compressé, champs `DayTime` et `Time`) par un script d’opérateur, jeu en premier plan.
+
+| Moment | `DayTime` lu | Écriture du fichier |
+| --- | --- | --- |
+| Avant ouverture du monde | 1643 | ancienne |
+| Monde ouvert | 1643 | à l’ouverture |
+| 3 s après `/time set 5000` | 1643 (inchangé) | aucune |
+| Pause (Échap) | 5079 | dans la seconde de la pause |
+| Après `/time set 9000`, puis `/save-all` (refusé en solo) | 5079 | aucune |
+| Pause | 9368 | dans la seconde ; inchangé 5 s plus tard |
+| Reprise 20 s, puis pause | 9791 (+423 ticks pour ≈ 21 s) | dans la seconde ; inchangé 5 s plus tard |
+
+Constat : en solo, la mise en pause enregistre le monde et `DayTime` dans la seconde, puis le temps du jeu reste figé tant que le menu de pause est ouvert : lu pendant la pause, `DayTime` est l’heure exacte du moment. Une commande ne déclenche aucune écriture. Il n’est donc pas nécessaire de quitter et relancer la partie : une pause, la lecture du fichier et la reprise suffisent. Non mesurés : autres versions, moddé, sauvegarde automatique, grande sauvegarde (temps d’écriture).

@@ -276,6 +276,118 @@ class CurrentReadingEvidenceTests(Base):
                                              "result_status": "confirmed", "action": action})
 
 
+class NightPreferenceTests(Base):
+    """``night`` : préférence de nuit portée par la mission (ajout additif v1, 2026-12-17)."""
+
+    TRANSFER = json.loads((ROOT / "missions/transfer.example.json").read_text())
+
+    def call(self, session, operation, **args):
+        out = io.StringIO()
+        serve(self.engine, iter([json.dumps({"version": 1, "op": operation, **args}) + "\n"]), out, None, session)
+        return json.loads(out.getvalue())
+
+    def test_creation_with_and_without_night(self):
+        session = self.session()
+        self.assertNotIn("night", session.mission_create("a", "Sans", None)["mission"])
+        for night in ("ask", "sleep", "continue"):
+            created = session.mission_create(f"m-{night}", "Avec", None, night)
+            self.assertEqual(created["mission"]["night"], night)
+            self.assertEqual(session.mission(f"m-{night}")["mission"]["night"], night)
+
+    def test_an_invalid_night_is_refused_without_effect(self):
+        session = self.session()
+        for bad in ("Sleep", "", "maybe", 1, True, ["sleep"]):
+            with self.assertRaises(Uncertain):
+                session.mission_create("m", "Objectif", None, bad)
+            self.assertIsNone(session.memory.get_mission(*session.scope, "m"))
+        session.mission_create("m", "Objectif", None)
+        for bad in ("nope", None, 3):
+            with self.assertRaises(Uncertain):
+                session.mission_plan("m", night=bad)
+        self.assertNotIn("night", session.mission("m")["mission"])
+        with self.assertRaises(Uncertain):  # ni transfer ni night
+            session.mission_plan("m")
+
+    def test_replay_and_conflict_follow_the_creation_rules(self):
+        session = self.session()
+        session.mission_create("m", "Objectif", None, "ask")
+        self.assertEqual(session.mission_create("m", "Objectif", None, "ask")["mission"]["night"], "ask")
+        for other in ("sleep", None):
+            with self.assertRaises(MissionIdConflict) as caught:
+                session.mission_create("m", "Objectif", None, other)
+            self.assertIn("night", str(caught.exception))
+        session.mission_create("n", "Objectif", None)
+        with self.assertRaises(MissionIdConflict):
+            session.mission_create("n", "Objectif", None, "ask")
+
+    def test_mission_plan_changes_only_night_or_only_transfer(self):
+        session = self.session()
+        session.mission_create("m", "Objectif", None)
+        planned = session.mission_plan("m", night="continue")["mission"]
+        self.assertEqual((planned["night"], planned["transfer"]), ("continue", None))
+        planned = session.mission_plan("m", self.TRANSFER)["mission"]
+        self.assertEqual((planned["night"], planned["transfer"]), ("continue", self.TRANSFER))
+        self.assertEqual(session.mission_plan("m", night="sleep")["mission"]["transfer"], self.TRANSFER)
+        self.assertEqual(session.mission("m")["mission"]["night"], "sleep")
+        both = self.session()
+        both.mission_create("b", "Objectif", None, "ask")
+        planned = both.mission_plan("b", self.TRANSFER, "continue")["mission"]
+        self.assertEqual((planned["night"], planned["transfer"]), ("continue", self.TRANSFER))
+
+    def test_the_creation_replay_still_works_after_a_plan_change(self):
+        session = self.session()
+        session.mission_create("m", "Objectif", None, "ask")
+        session.mission_plan("m", self.TRANSFER, "continue")
+        again = session.mission_create("m", "Objectif", None, "ask")["mission"]  # rejeu de la création
+        self.assertEqual((again["night"], again["transfer"]), ("continue", self.TRANSFER))
+        self.assertNotIn("initial_night", again)
+        with self.assertRaises(MissionIdConflict):
+            session.mission_create("m", "Objectif", None, "sleep")
+        plain = self.session()
+        plain.mission_create("p", "Objectif", None)
+        plain.mission_plan("p", night="sleep")
+        self.assertEqual(plain.mission_create("p", "Objectif", None)["mission"]["night"], "sleep")
+
+    def test_a_mission_stored_by_the_old_code_stays_readable(self):
+        session = self.session()
+        session.memory.save_mission(*session.scope, "ancienne", {"objective": "Ancien", "transfer": None})
+        mission = session.mission("ancienne")["mission"]
+        self.assertEqual(mission, {"objective": "Ancien", "transfer": None})
+        self.assertEqual(session.mission_status("ancienne")["status"], "in_progress")
+        self.assertEqual(session.mission_plan("ancienne", night="ask")["mission"]["night"], "ask")
+        self.assertEqual(session.mission_create("ancienne", "Ancien", None)["mission"]["night"], "ask")
+
+    def test_the_json_protocol_takes_the_optional_field(self):
+        session = self.session()
+        reply = self.call(session, "mission_create", mission_id="m", objective="Objectif", transfer=None, night="ask")
+        self.assertEqual(reply["result"]["mission"]["night"], "ask")
+        reply = self.call(session, "mission_create", mission_id="m2", objective="Objectif", transfer=None)
+        self.assertNotIn("night", reply["result"]["mission"])
+        self.assertIn("error", self.call(session, "mission_create", mission_id="m3", objective="O", transfer=None,
+                                         night="x"))
+        reply = self.call(session, "mission_plan", mission_id="m2", night="sleep")
+        self.assertEqual(reply["result"]["mission"]["night"], "sleep")
+        reply = self.call(session, "mission_plan", mission_id="m2", transfer=self.TRANSFER)  # appel d'avant
+        self.assertEqual(reply["result"]["mission"]["transfer"], self.TRANSFER)
+        self.assertIn("error", self.call(session, "mission_plan", mission_id="m2"))
+
+    def test_the_mcp_schemas_declare_night_as_optional(self):
+        session = self.session()
+        tools = tools_for(self.engine, None, session)
+        create = tools["minecraftia_mission_create"]["inputSchema"]
+        plan = tools["minecraftia_mission_plan"]["inputSchema"]
+        self.assertEqual(create["properties"]["night"], {"enum": ["ask", "sleep", "continue"]})
+        self.assertEqual(sorted(create["required"]), ["mission_id", "objective", "transfer"])
+        self.assertEqual(plan["required"], ["mission_id"])
+        self.assertEqual(set(plan["properties"]), {"mission_id", "transfer", "night"})
+        reply = tool_result(self.engine, None, tools, {"name": "minecraftia_mission_create", "arguments": {
+            "mission_id": "m", "objective": "Objectif", "transfer": None, "night": "continue"}}, session)["result"]
+        self.assertEqual(reply["structuredContent"]["mission"]["night"], "continue")
+        reply = tool_result(self.engine, None, tools, {"name": "minecraftia_mission_plan", "arguments": {
+            "mission_id": "m", "night": "sleep"}}, session)["result"]
+        self.assertEqual(reply["structuredContent"]["mission"]["night"], "sleep")
+
+
 class MissionIdConflictTests(Base):
     def test_a_different_content_names_the_fields_and_the_creation_date(self):
         session = self.session()

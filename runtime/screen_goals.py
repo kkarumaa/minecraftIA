@@ -67,6 +67,20 @@ class ScreenGoalEnv:
         estimate = getattr(self.control, "day_estimate", None)
         return None if estimate is None else estimate()
 
+    def day_mode(self):
+        """Mode du monde connu de l'horloge du jeu : ``solo`` (pause qui arrête le temps), ``serveur`` ou ``inconnu``
+        (``DayClock.pause_stops_time``, issu de la configuration de session). Jamais deviné ; lecture seule."""
+        mode = getattr(getattr(self.control, "day_clock", None), "mode", None)
+        return mode if mode in ("solo", "serveur") else "inconnu"
+
+    def sync_day(self):
+        """Lit l'heure exacte du jeu en solo (``ScreenControl.sync_day_from_save`` : Échap, ``level.dat``, sortie de
+        pause), un pas borné depuis la vue de jeu. Rend ``DaySync`` ; ``Stopped`` à l'arrêt d'urgence."""
+        try:
+            return self.control.sync_day_from_save()
+        except ControlError as error:
+            raise Stopped(str(error)) from error
+
     def now(self):
         return self.control.inputs.clock()
 

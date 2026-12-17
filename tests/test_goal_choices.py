@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -272,6 +273,334 @@ class SleepChoiceTests(unittest.TestCase):
         report = run(env, SMELT, agent, poll=10)
         self.assertEqual(report.status, "succeeded", report.to_dict())
         self.assertEqual(agent.calls[0]["context"], {"duree_tache_secondes": 140})
+
+
+class ModeEnv(SimEnv):
+    """``SimEnv`` qui connaît le mode du monde (``ScreenGoalEnv.day_mode``)."""
+
+    def __init__(self, mode, **options):
+        super().__init__(**options)
+        self.mode = mode
+
+    def day_mode(self):
+        return self.mode
+
+
+class ServerNightTests(unittest.TestCase):
+    """Serveur : la nuit se règle avec le joueur ; ni le code ni le modèle local ne tranchent."""
+
+    def env(self, mode, bed=BED):
+        env = ModeEnv(mode, chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late())
+        env.config.bed = bed
+        return env
+
+    def test_a_server_hands_the_night_back_to_the_player(self):
+        for bed in (BED, None):  # même sans lit autorisé : le code ne tranche pas non plus
+            env = self.env("serveur", bed)
+            agent = FakeAgent({"sleep_or_continue": "continue"})
+            report = run(env, CRAFT, agent)
+            self.assertEqual((report.status, report.reason), ("blocked", "night_player_decision"), report.to_dict())
+            self.assertEqual(agent.calls, [])
+            self.assertEqual(agent.profile_reads, 0)
+            self.assertEqual(inputs(env), ["target", "open", "close"])  # aucune entrée après la décision
+            self.assertEqual(env.screen, "jeu")
+            self.assertEqual(report.evidence["close_on_block"], {"status": "closed", "menu": "chest"})
+            self.assertNotIn("choices_made", report.evidence)
+
+    def test_the_proof_lets_the_manager_ask_the_player(self):
+        report = run(self.env("serveur"), CRAFT, FakeAgent({}))
+        choice = report.evidence["choices"][0]
+        self.assertEqual((choice["kind"], choice["options"]), ("sleep_or_continue", ["sleep", "continue"]))
+        self.assertIs(choice["verdict"]["fits"], False)
+        self.assertIn("advice", choice)
+        self.assertEqual(report.evidence["mode"], "serveur")
+        self.assertEqual(report.evidence["day"]["origin"], "wake")
+        self.assertEqual(report.evidence["day_origin"], "wake")
+        self.assertEqual(report.evidence["context"], {"duree_tache_secondes": 23})
+
+    def test_the_restored_origin_is_reported(self):
+        env = self.env("serveur")
+        env.day_estimate = DayEstimate(True, "test", 0.0, 12900.0, 12900.0, "restored")
+        report = run(env, CRAFT, FakeAgent({}))
+        self.assertEqual(report.evidence["day_origin"], "restored")
+
+    def test_the_smelt_goal_also_hands_the_night_back(self):
+        env = ModeEnv("serveur", chest=[(RAW, 8), (COAL, 5)], day=late())
+        env.config.bed = BED
+        agent = FakeAgent({"sleep_or_continue": "continue"})
+        report = run(env, SMELT, agent, poll=10)
+        self.assertEqual((report.status, report.reason), ("blocked", "night_player_decision"), report.to_dict())
+        self.assertEqual(agent.calls, [])
+        self.assertNotIn("smelt", inputs(env))
+
+    def test_a_task_that_ends_before_the_night_is_not_stopped_on_a_server(self):
+        env = ModeEnv("serveur", chest=[(IRON, 25), ("minecraft:oak_log", 10)],
+                      day=DayEstimate(True, "test", 0.0, 1000.0, 1000.0))
+        report = run(env, CRAFT, FakeAgent({}))
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+
+    def test_the_screen_env_reads_the_mode_from_the_day_clock_and_never_guesses(self):
+        from types import SimpleNamespace
+
+        from runtime.screen_goals import ScreenGoalEnv
+
+        from minecraftia.day_clock import DayClock
+
+        def mode(control):
+            env = ScreenGoalEnv(SimpleNamespace(config=None), control)
+            return env.day_mode()
+
+        for stops, expected in ((True, "solo"), (False, "serveur"), (None, "inconnu")):
+            self.assertEqual(mode(SimpleNamespace(day_clock=DayClock(pause_stops_time=stops))), expected)
+        self.assertEqual(mode(SimpleNamespace()), "inconnu")
+
+    def test_solo_and_unknown_modes_are_unchanged(self):
+        for mode in ("solo", "inconnu"):
+            env = self.env(mode)
+            agent = FakeAgent({"sleep_or_continue": "continue"})
+            report = run(env, CRAFT, agent)
+            self.assertEqual(report.status, "succeeded", report.to_dict())
+            self.assertEqual(len(agent.calls), 1)
+            without = run_goal(self.env(mode), CRAFT)
+            self.assertEqual((without.reason, without.evidence["choice_basis"]),
+                             ("choice_unqualified", "no_local_agent"))
+
+
+class SyncEnv(ModeEnv):
+    """``ModeEnv`` qui sait lire l'heure (``ScreenGoalEnv.sync_day``) : ``result`` est rendu à chaque appel ; une issue
+    ``synced`` pose l'heure ``adopted`` ; ``raises`` : exception levée par la lecture (arrêt d'urgence)."""
+
+    def __init__(self, mode="solo", *, result=None, adopted=None, raises=None, **options):
+        super().__init__(mode, **options)
+        self.result, self.adopted, self.raises, self.syncs = result, adopted, raises, 0
+
+    def sync_day(self):
+        self.syncs += 1
+        self.log.append(("day_sync", {}))
+        self.clock += 1.0
+        if self.raises is not None:
+            raise self.raises
+        if self.result.status == "synced":
+            self.day_estimate = self.adopted
+        return self.result
+
+
+def synced(day=None):
+    return SimpleNamespace(status="synced", code="synced", reason="", paused=False, estimate=day or late())
+
+
+def sync_result(status, code, *, paused=False):
+    return SimpleNamespace(status=status, code=code, reason=f"motif {code}", paused=paused, estimate=None)
+
+
+def sync_names(report):
+    return [step["name"] for step in report.evidence["steps"]]
+
+
+class DayReadAtStartTests(unittest.TestCase):
+    """Heure inconnue au démarrage d'un but en solo : un pas ``day_sync`` borné avant la source (simulation)."""
+
+    STOCK = [(IRON, 25), ("minecraft:oak_log", 10)]
+
+    def env(self, mode="solo", **options):
+        env = SyncEnv(mode, chest=self.STOCK, **options)
+        env.config.bed = BED
+        return env
+
+    def test_solo_with_an_unknown_time_syncs_first_then_goes_on(self):
+        env = self.env(result=synced(DayEstimate(True, "test", 0.0, 1000.0, 1000.0, "level_dat")))
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertEqual(env.syncs, 1)
+        self.assertEqual(env.log[0][0], "day_sync")  # avant la première entrée (ouverture de la source)
+        steps = report.evidence["steps"]
+        self.assertEqual([s["name"] for s in steps[:2]], ["goal", "day_sync"])
+        self.assertEqual((steps[1]["status"], steps[1]["code"]), ("synced", "synced"))
+        self.assertNotIn("day_unknown", report.evidence)
+
+    def test_an_unknown_estimate_that_is_not_known_syncs_too(self):
+        env = self.env(day=DayEstimate(False, "aucune base"), result=synced(DayEstimate(True, "t", 0.0, 1.0, 1.0)))
+        run_goal(env, CRAFT)
+        self.assertEqual(env.syncs, 1)
+
+    def test_the_smelt_goal_syncs_as_well(self):
+        env = SyncEnv("solo", chest=[(RAW, 8), (COAL, 5)], result=synced(DayEstimate(True, "t", 0.0, 1.0, 1.0)))
+        report = run_goal(env, SMELT)
+        self.assertEqual(env.syncs, 1)
+        self.assertIn("day_sync", sync_names(report))
+
+    def test_a_known_time_is_never_resynced(self):
+        env = self.env(day=DayEstimate(True, "test", 0.0, 1000.0, 1000.0, "wake"), result=synced())
+        report = run_goal(env, CRAFT)
+        self.assertEqual((report.status, env.syncs), ("succeeded", 0), report.to_dict())
+        self.assertNotIn("day_sync", sync_names(report))
+
+    def test_a_server_or_an_unknown_mode_never_syncs(self):
+        for mode in ("serveur", "inconnu"):
+            with self.subTest(mode=mode):
+                env = self.env(mode, result=synced())
+                run_goal(env, CRAFT, night="continue")
+                self.assertEqual(env.syncs, 0)
+
+    def test_an_env_without_sync_day_changes_nothing(self):
+        env = ModeEnv("solo", chest=self.STOCK)
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        self.assertNotIn("day_sync", sync_names(report))
+
+    def test_a_refused_or_failed_sync_without_pause_goes_on_with_a_note(self):
+        for status, code in (("refused", "not_solo"), ("failed", "pause_not_proven")):
+            with self.subTest(code=code):
+                env = self.env(result=sync_result(status, code))
+                run = GoalRun(parse_goal(CRAFT, env.config), env)
+                report = run.run()
+                self.assertEqual(report.status, "succeeded", report.to_dict())
+                self.assertEqual(report.evidence["day_unknown"]["code"], code)
+                self.assertEqual(report.evidence["day_unknown"]["status"], status)
+                self.assertIn(f"day_unknown:{code}", run.notes)
+
+    def test_a_pause_possibly_left_open_blocks_without_any_other_entry(self):
+        for paused in (True, None):
+            with self.subTest(paused=paused):
+                env = self.env(result=sync_result("failed", "pause_exit_failed", paused=paused))
+                report = run_goal(env, CRAFT)
+                self.assertEqual((report.status, report.reason), ("blocked", "pause_left_open"), report.to_dict())
+                self.assertEqual(report.evidence["sync_code"], "pause_exit_failed")
+                self.assertEqual([name for name, _ in env.log], ["day_sync"])
+
+    def test_a_leftover_menu_is_closed_before_the_sync(self):
+        env = self.env(result=synced(DayEstimate(True, "t", 0.0, 1.0, 1.0))).leave_open("chest", CHEST)
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+        names = [name for name, _ in env.log]
+        self.assertEqual(names[:2], ["close", "day_sync"])
+        self.assertEqual(env.syncs, 1)
+
+    def test_the_sync_never_runs_with_a_menu_open_that_stays_open(self):
+        env = self.env(result=synced())
+        env.leave_open("chest", CHEST)
+        env.cursor_empty = False  # pile tenue : le but s'arrête avant toute entrée
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.reason, "carried_stack")
+        self.assertEqual(env.syncs, 0)
+
+    def test_an_emergency_stop_during_the_sync_stops_the_goal(self):
+        env = self.env(raises=Stopped("F8"))
+        report = run_goal(env, CRAFT)
+        self.assertEqual((report.status, report.reason), ("blocked", "stopped"), report.to_dict())
+        self.assertEqual([name for name, _ in env.log], ["day_sync"])
+
+    def test_an_emergency_stop_before_the_sync_emits_nothing(self):
+        env = self.env(result=synced())
+        env.check_stop = lambda: (_ for _ in ()).throw(Stopped("F8"))
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.reason, "stopped")
+        self.assertEqual(env.syncs, 0)
+
+    def test_the_sync_time_counts_in_the_wall_budget(self):
+        env = self.env(result=synced(DayEstimate(True, "t", 0.0, 1.0, 1.0)))
+        report = run_goal(env, CRAFT, max_seconds=0.5)
+        self.assertEqual(report.reason, "wall_budget_exhausted", report.to_dict())
+
+    def test_the_night_is_then_judged_with_the_synced_time_and_the_mission_preference(self):
+        for night, option, reason in (("sleep", "sleep", "sleep_chosen"), ("continue", "continue", "goal_reached")):
+            with self.subTest(night=night):
+                env = self.env(result=synced(), adopted=late())
+                report = run_goal(env, CRAFT, night=night)
+                self.assertEqual(report.reason, reason, report.to_dict())
+                self.assertEqual(env.syncs, 1)
+                self.assertEqual(report.evidence["choices_made"][0]["option"], option)
+
+    def test_without_a_preference_the_synced_late_time_asks_the_choice(self):
+        env = self.env(result=synced(), adopted=late())
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.reason, "choice_unqualified", report.to_dict())
+
+    def test_an_unknown_time_after_a_failed_sync_asks_no_night_choice(self):
+        env = self.env(result=sync_result("failed", "level_unreadable"))
+        report = run_goal(env, CRAFT)
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+
+    def test_the_screen_env_delegates_to_the_control(self):
+        from types import SimpleNamespace as NS
+
+        from runtime.screen_goals import ScreenGoalEnv
+
+        control = NS(sync_day_from_save=lambda: "result")
+        env = ScreenGoalEnv(NS(config=None), control)
+        self.assertEqual(env.sync_day(), "result")
+
+
+class NightPreferenceTests(unittest.TestCase):
+    """Préférence de nuit portée par la mission (``night``) : prime sur le code, le modèle et le mode."""
+
+    def env(self, mode, bed=BED):
+        env = ModeEnv(mode, chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late())
+        env.config.bed = bed
+        return env
+
+    def test_continue_goes_on_without_the_model_in_every_mode(self):
+        for mode in ("serveur", "solo", "inconnu"):
+            for bed in (BED, None):
+                env, agent = self.env(mode, bed), FakeAgent({"sleep_or_continue": "sleep"})
+                report = run(env, CRAFT, agent, night="continue")
+                self.assertEqual(report.status, "succeeded", (mode, report.to_dict()))
+                self.assertEqual((agent.calls, agent.profile_reads), ([], 0))
+                made = report.evidence["choices_made"]
+                self.assertEqual([(c["kind"], c["option"], c["by"]) for c in made],
+                                 [("sleep_or_continue", "continue", "mission_preference")])
+                self.assertNotEqual(made[0]["by"], "player")
+                self.assertIn("choice", [step["name"] for step in report.evidence["steps"]])
+
+    def test_continue_works_without_any_local_agent(self):
+        report = run_goal(self.env("serveur"), CRAFT, night="continue")
+        self.assertEqual(report.status, "succeeded", report.to_dict())
+
+    def test_sleep_stops_cleanly_in_every_mode_and_is_attributed_to_the_player(self):
+        for mode in ("serveur", "solo", "inconnu"):
+            env, agent = self.env(mode), FakeAgent({"sleep_or_continue": "continue"})
+            report = run(env, CRAFT, agent, night="sleep")
+            self.assertEqual((report.status, report.reason), ("blocked", "sleep_chosen"), report.to_dict())
+            self.assertEqual(agent.calls, [])
+            self.assertEqual(report.evidence["choice"]["by"], "player")
+            self.assertEqual(inputs(env), ["target", "open", "close"])
+
+    def test_ask_hands_the_night_back_in_solo_as_on_a_server(self):
+        for mode, expected in (("serveur", "serveur"), ("solo", "solo"), ("inconnu", "inconnu")):
+            env, agent = self.env(mode), FakeAgent({"sleep_or_continue": "continue"})
+            report = run(env, CRAFT, agent, night="ask")
+            self.assertEqual((report.status, report.reason), ("blocked", "night_player_decision"), report.to_dict())
+            self.assertEqual((agent.calls, report.evidence["mode"]), ([], expected))
+            self.assertIn("mission_plan", report.evidence["detail"])
+            self.assertNotIn("choices_made", report.evidence)
+
+    def test_no_preference_keeps_the_current_behaviour(self):
+        server = run(self.env("serveur"), CRAFT, FakeAgent({}), night=None)
+        self.assertEqual(server.reason, "night_player_decision")
+        solo_agent = FakeAgent({"sleep_or_continue": "continue"})
+        solo = run(self.env("solo"), CRAFT, solo_agent)
+        self.assertEqual((solo.status, len(solo_agent.calls)), ("succeeded", 1))
+        self.assertEqual(solo.evidence["choices_made"][0]["by"], "local_model")
+
+    def test_the_preference_wins_over_a_forced_choice(self):
+        env = self.env("solo", None)  # sans lit : le code tranche continue ; le joueur veut dormir
+        report = run(env, CRAFT, FakeAgent({}), night="sleep")
+        self.assertEqual(report.reason, "sleep_chosen")
+
+    def test_a_task_that_ends_before_the_night_asks_nothing(self):
+        env = ModeEnv("serveur", chest=[(IRON, 25), ("minecraft:oak_log", 10)],
+                      day=DayEstimate(True, "test", 0.0, 1000.0, 1000.0))
+        for night in ("ask", "sleep", "continue"):
+            report = run(env, CRAFT, FakeAgent({}), night=night)
+            self.assertEqual(report.status, "succeeded", (night, report.to_dict()))
+            env = ModeEnv("serveur", chest=[(IRON, 25), ("minecraft:oak_log", 10)],
+                          day=DayEstimate(True, "test", 0.0, 1000.0, 1000.0))
+
+    def test_a_relaunch_after_the_answer_does_not_ask_again(self):
+        first = run(self.env("serveur"), CRAFT, FakeAgent({}), night="ask")
+        self.assertEqual(first.reason, "night_player_decision")
+        again = run(self.env("serveur"), CRAFT, FakeAgent({}), night="continue")  # mission_plan night: continue
+        self.assertEqual(again.status, "succeeded", again.to_dict())
 
 
 class NoChoiceTests(unittest.TestCase):

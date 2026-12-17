@@ -83,6 +83,8 @@ PREFERRED_FUEL = "minecraft:coal"
 # stock transmis au modèle.
 CHOICE_TIMEOUT_CAP = 20.0
 MAX_CHOICES = 8
+# Préférence de nuit d'une mission (réponse du joueur gardée au niveau de la mission).
+NIGHT_PREFERENCES = ("ask", "sleep", "continue")
 CHOICE_CONTEXT_ITEMS = 40
 CHOICE_ALLOWANCE = 30.0  # s ajoutées au délai annoncé quand un décideur est branché
 MAX_CHOICE_OBJECTIVE = 2000
@@ -662,12 +664,14 @@ class GoalRun:
     décision)."""
 
     def __init__(self, goal, env, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS,
-                 poll=DEFAULT_POLL, resume=None, chooser=None, objective=""):
+                 poll=DEFAULT_POLL, resume=None, chooser=None, objective="", night=None):
         for name, value in (("max_actions", max_actions), ("max_seconds", max_seconds), ("poll", poll)):
             if type(value) not in (int, float) or value <= 0:
                 raise Uncertain(f"{name} : nombre positif attendu.")
         self.goal, self.env = goal, env
         self.max_actions, self.max_seconds, self.poll = max_actions, max_seconds, poll
+        # Préférence de nuit portée par la mission (``ask`` | ``sleep`` | ``continue`` | ``None`` : absente).
+        self.night = night if night in NIGHT_PREFERENCES else None
         self.chooser, self.objective = chooser, objective  # décideur de choix (``AgentChoiceDecider``) et objectif
         self.resume = resume  # instantané de ``smelting.job_snapshot`` d'une cuisson à reprendre (``SmeltGoal.resume``)
         self.actions = 0
@@ -690,6 +694,8 @@ class GoalRun:
         self.deposited = None
         self.notes = []
         self.after_leftover = None  # phase qui suit la fermeture d'un menu resté ouvert au démarrage
+        self.after_sync = None  # phase qui suit la lecture de l'heure au démarrage
+        self.day_unknown = None  # heure restée inconnue après un ``day_sync`` sans effet : ``{code, reason, status}``
         # Choix : décisions prises (``variants`` : ``{(recette, objet, options): option}``), choix en attente d'une
         # réponse, planification à refaire une fois tranchés, contexte transmis au modèle, journal des choix.
         self.decisions = {"variants": {}, "fuel": None, "sleep": None}
@@ -835,6 +841,8 @@ class GoalRun:
                     "seconds": round(self.env.now() - self.started, 3), "phase": self.phase, **stop.evidence}
         if self.choice_log:
             evidence["choices_made"] = list(self.choice_log)  # les pas gardés sont les derniers : le choix y survit
+        if self.day_unknown is not None:
+            evidence["day_unknown"] = dict(self.day_unknown)  # la nuit n'a pas pu être évaluée avec une heure connue
         self.report = GoalReport(stop.status, stop.reason, tuple(stop.missing), tuple(stop.produced), self.actions,
                                  evidence)
         return self.report
@@ -875,8 +883,27 @@ class GoalRun:
         """Moment de choix « dormir ou continuer » pour une tâche de ``seconds`` s, sauf s'il est déjà tranché."""
         if self.decisions["sleep"] is not None:
             return
-        choice = night_choice(self.env.day(), seconds)
+        day = self.env.day()
+        choice = night_choice(day, seconds)
         if choice is not None:
+            mode = getattr(self.env, "day_mode", None)
+            known = mode() if callable(mode) else "inconnu"
+            server = known == "serveur"
+            if self.night in ("sleep", "continue"):
+                # Réponse du joueur gardée par la mission : prime sur le code et le modèle, aucun appel au modèle.
+                self._apply(choice, self.night, "Préférence de nuit de la mission.",
+                            "player" if self.night == "sleep" else "mission_preference", 0.0)
+                return
+            if server or self.night == "ask":
+                # Serveur : le sommeil dépend des autres joueurs, la nuit se règle avec le joueur. Ni le code ni le
+                # modèle local ne tranchent ; arrêt avant toute entrée, la manageuse demande au joueur.
+                raise _Stop("blocked", "night_player_decision", choices=[choice], mode=known,
+                            day=day.to_dict(), day_origin=day.origin,
+                            context={"duree_tache_secondes": round(seconds)},
+                            detail=("Serveur : dormir ou continuer se décide avec le joueur (les autres joueurs "
+                                    "comptent)." if server else "Le joueur a demandé à être consulté pour la nuit.")
+                            + " Demander au joueur, poser sa réponse par mission_plan (night: sleep ou continue), "
+                              "puis relancer le but : la relance ne repose pas la question.")
             raise _Stop("blocked", "choice_unqualified", choices=[choice],
                         context={"duree_tache_secondes": round(seconds)})
 
@@ -1113,6 +1140,7 @@ class GoalRun:
         self.phase = first
         observation = self.read(self.env.observe)
         if observation.reading.screen == "jeu":
+            self.phase = self._after_start(first)
             return
         # Menu resté ouvert (arrêt d'urgence, essai précédent) : fermé par le moteur, jamais deviné.
         menu = observation.menu_kind
@@ -1127,7 +1155,47 @@ class GoalRun:
         """Un seul ``close`` (même circuit de validation) ; sa preuve est le retour à la vue de jeu. Un échec de preuve
         arrête le but (``uncertain``), sans seconde tentative."""
         self.act("close", {})
-        self.phase = self.after_leftover
+        self.phase = self._after_start(self.after_leftover)
+
+    def _needs_day_sync(self):
+        """Lecture de l'heure au démarrage : seulement en solo (pause qui arrête le temps), heure inconnue, et si l'env
+        sait la lire (``sync_day``). Jamais si l'heure est déjà connue (``wake``, ``level_dat``, ``restored``)."""
+        if not callable(getattr(self.env, "sync_day", None)):
+            return False
+        mode = getattr(self.env, "day_mode", None)
+        if not callable(mode) or mode() != "solo":
+            return False
+        day = self.env.day()
+        return day is None or not getattr(day, "known", False)
+
+    def _after_start(self, first):
+        """Phase après la vue de jeu atteinte au démarrage : ``day_sync`` si l'heure doit être lue, sinon ``first``."""
+        if self._needs_day_sync():
+            self.after_sync = first
+            return "day_sync"
+        return first
+
+    def _day_sync(self):
+        """Un pas borné, vue de jeu (jamais menu ouvert) : Échap, lecture de ``level.dat`` écrit par la pause, sortie de
+        pause (``ScreenGoalEnv.sync_day``). ``synced`` : la nuit est évaluée avec l'heure exacte ; ``refused`` ou
+        ``failed`` sans pause ouverte : le but continue sans heure (``day_unknown`` dans la preuve) ; pause peut-être
+        restée ouverte (``paused`` vrai ou ``None``) : arrêt ``pause_left_open``, aucune autre entrée."""
+        self._check_stop()
+        self.actions += 1
+        result = self.env.sync_day()
+        status, code = getattr(result, "status", ""), getattr(result, "code", "")
+        paused = getattr(result, "paused", False)
+        estimate = getattr(result, "estimate", None)
+        entry = {"n": self.actions, "name": "day_sync", "status": status, "code": code, "paused": paused,
+                 "day": estimate.to_dict() if hasattr(estimate, "to_dict") else None}
+        self.steps.append(entry)
+        if paused is not False:
+            raise _Stop("blocked", "pause_left_open", step="day_sync", sync_status=status, sync_code=code,
+                        paused=paused, reason_detail=str(getattr(result, "reason", "")))
+        if status != "synced":
+            self.day_unknown = {"status": status, "code": code, "reason": str(getattr(result, "reason", ""))}
+            self.notes.append(f"day_unknown:{code}")
+        self.phase = self.after_sync
 
     def _resume_plan(self):
         """Reprise d'une cuisson mémorisée : le four est relu ouvert (``smelt_status``), jamais récupéré à l'aveugle."""
@@ -1421,14 +1489,14 @@ def goal_budget(deadline_seconds):
 
 
 def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS, poll=DEFAULT_POLL,
-             chooser=None, objective=""):
+             chooser=None, objective="", night=None):
     """Déroule ``goal`` (dictionnaire de but) dans ``env`` (``GoalEnv`` : ``config``, ``book``, ``version``, ``opened``,
     ``observe``, ``propose``, ``query``, ``inventory``, ``day``, ``now``, ``wait``) et rend un ``GoalReport``. Un but
     invalide, ou des paramètres invalides, donnent un compte rendu ``blocked`` ``invalid_goal`` sans aucune lecture."""
     try:
         parsed = parse_goal(goal, env.config)
         run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
-                      objective=objective)
+                      objective=objective, night=night)
     except Uncertain as error:
         return GoalReport("blocked", "invalid_goal", evidence={"detail": str(error)})
     return run.run()
@@ -1437,5 +1505,5 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
 __all__ = ["ACTION_SECONDS", "ASYNC_POLL", "AgentChoiceDecider", "CHOICE_ALLOWANCE", "CHOICE_TIMEOUT_CAP",
            "ConstrainedBook", "CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome",
            "SmeltGoal", "SmeltPlan", "agent_choice_decider", "announce_goal", "find_choices", "goal_budget",
-           "night_choice", "option_ids", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt", "run_goal",
-           "subset_sum"]
+           "NIGHT_PREFERENCES", "night_choice", "option_ids", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt",
+           "run_goal", "subset_sum"]

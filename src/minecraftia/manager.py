@@ -5,6 +5,8 @@ from dataclasses import asdict
 from time import monotonic
 
 from .engine import INTERNAL_RULES, MAX_AGE, Observation, counts, same_evidence, verify_observed
+from .goals import NIGHT_PREFERENCES
+from .memory import ABSENT as _ABSENT
 from .memory import SUB_MISSION_STATES
 from .navigation import Action
 from .objectives import CRITERIA_SCHEMA, DeferredUnavailable, action_spec, evaluate, last_known, validate_criteria
@@ -16,7 +18,7 @@ MANAGED_OPERATIONS = {
     "context": (),
     "memory": ("dimension", "filters"),
     "mission_create": ("mission_id", "objective", "transfer"),
-    "mission_plan": ("mission_id", "transfer"),
+    "mission_plan": ("mission_id",),
     "mission_define": ("mission_id", "revision", "criteria"),
     "mission_verify": ("mission_id", "revision"),
     "mission_status": ("mission_id",),
@@ -31,7 +33,10 @@ MANAGED_OPERATIONS = {
     "recipe": ("item",),
 }
 # Ajout additif v1, 2026-12-15 : arguments facultatifs (absents = valeur par défaut, réponse inchangée).
-OPTIONAL_ARGUMENTS = {"context": ("summary",), "mission_status": ("summary",), "request_status": ("summary",),
+# Ajout additif v1, 2026-12-17 : ``night`` (préférence de nuit de la mission) ; ``mission_plan`` accepte ``transfer``
+# et/ou ``night`` (au moins un des deux), ``transfer`` seul reste l'appel d'avant.
+OPTIONAL_ARGUMENTS = {"mission_create": ("night",), "mission_plan": ("transfer", "night"),
+                      "context": ("summary",), "mission_status": ("summary",), "request_status": ("summary",),
                       "recipe": ("quantity",)}
 # Géométrie d'écran retirée des réponses ``summary: true`` : centres des cases du menu (grande liste de points).
 GEOMETRY_KEYS = frozenset({"menu_slot_centers"})
@@ -314,19 +319,31 @@ class ManagedSession(SubMissionMixin):
             raise Uncertain("Mission inconnue dans ce monde et cette dimension.")
         return record
 
-    def mission_create(self, mission_id, objective, transfer):
+    @staticmethod
+    def night_preference(night):
+        if night not in NIGHT_PREFERENCES:
+            raise Uncertain("night : « ask », « sleep » ou « continue » attendu.")
+        return night
+
+    def mission_create(self, mission_id, objective, transfer, night=None):
         self.text_objective(objective)
         if transfer is not None:
             for entry in transfer_entries(transfer):
                 validate_mission(self.engine.config, entry)
-        return self.memory.save_mission(*self.scope, mission_id, {
-            "objective": objective, "transfer": transfer,
-        })
+        mission = {"objective": objective, "transfer": transfer}
+        if night is not None:  # champ additif : une mission sans préférence garde exactement la forme d'avant
+            mission["night"] = self.night_preference(night)
+        return self.memory.save_mission(*self.scope, mission_id, mission)
 
-    def mission_plan(self, mission_id, transfer):
-        for entry in transfer_entries(transfer):
-            validate_mission(self.engine.config, entry)
-        return self.memory.set_transfer(*self.scope, mission_id, transfer)
+    def mission_plan(self, mission_id, transfer=_ABSENT, night=_ABSENT):
+        if transfer is _ABSENT and night is _ABSENT:
+            raise Uncertain("mission_plan : transfer et/ou night attendu.")
+        if transfer is not _ABSENT:
+            for entry in transfer_entries(transfer):
+                validate_mission(self.engine.config, entry)
+        if night is not _ABSENT:
+            self.night_preference(night)
+        return self.memory.set_transfer(*self.scope, mission_id, transfer, night)
 
     @staticmethod
     def text_objective(objective):

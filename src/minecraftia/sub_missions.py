@@ -173,7 +173,7 @@ class SubMissionMixin:
         previous = self.replay(request_id, request)
         if previous is not None:  # rejeu d'une réponse perdue : le suivi courant, rien n'est relancé
             return self.request_status(request_id)
-        self.mission(mission_id)
+        night = self.mission(mission_id)["mission"].get("night")  # préférence lue au moment du ``delegate``
         if self.active is not None:
             raise self.refusal("delegate")
         if self.goal_env_factory is None:
@@ -203,7 +203,7 @@ class SubMissionMixin:
                                  choice_seconds=CHOICE_ALLOWANCE if chooser is not None else 0.0)
         run = GoalRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=goal_budget(
             announce["deadline_seconds"]), poll=ASYNC_POLL, resume=snapshot, chooser=chooser,
-            objective=objective if isinstance(objective, str) else "")
+            objective=objective if isinstance(objective, str) else "", night=night)
         latest = self.engine.latest
         active = ActiveSubMission(request_id, mission_id, goal, run, env, announce, env.now(),
                                   self.memory.wall_clock())

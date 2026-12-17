@@ -42,6 +42,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
@@ -49,6 +50,7 @@ from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 
 from minecraftia.day_clock import finishes_before_night, sleep_advice
+from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
     RULES,
     Engine,
@@ -60,6 +62,7 @@ from minecraftia.engine import (
     same_evidence,
 )
 from minecraftia.interactions import sleep_blocker
+from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.navigation import angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.screen_actions import (
@@ -122,7 +125,7 @@ from minecraftia.screen_input import (
     require_fresh,
     validate_plan,
 )
-from minecraftia.screen_observation import Interface, jsonable
+from minecraftia.screen_observation import TICKS_PER_SECOND, Interface, jsonable
 from minecraftia.screen_phase import RAISED_PITCH
 from minecraftia.screen_target import (
     PITCH_LIMIT,
@@ -179,6 +182,10 @@ SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
 SKY_READ_BEFORE = 8.0  # s : au-delà, le ciel n'est plus lu (retour immédiat) ; durée trop exposée au danger
+LEVEL_WAIT = 3.0  # s : attente bornée de l'écriture de level.dat après la mise en pause (mesure 10.94 : < 1 s)
+LEVEL_POLL = 0.1  # s entre deux examens du dossier saves/
+MTIME_TOLERANCE = 0.05  # s : finesse supposée des dates de fichier ; élargit la borne haute de l'heure lue
+LEVEL_SLACK = 2  # ticks : imprécision d'instant de l'écriture, de part et d'autre de DayTime (à qualifier)
 ARM_WORD = "ARMER"
 SESSION_QUALIFICATION = {
     "maintain": "qualifiée en direct (pause, F3, stationnement : sections 10 et 10.1 de docs/execution-ecran.md)",
@@ -306,6 +313,27 @@ class MaintenanceCycle:
     effect: str | None = None
     rereads: int = 0
     decisions: tuple = ()  # ((action, a agi, motif), ...) dans l'ordre d'évaluation
+
+
+@dataclass(frozen=True)
+class DaySync:
+    """Issue de ``ScreenControl.sync_day_from_save`` : ``synced`` (base ``level_dat`` adoptée), ``refused`` (aucune
+    entrée émise) ou ``failed`` (Échap émis, aucune base adoptée). ``paused`` : menu de pause laissé ouvert (``True``),
+    fermé (``False``) ou état non établi (``None``) ; ``True`` ou ``None`` est à signaler à la manageuse ou au joueur.
+    ``estimate`` : ``DayEstimate`` après l'appel (inconnue sans base)."""
+
+    status: str
+    code: str
+    reason: str
+    estimate: object = None
+    day_time: int | None = None
+    paused: bool | None = False
+    escapes: int = 0
+
+    def to_dict(self):
+        return {"status": self.status, "code": self.code, "reason": self.reason, "day_time": self.day_time,
+                "paused": self.paused, "escapes": self.escapes,
+                "day": None if self.estimate is None else self.estimate.to_dict()}
 
 
 @dataclass(frozen=True)
@@ -899,7 +927,7 @@ class ScreenControl:
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
-                 open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None):
+                 open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None, instance_dir=None):
         if (not isinstance(inputs, ScreenInputs) or hover_budget is not None
                 and (type(hover_budget) is not int or hover_budget < 0)
                 or not hasattr(observer, "observe") or settle < 0
@@ -911,6 +939,7 @@ class ScreenControl:
         # (appelable sans argument, lu à la première utilisation ; même source que ``screen-session``).
         self.internal = frozenset(internal)
         self.recipe_book = recipe_book
+        self.instance_dir = instance_dir  # ``screen.instance_dir`` : ``saves/`` (heure exacte)
         self._book = None
         self.limits, self.settle = limits, settle
         self.fixed, self.policy = fixed, policy
@@ -1658,6 +1687,188 @@ class ScreenControl:
         self.journal.append(MaintenanceEntry(self._count, clock() if at is None else at, kind, action, str(reason),
                                              detail, **{k: v for k, v in fields.items()
                                                         if k in ("act", "read_seq", "effect", "next", "data")}))
+
+    # -- heure exacte du jeu lue dans level.dat pendant une pause (solo, mesure 10.94) --------------------
+
+    def _saves_dir(self):
+        """Dossier ``saves/`` du jeu de ``instance_dir`` (celui d'``options.txt`` d'abord), ou ``None``."""
+        if not self.instance_dir:
+            return None
+        base, options = Path(self.instance_dir), locate_options(self.instance_dir)
+        for folder in ([options.parent] if options is not None else []) + [base / sub if sub else base
+                                                                           for sub in GAME_SUBDIRS]:
+            try:
+                if (folder / "saves").is_dir():
+                    return folder / "saves"
+            except OSError:
+                continue
+        return None
+
+    def _sync_end(self, status, code, reason, *, day_time=None, paused=False, escapes=0):
+        estimate = getattr(self.observer, "day_estimate", None)
+        self._journal("verification" if status == "synced" else "decision", "day_sync", code, reason)
+        return DaySync(status, code, reason, None if estimate is None else estimate(), day_time, paused, escapes)
+
+    def _pause_open(self):
+        """Pause ouverte d'après la dernière lecture : ``True``, ``False`` (vue de jeu), ``None`` (non établi)."""
+        read = self.observer.last_read
+        field = None if read is None else read.observation.interface
+        if field is None or not field.ok:
+            return None
+        return True if field.value is Interface.PAUSE else False if field.value is Interface.WORLD else None
+
+    def _leave_day_pause(self):
+        """Sortie de pause par le chemin d'entretien existant (``maintain_once("pause_exit")`` : Échap seulement si la
+        pause est lue avec certitude, une seule tentative, vue de jeu prouvée). Rend ``paused`` (voir ``DaySync``)."""
+        try:
+            self.maintain_once("pause_exit")
+        except Stopped:
+            raise
+        except InputAborted:  # entrée interrompue : relâchée, entretien suspendu, l'état se relit ci-dessous
+            pass
+        return self._pause_open()
+
+    def sync_day_from_save(self, *, focus=False):
+        """Heure **exacte** du jeu en solo, lue dans ``level.dat`` pendant une pause (mesure 10.94 : la mise en pause
+        écrit le fichier dans la seconde, puis le temps reste figé). Une action d'entretien bornée, sans renvoi :
+
+        1. refus **sans entrée** hors solo prouvé (``DayClock.pause_stops_time`` vrai, clé de configuration), sans
+           ``saves/`` lisible, entretien suspendu ou effet en attente, vue autre que le jeu, lecture périmée ou profil
+           bloquant ;
+        2. Échap (une impulsion, même plan que la sortie de pause), puis lecture **distincte** qui prouve le menu de
+           pause ; sans cette preuve, aucun autre Échap ;
+        3. attente bornée (``LEVEL_WAIT``) du seul ``saves/*/level.dat`` écrit depuis l'instant de l'Échap (aucun ou
+           plusieurs : refus motivé), lecture seule ; arrêt d'urgence et garde de fenêtre vérifiés à chaque tour ;
+        4. nouvelle lecture qui prouve la pause encore ouverte (temps figé), puis ``DayClock.adopt_exact`` : base
+           ``level_dat``, marge ``[DayTime - LEVEL_SLACK, DayTime + 20 x (pause lue - Échap + MTIME_TOLERANCE) +
+           LEVEL_SLACK]`` ticks (une écriture antérieure à la pause, mais postérieure à l'Échap, ne peut pas être plus
+           ancienne) ;
+        5. sortie de pause par ``maintain_once("pause_exit")``, vue de jeu prouvée.
+
+        Toute issue après l'Échap tente la sortie de pause (Échap seulement si la pause est lue avec certitude) et
+        rend ``paused`` : jamais de menu de pause laissé ouvert sans le dire. L'arrêt d'urgence relève ``Stopped``
+        (entretien suspendu, rien n'est renvoyé). Niveau de preuve : simulation."""
+        clock = getattr(self.observer, "day_clock", None)
+        if self.suspended is not None:
+            return self._sync_end("refused", "suspended", f"Entretien suspendu ({self.suspended}) : aucune entrée.")
+        if self.stack_pending is not None or self.batch_pending is not None:
+            return self._sync_end("refused", "pending", "Un effet reste sans preuve : réconcilier d'abord.")
+        if clock is None:
+            return self._sync_end("refused", "no_clock", "Ce backend ne fournit pas l'heure du jeu.")
+        if clock.pause_stops_time is not True:
+            why = ("solo non établi (clé pause_stops_time absente de la configuration)"
+                   if clock.pause_stops_time is None else "monde de serveur : aucune source d'heure exacte")
+            return self._sync_end("refused", "not_solo", f"Heure exacte réservée au solo prouvé : {why}.")
+        saves = self._saves_dir()
+        if saves is None:
+            return self._sync_end("refused", "no_saves", "Dossier saves/ introuvable dans l'instance configurée.")
+        if focus:
+            _, refusal = self.focus_before_read()
+            if refusal is not None:
+                return self._sync_end("refused", refusal.reason, "Premier plan non obtenu : aucune entrée.")
+        read = self._read_for_maintenance()
+        if read is None:
+            return self._sync_end("refused", "read_failed", "Lecture impossible : aucune entrée.")
+        decision = decide_pause_enter(read, self.observer.profile, self.maintenance, now=self.observer.clock(),
+                                      fixed=self.fixed, limits=self.limits)
+        if not decision.act:
+            return self._sync_end("refused", decision.reason, decision.detail)
+        started, wall = self.observer.clock(), self.inputs.wall()
+        try:
+            report = self.inputs.run(decision.plan, focus_first=decision.focus_first)
+        except InputAborted as error:
+            self._journal("aborted", "day_sync", error.code, f"entrée émise : {error.emitted} ; {error}")
+            if not error.emitted:
+                return self._sync_end("refused", error.code, str(error))
+            if isinstance(error, Stopped):
+                self._suspend("day_sync", error.code, str(error))
+                raise
+            paused = self._leave_day_pause()
+            return self._sync_end("failed", error.code, f"Échap interrompu : {error}", paused=paused, escapes=1)
+        self._journal("input", "day_sync", "pause_enter", "Échap émis pour mettre le jeu en pause.", at=report.ended_at)
+        return self._read_saved_time(read, report, saves, clock, started, wall)
+
+    def _read_saved_time(self, before, report, saves, clock, started, wall):
+        """Suite de ``sync_day_from_save`` après l'Échap : preuve de la pause, fichier, base, sortie de pause."""
+        def fail(code, reason):
+            return self._sync_end("failed", code, reason, paused=self._leave_day_pause(), escapes=1)
+
+        def stop_check():
+            try:
+                self.inputs.desktop.check_stop()
+            except ControlError as error:
+                self._journal("aborted", "day_sync", "stopped", str(error))
+                self._suspend("day_sync", "stopped", str(error))
+                raise Stopped(str(error)) from error
+
+        def distinct(read):
+            observation = read.observation
+            return (observation.seq > before.observation.seq
+                    and observation.captured_at >= report.ended_at + self.settle)
+
+        def interface(read):
+            field = read.observation.interface
+            return field.value if field.ok else None
+
+        pause_seen = last = None
+        for _ in range(self.max_rereads):
+            stop_check()
+            self._pause(self.reread_delay)
+            proof = self._read_for_maintenance()
+            if proof is None or not distinct(proof):
+                continue
+            last = interface(proof)
+            if last is Interface.PAUSE:
+                pause_seen = proof.observation.captured_at
+                break
+        if pause_seen is None:
+            if last is Interface.WORLD:  # Échap sans effet lu : rien n'est renvoyé, rien n'est ouvert
+                return self._sync_end("failed", "pause_not_proven", "Échap émis mais la vue de jeu est toujours lue : "
+                                      "pause non prouvée, aucune base.", paused=False, escapes=1)
+            self._suspend("day_sync", "pause_unproven", "Menu de pause non prouvé après Échap.")
+            return self._sync_end("failed", "pause_unproven",
+                                  "Après Échap, ni la pause ni la vue de jeu n'est lue avec certitude : état à "
+                                  "vérifier par l'opérateur, aucun renvoi.", paused=None, escapes=1)
+        since, deadline, level, why = wall - MTIME_TOLERANCE, self.inputs.clock() + LEVEL_WAIT, None, None
+        last_error = None
+        while level is None and why is None:
+            stop_check()
+            try:
+                self.guard()
+            except Uncertain as error:
+                why = ("focus_lost", f"Garde de fenêtre refusée pendant l'attente de level.dat : {error}")
+                break
+            paths = written_levels(saves, since)
+            if len(paths) > 1:
+                why = ("ambiguous_world", f"{len(paths)} level.dat écrits depuis la pause : monde chargé non "
+                                          "identifiable, aucune heure.")
+            elif paths:
+                try:
+                    level = read_level_time(paths[0])
+                    break
+                except LevelTimeError as error:
+                    last_error = error
+            if why is None and self.inputs.clock() >= deadline:
+                why = (("unreadable", f"level.dat écrit mais illisible : {last_error}") if paths else
+                       ("no_write", f"Aucun level.dat écrit dans les {LEVEL_WAIT:g} s après la pause : aucune heure."))
+            if why is None:
+                self._pause(LEVEL_POLL)
+        if level is None:
+            return fail(*why)
+        after = self._read_for_maintenance()
+        if after is None or not distinct(after) or interface(after) is not Interface.PAUSE:
+            return fail("pause_lost", "La pause n'est plus prouvée après la lecture de level.dat : heure non adoptée.")
+        above = TICKS_PER_SECOND * (max(0.0, pause_seen - started) + MTIME_TOLERANCE) + LEVEL_SLACK
+        try:
+            estimate = clock.adopt_exact(level.day_time, at=clock.reading_time(after),
+                                         session_id=after.observation.session_id, below=LEVEL_SLACK, above=above)
+        except Uncertain as error:
+            return fail("adopt_refused", str(error))
+        paused = self._leave_day_pause()
+        reason = f"Heure exacte lue dans level.dat (DayTime {level.day_time}), tick {estimate.tick} du jour."
+        if paused is not False:
+            reason += " Le menu de pause n'est pas prouvé fermé : à vérifier."
+        return self._sync_end("synced", "level_dat", reason, day_time=level.day_time, paused=paused, escapes=1)
 
     # -- clic de menu gardé (E6.3) -----------------------------------------------------------------------
 
@@ -2531,12 +2742,12 @@ def screen_managed_session(engine, memory, world, source, agent, control):
     from minecraftia.manager import ManagedSession
 
     class ScreenManagedSession(ManagedSession):
-        def mission_create(self, mission_id, objective, transfer):
+        def mission_create(self, mission_id, objective, transfer, night=None):
             try:  # une création rejouée (même identifiant, même contenu) ne réarme jamais le budget
                 known = self.memory.get_mission(*self.scope, mission_id) is not None
             except Uncertain:
                 known = False
-            result = super().mission_create(mission_id, objective, transfer)
+            result = super().mission_create(mission_id, objective, transfer, night)
             if not known:
                 control.reset_hover_budget()
             return result
@@ -2569,6 +2780,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
       appelable sans argument qui rend le ``RecipeBook`` de la session (E8.5 lot 1).
 
     Le HWND du ``target`` doit être celui de la source de trames de l'observateur."""
+    instance_dir = observer_options.get("instance_dir") or getattr(observer_options.get("screen"), "instance_dir", None)
     if observer is None:
         if "source" not in observer_options and "api" not in observer_options:
             desktop = Windows() if desktop is None else desktop
@@ -2588,7 +2800,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
     control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
                             fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
                             aim_limits=aim_limits, open_settle=open_settle, internal=internal,
-                            recipe_book=recipe_book)
+                            recipe_book=recipe_book, instance_dir=instance_dir)
     return control.start() if start else control
 
 
@@ -2602,6 +2814,8 @@ SESSION_HELP = (
     "open | close                         coffre visé / fermeture, par Engine.propose (même circuit de validation)",
     "sleep                                coucher dans le lit autorisé visé, de nuit établie (clic droit, par "
     "Engine.propose) ; attend ensuite le réveil, lectures seules",
+    "day-sync                             solo seulement : Échap (pause), lit l'heure exacte dans level.dat, adopte la "
+    "base, ferme la pause",
     "time [<secondes>]                    lecture seule : heure du jeu estimée, temps avant la nuit ; avec une durée, "
     "la tâche finit-elle avant la nuit",
     "pickup <case>                        prise de la pile de la case (clic gardé), preuve par relecture garée",
@@ -2624,9 +2838,8 @@ SESSION_HELP = (
     "resume                               lève la suspension (décision de l'opérateur)",
     "observe | status | help | quit       lecture seule, état, aide, fin",
 )
-_ACTIONS = {"maintain", "look", "open", "close", "sleep", "pickup", "place", "transfer", "hover", "learn", "split",
-            "craft",
-            "smelt", "collect"}
+_ACTIONS = {"maintain", "day-sync", "look", "open", "close", "sleep", "pickup", "place", "transfer", "hover", "learn",
+            "split", "craft", "smelt", "collect"}
 
 
 def _plain(value):
@@ -3007,6 +3220,10 @@ def screen_session(control, config, *, reports, hwnd=None, focus=False, read_lin
                 return {"status": "refused", "reason": "Un effet reste sans preuve : reconcile d'abord (aucun renvoi)."}
             if name == "maintain":  # donne lui-même le premier plan (``focus``) avant sa lecture
                 return _plain(control.maintain_once(rest[0] if rest else None, focus=focus))
+            if name == "day-sync":  # idem : le premier plan se donne avant sa lecture
+                if rest:
+                    return {"status": "refused", "reason": "day-sync : aucun argument."}
+                return control.sync_day_from_save(focus=focus).to_dict()
             if focus:  # N10 : le premier plan se donne avant la lecture, jamais pendant un plan d'entrées
                 _, refusal = control.focus_before_read()
                 if refusal is not None:
@@ -3106,7 +3323,7 @@ __all__ = [
     "ARM_WORD", "INTERNAL_QUALIFIED", "OPERATOR_QUALIFIED", "SESSION_QUALIFICATION", "SESSION_QUALIFIED",
     "ClickRecord", "Holds",
     "HoverResult", "InputAborted",
-    "InputReport", "InputStopped", "LearnReport", "LookResult", "MaintenanceCycle", "MaintenanceEntry",
+    "InputReport", "InputStopped", "LearnReport", "LookResult", "MaintenanceCycle", "MaintenanceEntry", "DaySync",
     "MaintenanceResult", "ScreenControl", "ScreenInputs", "SessionMonitor", "StackPending", "StackResult",
     "await_wake", "build_screen_control", "load_aim", "monitor_loop", "release_codes", "run_monitor", "save_aim",
     "screen_session",
