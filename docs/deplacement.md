@@ -1,6 +1,8 @@
 # Déplacement (marche et navigation) : conception proposée
 
-**Statut : proposition à valider avec le joueur**, aucune implémentation. Les décisions marquées « proposé » attendent son accord (section [Questions pour le joueur](#questions-pour-le-joueur)). Spécification de mission concernée : [collecte de la ferme à fer](../tasks/collect_iron_farm_materials.md). Suivi : [etat.md](pilotage/etat.md) (exigence E6, « Marche et sommeil restent à faire »).
+**Statut : proposition à valider avec le joueur**, aucune implémentation. Les décisions marquées DP attendent son accord (section [Questions pour le joueur](#questions-pour-le-joueur)). Spécification de mission concernée : [collecte de la ferme à fer](../tasks/collect_iron_farm_materials.md). Suivi : [etat.md](pilotage/etat.md) (exigence E6, « Marche et sommeil restent à faire »).
+
+Révision du 2026-12-17 : la première proposition (pas d’un bloc, arrêt et lecture après chaque pas, accroupi partout, trajets déclarés obligatoires) était trop lente (≈ 25 s pour 20 blocs). Sur remarque du joueur, elle est remplacée par un **balayage du terrain par F3** suivi d’une **marche continue surveillée**, l’accroupissement n’étant décidé que près des bords.
 
 ## Pourquoi maintenant
 
@@ -11,61 +13,90 @@ Les stations (coffres, établi, four, lit) ne sont utilisables que si le joueur 
 | Élément | Où | État |
 | --- | --- | --- |
 | `walk ms` (50 à 120 ms, touche `w` codée en dur, preuve : avance dans le lacet, caméra stable, `y` inchangé, marge de zone ; de nuit, rapprochement du lit) | `RULES`, [navigation.py](../src/minecraftia/navigation.py) `plan_move`, `verify_motion` | simulation et Forge ; **non qualifié** au backend écran (`SESSION_QUALIFIED` ne le contient pas) |
-| `navigate target` (un pas d’au plus un bloc vers un bloc déclaré, preuve : direction à 0,95, `y` inchangé) | [engine.py](../src/minecraftia/engine.py) `propose`, `verify_observed` | simulation seulement (« trajet dégagé du backend ») ; **aucune exécution à l’écran** |
+| `navigate target` (un pas d’au plus un bloc vers un bloc déclaré) | [engine.py](../src/minecraftia/engine.py) `propose`, `verify_observed` | simulation seulement ; **aucune exécution à l’écran** |
 | `target` (visée d’un bloc déclaré, rotation absolue par `look_by`, preuve F3) | [screen_target.py](../src/minecraftia/screen_target.py) | qualifié en jeu (vanilla 1.20.6 solo) |
-| Regard continu calibré (gain estimé puis **mesuré**, distingué) | [screen_aim.py](../src/minecraftia/screen_aim.py) | qualifié en jeu |
-| Touches lues dans `options.txt` (`key.forward`, `key.left`, `key.back`, `key.right`, `key.jump`, `key.sneak`) par position physique | [screen_profile.py](../src/minecraftia/screen_profile.py) | lu ; jamais émis pour marcher |
+| Regard continu calibré (gain estimé puis **mesuré**) | [screen_aim.py](../src/minecraftia/screen_aim.py) | qualifié en jeu |
+| Touches lues dans `options.txt` (`key.forward`, `key.sneak`, `key.sprint`…) par position physique | [screen_profile.py](../src/minecraftia/screen_profile.py) | lu ; jamais émis pour marcher |
 | Zone : origine, boîte `base_min`/`base_max`, `radius`, `max_travel` | [state.py](../src/minecraftia/state.py) `Zone` | appliquée à toute lecture (`check_state`) |
-| Maintien d’une entrée borné à **80 ms** (`InputLimits.max_hold`) | [screen_input.py](../src/minecraftia/screen_input.py) | trop court pour un pas d’un bloc (≈ 230 ms en marche, ≈ 770 ms accroupi) |
-| Buts : `station()` propose `target` à portée, `navigate` sinon ; hors portée ⇒ `not_in_position` | [goals.py](../src/minecraftia/goals.py) | fonctionne dès que `navigate` sera offert |
+| Maintien d’une entrée borné à **80 ms** (`InputLimits.max_hold`) | [screen_input.py](../src/minecraftia/screen_input.py) | pensé pour les clics ; la marche demande une borne dédiée |
+| Capture : fenêtre entière par GDI `BitBlt`, deux trames par lecture ; lecture complète 0,13 à 0,17 s en vue de jeu (échelle 4, 2752×1104) | [win_capture.py](../runtime/win_capture.py), [observation-ecran.md](observation-ecran.md) | qualifié ; jamais utilisé en boucle continue |
+| Buts : `station()` propose `target` à portée, `navigate` sinon ; hors portée ⇒ `not_in_position` | [goals.py](../src/minecraftia/goals.py) | fonctionnera dès que `navigate` sera offert |
 
-Ce qui ne se lit **pas** à l’écran sans mod : le relief et les obstacles du trajet. F3 donne la position (3 décimales), le lacet, le tangage et le bloc visé ; rien d’autre sur le terrain. Toute la conception en découle.
+## Ce qu’une image apprend du terrain
+
+Sans mod, une image donne exactement, **sur la même trame** : la position (3 décimales), le lacet et le tangage, le **bloc visé** (coordonnées et type) et, s’il y en a un, le **fluide visé**. Le bloc visé de F3 est cherché bien au-delà de la portée d’interaction (20 blocs en vanilla, à vérifier en N0 sur la version utilisée). Chaque trame est donc une **sonde** : un rayon de direction connue et le bloc qu’il touche.
+
+En tournant la caméra d’un mouvement continu, chaque trame capturée pendant la rotation est une sonde supplémentaire, sans arrêt entre elles. Viser le sol le long d’un trajet donne la hauteur de chaque case touchée ; viser à hauteur des yeux révèle les murs ; un fluide visé révèle l’eau ou la lave. Le reste de l’image (bords des blocs, profondeur) n’est pas exploité : cela demanderait de la vision par ordinateur, sans doute une nouvelle dépendance et une qualification par pack de ressources (piste ultérieure, hors de ce chantier).
 
 ## Principes
 
-1. **Un pas = une action bornée vérifiée.** Orientation prouvée par F3, une touche de marche tenue une durée bornée, relâchement, attente de l’arrêt, nouvelle lecture distincte. Les invariants d’AGENTS.md s’appliquent tels quels.
-2. **Le trajet n’est jamais supposé dégagé par la seule mémoire.** Il est soit déclaré par le joueur (configuration de session), soit déjà parcouru avec succès ; chaque pas reste prouvé par sa propre observation. Un pas qui avance moins que prévu est un obstacle : arrêt, pas de contournement improvisé.
-3. **Vitesse mesurée, jamais codée en dur.** Comme le gain du regard : vitesse estimée (valeurs vanilla), puis mesurée sur les premiers pas de la session (médiane). Un écart (effet de potion, glace, sable des âmes, mod) retire la marche avec son motif, au lieu de calculer faux.
-4. **Même circuit pour toutes les origines.** `navigate` garde sa signature du protocole v1 (`target` : un bloc déclaré). Le moteur planifie le trajet en interne ; la manageuse et l’agent local ne pilotent pas les touches.
-5. **Indépendant du client et du serveur.** Touches et disposition lues dans `options.txt` ; aucune commande ni mod. `reducedDebugInfo` ⇒ aucune marche (règle Q6 existante). Sur serveur, latence absorbée par l’attente d’immobilité (deux lectures concordantes).
+1. **Balayer, planifier, marcher, vérifier.** Le trajet vers un but est préparé par un balayage du sol, découpé en tronçons, puis chaque tronçon est parcouru en **une action bornée continue** (touche tenue) surveillée trame par trame, et prouvé par une lecture finale distincte.
+2. **Le trajet n’est jamais supposé.** Une case n’est franchie que si elle a été sondée dans la session (ou déclarée par le joueur) et que la surveillance de la marche concorde. La mémoire peut proposer un trajet ; elle ne remplace ni le balayage d’une case inconnue ni la surveillance.
+3. **Accroupi seulement là où il le faut.** Le jeu empêche un joueur accroupi de tomber d’un rebord. Le moteur s’accroupit à l’approche d’un bord ou d’une case non sondée, et marche debout sur un sol vérifié plat.
+4. **Vitesse et distance d’arrêt mesurées, jamais codées en dur.** Estimées depuis les valeurs vanilla, puis mesurées dans la session (médiane). Un écart (effet de potion, glace, sable des âmes, mod) retire la marche avec son motif.
+5. **Même circuit pour toutes les origines.** `navigate` garde sa signature du protocole v1 (`target` : un bloc déclaré). Le moteur planifie en interne ; la manageuse et l’agent local ne pilotent pas les touches.
+6. **Indépendant du client et du serveur.** Touches, disposition et champ de vision lus dans `options.txt` ; aucune commande ni mod. `reducedDebugInfo` ⇒ aucune marche (règle Q6 existante). Sur serveur, la latence entre dans la distance d’arrêt mesurée.
+7. **Coût machine borné et mesuré** (section [Charge pour le PC](#charge-pour-le-pc)).
 
 ## Décisions proposées
 
-| # | Proposition | Alternative écartée |
-| --- | --- | --- |
-| DP1 | **Trajets déclarés** : clé de session facultative `waypoints` (points nommés, coordonnées de pieds) et `links` (paires de points reliés en ligne droite, déclarées planes et dégagées par le joueur). Chaque station est rejointe depuis le point de passage d’où elle est à portée. Sans `waypoints`, `navigate` n’est offert que vers une station en **ligne droite depuis la position courante**, dans une boîte `walkable` déclarée. Ajout additif au format, sans migration. | Exploration du relief par visées successives (lente, fragile, beaucoup d’entrées) ; carte apprise sans déclaration (rien ne prouve un trajet jamais parcouru). |
-| DP2 | **Marche accroupie par défaut** (`movement.sneak`, vrai par défaut) : en vanilla, l’accroupissement empêche de tomber d’un rebord, ce qui rend une erreur de trajet sans conséquence. Environ 1,3 bloc/s : 20 blocs en ≈ 16 s. Marche debout possible par configuration une fois qualifiée. | Marche debout seule (3,3 fois plus rapide, mais une erreur peut faire tomber le joueur). |
-| DP3 | **Pas sans saut** : variation de hauteur admise jusqu’à la marche automatique du jeu (dalle, 0,6 bloc), jamais de saut, d’échelle, d’eau, de porte ni de portillon dans ce chantier. Un trajet qui en exige un est refusé (`route_unsupported`). | Saut géré (risque de chute, preuve plus difficile). |
-| DP4 | **Pas d’au plus 1 bloc**, maintien calculé par la vitesse mesurée (borne dédiée `move_max_hold`, par exemple 0,9 s accroupi, distincte de `max_hold` à 80 ms des clics). Orientation corrigée avant chaque pas par `look_by` si l’écart au cap dépasse la tolérance. | Maintien continu sur tout le segment (pas de vérification intermédiaire). |
-| DP5 | **Preuve d’un pas** : avance dans le cap ≥ 50 % de l’attendu, dérive latérale ≤ 0,2 bloc, `y` dans la marge de marche, caméra stable, joueur immobile sur deux lectures, position dans la zone avec marge. Avance < 50 % ⇒ `path_blocked` (aucun nouveau pas sur ce segment). | — |
-| DP6 | **Démarrage hors de l’origine** (à partir de N3) : la session accepte une position lue dans la zone et dans le graphe déclaré (sur un point ou un segment) ; l’origine reste le centre du rayon. Retour à l’origine par `navigate` vers un point déclaré. | Garder `not_at_origin` (le joueur doit replacer le personnage à la main). |
-| DP7 | **Nuit** : règle existante conservée (de nuit, seul un pas qui rapproche du lit est permis) ; le trajet vers le lit passe par le graphe. | — |
-| DP8 | **Mémoire** (lot N4, à discuter) : segments parcourus et segments bloqués, associés au monde, à la dimension et à la session, servent à planifier ; jamais à se passer de la preuve d’un pas. Nouvelle table SQLite ⇒ migration vérifiée. | — |
+| # | Proposition |
+| --- | --- |
+| DP1 | **Balayage par F3.** Avant un tronçon inconnu, rotation continue de la caméra sur le sol du trajet (et à hauteur des yeux pour les murs) ; chaque trame capturée pendant la rotation donne une sonde (rayon, bloc ou fluide touché). Résultat : une **carte locale des hauteurs** du corridor (largeur d’un bloc de chaque côté), avec les cases inconnues explicitement marquées. Aucune case n’est déduite d’une autre. |
+| DP2 | **Planification sur la carte.** Plus court chemin sur les cases sondées praticables (sol plein, au plus 0,6 bloc de montée, aucune descente au-delà de la marche automatique, deux blocs d’air au-dessus, pas de fluide), dans la zone et le rayon de la session. Une case inconnue sur le chemin déclenche un nouveau balayage, jamais un pari. Trajets déclarés par le joueur (`waypoints`, `links`) : **facultatifs**, en complément pour les passages que le balayage ne peut pas voir. |
+| DP3 | **Mode de marche par tronçon.** Debout sur un sol vérifié plat sans vide dans le corridor ; **accroupi** à moins de la distance d’arrêt mesurée (plus une marge) d’une descente de plus d’un bloc ou d’une case inconnue ; **refus** devant un saut, une échelle, une porte, de l’eau ou de la lave (`route_unsupported`). Le sprint reste hors de ce chantier jusqu’à sa qualification. |
+| DP4 | **Marche continue surveillée.** Un tronçon = une action : orientation par `look_by`, touche d’avance (et d’accroupissement) tenue, **lectures réduites à la zone de F3 utile** pendant la marche, petites corrections de cap à la souris, relâchement dès que la position atteint la fin du tronçon moins la distance d’arrêt. Borne de durée dédiée (`move_max_seconds`), distincte de `max_hold` des clics. |
+| DP5 | **Conditions d’arrêt immédiat** (relâchement de toutes les entrées) : `y` hors de la marge prévue, sortie du corridor, avance nettement inférieure à la vitesse mesurée (obstacle : `path_blocked`), position hors de la zone avec marge, bloc visé ou fluide inattendu, trame illisible ou trop vieille, perte de focus, arrêt d’urgence, menu ouvert. Puis réconciliation par une lecture complète. |
+| DP6 | **Preuve d’un tronçon** : lecture complète distincte après l’arrêt (deux trames concordantes ⇒ joueur immobile), position à la tolérance de la fin prévue, `y` attendu, dans la zone ; sinon le tronçon est incertain et aucun nouveau tronçon ne part. |
+| DP7 | **Démarrage hors de l’origine** : position lue dans la zone ; l’origine reste le centre du rayon et un but possible de `navigate`. |
+| DP8 | **Nuit** : règle existante conservée (de nuit, seul un trajet qui rapproche du lit est permis). |
+| DP9 | **Mémoire des sondes** (lot N4) : cases sondées associées au monde, à la dimension et à la session, utilisées pour planifier sans nouveau balayage ; chaque trajet reste surveillé. Nouvelle table SQLite ⇒ migration vérifiée, à discuter. |
+
+## Charge pour le PC
+
+La lecture en boucle ne tourne **que pendant un tronçon** (quelques secondes), jamais en attente. Le budget est fixé et vérifié en N0 :
+
+- **Lecture réduite.** Pendant la marche, seules les lignes utiles de F3 sont capturées et lues (position, orientation, bloc et fluide visés), et non la fenêtre entière comme aujourd’hui (deux copies de 2752×1104 par lecture). La surface copiée et décodée est divisée environ par 10.
+- **Fréquence bornée.** Cadence plafonnée (par exemple 10 lectures/s) et adaptée à la vitesse : le moteur ne lit que ce qu’exige la distance d’arrêt. Accroupi, une cadence plus faible suffit.
+- **Un seul cœur.** La boucle est séquentielle (un fil) ; elle n’occupe au plus qu’un cœur pendant le tronçon, puis revient au repos.
+- **Impact mesuré sur le jeu.** F3 affiche les images par seconde du jeu : N0 compare les FPS sans boucle, avec boucle complète et avec boucle réduite, et mesure l’occupation processeur du processus. Si l’impact dépasse un seuil configurable (par exemple 10 % de FPS), la cadence baisse ; en dessous de la cadence minimale exigée par la distance d’arrêt, la marche debout est retirée au profit de la marche accroupie (plus lente, donc moins exigeante).
+- **PC modestes.** Le profil machine (E1) reçoit la cadence de lecture mesurée ; la manageuse voit la vitesse de déplacement réelle dans le catalogue (`capability_limits`).
+
+## Ordre de grandeur (estimé, à mesurer en N0)
+
+| Approche | 20 blocs |
+| --- | --- |
+| Pas d’un bloc avec arrêt, accroupi partout (première proposition) | ≈ 25 s |
+| Balayage puis marche continue, debout sur sol vérifié | ≈ 8 à 10 s |
+| Trajet déjà sondé dans la session | ≈ 5 s |
+
+Hypothèses : marche 4,3 blocs/s, accroupi 1,3 bloc/s (valeurs vanilla) ; balayage ≈ 1 s pour une dizaine de sondes ; une lecture réduite de quelques dizaines de ms. À 4,3 blocs/s, chaque lecture de retard ajoute environ 0,4 à 0,65 bloc à la distance d’arrêt : c’est elle qui fixe la marge avant un bord, donc où s’accroupir.
 
 ## Lots proposés
 
 | Lot | Contenu | Preuve attendue |
 | --- | --- | --- |
-| N0 | **Mesures en jeu**, sans modification du moteur (script d’opérateur, comme E8.0) : vitesse debout et accroupi par durée de maintien (100 à 900 ms), glissade après relâchement, délai avant mouvement, temps d’arrêt, effet de la marche automatique sur une dalle, comportement accroupi au bord. | Minecraft 1.20.6 vanilla solo, monde de qualification restauré ; tableau de mesures dans [execution-ecran.md](execution-ecran.md). |
-| N1 | **Pas vérifié au backend écran** : touches lues (`key.forward`, `key.sneak`), plan d’entrée de marche borné (nouvelle borne `move_max_hold`), calibration de la vitesse (estimée puis mesurée), preuve DP5, `path_blocked`, relâchement après échec, arrêt d’urgence et perte de focus pendant le maintien, masque de capacité (F3, `reducedDebugInfo`, phase). `walk` qualifié au backend écran. | Simulation (caméra et marche simulées, comme `target_fixtures`), puis jeu : pas en ligne droite, contre un mur (obstacle), au bord d’un vide accroupi. |
-| N2 | **`navigate` en ligne droite vers une station** (boîte `walkable`) : cap par `look_by`, pas successifs, arrêt dès la portée (`near`), puis `target` existant. Les buts `craft`/`smelt` avec stations éloignées deviennent exécutables. | Simulation (buts bout en bout), puis jeu : coffre à 6 blocs, four derrière le joueur, obstacle sur la ligne. |
-| N3 | **Graphe déclaré** (`waypoints`, `links`) : plus court chemin dans le graphe, démarrage hors de l’origine (DP6), retour à l’origine, trajet de nuit vers le lit. Mission de la ferme à fer par la manageuse de bout en bout. | Simulation, puis jeu : parcours complet par une manageuse MCP en vanilla solo. |
-| N4 | Mémoire des trajets (DP8), variantes moddé (Forge 1.20.1) et serveur (latence, autres joueurs, `reducedDebugInfo`). | Par variante, avec l’accord du joueur. |
+| N0 | **Mesures en jeu**, sans modification du moteur (script d’opérateur, comme E8.0) : portée du bloc et du fluide visés de F3 ; sondes par trame pendant une rotation continue (nombre, cohérence trame/angle) ; vitesse debout et accroupi ; délai avant mouvement ; distance d’arrêt après relâchement ; marche automatique sur une dalle ; accroupi au bord ; durée et coût processeur d’une lecture réduite de F3 ; FPS du jeu avec et sans boucle. | Minecraft 1.20.6 vanilla solo, monde de qualification restauré ; tableau de mesures dans [execution-ecran.md](execution-ecran.md). |
+| N1 | **Lecture réduite et sondes** : capture limitée aux lignes utiles de F3, sonde par trame pendant un mouvement de regard, carte locale des hauteurs avec cases inconnues. | Simulation (caméra simulée par lancer de rayon, comme `target_fixtures`), puis jeu : balayage d’un sol plat, d’un trou, d’un mur, d’une flaque. |
+| N2 | **Tronçon continu surveillé** : touches lues, borne `move_max_seconds`, calibration de la vitesse et de la distance d’arrêt, conditions d’arrêt DP5, preuve DP6, relâchement après échec, arrêt d’urgence et perte de focus pendant le maintien, accroupissement par tronçon. `walk` qualifié au backend écran. | Simulation, puis jeu : ligne droite debout, contre un mur (`path_blocked`), le long d’un bord accroupi. |
+| N3 | **`navigate` vers une station** : balayage, planification, tronçons, arrêt à portée, puis `target` existant ; démarrage hors de l’origine ; trajet de nuit vers le lit. Mission de la ferme à fer par la manageuse de bout en bout. | Simulation (buts bout en bout), puis jeu : parcours complet par une manageuse MCP en vanilla solo. |
+| N4 | Mémoire des sondes (DP9), trajets déclarés facultatifs, sprint, variantes moddé (Forge 1.20.1) et serveur (latence, autres joueurs, `reducedDebugInfo`). | Par variante, avec l’accord du joueur. |
 
 Chaque lot commence par la simulation ; chaque série d’entrées en jeu reste soumise à l’accord du joueur (N12).
 
 ## Risques et limites connus
 
-- **Relief non observable** : la sûreté repose sur la déclaration du joueur (DP1), l’accroupissement (DP2) et la preuve de chaque pas (DP5). Un trou recouvert, un bloc posé par un autre joueur ou une entité sur le trajet donnent au mieux `path_blocked` ; une chute reste possible en marche debout.
-- **Entités** : le monde de qualification est en Paisible ; sur un monde normal, une créature qui pousse le joueur fausse la preuve (refus, pas de reprise automatique).
-- **Glissade** : sur glace ou avec un effet de vitesse, la vitesse mesurée s’écarte de l’attendue ⇒ marche retirée avec motif.
-- **Focus** : une perte de focus pendant un maintien met le jeu en pause ; le relâchement est garanti par le moniteur existant, l’effet du pas reste à réconcilier par une lecture neuve.
-- **Durées** : un pas accroupi complet (≈ 0,8 s de maintien + arrêt + lecture) dure environ 1,2 s ; 20 blocs ≈ 25 s.
+- **Ce que F3 ne voit pas** : un bloc non plein (herbe haute, tapis, dalle supérieure) peut fausser la hauteur sondée ; un trou caché sous un bloc non plein n’est pas vu. L’accroupissement près de toute case douteuse et la surveillance de `y` en limitent l’effet.
+- **Entités et autres joueurs** : invisibles pour la sonde ; une poussée fausse la surveillance ⇒ arrêt et réconciliation, sans reprise automatique.
+- **Glissade** : sur glace ou avec un effet de vitesse, la vitesse mesurée s’écarte ⇒ marche retirée avec motif.
+- **Focus** : une perte de focus pendant un maintien met le jeu en pause ; le relâchement est garanti par le moniteur existant ; l’effet est réconcilié par une lecture neuve.
+- **Capture GDI** : son coût réel en jeu (lecture du tampon composé par Windows) n’a jamais été mesuré en boucle ; N0 le mesure avant tout choix de cadence.
 
 ## Questions pour le joueur
 
-- **QD1 — Connaissance du trajet** : valider DP1 (points de passage et liaisons déclarés dans la configuration, ligne droite dans une boîte `walkable` sinon) ?
-- **QD2 — Accroupi par défaut** : valider DP2 (sûr mais ≈ 3 fois plus lent), ou marche debout d’emblée ?
-- **QD3 — Démarrage hors de l’origine** : valider DP6 à partir de N3 ?
-- **QD4 — Essais N0** : autoriser une série de mesures en jeu (monde `MinecraftIA-Qualification` restauré avant et après, quelques blocs posés par commande puis effacés par la restauration) ?
-- **QD5 — Mémoire des trajets** (DP8) : à reporter après N3, ou à intégrer dès N3 ?
+- **QD1 — Approche** : valider le balayage par F3 et la marche continue surveillée (DP1–DP6), avec trajets déclarés seulement facultatifs ?
+- **QD2 — Accroupissement** : valider l’accroupi décidé par tronçon (DP3), sprint reporté ?
+- **QD3 — Démarrage hors de l’origine** : valider DP7 ?
+- **QD4 — Charge machine** : valider le principe d’un plafond configurable (cadence de lecture, perte de FPS tolérée, par défaut 10 %) ?
+- **QD5 — Essais N0** : autoriser une série de mesures en jeu (monde `MinecraftIA-Qualification` restauré avant et après, quelques blocs posés par commande par l’opérateur, effacés par la restauration) ?
+- **QD6 — Mémoire des sondes** (DP9) : à reporter en N4 ?
