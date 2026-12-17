@@ -1440,3 +1440,30 @@ Essai du 2026-12-17 autorisé par le joueur, sur `3600a98` : Minecraft Java 1.20
 | Four (F3 lisible autour du menu) | `leftover_menu` `furnace`, `close` confirmé, puis **`blocked` `not_at_origin`** | 1 | 1,0 s |
 
 Captures suivantes : vue de jeu, menu fermé, position inchangée, aucun déplacement ni autre entrée. Constat : la fermeture d’un menu resté ouvert hors de l’origine est qualifiée pour le coffre et le four en vanilla solo. Non mesurés : établi, inventaire, F3 recouvert hors de l’origine, refus d’une action autre que `close` par la manageuse avant le démarrage (simulation seulement).
+
+### 10.83 Mesures N0 du déplacement (sans modification du moteur)
+
+Essai du 2026-12-17 autorisé par le joueur, sur `2af09a4` (branche `deplacement`) : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, F3 affiché, `vsync` et `maxFps` 120, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). Script d’opérateur local (`captures/deplacement/mesure_marche.py`, ignoré) : lecteur réel (`observe_report`), touches lues dans `options.txt` (`key.forward` W physique, `key.sneak` Maj gauche), décor et téléportations par commandes de l’opérateur. Machine de mesure : Ryzen 9 7950X3D, RTX 4090 (un PC modeste n’a pas été mesuré). Conception : [deplacement.md](deplacement.md).
+
+| Mesure | Résultat |
+| --- | --- |
+| Lecture complète en vue de jeu | médiane 0,157 s (max 0,179), dont 0,031 s par capture GDI (deux par lecture) ; ≈ 6 lectures/s ; la boucle occupe **81 % d’un cœur** |
+| FPS du jeu (F3) pendant une boucle de lectures | 119 au repos, 119 pendant la boucle (plafond 120) : aucun effet mesurable sur cette machine |
+| Portée du bloc visé de F3 | lu à 4,5, 9,5, 14,5, 17,5, 18,5 et 19,5 blocs (face avant) ; rien à 20,5 et 24,5 : portée **20** confirmée |
+| Balayage (rotation continue ≈ 1,15 s, lecture en parallèle) | 6 trames, 6 sondes valides et cohérentes (sol `y = -61`) en lacet comme en tangage ; angles et bloc visé concordent sur chaque trame |
+| Vitesse debout (maintien 0,1 à 1,2 s) | **4,31 blocs/s**, distance ≈ 4,31 × maintien (le délai de départ compense la glissade) ; aucune dérive latérale, `y` inchangé |
+| Vitesse accroupi (0,2 à 1,6 s) | **1,30 bloc/s** (pente entre 0,8 et 1,6 s) |
+| Premier mouvement lu / arrêt lu | 0,15 à 0,36 s après l’appui ; 0,39 à 0,59 s après le relâchement |
+| Avance entre la dernière lecture avant le relâchement et l’arrêt | debout 0,90 (0,8 s) et **1,34 bloc** (1,2 s) ; accroupi 0,27 à 0,40 bloc |
+| Accroupi vers une fosse de 3 blocs | le joueur **reste au bord** (z −5,295, bord à −5) tant que Maj est tenu ; **chute** si Maj est relâché juste après la touche d’avance (élan résiduel) ; **aucune chute** (deux essais) si Maj est relâché 0,6 s après |
+| Dalle sur le trajet, debout | montée automatique : `y` −60 → −59,734 → −59,5, sans saut |
+| Eau au sol | le bloc visé de F3 **traverse l’eau** (le bloc d’herbe derrière est lu) ; la section « Targeted Fluid » est repoussée **sous le bas de l’écran** par la liste d’étiquettes de `grass_block` à l’échelle 4 et 1104 px de haut |
+| Type du bloc visé | lu par F3 (`minecraft:grass_block`, `stone`…) mais rendu inconnu par le lecteur, qui ne nomme que les types des stations (`F3Format.block_type`) |
+
+Constats pour la conception :
+
+- La lecture complète est trop lente pour surveiller une marche debout près d’un bord : 1,3 bloc parcouru entre la dernière trame lue et l’arrêt. Une lecture réduite (lignes utiles de F3) est indispensable avant la marche debout ; d’ici là, accroupi à proximité de tout bord.
+- L’ordre de relâchement est une règle de sécurité : touche d’avance d’abord, attente de l’arrêt (deux lectures identiques, au moins 0,6 s mesurées ici), Maj ensuite.
+- Un joueur accroupi immobilisé alors que la touche d’avance est tenue signale un bord atteint (arrêt prouvé sans chute).
+- L’eau n’est pas détectée par le bloc visé ; un rayon qui la traverse marque la case comme vide, donc comme un trou à éviter (échec fermé pour l’eau au niveau du sol), mais l’eau au-dessus du sol ne serait pas vue. La ligne de fluide n’est pas fiable à l’échelle 4 en 1104 px. Question ouverte.
+- La carte du terrain demande le type du bloc visé (dalle, tapis, herbe haute) : le lecteur doit rendre l’identifiant lu, pas seulement les types des stations.

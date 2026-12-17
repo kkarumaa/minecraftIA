@@ -4,6 +4,19 @@
 
 Révision du 2026-12-17 : la première proposition (pas d’un bloc, arrêt et lecture après chaque pas, accroupi partout, trajets déclarés obligatoires) était trop lente (≈ 25 s pour 20 blocs). Sur remarque du joueur, elle est remplacée par un **balayage du terrain par F3** suivi d’une **marche continue surveillée**, l’accroupissement n’étant décidé que près des bords. Le joueur accepte de commencer par cette approche, avec une réserve, et demande d’**enregistrer le monde au fur et à mesure de sa découverte** pour gagner du temps : la carte du terrain devient persistante dès le premier lot (DP9).
 
+## Mesures N0 (2026-12-17)
+
+Mesures en jeu, vanilla 1.20.6 solo, détail en [10.83](execution-ecran.md#1083-mesures-n0-du-déplacement-sans-modification-du-moteur) :
+
+- **Confirmé** : portée du bloc visé 20 blocs ; balayage cohérent (chaque trame donne angles et bloc concordants) ; 4,31 blocs/s debout, 1,30 accroupi, sans dérive ; montée automatique d’une dalle ; l’accroupissement retient au bord.
+- **Coût** : lecture complète 0,157 s (≈ 6/s), dont 2 × 0,031 s de capture ; 81 % d’un cœur pendant la boucle ; FPS inchangés sur la machine de mesure (haut de gamme ; PC modeste non mesuré).
+- **Corrigé dans la conception** :
+  - surveillance de la marche debout impossible avec la lecture complète (1,3 bloc parcouru entre la dernière trame lue et l’arrêt) : la lecture réduite (N1) est un **préalable** à la marche debout ; avant elle, marche accroupie seulement ;
+  - **ordre de relâchement** : avance d’abord, arrêt prouvé (deux lectures identiques, ≥ 0,6 s mesurées), Maj ensuite ; relâcher Maj avec de l’élan fait tomber ;
+  - un arrêt alors que l’avance est tenue en étant accroupi signale un **bord atteint** ;
+  - **l’eau n’est pas vue** par le bloc visé (le rayon la traverse) et la ligne de fluide sort de l’écran sous une longue liste d’étiquettes : une case traversée sans bloc est traitée comme un trou (échec fermé), l’eau au-dessus du sol reste non détectée (QD7) ;
+  - la carte exige l’**identifiant du bloc visé** (dalle, tapis, herbe haute), que le lecteur ne rend aujourd’hui que pour les stations.
+
 ## Pourquoi maintenant
 
 Les stations (coffres, établi, four, lit) ne sont utilisables que si le joueur est déjà à portée, et le démarrage exige l’origine configurée (`not_at_origin`). La mission de référence (rayon de 20 blocs, coffres dispersés, dépôt près des lits, sommeil dès la nuit) ne peut donc pas aller de bout en bout. Le déplacement est le principal manque du produit.
@@ -44,7 +57,7 @@ En tournant la caméra d’un mouvement continu, chaque trame capturée pendant 
 | --- | --- |
 | DP1 | **Balayage par F3.** Avant un tronçon inconnu, rotation continue de la caméra sur le sol du trajet (et à hauteur des yeux pour les murs) ; chaque trame capturée pendant la rotation donne une sonde (rayon, bloc ou fluide touché). Résultat : une **carte locale des hauteurs** du corridor (largeur d’un bloc de chaque côté), avec les cases inconnues explicitement marquées. Aucune case n’est déduite d’une autre. |
 | DP2 | **Planification sur la carte.** Plus court chemin sur les cases sondées praticables (sol plein, au plus 0,6 bloc de montée, aucune descente au-delà de la marche automatique, deux blocs d’air au-dessus, pas de fluide), dans la zone et le rayon de la session. Une case inconnue sur le chemin déclenche un nouveau balayage, jamais un pari. Trajets déclarés par le joueur (`waypoints`, `links`) : **facultatifs**, en complément pour les passages que le balayage ne peut pas voir. |
-| DP3 | **Mode de marche par tronçon.** Debout sur un sol vérifié plat sans vide dans le corridor ; **accroupi** à moins de la distance d’arrêt mesurée (plus une marge) d’une descente de plus d’un bloc ou d’une case inconnue ; **refus** devant un saut, une échelle, une porte, de l’eau ou de la lave (`route_unsupported`). Le sprint reste hors de ce chantier jusqu’à sa qualification. |
+| DP3 | **Mode de marche par tronçon** (N0 : debout seulement après la lecture réduite ; Maj relâché après l’arrêt prouvé). Debout sur un sol vérifié plat sans vide dans le corridor ; **accroupi** à moins de la distance d’arrêt mesurée (plus une marge) d’une descente de plus d’un bloc ou d’une case inconnue ; **refus** devant un saut, une échelle, une porte, de l’eau ou de la lave (`route_unsupported`). Le sprint reste hors de ce chantier jusqu’à sa qualification. |
 | DP4 | **Marche continue surveillée.** Un tronçon = une action : orientation par `look_by`, touche d’avance (et d’accroupissement) tenue, **lectures réduites à la zone de F3 utile** pendant la marche, petites corrections de cap à la souris, relâchement dès que la position atteint la fin du tronçon moins la distance d’arrêt. Borne de durée dédiée (`move_max_seconds`), distincte de `max_hold` des clics. |
 | DP5 | **Conditions d’arrêt immédiat** (relâchement de toutes les entrées) : `y` hors de la marge prévue, sortie du corridor, avance nettement inférieure à la vitesse mesurée (obstacle : `path_blocked`), position hors de la zone avec marge, bloc visé ou fluide inattendu, trame illisible ou trop vieille, perte de focus, arrêt d’urgence, menu ouvert. Puis réconciliation par une lecture complète. |
 | DP6 | **Preuve d’un tronçon** : lecture complète distincte après l’arrêt (deux trames concordantes ⇒ joueur immobile), position à la tolérance de la fin prévue, `y` attendu, dans la zone ; sinon le tronçon est incertain et aucun nouveau tronçon ne part. |
@@ -109,5 +122,6 @@ Chaque lot commence par la simulation ; chaque série d’entrées en jeu reste 
 - **QD2 — Accroupissement** : valider l’accroupi décidé par tronçon (DP3), sprint reporté ?
 - **QD3 — Démarrage hors de l’origine** : valider DP7 ?
 - **QD4 — Charge machine** : valider le principe d’un plafond configurable (cadence de lecture, perte de FPS tolérée, par défaut 10 %) ?
-- **QD5 — Essais N0** : autoriser une série de mesures en jeu (monde `MinecraftIA-Qualification` restauré avant et après, quelques blocs posés par commande par l’opérateur, effacés par la restauration) ?
+- **QD5 — Essais N0** : autorisés et réalisés le 2026-12-17 (10.83).
 - **QD6 — Carte du terrain** : décidé le 2026-12-17, enregistrée dès N1 (demande du joueur).
+- **QD7 — Eau et fluides** : le bloc visé traverse l’eau et la ligne de fluide sort de l’écran à l’échelle 4 (N0). Accepter dans un premier temps de traiter toute case sans bloc comme un trou à éviter et de refuser les trajets près de l’eau déclarée, ou chercher une détection visuelle de l’eau (couleur sous le réticule, à qualifier par pack de ressources) ?

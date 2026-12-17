@@ -124,6 +124,6 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 
 ### Questions pour le joueur
 
-- **Déplacement** : questions QD1–QD6 de la [conception proposée](../deplacement.md#questions-pour-le-joueur) (balayage par F3 et marche continue, accroupi par tronçon, démarrage hors de l’origine, charge machine, essais N0, mémoire des sondes).
+- **Déplacement** : approche validée par le joueur le 2026-12-17 (balayage par F3, marche continue surveillée, carte du terrain enregistrée) ; mesures N0 faites en jeu ([10.83](../execution-ecran.md#1083-mesures-n0-du-déplacement-sans-modification-du-moteur)) ; question ouverte QD7 sur l’eau, que le bloc visé de F3 traverse ([conception](../deplacement.md#questions-pour-le-joueur)).
 
 - Aucune question ouverte sur E8.4 : décisions du 2026-12-16 consignées ci-dessus ; essais en jeu en [10.75](../execution-ecran.md#1075-sleep-par-le-moteur-regard-levé-et-réveil-e84).
