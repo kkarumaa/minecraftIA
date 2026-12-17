@@ -1,0 +1,107 @@
+"""Marche continue surveillée au backend écran (lot N2 du déplacement, docs/deplacement.md DP4 à DP6).
+
+``ScreenWalker.walk`` parcourt **un** tronçon : lecture réduite de départ (regard déjà aligné), maintien de la touche
+d'avance (et d'accroupissement, pressée d'abord) par ``ScreenInputs.hold_during``, une lecture réduite par tour de
+boucle jugée par ``WalkMonitor``, relâchement de l'avance au motif rendu, puis attente de l'arrêt constaté
+(``StopWatch``) **avant** de relâcher l'accroupissement (un relâchement avec de l'élan fait tomber d'un bord, N0).
+La preuve finale vient d'une lecture complète distincte (``prove_segment``). Chaque lecture enrichit la carte du
+terrain si elle est fournie.
+
+Les touches viennent d'``options.txt`` (``key.forward``, ``key.sneak``) ; rien n'est codé en dur.
+"""
+
+import time
+
+from minecraftia.screen_input import resolve_binding
+from minecraftia.screen_walk import (
+    DEFAULT_CALIBRATION,
+    DEFAULT_WALK_LIMITS,
+    SNEAK_EYE,
+    SNEAKING,
+    STANDING,
+    StopWatch,
+    WalkMonitor,
+    make_segment,
+    max_seconds,
+    prove_segment,
+)
+from minecraftia.state import Uncertain
+from minecraftia.terrain import STANDING_EYE
+
+
+class ScreenWalker:
+    def __init__(self, inputs, tracker, *, calibration=DEFAULT_CALIBRATION, limits=DEFAULT_WALK_LIMITS,
+                 terrain=None, zone_ok=None, clock=time.monotonic, wall=time.time, final=None, pace=0.0):
+        self.inputs, self.tracker = inputs, tracker
+        self.calibration, self.limits = calibration, limits
+        self.terrain, self.zone_ok = terrain, zone_ok
+        self.clock, self.wall = clock, wall
+        self.final = final or self._final_position
+        self.pace = pace  # s minimal entre deux lectures (plafond de cadence) ; 0 : aussi vite que possible
+
+    def _final_position(self):
+        read = self.tracker.observer.observe_report()
+        position = read.f3.position
+        return tuple(position.value) if position.ok else None
+
+    def _record(self, reading, mode):
+        if self.terrain is not None and reading.usable:
+            eye = SNEAK_EYE if mode == SNEAKING else STANDING_EYE
+            try:
+                self.terrain.record(reading, self.wall(), eye_height=eye)
+            except Uncertain:
+                pass  # une sonde incohérente n'apprend rien ; la marche reste jugée sur la position
+
+    def walk(self, end, mode):
+        """Parcourt le tronçon vers ``end`` (``(x, z)``) en mode ``standing`` ou ``sneaking`` ; rend un
+        ``SegmentResult``. ``Uncertain`` (avant toute entrée) si le départ ne permet pas la marche ;
+        ``InputAborted`` si le maintien est interrompu (focus, arrêt d'urgence, lecture inutilisable à l'arrêt)."""
+        if mode not in (STANDING, SNEAKING):
+            raise Uncertain("Mode de marche inconnu.")
+        profile = self.tracker.observer.profile
+        forward = resolve_binding(profile, "key.forward")
+        codes = (forward,)
+        if mode == SNEAKING:
+            sneak = resolve_binding(profile, "key.sneak")
+            codes = (sneak, forward)
+        start = self.tracker.read()
+        segment = make_segment(start, end, mode, self.calibration, self.limits)
+        budget = max_seconds(segment, self.calibration, self.limits)
+        self._record(start, mode)
+        kept = set(codes) - {forward}
+        state = {"monitor": None, "watch": None, "released": "", "readings": 0, "last": 0.0, "release_progress": None}
+
+        def step():
+            wait = self.pace - (self.clock() - state["last"])
+            if wait > 0:
+                time.sleep(wait)
+            state["last"] = self.clock()
+            reading = self.tracker.read()
+            now = self.clock()
+            state["readings"] += 1
+            self._record(reading, mode)
+            if state["watch"] is None:
+                if state["monitor"] is None:
+                    state["monitor"] = WalkMonitor(segment, now, calibration=self.calibration, limits=self.limits,
+                                                   zone_ok=self.zone_ok)
+                reason = state["monitor"].step(reading, now)
+                if reason is None:
+                    return set(codes)
+                state["released"], state["watch"] = reason, StopWatch(now, self.limits)
+                last = state["monitor"].last
+                state["release_progress"] = None if last is None else segment.along(last.position.value)[0]
+                return kept
+            if state["watch"].step(reading, now):
+                return None
+            return kept
+
+        started = self.clock()
+        self.inputs.hold_during(codes, step, max_seconds=budget + self.limits.stop_timeout + 0.5,
+                                label=f"walk_{mode}")
+        duration = self.clock() - started
+        final = self.final()
+        glide = None
+        if final is not None and state["release_progress"] is not None:
+            glide = segment.along(final)[0] - state["release_progress"]
+        return prove_segment(segment, state["released"], final, limits=self.limits, zone_ok=self.zone_ok,
+                             readings=state["readings"], duration=duration, glide=glide)

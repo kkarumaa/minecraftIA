@@ -696,6 +696,82 @@ class ScreenInputs:
             raise failure
         raise self._abort(failure, errors, state, ended_at, released) from failure
 
+    def hold_during(self, codes, step, *, max_seconds, label="hold", focus_first=False):
+        """Maintien surveillé (marche continue, docs/deplacement.md DP4) : presse ``codes`` dans l'ordre, puis appelle
+        ``step()`` en boucle, garde de la fenêtre et de l'arrêt d'urgence avant chaque appel. ``step`` rend l'ensemble
+        des codes à **garder** tenus (un sous-ensemble des codes tenus ; les autres sont relâchés aussitôt) ou ``None``
+        pour finir. Durée bornée par ``max_seconds`` (échéance du moniteur armée en plus). Tout est relâché à la fin
+        comme après un échec ; rend un ``InputReport`` ou lève ``InputAborted``."""
+        codes = tuple(codes)
+        if (not codes or len(set(codes)) != len(codes) or not all(type(code) is int and code > 0 for code in codes)
+                or not callable(step) or type(max_seconds) not in (int, float) or not 0 < max_seconds <= 60):
+            raise InputRefused("invalid_plan", "Maintien surveillé invalide.")
+        if not self._busy.acquire(blocking=False):
+            raise InputRefused("busy", "Un plan d'entrées est déjà en cours d'exécution.")
+        try:
+            return self._hold_during(codes, step, max_seconds, label, focus_first)
+        finally:
+            self._busy.release()
+
+    def _hold_during(self, codes, step, max_seconds, label, focus_first):
+        state, failure, held = _Run(), None, []
+        try:
+            holds = self.holds
+        except ControlError as exc:
+            raise InputAborted("monitor_down", "Le moniteur de relâchement n'est pas démarré : aucune entrée.",
+                               emitted=False, completed=0, ended_at=self.clock()) from exc
+        try:
+            self._preflight(state, focus_first)
+            target = dict(self.target, input_box=self.desktop.client_box(self.target))
+            holds.arm(self.wall() + max_seconds + DEADLINE_MARGIN)
+            state.started_at = self.clock()
+            for code in codes:
+                self._guard(state, target)
+                state.phase = "send"
+                holds.claim(code)
+                state.attempted, state.emitted = code, True
+                self.desktop.key_code(code, True)
+                held.append(code)
+                state.attempted = None
+            state.completed = len(codes)
+            while True:
+                self._guard(state, target)
+                if self.clock() - state.started_at > max_seconds + OVERRUN:
+                    raise InputRefused("plan_timeout", "Le maintien surveillé a dépassé sa durée.")
+                state.phase = "step"
+                keep = step()
+                if keep is None:
+                    break
+                keep = set(keep)
+                if not keep <= set(held):
+                    raise InputRefused("invalid_plan", "Le maintien ne peut pas presser de nouvelle touche.")
+                for code in [code for code in held if code not in keep]:
+                    state.phase = "send"
+                    self.desktop.key_code(code, False)
+                    holds.clear(code)
+                    held.remove(code)
+        except BaseException as exc:  # tout est relâché avant de relever l'erreur
+            failure = exc
+        to_release = set(held) | set(holds.owned())
+        if state.attempted is not None:
+            to_release.add(state.attempted)
+        released, errors = release_codes(self.desktop, to_release, holds.clear) if to_release else ((), ())
+        ended_at = self.clock()
+        if errors:
+            try:
+                self.trip_stop()
+            except OSError:
+                pass
+        else:
+            holds.disarm()
+        if failure is None and not errors:
+            return InputReport(label, state.completed, state.started_at, ended_at, -1, 0.0)
+        if isinstance(failure, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+            raise failure
+        if isinstance(failure, Uncertain) and not isinstance(failure, InputRefused) and state.phase == "step":
+            failure = InputRefused("observation_failed", str(failure))
+        raise self._abort(failure, errors, state, ended_at, released) from failure
+
     def _preflight(self, state, focus_first):
         self.desktop.check_stop()
         if self.monitor is not None and not self.monitor.healthy():

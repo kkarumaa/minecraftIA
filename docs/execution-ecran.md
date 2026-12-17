@@ -1484,3 +1484,19 @@ Livré : `minecraftia/screen_track.py` (bande étalonnée sur une lecture compl�
 | Balayage d’≈ 1,07 s (lacet, puis tangage) | 6 sondes | **73 sondes**, toutes valides, sur le sol (`y = -61`), identifiant `minecraft:grass_block` lu |
 
 Constats : la lecture réduite rend la surveillance d’une marche debout possible (la distance d’arrêt mesurée, 0,47 bloc, devient la marge minimale avant un bord) ; la cadence doit être plafonnée pour ne pas occuper un demi-cœur inutilement. La bande est étalonnée sur une trame sans bloc visé quand le regard est horizontal : le bloc visé n’y est alors pas suivi (champ inconnu, jamais « rien n’est visé ») ; pour sonder, l’étalonnage se fait regard vers le sol. Tests en simulation : `tests/test_screen_track.py`, `BandCaptureTests` de `tests/test_screen_source.py`.
+
+### 10.85 Marche continue surveillée (N2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.83 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_marche.py` (ignoré) ; moniteur de relâchement de session actif.
+
+Livré : `minecraftia/screen_walk.py` (mode par tronçon sur la carte, surveillance à chaque lecture réduite, constat d’arrêt, preuve), `ScreenInputs.hold_during` (maintien surveillé : garde et arrêt d’urgence à chaque tour, relâchement de tout après échec, échéance du moniteur armée) et `runtime/screen_walk.py` (`ScreenWalker` : touches `key.forward` et `key.sneak` lues dans `options.txt`, accroupissement pressé d’abord et relâché seulement après l’arrêt constaté, carte du terrain enrichie à chaque lecture). `walk` n’est pas encore exposé au moteur.
+
+| Essai | Résultat |
+| --- | --- |
+| Ligne droite debout, 6 blocs, regard à 35° vers le sol (3 essais après étalonnage) | **prouvé** 3/3, arrivée à **0,04 bloc** de la cible, ≈ 130 lectures par tronçon, aucune inutilisable |
+| Contre un mur (debout) | **arrêté** `path_blocked`, position inchangée en hauteur, prouvé par lecture complète |
+| Vers une fosse, accroupi (2 essais) | **arrêté au bord** `path_blocked`, 0,297 bloc au-delà du bord, **aucune chute** |
+| Ligne droite accroupi, 3 blocs | **prouvé**, 0,07 bloc d’écart |
+| Carte remplie pendant les marches | cases du trajet `walkable` ; aucune case douteuse |
+
+Mesures en jeu reprises dans `WalkCalibration` : glissade debout **0,255 bloc** (dernière lecture avant le relâchement → arrêt constaté, identique sur 6 essais ; la valeur 0,47 de 10.84 incluait la latence d’un fil de lecture séparé), accroupi **0,074**. Constat corrigé pendant l’essai : la fin de glissade est lente (moins de 0,002 bloc entre deux lectures à 90/s) ; l’arrêt est désormais constaté sur une fenêtre de 0,15 s. Borne `move_max_seconds` portée à 12 s (un tronçon accroupi de 7 blocs en demande ≈ 9). Tests en simulation : `tests/test_screen_walk.py`.

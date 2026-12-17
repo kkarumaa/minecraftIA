@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Marche continue surveillée (N2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : continuer avec la marche surveillée.
+- **Réalisé** — `src/minecraftia/screen_walk.py`, `ScreenInputs.hold_during` (`runtime/screen_control.py`), `runtime/screen_walk.py` ; tests `tests/test_screen_walk.py` (marche simulée avec physique mesurée : mur, bord, chute, perte de focus, maintien invalide). Calibration de glissade mesurée en jeu.
+- **Vérifications** — Simulation : ruff propre, unittest 2420 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.85](../execution-ecran.md#1085-marche-continue-surveillée-n2-du-déplacement)) : ligne droite debout prouvée 3/3 à 0,04 bloc, mur `path_blocked`, fosse accroupi arrêt au bord sans chute (2/2), accroupi prouvé ; monde restauré IDENTIQUE.
+- **Décisions** — Arrêt constaté sur une fenêtre de 0,15 s (la fin de glissade est trop lente pour deux lectures voisines) ; `move_max_seconds` 12 s ; accroupissement relâché seulement après l’arrêt constaté.
+- **Non terminé / blocages** — `walk` non exposé au moteur ; regard non tourné automatiquement ; branche non fusionnée ni poussée.
+- **Passation** — Exposer le tronçon au moteur (validation, journal, qualification), tourner le regard vers le tronçon par `screen_aim`, puis N3.
+
 ## 2026-12-17 — Carte du terrain et mémoire version 4 (N1, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
