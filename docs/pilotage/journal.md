@@ -28,6 +28,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Rien de commité : l’arbre contient le travail non commité d’autres sessions.
 - **Passation** — Commiter `tests/conftest.py`, `src/minecraftia/__init__.py` et cette entrée seuls.
 
+## 2026-12-18 — Allègement de test_sub_missions et test_goal_choices
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Décision du joueur : traiter les candidats de l’audit restés en attente dans les fichiers de l’autre session (commitée depuis).
+- **Réalisé** — `test_sub_missions.py` : assertion tautologique corrigée (le test du fichier d’arrêt compte désormais les entrées au moment où l’arrêt est posé) ; annulations couvertes par `test_goals` retirées (table, vue de jeu, pile portée, preuve manquante, répétition), ainsi que la fermeture ratée d’un but bloqué et le coffre resté ouvert (couvert par le sous-test de l’origine) ; visée fondue dans le test de cuisson, reprise lue fondue dans le redémarrage ; seuls quatre scénarios représentatifs (`CoreScenarios` : but complet, annulation puis reprise, `recipe`, erreurs) rejoués en MCP, les autres en JSON seulement. `test_goal_choices.py` : nuit sans agent et relance après réponse retirées (couvertes) ; six refus `NoChoice` en un test à sous-tests. Gardés : `test_continue_lets_the_goal_proceed` (seul à vérifier le contexte passé au modèle), les refus de reprise `carried_stack`/`observation_unavailable` (voie de reprise distincte). 2618 → 2582 tests.
+- **Vérifications** — Simulation : ruff propre, pytest 2582 OK (2 ignorés) deux fois ≈ 31 s, compileall et pip check OK.
+- **Décisions** — Néant.
+- **Non terminé / blocages** — Candidats à risque moyen des autres fichiers (voir l’audit).
+- **Passation** — Néant de particulier.
+
 ## 2026-12-18 — Allègement des tests appliqué
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; quatre chantiers délégués (Sonnet), chacun dans son worktree.

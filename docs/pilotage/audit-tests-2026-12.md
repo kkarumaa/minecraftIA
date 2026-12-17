@@ -4,6 +4,8 @@ Demande du joueur : la suite (≈ 37 800 lignes de tests pour ≈ 31 600 de code
 
 Méthode : quatre audits en lecture seule, un par domaine, sur l’état du dépôt au 2026-12-18 (numéros de ligne de ce jour, à revérifier avant d’agir). Chaque candidat cite le test qui couvre déjà le même cas. Un échantillon a été revérifié par le chef de projet. Aucun fichier de test n’a été modifié.
 
+> Suites (2026-12-18) : candidats à risque faible appliqués dans tous les domaines (2 692 → 2 582 tests), y compris `test_sub_missions.py` et `test_goal_choices.py` ; restent les candidats à risque moyen. Voir le journal.
+
 ## Conclusion
 
 La suite n’est **pas gonflée de doublons**. Sur les 82 fichiers, l’audit retient environ **65 tests supprimables et 50 fusionnables**, soit **≈ 900 lignes (2 à 3 %)** :

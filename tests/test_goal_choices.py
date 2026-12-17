@@ -260,12 +260,6 @@ class SleepChoiceTests(unittest.TestCase):
         report = run(env, CRAFT, FakeAgent({}, kinds=()))
         self.assertEqual(report.status, "succeeded", report.to_dict())
 
-    def test_without_an_agent_the_night_stays_a_choice(self):
-        env = SimEnv(chest=[(IRON, 25), ("minecraft:oak_log", 10)], day=late())
-        report = run_goal(env, CRAFT)
-        self.assertEqual((report.status, report.reason), ("blocked", "choice_unqualified"))
-        self.assertEqual(report.evidence["choice_basis"], "no_local_agent")
-
     def test_the_smelt_goal_asks_about_the_night_with_its_own_duration(self):
         env = SimEnv(chest=[(RAW, 8), (COAL, 5)], day=late())
         env.config.bed = BED
@@ -596,11 +590,6 @@ class NightPreferenceTests(unittest.TestCase):
             env = ModeEnv("serveur", chest=[(IRON, 25), ("minecraft:oak_log", 10)],
                           day=DayEstimate(True, "test", 0.0, 1000.0, 1000.0))
 
-    def test_a_relaunch_after_the_answer_does_not_ask_again(self):
-        first = run(self.env("serveur"), CRAFT, FakeAgent({}), night="ask")
-        self.assertEqual(first.reason, "night_player_decision")
-        again = run(self.env("serveur"), CRAFT, FakeAgent({}), night="continue")  # mission_plan night: continue
-        self.assertEqual(again.status, "succeeded", again.to_dict())
 
 
 class NoChoiceTests(unittest.TestCase):
@@ -617,30 +606,21 @@ class NoChoiceTests(unittest.TestCase):
         self.assertEqual(report.evidence["choices"][0]["kind"], "variant")
         return report.evidence["choice_failure"], env
 
-    def test_a_timeout_blocks_without_a_default_option(self):
-        failure, _ = self.blocked({"kind": "no_choice", "code": "timeout", "reason": "Délai dépassé."})
-        self.assertEqual((failure["code"], failure["reason"]), ("timeout", "Délai dépassé."))
-
-    def test_a_service_error_blocks(self):
-        failure, _ = self.blocked({"kind": "no_choice", "code": "service_error", "reason": "Ollama absent."})
-        self.assertEqual(failure["code"], "service_error")
-
-    def test_an_exception_of_the_agent_is_a_service_error(self):
-        failure, _ = self.blocked(RuntimeError("boum"))
-        self.assertEqual(failure["code"], "service_error")
-        self.assertIn("boum", failure["reason"])
-
-    def test_an_invalid_response_blocks(self):
-        failure, _ = self.blocked({"kind": "no_choice", "code": "invalid_response", "reason": "Hors liste."})
-        self.assertEqual(failure["code"], "invalid_response")
-
-    def test_an_option_outside_the_list_is_rejected_by_the_code(self):
-        failure, _ = self.blocked(SPRUCE_PLANKS)
-        self.assertEqual(failure["code"], "invalid_response")
-
-    def test_an_unreadable_result_blocks(self):
-        failure, _ = self.blocked({"kind": "choice"})
-        self.assertEqual(failure["code"], "invalid_response")
+    def test_each_failure_of_the_model_blocks_without_a_default_option(self):
+        cases = (  # réponse de l'agent, code d'échec attendu, extrait attendu du motif
+            ({"kind": "no_choice", "code": "timeout", "reason": "Délai dépassé."}, "timeout", "Délai dépassé."),
+            ({"kind": "no_choice", "code": "service_error", "reason": "Ollama absent."}, "service_error", None),
+            (RuntimeError("boum"), "service_error", "boum"),  # exception de l'agent
+            ({"kind": "no_choice", "code": "invalid_response", "reason": "Hors liste."}, "invalid_response", None),
+            (SPRUCE_PLANKS, "invalid_response", None),  # option hors de la liste : rejetée par le code
+            ({"kind": "choice"}, "invalid_response", None),  # résultat illisible
+        )
+        for answer, code, reason in cases:
+            with self.subTest(answer=repr(answer)):
+                failure, _ = self.blocked(answer)
+                self.assertEqual(failure["code"], code)
+                if reason is not None:
+                    self.assertIn(reason, failure["reason"])
 
     def test_an_unqualified_kind_never_calls_the_model(self):
         env = SimEnv(chest=VARIANT_STOCK)

@@ -161,8 +161,10 @@ class Fixture:
         return rig.memory.get(*rig.session.scope, request_id)
 
 
-class Scenarios(Fixture):
-    """Scénarios communs aux deux transports."""
+class CoreScenarios(Fixture):
+    """Scénarios rejoués par les deux transports : un but complet, l'annulation puis la reprise, une
+    opération sans entrée et les erreurs. Les autres scénarios ne dépendent pas du transport (même moteur,
+    même session) et ne tournent qu'en JSON."""
 
     def test_a_craft_goal_answers_at_once_refuses_observations_then_succeeds(self):
         rig, marks = self.rig(chest=CRAFT_STOCK), []
@@ -200,6 +202,72 @@ class Scenarios(Fixture):
         self.assertEqual(self.record(rig, ids[-1])["result"]["status"], "confirmed")  # chaque pas est durable
         self.assertEqual(rig.session.mission_status("m")["requests"][0]["request_id"], "sub")
 
+    def test_cancelling_midway_closes_the_furnace_once_and_returns_the_partial_report_then_resumes(self):
+        rig = self.rig(chest=SMELT_STOCK)
+        started, marks, after = self.clock.now, [], []
+        cooking = lambda: rig.sim.furnace is not None and self.clock.now >= started + 30  # noqa: E731
+        replies = self.serve(rig, [
+            delegate("sub", SMELT), Item("request_cancel", {"request_id": "sub"}, when=cooking,
+                                         before=lambda: marks.append(list(rig.sim.executed))),
+            status("sub", before=lambda: after.append((rig.sim.station, rig.sim.furnace))),
+            Item("request_cancel", {"request_id": "sub"}),  # idempotent
+            Item("recipe", {"item": "hopper"}),
+            delegate("again", RESUME), *statuses(400, "again")])
+        cancelled = replies[1].value
+        self.assertEqual((cancelled["status"], cancelled["result"]["status"]), ("cancelled", "cancelled"))
+        report = cancelled["result"]["report"]
+        self.assertEqual((report["status"], report["reason"]), ("blocked", "cancelled"))
+        self.assertEqual(report["evidence"]["close_on_cancel"], {"status": "closed", "menu": "furnace"})
+        self.assertNotIn("open_station", report["evidence"])  # le four n'est plus ouvert
+        self.assertNotIn("menu_left_open", report["evidence"])
+        self.assertTrue(report["evidence"]["cancelled_at_step_boundary"])
+        self.assertEqual(cancelled["result"]["job"]["count"], 8)  # la cuisson reste mémorisée
+        self.assertEqual(marks[0][-1], ("smelt", RAW))  # rien après la mise à cuire avant l'annulation
+        self.assertEqual(rig.sim.executed[len(marks[0]):][:1], [("close", None)])  # puis un seul close
+        self.assertIsNone(after[0][0])  # menu fermé
+        self.assertIsNotNone(after[0][1])  # fermer le menu n'arrête pas la cuisson
+        self.assertEqual(replies[2].value["status"], "cancelled")
+        self.assertEqual(replies[3].value["status"], "cancelled")
+        final = replies[-1].value
+        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("succeeded", "goal_reached"))
+        self.assertEqual(final["result"]["report"]["produced"], [{"item": IRON, "count": 8}])
+        names = [name for name, _ in rig.sim.executed]
+        self.assertEqual((names.count("smelt"), names.count("collect")), (1, 1))  # rien n'est rejoué
+        self.assertEqual(rig.sim.stock()[IRON], 8)  # récupéré une seule fois, sans duplication
+
+    def test_the_recipe_operation_reads_the_book_without_observation_or_input(self):
+        rig = self.rig()
+        replies = self.serve(rig, [Item("recipe", {"item": "hopper", "quantity": 5}),
+                                   Item("recipe", {"item": RAW}), Item("recipe", {"item": "minecraft:dirt"}),
+                                   Item("recipe", {"item": "Bad Item"})])
+        hopper = replies[0].value
+        self.assertEqual((hopper["item"], hopper["known"], hopper["observation"]), (HOPPER, True, False))
+        self.assertEqual(hopper["crafting"][0]["kind"], "shaped")
+        raw = hopper["bill_of_materials"]["raw"]
+        self.assertEqual(raw[IRON], 25)
+        self.assertEqual(sum(count for item, count in raw.items() if item.endswith("_log")), 10)
+        self.assertEqual(hopper["bill_of_materials"]["quantity"], 5)
+        self.assertEqual(replies[1].value["smelts_into"][0]["result"], IRON)
+        self.assertFalse(replies[2].value["known"])
+        self.assertIsNotNone(replies[3].error)
+        self.assertEqual((rig.sim.tick, rig.sim.executed), (0, []))  # aucune observation, aucune entrée
+
+    def test_an_invalid_goal_is_refused_at_once_without_a_row_or_an_input(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        replies = self.serve(rig, [delegate("bad", {**CRAFT, "source": [1, 2, 3]}),
+                                   delegate("bad2", {"kind": "mine", "item": "stone"}),
+                                   delegate("bad3", {"kind": "craft", "item": "hopper", "quantity": 0})])
+        for reply in replies:
+            self.assertEqual(reply.error["code"], "invalid_goal", reply.error)
+        for request_id in ("bad", "bad2", "bad3"):
+            self.assertIsNone(self.record(rig, request_id))
+        self.assertEqual((rig.sim.tick, rig.sim.executed), (0, []))
+        self.assertFalse(rig.session.busy())
+
+
+class Scenarios(CoreScenarios):
+    """Scénarios indépendants du transport, lancés une fois (JSON)."""
+
     def test_a_craft_goal_whose_planks_do_not_fit_one_per_cell_is_cut_into_lots_by_the_learned_sizes(self):
         # 5 entonnoirs : 40 planches (10 bûches) pour 35 cases libres, taille de pile des planches inconnue du moteur
         rig = self.rig(chest=CRAFT_STOCK)
@@ -235,17 +303,9 @@ class Scenarios(Fixture):
         self.assertGreater(len(reads), 70)
         self.assertLessEqual(max(b - a for a, b in zip(reads, reads[1:], strict=False)), 2.0)  # CONTINUOUS_GAP
         self.assertEqual(final["result"]["announced"]["cook_seconds"], 80.0)
-
-    def test_a_smelt_goal_from_a_chest_to_the_furnace_aims_each_station_with_the_real_target_driver(self):
-        """E8.5 lot 3 : coffre source, puis four, puis joueur ; chaque visée passe par ``aim_at_block`` (angles
-        calculés, bloc et type relus), jamais par un déplacement de la vue posé d'office par la simulation."""
-        rig = self.rig(chest=SMELT_STOCK)
-        replies = self.serve(rig, [delegate("sub", SMELT), *statuses(400)])
-        final = replies[-1].value
-        self.assertEqual(final["status"], "succeeded", final["result"])
-        self.assertEqual(rig.sim.stock()[IRON], 8)
+        # E8.5 lot 3 : coffre source, puis four, puis joueur ; chaque visée passe par ``aim_at_block`` (angles
+        # calculés, bloc et type relus), jamais par un déplacement de la vue posé d'office par la simulation.
         self.assertEqual([block for block, _, _ in rig.sim.aimed], [CHEST, FURNACE])
-        executed = [name for name, _ in rig.sim.executed]
         self.assertLess(executed.index("target"), executed.index("open"))
         self.assertEqual(executed.count("target"), 2)
         self.assertNotIn("navigate", executed)
@@ -295,39 +355,6 @@ class Scenarios(Fixture):
         self.assertEqual(final["result"]["job"]["count"], 8)
         self.assertEqual(rig.sim.executed.count(("collect", None)), 0)
 
-    def test_cancelling_midway_closes_the_furnace_once_and_returns_the_partial_report_then_resumes(self):
-        rig = self.rig(chest=SMELT_STOCK)
-        started, marks, after = self.clock.now, [], []
-        cooking = lambda: rig.sim.furnace is not None and self.clock.now >= started + 30  # noqa: E731
-        replies = self.serve(rig, [
-            delegate("sub", SMELT), Item("request_cancel", {"request_id": "sub"}, when=cooking,
-                                         before=lambda: marks.append(list(rig.sim.executed))),
-            status("sub", before=lambda: after.append((rig.sim.station, rig.sim.furnace))),
-            Item("request_cancel", {"request_id": "sub"}),  # idempotent
-            Item("recipe", {"item": "hopper"}),
-            delegate("again", RESUME), *statuses(400, "again")])
-        cancelled = replies[1].value
-        self.assertEqual((cancelled["status"], cancelled["result"]["status"]), ("cancelled", "cancelled"))
-        report = cancelled["result"]["report"]
-        self.assertEqual((report["status"], report["reason"]), ("blocked", "cancelled"))
-        self.assertEqual(report["evidence"]["close_on_cancel"], {"status": "closed", "menu": "furnace"})
-        self.assertNotIn("open_station", report["evidence"])  # le four n'est plus ouvert
-        self.assertNotIn("menu_left_open", report["evidence"])
-        self.assertTrue(report["evidence"]["cancelled_at_step_boundary"])
-        self.assertEqual(cancelled["result"]["job"]["count"], 8)  # la cuisson reste mémorisée
-        self.assertEqual(marks[0][-1], ("smelt", RAW))  # rien après la mise à cuire avant l'annulation
-        self.assertEqual(rig.sim.executed[len(marks[0]):][:1], [("close", None)])  # puis un seul close
-        self.assertIsNone(after[0][0])  # menu fermé
-        self.assertIsNotNone(after[0][1])  # fermer le menu n'arrête pas la cuisson
-        self.assertEqual(replies[2].value["status"], "cancelled")
-        self.assertEqual(replies[3].value["status"], "cancelled")
-        final = replies[-1].value
-        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("succeeded", "goal_reached"))
-        self.assertEqual(final["result"]["report"]["produced"], [{"item": IRON, "count": 8}])
-        names = [name for name, _ in rig.sim.executed]
-        self.assertEqual((names.count("smelt"), names.count("collect")), (1, 1))  # rien n'est rejoué
-        self.assertEqual(rig.sim.stock()[IRON], 8)  # récupéré une seule fois, sans duplication
-
     # -- annulation : fermeture du menu ouvert par la sous-mission ---------------------------------------------------
 
     def cancel_run(self, rig, goal, ready, *, before=None, repeat=False):
@@ -353,70 +380,6 @@ class Scenarios(Fixture):
         self.assertEqual(replies[2].value, replies[1].value)  # annulation répétée : même compte rendu
         self.assertEqual(rig.sim.executed[-1], ("close", None))
         self.assertEqual(self.record(rig)["status"], "cancelled")
-
-    def test_a_repeated_cancel_sends_nothing_more(self):
-        rig = self.rig(chest=CRAFT_STOCK)
-        count = []
-        replies = self.serve(rig, [
-            delegate("sub", CRAFT),
-            Item("request_cancel", {"request_id": "sub"}, when=lambda: rig.sim.open_chest is not None),
-            Item("request_cancel", {"request_id": "sub"}, before=lambda: count.append(len(rig.sim.executed))),
-            Item("request_cancel", {"request_id": "sub"})])
-        self.assertEqual(replies[2].value, replies[1].value)
-        self.assertEqual(replies[3].value, replies[1].value)
-        self.assertEqual(len(rig.sim.executed), count[0])
-
-    def test_cancelling_with_the_table_open_closes_it_with_one_input(self):
-        rig = self.rig(chest=CRAFT_STOCK)
-        ready = lambda: rig.sim.station is not None and rig.sim.station[0] == "crafting_table"  # noqa: E731
-        replies, _, sent = self.cancel_run(rig, CRAFT, ready)
-        report = replies[1].value["result"]["report"]
-        self.assertEqual(report["evidence"]["close_on_cancel"], {"status": "closed", "menu": "crafting"})
-        self.assertEqual(sent, [("close", None)])
-        self.assertIsNone(rig.sim.station)
-
-    def test_cancelling_in_the_game_view_sends_nothing(self):
-        rig = self.rig(chest=CRAFT_STOCK)
-        replies, _, sent = self.cancel_run(rig, CRAFT, lambda: True)
-        report = replies[1].value["result"]["report"]
-        self.assertEqual((replies[1].value["status"], report["reason"]), ("cancelled", "cancelled"))
-        self.assertNotIn("close_on_cancel", report["evidence"])
-        self.assertEqual(sent, [])
-
-    def test_cancelling_with_a_carried_stack_sends_nothing_and_names_the_menu(self):
-        rig = self.rig(chest=CRAFT_STOCK)
-        ready = lambda: rig.sim.open_chest is not None  # noqa: E731
-        replies, _, sent = self.cancel_run(rig, CRAFT, ready, before=lambda: setattr(rig.sim, "cursor_empty", False))
-        report = replies[1].value["result"]["report"]
-        self.assertEqual(replies[1].value["status"], "cancelled")
-        self.assertEqual(report["evidence"]["menu_left_open"], {"menu": "chest", "reason": "carried_stack"})
-        self.assertEqual(sent, [])
-
-    @staticmethod
-    def ignore_close(rig):
-        """Le jeu ignore ``close`` : l'entrée part, mais aucune observation distincte ne la prouve."""
-        real = rig.sim.execute
-
-        def execute(action, before):
-            if action.label == "close":
-                rig.sim.guard()
-                rig.sim.executed.append((action.label, action.item))
-                return
-            return real(action, before)
-
-        rig.sim.execute = execute
-
-    def test_cancelling_with_a_missing_proof_is_uncertain_without_a_second_close(self):
-        rig = self.rig(chest=CRAFT_STOCK)
-        ready = lambda: rig.sim.open_chest is not None  # noqa: E731
-        replies, _, sent = self.cancel_run(rig, CRAFT, ready, before=lambda: self.ignore_close(rig),
-                                           repeat=True)
-        report = replies[1].value["result"]["report"]
-        self.assertEqual((report["status"], report["reason"]), ("uncertain", "effect_unverified"))
-        self.assertEqual(report["evidence"]["blocked_reason"], "cancelled")
-        self.assertEqual(report["evidence"]["close_on_cancel"]["status"], "unverified")
-        self.assertEqual([name for name, _ in sent].count("close"), 1)
-        self.assertEqual(replies[2].value, replies[1].value)
 
     def test_cancelling_during_an_emergency_stop_sends_nothing(self):
         for how in ("flag", "transport"):
@@ -450,31 +413,15 @@ class Scenarios(Fixture):
 
     def test_the_stop_file_is_checked_before_every_step_not_only_while_waiting(self):
         rig = self.rig(chest=CRAFT_STOCK)
+        at_stop = []
         replies = self.serve(rig, [delegate("sub", CRAFT), status(), status(), status(), status(),
                                    Item("request_status", {"request_id": "sub"},
-                                        before=lambda: setattr(rig.sim, "stop_flag", True)), *statuses(40)])
+                                        before=lambda: (at_stop.append(len(rig.sim.executed)),
+                                                        setattr(rig.sim, "stop_flag", True))), *statuses(40)])
         final = replies[-1].value
         self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("blocked", "stopped"))
-        executed = len(rig.sim.executed)
-        self.assertLess(executed, 11)  # le but complet compte 11 entrées
-        self.assertEqual(len(rig.sim.executed), executed)
-
-    def test_the_recipe_operation_reads_the_book_without_observation_or_input(self):
-        rig = self.rig()
-        replies = self.serve(rig, [Item("recipe", {"item": "hopper", "quantity": 5}),
-                                   Item("recipe", {"item": RAW}), Item("recipe", {"item": "minecraft:dirt"}),
-                                   Item("recipe", {"item": "Bad Item"})])
-        hopper = replies[0].value
-        self.assertEqual((hopper["item"], hopper["known"], hopper["observation"]), (HOPPER, True, False))
-        self.assertEqual(hopper["crafting"][0]["kind"], "shaped")
-        raw = hopper["bill_of_materials"]["raw"]
-        self.assertEqual(raw[IRON], 25)
-        self.assertEqual(sum(count for item, count in raw.items() if item.endswith("_log")), 10)
-        self.assertEqual(hopper["bill_of_materials"]["quantity"], 5)
-        self.assertEqual(replies[1].value["smelts_into"][0]["result"], IRON)
-        self.assertFalse(replies[2].value["known"])
-        self.assertIsNotNone(replies[3].error)
-        self.assertEqual((rig.sim.tick, rig.sim.executed), (0, []))  # aucune observation, aucune entrée
+        self.assertLess(at_stop[0], 11)  # arrêt posé en cours de but : le but complet compte 11 entrées
+        self.assertEqual(len(rig.sim.executed), at_stop[0])  # aucune entrée après le fichier d'arrêt
 
     def test_recipe_stays_available_during_a_sub_mission(self):
         rig = self.rig(chest=CRAFT_STOCK)
@@ -484,18 +431,6 @@ class Scenarios(Fixture):
                               + ([Item("capabilities")] if self.KIND == "json" else []))
         self.assertTrue(all(reply.error is None for reply in replies), [r.error for r in replies])
         self.assertEqual(replies[2].value["active_sub_mission"]["request_id"], "sub")
-
-    def test_an_invalid_goal_is_refused_at_once_without_a_row_or_an_input(self):
-        rig = self.rig(chest=CRAFT_STOCK)
-        replies = self.serve(rig, [delegate("bad", {**CRAFT, "source": [1, 2, 3]}),
-                                   delegate("bad2", {"kind": "mine", "item": "stone"}),
-                                   delegate("bad3", {"kind": "craft", "item": "hopper", "quantity": 0})])
-        for reply in replies:
-            self.assertEqual(reply.error["code"], "invalid_goal", reply.error)
-        for request_id in ("bad", "bad2", "bad3"):
-            self.assertIsNone(self.record(rig, request_id))
-        self.assertEqual((rig.sim.tick, rig.sim.executed), (0, []))
-        self.assertFalse(rig.session.busy())
 
     def test_a_goal_that_needs_a_choice_is_blocked_choice_unqualified(self):
         rig = self.rig(chest=[(IRON, 25), (OAK, 10), ("minecraft:birch_log", 10)])
@@ -508,25 +443,6 @@ class Scenarios(Fixture):
         self.assertIsNone(rig.sim.open_chest)
         self.assertEqual([name for name, _ in rig.sim.executed].count("close"), 1)
         self.assertEqual(final["result"]["report"]["evidence"]["close_on_block"], {"status": "closed", "menu": "chest"})
-
-    def test_a_failed_close_proof_on_a_blocked_goal_ends_unverified_without_a_second_close(self):
-        rig = self.rig(chest=[(IRON, 25), (OAK, 10), ("minecraft:birch_log", 10)])
-        real = rig.sim.execute
-
-        def sticky(action, before):  # la fermeture ne ferme rien : la preuve (retour en vue de jeu) échoue
-            if action.label == "close":
-                rig.sim.executed.append((action.label, action.item))
-                return
-            real(action, before)
-
-        rig.sim.execute = sticky
-        replies = self.serve(rig, [delegate(), *statuses(60)])
-        final = replies[-1].value
-        report = final["result"]["report"]
-        self.assertEqual((final["status"], report["status"], report["reason"]), ("unverified", "uncertain",
-                                                                                "effect_unverified"))
-        self.assertEqual(report["evidence"]["blocked_reason"], "choice_unqualified")
-        self.assertEqual([name for name, _ in rig.sim.executed].count("close"), 1)
 
     def test_an_unproven_step_stays_reconcilable_and_the_goal_row_does_not_take_the_unresolved_slot(self):
         rig = self.rig(chest=CRAFT_STOCK)
@@ -553,7 +469,7 @@ class TestJsonServer(Scenarios, unittest.TestCase):
     KIND = "json"
 
 
-class TestMcpServer(Scenarios, unittest.TestCase):
+class TestMcpServer(CoreScenarios, unittest.TestCase):
     KIND = "mcp"
 
     def test_the_tools_publish_the_new_operations_and_the_goal_criteria(self):
@@ -715,27 +631,14 @@ class TestDirect(Fixture, unittest.TestCase):
         self.assertEqual(second.memory.pending(*second.session.scope), None)
         # nouvelle sous-mission qui relit le four : la cuisson est finie, un seul ``collect``, ni ``smelt`` ni clic
         # perdu
-        self.start(second, RESUME, "resumed")
-        for _ in range(60):
-            second.session.run_sub_mission_step()
-            if not second.session.busy():
-                break
-        self.assertEqual(second.session.request_status("sub")["status"], "interrupted")  # ligne d'origine intacte
-        self.assertEqual(second.session.request_status("resumed")["status"], "succeeded")
-        self.assertEqual(first.sim.stock()[IRON], 8)
-
-    def test_resuming_reads_the_furnace_and_collects_exactly_once(self):
-        first = self.interrupt_midway()
-        self.clock.advance(120)
-        first.sim.station = None
-        second = self.rig(sim=first.sim)
-        response = second.session.delegate("m", "resumed", "Reprendre", {"goal": RESUME})
+        response = self.start(second, RESUME, "resumed")
         self.assertEqual(response["status"], "in_progress")
         self.assertLessEqual(response["cook_seconds"], 0.0)  # cuisson terminée pendant l'arrêt : rien à attendre
         for _ in range(60):
             second.session.run_sub_mission_step()
             if not second.session.busy():
                 break
+        self.assertEqual(second.session.request_status("sub")["status"], "interrupted")  # ligne d'origine intacte
         final = second.session.request_status("resumed")
         self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("succeeded", "goal_reached"))
         self.assertEqual(final["result"]["report"]["produced"], [{"item": IRON, "count": 8}])
@@ -764,18 +667,6 @@ class TestDirect(Fixture, unittest.TestCase):
         steps = final["result"]["report"]["evidence"]["steps"]
         self.assertIn("leftover_menu", [step["name"] for step in steps])
         self.assertEqual(steps[[s["name"] for s in steps].index("leftover_menu") + 1]["name"], "close")
-
-    def test_a_new_goal_closes_a_chest_left_open(self):
-        rig = self.rig(chest=SMELT_STOCK)
-        rig.sim.open_chest = CHEST
-        rig.sim.reading = dataclasses.replace(rig.sim.reading, screen="coffre")
-        self.start(rig, SMELT)
-        for _ in range(400):
-            rig.session.run_sub_mission_step()
-            if not rig.session.busy():
-                break
-        self.assertEqual(rig.sim.executed[0][0], "close")
-        self.assertEqual(rig.session.request_status("sub")["result"]["report"]["reason"], "goal_reached")
 
     OFF_ORIGIN = (102.5, 65.0, 100.5)  # dans la zone, à 2 blocs de l'origine configurée
 
