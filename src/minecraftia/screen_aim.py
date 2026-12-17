@@ -1,7 +1,11 @@
 """Regard par impulsions relatives et calibration du gain (lot E6.3, 3.4 et 4.3 de docs/execution-ecran.md).
 
-Logique pure, sans Windows ni entrée réelle. Une rotation de caméra se fait par impulsions de souris relatives
-bornées (``plan_pulse_look``, |d| <= 12 counts), **chacune vérifiée** par la relecture de l'orientation de F3 :
+Logique pure, sans Windows ni entrée réelle. Une rotation de caméra se fait en **un seul mouvement continu** de souris
+relative (``decide_move``, ``plan_smooth_look`` : quelques sous-pas rapprochés sans lecture entre eux), calculé par le
+gain de la calibration, **puis vérifié** par une seule relecture de l'orientation de F3 ; au plus
+``AimLimits.max_corrections`` corrections courtes suivent si l'écart dépasse la tolérance, chacune relue. Si le gain
+n'est encore qu'estimé et la rotation grande, un premier mouvement de mesure borné (``measure_degrees``) le remplace par
+un gain mesuré. L'impulsion de 12 counts (``decide_look``, ``plan_pulse_look``) reste la capacité ``look`` du catalogue.
 
 - le gain (degrés par count) est d'abord **estimé** depuis le fichier d'options (sensibilité, entrée brute, inversion
   verticale) par la formule du client ``(0,6 s + 0,2)^3 * 8 * 0,15`` (a qualifier), puis **mesuré** : variation F3
@@ -26,7 +30,7 @@ from .engine import MAX_AGE
 from .navigation import ANGLE_ERROR, POSITION_ERROR, angle_difference
 from .screen_actions import Effect, EffectCheck, Next
 from .screen_f3 import F3State
-from .screen_input import DEFAULT_LIMITS, InputPlan, InputRefused, plan_pulse_look
+from .screen_input import DEFAULT_LIMITS, InputPlan, InputRefused, plan_pulse_look, plan_smooth_look
 from .screen_observation import BLOCKING_PROBLEMS, Interface
 from .screen_profile import ClientProfile, ProfileReason
 
@@ -56,17 +60,24 @@ class AimLimits:
     max_samples: int = 8  # échantillons conservés par axe
     undelivered_limit: int = 2  # absences de rotation consécutives avant de retirer le regard
     max_age: float = MAX_AGE  # s : âge maximal de la lecture qui motive une impulsion
+    max_corrections: int = 2  # corrections au plus après le mouvement unique (chacune relue par F3)
+    max_move_degrees: float = 180.0  # degrés par axe d'un seul mouvement (chemin court du lacet, butée du tangage)
+    measure_degrees: float = 10.0  # degrés : mouvement de mesure quand le gain n'est qu'estimé
+    measure_above: float = 20.0  # degrés : rotation restante au-delà de laquelle le gain estimé est d'abord mesuré
 
     def __post_init__(self):
         numbers = (self.tolerance, self.max_turn, self.pitch_limit, self.min_measure, self.estimated_ratio,
-                   self.measured_ratio, self.max_age)
+                   self.measured_ratio, self.max_age, self.max_move_degrees, self.measure_degrees,
+                   self.measure_above)
         if (not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in numbers)
                 or type(self.max_impulses) is not int or self.max_impulses < 1
                 or type(self.max_samples) is not int or self.max_samples < 1
-                or type(self.undelivered_limit) is not int or self.undelivered_limit < 1):
+                or type(self.undelivered_limit) is not int or self.undelivered_limit < 1
+                or type(self.max_corrections) is not int or self.max_corrections < 0):
             raise InputRefused("invalid_limits", "Bornes du regard invalides.")
         if (self.tolerance < ANGLE_ERROR or self.pitch_limit > 90 or self.estimated_ratio < 1
-                or self.measured_ratio < 1 or self.max_age > MAX_AGE):
+                or self.measured_ratio < 1 or self.max_age > MAX_AGE or self.max_move_degrees > 360
+                or self.measure_degrees > self.max_move_degrees):
             raise InputRefused("invalid_limits", "Bornes du regard incohérentes (tolérance, butée, rapports, âge).")
 
 
@@ -237,6 +248,7 @@ class LookExpectation:
     pitch_gain: float
     yaw_source: GainSource
     pitch_source: GainSource
+    max_turn: float | None = None  # degrés : rotation jugée excessive (``AimLimits.max_turn`` si absente)
 
 
 @dataclass(frozen=True)
@@ -259,63 +271,116 @@ def wrap_yaw(yaw):
     return (yaw + 180.0) % 360.0 - 180.0
 
 
+def _prepare(report, profile, calibration, target, now, limits):
+    """Préambule commun aux décisions : ``(None, refus)`` sans entrée, ou ``((lacet, tangage, position, restant),
+    None)`` si la rotation vers ``target`` reste à faire (``restant`` : degrés par axe, dont un hors tolérance)."""
+    if (not hasattr(report, "observation") or not isinstance(profile, ClientProfile)
+            or type(now) not in (int, float) or not math.isfinite(now) or not isinstance(calibration, AimCalibration)
+            or not isinstance(target, tuple) or len(target) != 2
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in target)):
+        return None, _no("invalid", "Lecture, profil, calibration ou cible invalide.")
+    observation = report.observation
+    reasons = [r for r in profile.reasons if r is not ProfileReason.UNKNOWN_FORMAT]
+    if reasons:
+        return None, _no("profile_blocking", "Profil bloquant : " + ", ".join(r.value for r in reasons))
+    try:
+        key = calibration_key(profile)
+    except InputRefused as error:
+        return None, _no(error.code, str(error))
+    if profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True:
+        return None, _no("reduced_debug_info", "reducedDebugInfo : F3 ne donne pas l'orientation, regard refusé.")
+    if calibration.key != key:
+        return None, _no("calibration_mismatch", "Calibration d'un autre réglage de souris : la réestimer.")
+    if calibration.undelivered >= limits.undelivered_limit:
+        return None, _no("raw_input_not_delivered" if profile.raw_mouse_input.value else "input_not_delivered",
+                         "Aucune rotation n'a suivi les dernières impulsions : regard retiré pour ce profil.")
+    if observation.window.minimized:
+        return None, _no("window_minimized", "La fenêtre de jeu est réduite : aucune entrée.")
+    if any(p.code in BLOCKING_PROBLEMS for p in observation.problems):
+        return None, _no("observation_blocked", "Observation périmée ou incohérente : aucune entrée.")
+    if now - observation.captured_at > limits.max_age:
+        return None, _no("stale", "Observation périmée : aucune entrée.")
+    if _interface(observation) is not Interface.WORLD:
+        return None, _no("interface_not_world", "La vue de jeu n'est pas lue avec certitude : aucun regard.")
+    orientation, why = f3_orientation(report)
+    if orientation is None:
+        return None, _no(why, "F3 n'est pas lisible : la rotation ne pourrait pas être prouvée, aucun regard.")
+    yaw, pitch, position = orientation
+    want_yaw, want_pitch = wrap_yaw(float(target[0])), float(target[1])
+    if abs(want_pitch) > limits.pitch_limit:
+        return None, _no("pitch_limit", f"Tangage visé au-delà de {limits.pitch_limit:g} degrés.")
+    if abs(pitch) > 90 or abs(yaw) > 180:
+        return None, _no("f3_unreadable", "Orientation hors de ses bornes.")
+    remaining = (angle_difference(want_yaw, yaw), want_pitch - pitch)
+    if all(abs(delta) <= limits.tolerance for delta in remaining):
+        return None, _no("within_tolerance", "Orientation déjà dans la tolérance : aucune entrée.", remaining=remaining)
+    return (yaw, pitch, position, remaining), None
+
+
 def decide_look(report, profile, calibration, target, *, now, limits=DEFAULT_AIM_LIMITS, input_limits=DEFAULT_LIMITS):
     """Une impulsion vers l'orientation absolue ``target = (lacet, tangage)`` en degrés, ou aucune entrée.
 
     Refus sans entrée : profil bloquant ou réglages de souris inconnus, F3 illisible (la preuve serait impossible),
     vue autre que le jeu, joueur en mouvement, calibration d'un autre profil, regard retiré pour entrée brute non
     reçue, butée verticale. Rotation déjà dans la tolérance : ``act`` faux, ``within_tolerance``, aucune entrée."""
-    if (not hasattr(report, "observation") or not isinstance(profile, ClientProfile)
-            or type(now) not in (int, float) or not math.isfinite(now) or not isinstance(calibration, AimCalibration)
-            or not isinstance(target, tuple) or len(target) != 2
-            or not all(type(v) in (int, float) and math.isfinite(v) for v in target)):
-        return _no("invalid", "Lecture, profil, calibration ou cible invalide.")
-    observation = report.observation
-    reasons = [r for r in profile.reasons if r is not ProfileReason.UNKNOWN_FORMAT]
-    if reasons:
-        return _no("profile_blocking", "Profil bloquant : " + ", ".join(r.value for r in reasons))
-    try:
-        key = calibration_key(profile)
-    except InputRefused as error:
-        return _no(error.code, str(error))
-    if profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True:
-        return _no("reduced_debug_info", "reducedDebugInfo : F3 ne donne pas l'orientation, regard refusé.")
-    if calibration.key != key:
-        return _no("calibration_mismatch", "Calibration d'un autre réglage de souris : la réestimer.")
-    if calibration.undelivered >= limits.undelivered_limit:
-        return _no("raw_input_not_delivered" if profile.raw_mouse_input.value else "input_not_delivered",
-                   "Aucune rotation n'a suivi les dernières impulsions : regard retiré pour ce profil.")
-    if observation.window.minimized:
-        return _no("window_minimized", "La fenêtre de jeu est réduite : aucune entrée.")
-    if any(p.code in BLOCKING_PROBLEMS for p in observation.problems):
-        return _no("observation_blocked", "Observation périmée ou incohérente : aucune entrée.")
-    if now - observation.captured_at > limits.max_age:
-        return _no("stale", "Observation périmée : aucune entrée.")
-    if _interface(observation) is not Interface.WORLD:
-        return _no("interface_not_world", "La vue de jeu n'est pas lue avec certitude : aucun regard.")
-    orientation, why = f3_orientation(report)
-    if orientation is None:
-        return _no(why, "F3 n'est pas lisible : la rotation ne pourrait pas être prouvée, aucun regard.")
-    yaw, pitch, position = orientation
-    want_yaw, want_pitch = wrap_yaw(float(target[0])), float(target[1])
-    if abs(want_pitch) > limits.pitch_limit:
-        return _no("pitch_limit", f"Tangage visé au-delà de {limits.pitch_limit:g} degrés.")
-    if abs(pitch) > 90 or abs(yaw) > 180:
-        return _no("f3_unreadable", "Orientation hors de ses bornes.")
-    remaining = (angle_difference(want_yaw, yaw), want_pitch - pitch)
+    prepared, refusal = _prepare(report, profile, calibration, target, now, limits)
+    if refusal is not None:
+        return refusal
+    yaw, pitch, position, remaining = prepared
     near = tuple(abs(delta) <= limits.tolerance for delta in remaining)
-    if all(near):
-        return _no("within_tolerance", "Orientation déjà dans la tolérance : aucune entrée.", remaining=remaining)
     cap = input_limits.look_max_counts
     dx = 0 if near[0] else max(-cap, min(cap, round(remaining[0] / calibration.yaw.degrees_per_count)))
     dy = 0 if near[1] else max(-cap, min(cap, round(remaining[1] / calibration.pitch.degrees_per_count)))
     if dx == 0 and dy == 0:
         return _no("below_resolution", "Rotation inférieure à un count de souris : aucune entrée.", remaining=remaining)
     plan = plan_pulse_look(dx, dy, profile=profile, limits=input_limits)
-    expectation = LookExpectation(observation.seq, now, yaw, pitch, position, dx, dy,
+    expectation = LookExpectation(report.observation.seq, now, yaw, pitch, position, dx, dy,
                                   calibration.yaw.degrees_per_count, calibration.pitch.degrees_per_count,
                                   calibration.yaw.source, calibration.pitch.source)
     return LookDecision(True, "turn", f"Impulsion de {dx} et {dy} counts.", plan, expectation, dx, dy, remaining)
+
+
+def decide_move(report, profile, calibration, target, *, now, limits=DEFAULT_AIM_LIMITS, input_limits=DEFAULT_LIMITS,
+                measure=False):
+    """**Un seul mouvement** continu vers l'orientation absolue ``target = (lacet, tangage)`` (« Regard en un
+    mouvement »), calculé par le gain de la calibration ; mêmes refus sans entrée que ``decide_look``.
+
+    ``measure`` vrai (premier mouvement seulement) : si le gain d'un axe n'est qu'estimé et sa rotation restante dépasse
+    ``limits.measure_above``, cet axe ne tourne que de ``limits.measure_degrees`` (motif ``measure``) pour que le
+    mouvement suivant se règle sur un gain mesuré. Amplitude au-delà de ``limits.max_move_degrees`` ou de
+    ``input_limits.move_max_counts`` : refus ``move_too_large`` avant toute entrée. Le lacet prend le chemin court."""
+    prepared, refusal = _prepare(report, profile, calibration, target, now, limits)
+    if refusal is not None:
+        return refusal
+    yaw, pitch, position, remaining = prepared
+    gains = (calibration.yaw, calibration.pitch)
+    measuring, wanted = False, []
+    for delta, gain in zip(remaining, gains, strict=True):
+        if abs(delta) <= limits.tolerance:
+            wanted.append(0.0)
+        elif measure and gain.source is GainSource.ESTIMATED and abs(delta) > limits.measure_above:
+            wanted.append(math.copysign(limits.measure_degrees, delta))
+            measuring = True
+        else:
+            wanted.append(delta)
+    if any(abs(delta) > limits.max_move_degrees for delta in wanted):
+        return _no("move_too_large", f"Rotation au-delà de {limits.max_move_degrees:g} degrés en un mouvement.",
+                   remaining=remaining)
+    dx, dy = (round(delta / gain.degrees_per_count) if delta else 0 for delta, gain in zip(wanted, gains, strict=True))
+    if dx == 0 and dy == 0:
+        return _no("below_resolution", "Rotation inférieure à un count de souris : aucune entrée.", remaining=remaining)
+    try:
+        plan = plan_smooth_look(dx, dy, profile=profile, limits=input_limits)
+    except InputRefused as error:
+        return _no("move_too_large" if error.code == "look_too_large" else error.code, str(error), remaining=remaining)
+    predicted = max(abs(dx * calibration.yaw.degrees_per_count), abs(dy * calibration.pitch.degrees_per_count))
+    expectation = LookExpectation(report.observation.seq, now, yaw, pitch, position, dx, dy,
+                                  calibration.yaw.degrees_per_count, calibration.pitch.degrees_per_count,
+                                  calibration.yaw.source, calibration.pitch.source,
+                                  max(limits.max_turn, predicted * limits.estimated_ratio))
+    reason = "measure" if measuring else "turn"
+    return LookDecision(True, reason, f"Mouvement de {dx} et {dy} counts ({len(plan.steps)} sous-pas).", plan,
+                        expectation, dx, dy, remaining)
 
 
 def after_look_input(expectation, *, ended_at, settle=0.0):
@@ -389,11 +454,15 @@ def verify_look(expectation, report, calibration, profile, *, limits=DEFAULT_AIM
     if math.dist(position, expectation.position) > POSITION_ERROR:
         return verdict(Effect.AMBIGUOUS, "moved", "La position a changé pendant le regard.", Next.SUSPEND)
     turned = (angle_difference(yaw, expectation.yaw), pitch - expectation.pitch)
+    if expectation.dx:  # grand mouvement : le lacet lu est replié dans ±180, retenir le tour le plus proche du prédit
+        predicted = expectation.dx * expectation.yaw_gain
+        turned = (min((turned[0], turned[0] + 360.0, turned[0] - 360.0), key=lambda v: abs(v - predicted)), turned[1])
     kwargs = {"yaw": turned[0], "pitch": turned[1]}
     axes = (("yaw", expectation.dx, expectation.yaw_gain, expectation.yaw_source, turned[0]),
             ("pitch", expectation.dy, expectation.pitch_gain, expectation.pitch_source, turned[1]))
     moved = [axis for axis in axes if axis[1]]
-    if any(abs(actual) > limits.max_turn for *_, actual in axes):
+    max_turn = limits.max_turn if expectation.max_turn is None else expectation.max_turn
+    if any(abs(actual) > max_turn for *_, actual in axes):
         return verdict(Effect.AMBIGUOUS, "excessive_rotation", "Rotation excessive pour une seule impulsion.",
                        Next.SUSPEND, **kwargs)
     if all(abs(actual) <= ANGLE_ERROR for *_, actual in moved):
@@ -424,6 +493,6 @@ def verify_look(expectation, report, calibration, profile, *, limits=DEFAULT_AIM
 
 __all__ = [
     "DEFAULT_AIM_LIMITS", "AimCalibration", "AimLimits", "AxisGain", "GainSource", "LookCheck", "LookDecision",
-    "LookExpectation", "after_look_input", "calibration_key", "decide_look", "estimate_calibration",
+    "LookExpectation", "after_look_input", "calibration_key", "decide_look", "decide_move", "estimate_calibration",
     "estimated_degrees_per_count", "f3_orientation", "usable_calibration", "verify_look", "wrap_yaw",
 ]

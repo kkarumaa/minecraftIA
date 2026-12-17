@@ -2,7 +2,7 @@
 
 Logique pure, sans Windows ni entrée réelle. Pour un bloc déclaré (coffre, établi, four, lit) à portée, ``aim_angles``
 calcule le lacet et le tangage qui mènent le regard de l'œil du joueur au centre du bloc ; ``aim_at_block`` tourne la
-vue par le mouvement de regard déjà qualifié (``look_by`` : impulsions relatives bornées, chacune prouvée par F3,
+vue par le mouvement de regard déjà qualifié (``look_by`` : un mouvement continu borné, prouvé par F3,
 relâchement après échec) puis relit l'observation : le bloc visé par F3 doit être le bloc demandé (coordonnées **et**
 type). L'effet n'est jamais supposé : la preuve finale est l'observation distincte du moteur (``verify_observed``).
 
@@ -22,8 +22,6 @@ from .state import Uncertain
 
 EYE_HEIGHT = 1.62  # m : hauteur des yeux d'un joueur debout au-dessus de la position F3 (pieds) ; à mesurer en jeu
 TARGET_ADJUSTMENTS = 2  # ajustements au plus, après la première visée
-TARGET_LOOK_COUNTS = 48  # counts de souris par impulsion de la visée (≈ 7° à 0,15 °/count), contre 12 d'ordinaire
-TARGET_MAX_IMPULSES = 40  # impulsions au plus par visée (≈ 280° à 7° : un demi-tour et ses corrections)
 PITCH_LIMIT = 89.0  # degrés : butée verticale du regard (``AimLimits.pitch_limit``)
 
 
@@ -118,5 +116,5 @@ def aim_at_block(block, kind, before, *, observe, look_to, tolerance, adjustment
     raise _refuse("target_not_reached", f"Visée non aboutie après {adjustments} ajustements.", journal)
 
 
-__all__ = ["EYE_HEIGHT", "PITCH_LIMIT", "TARGET_ADJUSTMENTS", "TARGET_LOOK_COUNTS", "TARGET_MAX_IMPULSES", "Aimed",
-           "TargetRefused", "aim_angles", "aim_at_block", "eye_position"]
+__all__ = ["EYE_HEIGHT", "PITCH_LIMIT", "TARGET_ADJUSTMENTS", "Aimed", "TargetRefused", "aim_angles", "aim_at_block",
+           "eye_position"]

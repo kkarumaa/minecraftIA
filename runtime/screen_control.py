@@ -17,7 +17,7 @@ Couche de plateforme du backend ``ScreenControl`` : elle rejoue sous garde les `
   ``validate``, ``execute``, ``maintain`` et ``capabilities`` (masque d'observation ∩ actions qualifiées). Dans ce
   lot, ``execute`` et ``maintain`` n'exécutent que des plans fournis ; ``maintain_once`` (E6.2) y ajoute la boucle
   d'entretien interne (pause, F3, stationnement) et son journal en mémoire. E6.3 y ajoute ``click_slot`` (garde du
-  clic de menu par ``ClickSequencer``, non exposé comme capacité) et ``look_by`` (regard par impulsions vérifiées par
+  clic de menu par ``ClickSequencer``, non exposé comme capacité) et ``look_by`` (regard en un mouvement vérifié par
   F3, calibration ``AimCalibration`` enregistrable dans un profil local ignoré). E6.4 y ajoute ``open``, ``close`` et
   ``look`` par le planificateur du profil (``make_planner``, actions de ``qualified``), ainsi que ``pickup_slot`` et
   ``place_slot`` : clic gardé, stationnement du pointeur, puis preuve par lectures distinctes (``verify_pickup``,
@@ -92,7 +92,7 @@ from minecraftia.screen_aim import (
     DEFAULT_AIM_LIMITS,
     AimCalibration,
     after_look_input,
-    decide_look,
+    decide_move,
     f3_orientation,
     usable_calibration,
     verify_look,
@@ -123,8 +123,6 @@ from minecraftia.screen_observation import Interface, jsonable
 from minecraftia.screen_phase import RAISED_PITCH
 from minecraftia.screen_target import (
     PITCH_LIMIT,
-    TARGET_LOOK_COUNTS,
-    TARGET_MAX_IMPULSES,
     TargetRefused,
     aim_angles,
     aim_at_block,
@@ -165,7 +163,6 @@ SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
 SKY_READ_BEFORE = 8.0  # s : au-delà, le ciel n'est plus lu (retour immédiat) ; durée trop exposée au danger
-SKY_LOOK_COUNTS = 48  # counts de souris par impulsion du regard levé (≈ 7° à 0,15 °/count), contre 12 d'ordinaire
 ARM_WORD = "ARMER"
 SESSION_QUALIFICATION = {
     "maintain": "qualifiée en direct (pause, F3, stationnement : sections 10 et 10.1 de docs/execution-ecran.md)",
@@ -297,9 +294,11 @@ class MaintenanceCycle:
 
 @dataclass(frozen=True)
 class LookResult:
-    """Issue de ``look_by`` : ``aligned`` (dans la tolérance, éventuellement sans aucune entrée), ``unaligned`` (borne
-    d'impulsions atteinte), ``refused`` (aucune entrée à cause de ``reason``), ``unverified`` (une impulsion a été
-    émise mais sa rotation n'est pas prouvée : aucune autre impulsion, relire), ``interrupted`` (entrée interrompue)."""
+    """Issue de ``look_by`` : ``aligned`` (dans la tolérance, éventuellement sans aucune entrée), ``unaligned`` (le
+    mouvement et ses corrections n'ont pas amené le regard dans la tolérance), ``refused`` (aucune entrée à cause de
+    ``reason``), ``unverified`` (un mouvement a été émis mais sa rotation n'est pas prouvée : aucune autre entrée,
+    relire), ``interrupted`` (entrée interrompue). ``impulses`` : mouvements émis (mesure, mouvement unique,
+    corrections) ; ``rotations`` : rotation observée après chacun."""
 
     status: str
     reason: str
@@ -1064,23 +1063,21 @@ class ScreenControl:
 
     def _aim_block(self, action, before):
         """Tourne la vue vers le centre du bloc déclaré par ``look_by`` (même circuit : calibration, bornes, garde,
-        relâchement) avec des impulsions plus larges et davantage d'impulsions que le regard ordinaire (demi-tour au
-        plus) ; ``aim_at_block`` relit F3 après la rotation et corrige au plus ``TARGET_ADJUSTMENTS`` fois. Le moteur
+        relâchement) en un seul mouvement continu (demi-tour au plus) ; ``aim_at_block`` relit F3 après la rotation et
+        corrige au plus ``TARGET_ADJUSTMENTS`` fois. Le moteur
         prouve ensuite l'effet par une observation distincte (``verify_observed``)."""
         self._target_request(action, before)
-        input_limits = replace(self.limits, look_max_counts=TARGET_LOOK_COUNTS,
-                               look_max_seconds=self.limits.look_step_seconds * TARGET_LOOK_COUNTS)
-        limits = replace(self.aim_limits, max_impulses=max(self.aim_limits.max_impulses, TARGET_MAX_IMPULSES))
+        limits = self.aim_limits
 
         def look_to(yaw, pitch):
-            return self.look_by(limits=limits, input_limits=input_limits, to=(yaw, pitch))
+            return self.look_by(to=(yaw, pitch))
 
         def journal(code, detail):
             self._journal("decision", "target", code, detail)
         aimed = aim_at_block(action.target, action.kind, before, observe=self.observe, look_to=look_to,
                              tolerance=limits.tolerance, journal=journal)
         self._journal("verification", "target", "aimed",
-                      f"Bloc visé relu par F3 après {aimed.impulses} impulsions et {aimed.adjustments} ajustements.")
+                      f"Bloc visé relu par F3 après {aimed.impulses} mouvements et {aimed.adjustments} ajustements.")
 
     # -- capacités internes de sous-mission (E8.5 lot 1) ------------------------------------------------
 
@@ -2067,7 +2064,7 @@ class ScreenControl:
                 return None
         return prints
 
-    # -- regard par impulsions vérifiées (E6.3) ----------------------------------------------------------
+    # -- regard en un mouvement vérifié (E6.3 ; « Regard en un mouvement ») ----------------------------------
 
     def calibration(self):
         """Calibration du regard du profil courant : celle enregistrée si elle correspond aux réglages de souris,
@@ -2077,16 +2074,22 @@ class ScreenControl:
         return self.aim
 
     def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None):
-        """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés, par impulsions de souris
-        relatives bornées, **chacune vérifiée** par la lecture de l'orientation de F3 (une lecture par impulsion). Le
-        gain estimé est remplacé par le gain mesuré à chaque impulsion prouvée. Sans F3 lisible, aucune entrée. Une
-        rotation déjà dans la tolérance n'émet rien. Jamais de renvoi après une impulsion non prouvée : ``unverified``.
-        Une entrée interrompue (F8, focus) lève ``InputAborted`` après relâchement ; ``last_look`` en garde l'état.
+        """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés **en un seul mouvement
+        continu** de souris relative (« Regard en un mouvement ») : le mouvement est calculé par le gain de la
+        calibration (lacet par le chemin court), émis en sous-pas rapprochés **sans lecture entre eux**, puis prouvé
+        par **une** lecture distincte de F3 ; au plus ``AimLimits.max_corrections`` corrections courtes suivent si
+        l'écart dépasse la tolérance, chacune relue. Tant que le gain d'un axe n'est qu'estimé et la rotation grande
+        (``AimLimits.measure_above``), un premier mouvement de mesure borné (``measure_degrees``) le remplace par un
+        gain mesuré. Une seule action bornée à chaque fois : amplitude (``AimLimits.max_move_degrees`` et
+        ``InputLimits.move_max_counts``, refus ``move_too_large`` avant toute entrée), durée, focus et arrêt gardés
+        avant et pendant l'émission, relâchement garanti. Sans F3 lisible, aucune entrée. Une rotation déjà dans la
+        tolérance n'émet rien. Jamais de renvoi après un mouvement non prouvé : ``unverified``. Un écart restant après
+        les corrections : ``unaligned`` (``max_impulses``). Une entrée interrompue (F8, focus) lève ``InputAborted``
+        après relâchement ; ``last_look`` en garde l'état.
 
-        ``input_limits`` (facultatif) : bornes d'entrée de l'impulsion (``InputLimits``) à la place de celles de la
-        session, pour un grand mouvement borné par l'appelant (le regard levé de ``sleep``, E8.4). Le plan est toujours
-        validé et exécuté par le même circuit (``validate_plan`` et ``ScreenInputs.run`` avec les bornes de session :
-        durée, maintien, focus, arrêt).
+        ``input_limits`` (facultatif) : bornes d'entrée du mouvement (``InputLimits``) à la place de celles de la
+        session. Le plan est toujours validé et exécuté par le même circuit (``validate_plan`` et ``ScreenInputs.run``
+        avec les bornes de session : durée, maintien, focus, arrêt).
 
         ``to`` (facultatif, E8.5 lot 3) : orientation **absolue** ``(lacet, tangage)`` visée à la place de la rotation
         relative (``dyaw`` et ``dpitch`` sont alors ignorés) ; même boucle, mêmes preuves."""
@@ -2104,6 +2107,7 @@ class ScreenControl:
         except InputRefused as error:
             return self._looked(LookResult("refused", error.code))
         pending, impulses, rotations, rereads = None, 0, [], 0
+        main_done, corrections = False, 0
         target = None if to is None else (wrap_yaw(float(to[0])), float(to[1]))
 
         def result(status, reason, orientation=None, remaining=None):
@@ -2142,8 +2146,8 @@ class ScreenControl:
                 return result("refused", why)
             if target is None:
                 target = (wrap_yaw(orientation[0] + dyaw), orientation[1] + dpitch)
-            decision = decide_look(read, profile, calibration, target, now=self.observer.clock(), limits=limits,
-                                   input_limits=input_limits)
+            decision = decide_move(read, profile, calibration, target, now=self.observer.clock(), limits=limits,
+                                   input_limits=input_limits, measure=impulses == 0)
             self._journal("decision", "look", decision.reason, decision.detail, act=decision.act,
                           read_seq=read.observation.seq)
             seen = orientation[:2]
@@ -2151,7 +2155,7 @@ class ScreenControl:
             if not decision.act:
                 return result("aligned" if decision.reason == "within_tolerance" else "refused", decision.reason,
                               seen, remaining)
-            if impulses >= limits.max_impulses:
+            if impulses >= limits.max_impulses or (main_done and corrections >= limits.max_corrections):
                 return result("unaligned", "max_impulses", seen, remaining)
             try:
                 report = self.inputs.run(decision.plan)
@@ -2164,6 +2168,9 @@ class ScreenControl:
                 raise
             self.last_input = report
             impulses += 1
+            if decision.reason != "measure":
+                corrections += main_done
+                main_done = True
             pending = after_look_input(decision.expectation, ended_at=report.ended_at, settle=self.look_settle)
             self._journal("input", "look", decision.reason, f"{decision.dx} et {decision.dy} counts",
                           at=report.ended_at)
@@ -2334,7 +2341,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
 
 SESSION_HELP = (
     "maintain [pause_exit|f3_open|park]   un cycle d'entretien (au plus une entrée), relecture et preuve",
-    "look <lacet°> <tangage°>             regard par impulsions bornées, chacune prouvée par F3",
+    "look <lacet°> <tangage°>             regard en un mouvement, prouvé par F3",
     "open | close                         coffre visé / fermeture, par Engine.propose (même circuit de validation)",
     "sleep                                coucher dans le lit autorisé visé, de nuit établie (clic droit, par "
     "Engine.propose) ; attend ensuite le réveil, lectures seules",
@@ -2530,7 +2537,7 @@ class SkyLook:
 
 def look_for_sky(control, desktop, origin, *, pitch=RAISED_PITCH, budget=None, read_before=None):
     """Lève le regard, lit le ciel sur une rafale neuve, puis revient à ``origin = (lacet, tangage)`` : **trois**
-    étapes bornées, chaque mouvement par ``ScreenControl.look_by`` (impulsions vérifiées par F3, même circuit
+    étapes bornées, chaque mouvement par ``ScreenControl.look_by`` (un mouvement continu vérifié par F3, même circuit
     d'entrées : garde, focus, F8, relâchement), chaque lecture distincte après le mouvement. Durée totale mesurée et
     bornée : au-delà de ``read_before`` s le ciel n'est plus lu (retour immédiat), au-delà de ``budget`` s le verdict
     est ``too_slow`` (aucun clic ensuite). F8 et perte de focus (``InputAborted``, ``Stopped``) remontent après le
@@ -2539,12 +2546,10 @@ def look_for_sky(control, desktop, origin, *, pitch=RAISED_PITCH, budget=None, r
     read_before = SKY_READ_BEFORE if read_before is None else read_before
     clock = control.inputs.clock
     started = clock()
-    limits = replace(control.limits, look_max_counts=SKY_LOOK_COUNTS,
-                     look_max_seconds=control.limits.look_step_seconds * SKY_LOOK_COUNTS)
     desktop.check_stop()
     control.guard()
     status, reason, sky, read = "failed", "", None, None
-    raised = control.look_by(0.0, min(0.0, pitch - origin[1]), input_limits=limits)
+    raised = control.look_by(0.0, min(0.0, pitch - origin[1]))
     if raised.status != "aligned":
         reason = f"regard levé non obtenu ({raised.status} : {raised.reason})"
     elif clock() - started > read_before:
@@ -2559,14 +2564,14 @@ def look_for_sky(control, desktop, origin, *, pitch=RAISED_PITCH, budget=None, r
         else:
             sky, reason = read.sky, read.reason
             status = {"nuit": "night", "jour": "day"}.get(sky, "undecided")
-    restored = _look_back(control, origin, limits)
+    restored = _look_back(control, origin)
     seconds = clock() - started
     if seconds > budget and status == "night":
         status, reason = "too_slow", f"durée du regard levé {seconds:.1f} s au-delà de {budget:g} s"
     return SkyLook(status, reason, seconds, restored, budget, read)
 
 
-def _look_back(control, origin, limits):
+def _look_back(control, origin):
     """Retour sur l'orientation d'origine depuis l'orientation relue par F3 ; vrai si le regard est aligné. Jamais
     de renvoi sur un échec : le moteur refusera ensuite faute de lit visé relu."""
     try:
@@ -2578,8 +2583,7 @@ def _look_back(control, origin, limits):
     orientation, _ = f3_orientation(read)
     if orientation is None:
         return False
-    back = control.look_by(angle_difference(origin[0], orientation[0]), origin[1] - orientation[1],
-                           input_limits=limits)
+    back = control.look_by(angle_difference(origin[0], orientation[0]), origin[1] - orientation[1])
     return back.status == "aligned"
 
 

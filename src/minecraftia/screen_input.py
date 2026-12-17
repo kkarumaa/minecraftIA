@@ -231,6 +231,8 @@ class InputLimits:
     look_max_counts: int = 12  # counts de souris par axe (RULES["look"])
     look_step_seconds: float = 0.01  # s par pas de déplacement relatif
     look_max_seconds: float = 0.12  # s, durée totale d'une impulsion de regard
+    move_step_counts: int = 24  # counts de souris au plus par axe et par événement d'un mouvement de regard continu
+    move_max_counts: int = 3600  # counts de souris par axe d'un mouvement continu (150 pas de 24 counts = 1,5 s)
 
     def __post_init__(self):
         times = (self.world_max_age, self.menu_max_age, self.max_hold, self.tap_hold, self.max_modifier_hold,
@@ -238,6 +240,11 @@ class InputLimits:
         if (not all(_seconds(value) for value in times) or not _int(self.menu_min_frames)
                 or self.menu_min_frames < 2 or not _int(self.look_max_counts) or self.look_max_counts < 1):
             raise InputRefused("invalid_limits", "Bornes d'entrée invalides : durées positives, au moins 2 trames.")
+        if (not _int(self.move_step_counts) or self.move_step_counts < 1 or not _int(self.move_max_counts)
+                or self.move_max_counts < self.move_step_counts
+                or math.ceil(self.move_max_counts / self.move_step_counts) * self.look_step_seconds
+                > self.max_plan_seconds + 1e-9):
+            raise InputRefused("invalid_limits", "Bornes du mouvement de regard invalides (pas, amplitude, durée).")
         if (self.world_max_age > MAX_AGE or self.menu_max_age > self.world_max_age
                 or not MIN_HOLD <= self.tap_hold <= self.max_hold <= self.max_modifier_hold
                 or self.max_modifier_hold > self.max_plan_seconds or self.max_plan_seconds > HARD_MAX_PLAN_SECONDS
@@ -468,6 +475,27 @@ def plan_pulse_look(dx, dy, *, profile=None, limits=DEFAULT_LIMITS):
     return validate_plan(plan, limits)
 
 
+def plan_smooth_look(dx, dy, *, profile=None, limits=DEFAULT_LIMITS):
+    """Mouvement de regard **continu** (« Regard en un mouvement ») : ``dx`` vers la droite, ``dy`` vers le bas, en
+    counts de souris, émis en quelques sous-pas rapprochés d'au plus ``limits.move_step_counts`` counts dominants,
+    **sans lecture entre eux**. Le plan reste une seule action bornée : |d| ≤ ``limits.move_max_counts`` (refus
+    ``look_too_large`` avant toute entrée), durée ``sous-pas * look_step_seconds`` ≤ ``max_plan_seconds`` ; la garde
+    de l'exécuteur (focus, fichier d'arrêt, F8) joue avant et après **chaque** sous-pas. Mêmes exigences sur le
+    profil que ``plan_pulse_look`` (sensibilité et entrée brute connues)."""
+    if not (_int(dx) and _int(dy)) or (dx == 0 and dy == 0):
+        raise InputRefused("invalid_look", "Regard : deltas entiers non tous nuls attendus.")
+    if abs(dx) > limits.move_max_counts or abs(dy) > limits.move_max_counts:
+        raise InputRefused("look_too_large", f"Regard : |dx| et |dy| ≤ {limits.move_max_counts}.")
+    if profile is not None:
+        if not isinstance(profile, ClientProfile) or not (profile.mouse_sensitivity.ok and profile.raw_mouse_input.ok):
+            raise InputRefused("unknown_mouse_settings", "Sensibilité ou entrée brute inconnue : regard retiré.")
+    count = math.ceil(max(abs(dx), abs(dy)) / limits.move_step_counts)
+    steps = tuple(InputStep(StepKind.MOVE_REL, dx=sx, dy=sy, seconds=limits.look_step_seconds)
+                  for sx, sy in motion_steps(dx, dy, count))
+    plan = InputPlan(steps, count * limits.look_step_seconds, "look", PlanScope.WORLD)
+    return validate_plan(plan, limits)
+
+
 def plan_move_to(point, size, *, label="move_to", limits=DEFAULT_LIMITS):
     """Déplacement absolu du curseur système vers ``point`` (pixels client), sans touche ni bouton."""
     if (not isinstance(point, (tuple, list)) or len(point) != 2 or not all(_int(v) for v in point)
@@ -519,5 +547,6 @@ __all__ = [
     "FixedKeys", "HoldAnalysis", "InputLimits", "InputPlan", "InputRefused", "InputStep", "PlanScope",
     "StepKind", "analyze_holds", "button_down", "button_up", "held_after", "key_down", "key_up", "motion_steps",
     "plan_click", "plan_fixed_keytap", "plan_keytap", "plan_move_to", "plan_pulse_look", "plan_shift_click",
-    "press", "release", "release_steps", "require_fresh", "resolve_binding", "validate_plan", "wait",
+    "plan_smooth_look", "press", "release", "release_steps", "require_fresh", "resolve_binding", "validate_plan",
+    "wait",
 ]

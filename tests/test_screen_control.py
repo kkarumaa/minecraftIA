@@ -41,6 +41,7 @@ from minecraftia.screen_aim import GainSource
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import (
     LEFT_BUTTON,
+    InputLimits,
     InputPlan,
     InputRefused,
     key_down,
@@ -1597,14 +1598,14 @@ class LookCase(unittest.TestCase):
 
 
 class TestLook(LookCase):
-    def test_estimated_gain_then_measured_gain_drives_the_next_impulse(self):
+    def test_estimated_gain_drives_the_one_movement_and_the_proof_measures_it(self):
         self.build()
         self.assertEqual(self.control.calibration().yaw.source, GainSource.ESTIMATED)
         result = self.control.look_by(3.0, -2.0)
         self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"))
-        self.assertGreaterEqual(result.impulses, 2)
-        # Gain estimé : 3 degrés / 0,15 = 20 counts, bornés à 12.
-        self.assertEqual(self.impulses()[0], "12 et -12 counts")
+        # Gain estimé : 3 degrés / 0,15 = 20 counts, 2 degrés / 0,15 = 13 counts : un seul mouvement les émet.
+        self.assertEqual(result.impulses, 1)
+        self.assertEqual(self.impulses()[0], "20 et -13 counts")
         aim = self.control.aim
         self.assertEqual((aim.yaw.source, aim.pitch.source), (GainSource.MEASURED, GainSource.MEASURED))
         self.assertAlmostEqual(aim.yaw.degrees_per_count, 0.135, delta=0.004)  # mesuré par F3, pas l'estimé 0,15
@@ -1616,14 +1617,15 @@ class TestLook(LookCase):
         self.assertAlmostEqual(self.camera.pitch, 28.0, delta=0.5)
         self.assertEqual(self.desktop.down, set())
 
-    def test_the_second_impulse_uses_the_measured_gain(self):
+    def test_a_large_turn_with_an_estimated_gain_measures_first_then_moves_once_on_the_measured_gain(self):
         self.build()
-        self.control.look_by(3.0, 0.0)
+        result = self.control.look_by(30.0, 0.0)
+        self.assertEqual((result.status, result.reason, result.impulses), ("aligned", "within_tolerance", 2))
         first, second = (int(text.split()[0]) for text in self.impulses()[:2])
-        self.assertEqual(first, 12)
-        measured = round(1.4 / 0.1333)  # reste ~1,4 degré, gain mesuré ~0,133 : 10 ou 11 counts, pas 9 (estimé)
+        self.assertEqual(first, round(10.0 / 0.15))  # mouvement de mesure borné à 10 degrés, gain estimé
+        measured = round(21.0 / 0.135)  # le reste (~21 degrés) se règle sur le gain mesuré, pas sur l'estimé (140)
         self.assertIn(second, (measured - 1, measured, measured + 1))
-        self.assertGreater(second, 9)
+        self.assertEqual(self.control.aim.yaw.source, GainSource.MEASURED)
 
     def test_a_non_distinct_read_is_reread_without_a_second_impulse(self):
         import runtime.screen_control as module
@@ -1663,14 +1665,14 @@ class TestLook(LookCase):
         self.build(deliver=False)
         first = self.control.look_by(3.0, 0.0)
         self.assertEqual((first.status, first.reason, first.impulses), ("unverified", "raw_input_not_delivered", 1))
-        self.assertEqual(len(self.moves()), 12)  # une seule impulsion, aucune répétition automatique
+        self.assertEqual(len(self.moves()), 1)  # un seul mouvement (20 counts, un sous-pas), aucune répétition
         self.assertEqual(self.control.aim.undelivered, 1)
         second = self.control.look_by(3.0, 0.0)
         self.assertEqual((second.status, second.reason), ("unverified", "raw_input_not_delivered"))
-        self.assertEqual(len(self.moves()), 24)
+        self.assertEqual(len(self.moves()), 2)
         third = self.control.look_by(3.0, 0.0)  # regard retiré pour ce profil : plus aucune entrée
         self.assertEqual((third.status, third.reason, third.impulses), ("refused", "raw_input_not_delivered", 0))
-        self.assertEqual(len(self.moves()), 24)
+        self.assertEqual(len(self.moves()), 2)
 
     def test_unreadable_f3_refuses_the_look_without_any_input(self):
         self.build()
@@ -1690,7 +1692,7 @@ class TestLook(LookCase):
         self.camera.publish = lose_f3
         result = self.control.look_by(3.0, 0.0)
         self.assertEqual((result.status, result.reason, result.impulses), ("unverified", "f3_closed", 1))
-        self.assertEqual(len(self.moves()), 12)
+        self.assertEqual(len(self.moves()), 1)
 
     def test_unknown_mouse_settings_remove_the_look(self):
         self.build(profile=fx.fictive_profile())
@@ -1714,11 +1716,14 @@ class TestLook(LookCase):
         self.assertEqual((self.control.last_look.status, self.control.last_look.reason),
                          ("interrupted", "stopped"))
 
-    def test_the_impulse_budget_is_bounded(self):
+    def test_the_movement_budget_is_bounded(self):
         from minecraftia.screen_aim import AimLimits
-        self.build()
-        result = self.control.look_by(20.0, 0.0, limits=AimLimits(max_impulses=2))
-        self.assertEqual((result.status, result.reason, result.impulses), ("unaligned", "max_impulses", 2))
+        self.build(gain=(0.135 * 1.2, 0.135))  # gain réel 20 % au-dessus de l'estimé
+        result = self.control.look_by(15.0, 0.0, limits=AimLimits(max_corrections=0))
+        self.assertEqual((result.status, result.reason, result.impulses), ("unaligned", "max_impulses", 1))
+        self.build(gain=(0.135 * 1.2, 0.135))
+        result = self.control.look_by(15.0, 0.0, limits=AimLimits(max_impulses=1))
+        self.assertEqual((result.status, result.reason, result.impulses), ("unaligned", "max_impulses", 1))
 
     def test_pitch_beyond_the_stop_is_refused(self):
         self.build()
@@ -1762,6 +1767,182 @@ class TestLook(LookCase):
             save_aim(None, None)  # sans chemin, rien n'est écrit
             self.build(aim_path=path)
             self.assertEqual(self.control.calibration().yaw.source, GainSource.ESTIMATED)
+
+
+def measured_calibration(profile=QWERTY, yaw=0.135, pitch=0.135):
+    from minecraftia.screen_aim import AimCalibration, AxisGain, calibration_key
+    return AimCalibration(calibration_key(profile), AxisGain(yaw, GainSource.MEASURED, (yaw,)),
+                          AxisGain(pitch, GainSource.MEASURED, (pitch,)))
+
+
+class TestSingleMovement(LookCase):
+    """« Regard en un mouvement » : un seul mouvement continu calculé par le gain, une lecture, au plus deux
+    corrections. Mesures en simulation (horloge simulée) : lectures F3 et durée."""
+
+    def build(self, *, calibrated=True, **kwargs):
+        control = super().build(**kwargs)
+        if calibrated:
+            control.aim = measured_calibration(kwargs.get("profile", QWERTY))
+        self.reads = 0
+        original = control._read_for_maintenance
+
+        def counted(*args, **options):
+            self.reads += 1
+            return original(*args, **options)
+        control._read_for_maintenance = counted
+        return control
+
+    def turn(self, dyaw, dpitch=0.0, **options):
+        started = self.clock()
+        result = self.control.look_by(dyaw, dpitch, **options)
+        return result, self.clock() - started
+
+    def test_a_right_gain_turns_90_degrees_in_one_movement_and_one_proof_read(self):
+        self.build()
+        result, seconds = self.turn(90.0)
+        self.assertEqual((result.status, result.reason, result.impulses), ("aligned", "within_tolerance", 1))
+        self.assertEqual(self.reads, 2)  # lecture initiale + une seule lecture après le mouvement
+        self.assertEqual(self.impulses(), ["667 et 0 counts"])
+        self.assertEqual(len(self.moves()), 28)  # 667 counts en sous-pas de 24 counts, sans lecture entre eux
+        grabs_between = [e[0] for e in self.log]
+        self.assertEqual(grabs_between.count("grab"), 1)  # une seule capture de confirmation, avant le premier sous-pas
+        self.assertAlmostEqual(self.camera.yaw, 0.0, delta=0.5)
+        self.assertEqual(self.desktop.down, set())
+        print(f"\n[mesure] 90 degres, gain juste : {self.reads} lectures, {seconds:.2f} s simulees")
+
+    def test_a_half_turn_stays_one_bounded_movement_by_the_short_path(self):
+        self.build()
+        result, seconds = self.turn(180.0)
+        self.assertEqual((result.status, result.impulses), ("aligned", 1))
+        self.assertEqual(self.reads, 2)
+        self.assertAlmostEqual(self.camera.yaw, 90.0, delta=0.5)  # -90 + 180, borné à un seul mouvement
+        print(f"\n[mesure] 180 degres, gain juste : {self.reads} lectures, {seconds:.2f} s simulees")
+
+    def test_the_yaw_around_180_takes_the_short_way(self):
+        self.build()
+        self.camera.yaw = 170.0
+        self.camera.publish()
+        result, _ = self.turn(40.0)  # 170 -> -150 : par +180, pas par -320
+        self.assertEqual((result.status, result.impulses), ("aligned", 1))
+        self.assertTrue(all(move[0] >= 0 for move in self.camera.moves))
+        self.assertAlmostEqual(self.camera.yaw, -150.0, delta=0.5)
+        self.build()
+        self.camera.yaw = -170.0
+        self.camera.publish()
+        result, _ = self.turn(-40.0)
+        self.assertEqual((result.status, result.impulses), ("aligned", 1))
+        self.assertTrue(all(move[0] <= 0 for move in self.camera.moves))
+        self.assertAlmostEqual(self.camera.yaw, 150.0, delta=0.5)
+
+    def test_a_wrong_gain_by_10_to_20_percent_takes_one_or_two_corrections(self):
+        for factor, most in ((1.1, 2), (0.9, 2), (1.2, 3), (0.8, 3)):
+            with self.subTest(factor=factor):
+                self.build(gain=(0.135 * factor, 0.135))
+                result, seconds = self.turn(90.0)
+                self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"))
+                self.assertGreaterEqual(result.impulses, 2)
+                self.assertLessEqual(result.impulses, most)  # le mouvement puis 1 à 2 corrections
+                self.assertEqual(self.reads, 1 + result.impulses)  # une lecture après chaque mouvement
+                self.assertAlmostEqual(self.camera.yaw, 0.0, delta=0.5)
+                print(f"\n[mesure] 90 degres, gain faux x{factor} : {result.impulses} mouvements, {self.reads} "
+                      f"lectures, {seconds:.2f} s simulees")
+
+    def test_the_corrections_are_short(self):
+        self.build(gain=(0.135 * 1.1, 0.135))
+        self.turn(90.0)
+        counts = [int(text.split()[0]) for text in self.impulses()]
+        self.assertGreater(counts[0], 600)
+        self.assertTrue(all(abs(count) < 150 for count in counts[1:]))
+
+    def test_it_fails_after_two_corrections_without_a_fourth_movement(self):
+        multipliers = iter((1.25, 0.9, 1.15, 1.0, 1.0))  # une caméra dont le gain change à chaque mouvement
+        self.build()
+        started, real_call = [], self.camera.__call__
+
+        def changing(event):
+            if event[0] == "move":
+                key = len([e for e in self.control.journal if e.kind == "decision"])
+                if key not in started:  # premier sous-pas d'un nouveau mouvement
+                    started.append(key)
+                    self.camera.gain = (0.135 * next(multipliers), 0.135)
+            real_call(event)
+        self.desktop.on_input = changing
+        result, _ = self.turn(90.0)
+        self.assertEqual((result.status, result.reason), ("unaligned", "max_impulses"))
+        self.assertEqual(result.impulses, 3)  # le mouvement et deux corrections, jamais un quatrième
+        self.assertEqual(self.desktop.down, set())
+
+    def test_an_unproven_movement_is_uncertain_and_never_resent(self):
+        self.build(deliver=False)
+        result, _ = self.turn(90.0)
+        self.assertEqual((result.status, result.impulses), ("unverified", 1))
+        self.assertEqual(len(self.moves()), 28)
+
+    def test_focus_lost_between_two_sub_steps_stops_and_releases(self):
+        self.build()
+        self.desktop.lost_focus_at = self.clock() + 0.1  # au milieu du mouvement (28 sous-pas de 10 ms)
+        with self.assertRaises(InputAborted) as caught:
+            self.turn(90.0)
+        self.assertEqual(caught.exception.code, "focus_lost")
+        self.assertTrue(caught.exception.emitted)
+        self.assertTrue(0 < len(self.moves()) < 28)
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.inputs.holds.owned(), ())
+        self.assertEqual(self.control.last_look.status, "interrupted")
+
+    def test_the_stop_file_between_two_sub_steps_stops_and_releases(self):
+        self.build()
+        sent = []
+
+        def stop_after_five(event):
+            self.camera(event)
+            if event[0] == "move":
+                sent.append(event)
+                self.desktop.stop_file = len(sent) >= 5
+        self.desktop.on_input = stop_after_five
+        with self.assertRaises(InputStopped):
+            self.turn(90.0)
+        self.assertEqual(len(self.moves()), 5)
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual(self.control.last_look.reason, "stopped")
+
+    def test_an_amplitude_beyond_the_bound_is_refused_before_any_input(self):
+        from minecraftia.screen_aim import AimLimits
+        self.build()
+        result, _ = self.turn(90.0, limits=AimLimits(max_move_degrees=60.0))
+        self.assertEqual((result.status, result.reason, result.impulses), ("refused", "move_too_large", 0))
+        self.assertEqual(self.moves(), [])
+        result, _ = self.turn(90.0, input_limits=InputLimits(move_max_counts=240))
+        self.assertEqual((result.status, result.reason, result.impulses), ("refused", "move_too_large", 0))
+        self.assertEqual(self.moves(), [])
+        self.assertEqual(self.reads, 2)
+
+    def test_the_movement_bounds_are_validated(self):
+        for bad in ({"move_step_counts": 0}, {"move_max_counts": 10}, {"move_max_counts": 100000}):
+            with self.assertRaises(InputRefused):
+                InputLimits(**bad)
+
+    def test_the_tolerance_is_not_widened_and_a_small_residual_is_corrected(self):
+        self.build(gain=(0.135 * 1.02, 0.135))  # 2 % : 1,8 degré d'écart sur 90 degrés
+        result, _ = self.turn(90.0)
+        self.assertEqual(result.status, "aligned")
+        self.assertLessEqual(abs(self.camera.yaw), 0.5)
+        self.assertEqual(result.impulses, 2)
+
+    def test_pitch_and_yaw_move_together_in_one_movement(self):
+        self.build()
+        result, _ = self.turn(60.0, -40.0)
+        self.assertEqual((result.status, result.impulses), ("aligned", 1))
+        self.assertAlmostEqual(self.camera.pitch, -10.0, delta=0.5)
+
+    def test_an_estimated_gain_measures_first_then_moves_once(self):
+        self.build(calibrated=False)
+        result, seconds = self.turn(90.0)
+        self.assertEqual(result.status, "aligned")
+        self.assertEqual(result.impulses, 2)  # mesure (10 degrés) puis le mouvement unique sur le gain mesuré
+        self.assertEqual(self.impulses()[0], "67 et 0 counts")
+        self.assertEqual(self.reads, 3)
+        print(f"\n[mesure] 90 degres, gain estime (mesure d'abord) : {self.reads} lectures, {seconds:.2f} s simulees")
 
 
 class TestFactory(unittest.TestCase):

@@ -186,10 +186,10 @@ class TestRaisedLookSleep(SkyCase):
         self.assertEqual(len(self.clicks()), 1)
         self.assertEqual(self.effects, ["sleep"])
         # deux mouvements seulement : lever (négatif = vers le haut) puis revenir exactement sur le tangage d'origine
-        (_, raise_by, limits), (_, back_by, _) = self.looks
+        (_, raise_by, bound), (_, back_by, _) = self.looks
         self.assertAlmostEqual(raise_by, RAISED_PITCH - BED_SPEC.pitch, places=3)
         self.assertAlmostEqual(back_by, BED_SPEC.pitch - RAISED_PITCH, delta=0.2)
-        self.assertEqual(limits.look_max_counts, 48)
+        self.assertIsNone(bound)  # aucune borne d'entrée particulière : un mouvement continu, mêmes bornes de session
         self.assertEqual(self.desktop.down, set())
         self.assertIsNone(self.control.observer.sky_night)  # la nuit lue n'est retenue que pour ce clic
 
@@ -620,19 +620,46 @@ class TestSkyAttestation(SkyCase):
         self.assertLessEqual(RAISED_PITCH, MIN_RAISED_PITCH)
 
 
-class TestLookWithLargerPulses(sc.LookCase):
-    def test_a_larger_pulse_bound_is_taken_only_when_given_and_the_circuit_is_unchanged(self):
-        self.build()
-        limits = dataclasses.replace(self.control.limits, look_max_counts=48, look_max_seconds=0.48)
-        result = self.control.look_by(0.0, 12.0, input_limits=limits)
-        self.assertEqual(result.status, "aligned")
-        self.assertEqual(self.impulses()[0], "0 et 48 counts")  # 12 counts sans ``input_limits``
-        self.assertEqual(self.desktop.down, set())
+class TestRaisedLookInOneMovement(sc.LookCase):
+    """Le regard levé de ``sleep`` et son retour par le vrai ``look_by`` (simulation) : un mouvement continu chacun."""
 
-    def test_the_session_bound_is_unchanged_by_default(self):
+    def build(self, **options):
+        control = super().build(**options)
+        control.aim = sc.measured_calibration()
+        self.reads = 0
+        original = control._read_for_maintenance
+
+        def counted(*args, **kwargs):
+            self.reads += 1
+            return original(*args, **kwargs)
+        control._read_for_maintenance = counted
+        return control
+
+    def test_raise_and_return_are_one_movement_and_one_proof_read_each(self):
+        self.build()
+        started = self.clock()
+        raised = self.control.look_by(0.0, RAISED_PITCH - sc.LOOK_SPEC.pitch)
+        self.assertEqual((raised.status, raised.impulses), ("aligned", 1))
+        self.assertAlmostEqual(self.camera.pitch, RAISED_PITCH, delta=0.5)
+        back = self.control.look_by(0.0, sc.LOOK_SPEC.pitch - self.camera.pitch)
+        self.assertEqual((back.status, back.impulses), ("aligned", 1))
+        self.assertAlmostEqual(self.camera.pitch, sc.LOOK_SPEC.pitch, delta=0.5)
+        self.assertEqual(self.reads, 4)  # lecture initiale + preuve, deux fois
+        self.assertEqual(len(self.impulses()), 2)
+        self.assertEqual(self.desktop.down, set())
+        print(f"\n[mesure] regard leve de sleep aller-retour : {self.reads} lectures F3, "
+              f"{self.clock() - started:.2f} s simulees (hors lecture du ciel)")
+
+    def test_the_session_bounds_apply_and_a_larger_step_is_taken_only_when_given(self):
+        from minecraftia.screen_input import InputLimits
         self.build()
         self.control.look_by(0.0, 12.0)
-        self.assertEqual(self.impulses()[0], "0 et 12 counts")
+        self.assertEqual(self.impulses()[0], "0 et 89 counts")
+        self.assertEqual(len(self.moves()), 4)  # sous-pas de 24 counts au plus
+        self.build()
+        self.control.look_by(0.0, 12.0, input_limits=InputLimits(move_step_counts=48))
+        self.assertEqual(len(self.moves()), 2)
+        self.assertEqual(self.desktop.down, set())
 
 
 if __name__ == "__main__":
