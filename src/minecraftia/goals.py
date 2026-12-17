@@ -70,7 +70,7 @@ EVIDENCE_STEPS = 60  # pas conservés au plus dans le compte rendu
 PREFERRED_FUEL = "minecraft:coal"
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
 # Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
-NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable")
+NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable", "not_at_origin")
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 
@@ -558,7 +558,8 @@ class GoalRun:
             return self._finish(self._close_on_block(stop))
         except Uncertain as error:  # lecture impossible ou arrêt d'urgence : aucun pas n'est repris
             code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
-            reason = code if code in ("stopped", "focus_lost") else "observation_unavailable"
+            reason = code if code in ("stopped", "focus_lost") else getattr(error, "goal_reason", "") or \
+                "observation_unavailable"  # ``not_at_origin`` : vue de jeu hors de l'origine, aucun déplacement tenté
             return self._finish(_Stop("blocked", reason, detail=str(error)))
         return None
 

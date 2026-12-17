@@ -508,6 +508,22 @@ class LeftoverMenuTests(unittest.TestCase):
         self.assertEqual(report.status, "succeeded", report.to_dict())
         self.assertEqual(env.log[0][0], "close")
 
+    def test_a_start_refused_off_origin_after_the_close_is_blocked_not_at_origin_without_any_move(self):
+        from minecraftia.engine import NotAtOrigin
+        env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
+        real = env.observe
+
+        def observe():
+            if env.screen == "jeu":  # lecture neuve en vue de jeu : le moteur refuse le démarrage hors de l'origine
+                raise NotAtOrigin("hors origine")
+            return real()
+
+        env.observe = observe
+        report = run_goal(env, self.SMELT)
+        self.assertEqual((report.status, report.reason), ("blocked", "not_at_origin"))
+        self.assertEqual([name for name, _ in env.log], ["close"])
+        self.assertNotIn("close_on_block", report.evidence)
+
     def test_a_carried_stack_refuses_the_goal_without_any_input(self):
         env = SimEnv(chest=[(RAW, 8), (COAL, 5)]).leave_open("furnace", FURNACE)
         env.cursor_empty = False

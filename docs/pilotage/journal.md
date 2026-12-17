@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Menu resté ouvert hors de l’origine
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Fermer le menu resté ouvert au démarrage quand le joueur est hors de l’origine (demande du joueur).
+- **Réalisé** — `Engine.observe` tolère un menu fermable (coffre, établi, four, inventaire) hors de l’origine ou sans position lue ; un seul `close`, puis la règle de démarrage s’applique à une lecture neuve : `blocked` `not_at_origin` (motif additif, aussi en vue de jeu hors de l’origine sans menu). Relecture du chef de projet : la tolérance permettait un `transfer` dans un coffre ouvert hors de l’origine avant le démarrage ; `Engine.propose` refuse désormais toute action autre que `close` dans ce cas. Reprise `resume` couverte ; `close_on_block` non concerné.
+- **Vérifications** — Simulation : ruff propre, unittest 2361 OK (2 ignorés), compileall OK, git diff --check propre. Pas d’essai en jeu.
+- **Décisions** — Le démarrage reste exigé à l’origine ; aucun déplacement.
+- **Non terminé / blocages** — Qualification en jeu (coffre puis four laissés ouverts, joueur déplacé) ; commit non poussé.
+- **Passation** — Prochaines étapes d’`etat.md`.
+
 ## 2026-12-17 — Compte rendu `stopped` rendu par le même serveur
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.

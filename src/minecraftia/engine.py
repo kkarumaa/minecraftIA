@@ -102,6 +102,13 @@ class Stopped(Uncertain):
     """The backend stop latch is set."""
 
 
+class NotAtOrigin(Uncertain):
+    """Le démarrage exige l'origine configurée : le joueur est en vue de jeu hors de l'origine. ``goal_reason`` est
+    le motif additif lu par l'exécuteur de buts (``not_at_origin``) ; sans ``code``, le protocole est inchangé."""
+
+    goal_reason = "not_at_origin"
+
+
 def refused_before_input(error):
     """Vrai si ``error`` (levée par ``backend.execute``) prouve qu'**aucune entrée n'a été émise** : un refus de plan ou
     de garde (``InputRefused``) ou un plan interrompu avant sa première entrée (``InputAborted`` dont ``emitted`` est
@@ -467,6 +474,8 @@ class Engine:
         self.latest = None
         self.pending = None
         self.started = False
+        self._closing = False  # une fermeture (``close``) est en cours de proposition ou de réconciliation
+        self._leftover_seen = False  # un menu fermable a été toléré hors de l'origine (démarrage en attente)
         self.mission_checkpoints = {}
         self.opened = None  # ``(type, bloc)`` de l'établi ou du four ouvert **par le moteur** (E8.5 lot 1)
         self._proposed = None  # action de la proposition en cours, pour suivre ``opened``
@@ -542,10 +551,17 @@ class Engine:
             check_state(self.config, state.reading)
             leftover = self.closable_menu(state)
             position = state.reading.position
-            # Menu d'établi ou de four resté ouvert : F3 est recouvert (position inconnue), l'origine se vérifie après
-            # sa fermeture par la sous-mission (``close``, même circuit de validation) ; le démarrage reste en attente.
-            if leftover and position is None:
+            # Menu fermable resté ouvert (établi, four, inventaire, coffre) : lu sans exiger l'origine (position
+            # inconnue sous F3 recouvert, ou joueur hors de l'origine). Seul ``close`` est offert, par le même
+            # circuit de validation ; l'origine se vérifie sur une lecture neuve en vue de jeu, après la fermeture.
+            off = position is not None and math.dist(position, self.config.zone.origin) > ORIGIN_ERROR
+            if (leftover or state.reading.screen == "coffre" and self.permits("close")) and (position is None or off):
+                self._leftover_seen = True
                 return state
+            if state.reading.screen == "jeu" and off:
+                if self._closing and self._leftover_seen:  # preuve de la fermeture : retour en vue de jeu, hors origine
+                    return state
+                raise NotAtOrigin("Le démarrage exige la vue de jeu à l’origine configurée.")
             if (state.reading.screen not in ("jeu", "coffre") and not leftover
                     or math.dist(position, self.config.zone.origin) > ORIGIN_ERROR):
                 raise Uncertain("Le démarrage exige la vue de jeu à l’origine configurée.")
@@ -601,6 +617,15 @@ class Engine:
         return self.backend.read_smelt_status()
 
     def propose(self, name, args, observation, *, before_execute=None, internal=False):
+        self._closing = name == "close"
+        try:
+            return self._propose(name, args, observation, before_execute=before_execute, internal=internal)
+        finally:
+            self._closing = False
+            if self.pending is None:
+                self._leftover_seen = False
+
+    def _propose(self, name, args, observation, *, before_execute=None, internal=False):
         def authorize():
             if self.pending is not None:
                 raise Uncertain("Réconcilier l’effet incertain avant toute autre action.")
@@ -612,6 +637,9 @@ class Engine:
                     or not 0 <= time.monotonic() - observation.captured_at <= MAX_AGE):
                 raise Uncertain("Une lecture récente de la session est nécessaire.")
             before = self.observe()
+            if not self.started and self._leftover_seen and name != "close":
+                raise Uncertain("Avant le démarrage, hors de l’origine ou sans position lue, "
+                                "seule la fermeture du menu est permise.")
             if not same_evidence(observation, before):
                 raise Uncertain("L’état a changé depuis la proposition.")
             action = plan_observed(self.config, before, name, parameters(name, args), self.opened)
@@ -678,11 +706,15 @@ class Engine:
             prepare = getattr(self.backend, "before_reconcile", None)
             if prepare is not None:  # lecture et stationnement du pointeur seulement : jamais de renvoi
                 prepare()
+            self._closing = self.pending[1].label == "close"
             observation = self.confirm(*self.pending)
         except (ValueError, RuntimeError, OSError) as exc:
             return {"status": "uncertain", "reason": str(exc)}
+        finally:
+            self._closing = False
         _, action = self.pending
         self.pending = None
+        self._leftover_seen = False
         self._track_opened(action)
         released = getattr(self.backend, "after_reconcile", None)
         if released is not None:  # la preuve des deux inventaires libère aussi l'attente propre au backend

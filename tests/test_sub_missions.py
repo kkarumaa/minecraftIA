@@ -647,6 +647,155 @@ class TestDirect(Fixture, unittest.TestCase):
         self.assertEqual(rig.sim.executed[0][0], "close")
         self.assertEqual(rig.session.request_status("sub")["result"]["report"]["reason"], "goal_reached")
 
+    OFF_ORIGIN = (102.5, 65.0, 100.5)  # dans la zone, à 2 blocs de l'origine configurée
+
+    def leave_menu_open(self, menu, *, off_origin=True, **world):
+        """Rig dont le menu ``menu`` est resté ouvert au démarrage (F3 lisible), joueur hors de l'origine ou non."""
+        self.database = self.database.with_name(f"worlds{len(getattr(self, 'rigs', []))}.sqlite3")  # mémoire neuve
+        rig = self.rig(chest=SMELT_STOCK, **world)
+        sim = rig.sim
+        if off_origin:
+            sim.reading = dataclasses.replace(sim.reading, position=self.OFF_ORIGIN)
+        if menu == "chest":
+            sim.open_chest = CHEST
+            sim.reading = dataclasses.replace(sim.reading, screen="coffre")
+        elif menu == "inventory":
+            sim.reading = dataclasses.replace(sim.reading, screen="autre")
+            sim.menu_override = "inventory"
+            real = sim.execute
+
+            def execute(action, before):
+                real(action, before)
+                if action.label == "close":
+                    sim.menu_override, sim.reading = None, dataclasses.replace(sim.reading, screen="jeu")
+            sim.execute = execute
+        else:
+            sim.station = ("crafting_table" if menu == "crafting" else "furnace", None)
+        return rig
+
+    def drive(self, rig, goal=SMELT, steps=40):
+        self.start(rig, goal)
+        for _ in range(steps):
+            rig.session.run_sub_mission_step()
+            if not rig.session.busy():
+                break
+        return rig.session.request_status("sub")["result"]["report"]
+
+    def test_a_menu_left_open_off_origin_is_closed_then_the_goal_is_blocked_not_at_origin(self):
+        for menu in ("chest", "crafting", "furnace", "inventory"):
+            with self.subTest(menu=menu):
+                rig = self.leave_menu_open(menu)
+                report = self.drive(rig)
+                self.assertEqual((report["status"], report["reason"]), ("blocked", "not_at_origin"))
+                self.assertEqual([name for name, _ in rig.sim.executed], ["close"])  # un seul close, aucun déplacement
+                self.assertEqual(report["actions_used"], 1)
+                self.assertFalse(rig.engine.started)
+                names = [step["name"] for step in report["evidence"]["steps"]]
+                self.assertEqual(names[names.index("leftover_menu") + 1], "close")
+                self.assertNotIn("close_on_block", report["evidence"])
+                self.assertEqual(rig.sim.reading.screen, "jeu")
+
+    def test_a_menu_left_open_at_the_origin_is_closed_then_the_goal_starts_normally(self):
+        for menu in ("chest", "furnace"):
+            with self.subTest(menu=menu):
+                rig = self.leave_menu_open(menu, off_origin=False)
+                report = self.drive(rig, steps=400)
+                self.assertEqual((report["status"], report["reason"]), ("succeeded", "goal_reached"))
+                self.assertEqual(rig.sim.executed[0][0], "close")
+                self.assertTrue(rig.engine.started)
+
+    def test_the_off_origin_close_keeps_the_start_rule_for_other_actions(self):
+        rig = self.leave_menu_open("furnace")
+        self.drive(rig)
+        from minecraftia.engine import NotAtOrigin
+        with self.assertRaises(NotAtOrigin):
+            rig.engine.observe()  # la tolérance n'a servi qu'à la preuve de fermeture
+        self.assertFalse(rig.engine.started)
+
+    def test_resuming_with_the_furnace_open_off_origin_closes_it_then_is_blocked_not_at_origin(self):
+        first = self.interrupt_midway()
+        self.clock.advance(120)
+        first.sim.reading = dataclasses.replace(first.sim.reading, position=self.OFF_ORIGIN)  # F3 lisible
+        executed = list(first.sim.executed)
+        second = self.rig(sim=first.sim)
+        self.start(second, RESUME, "resumed")
+        for _ in range(20):
+            second.session.run_sub_mission_step()
+            if not second.session.busy():
+                break
+        final = second.session.request_status("resumed")
+        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("blocked", "not_at_origin"))
+        self.assertEqual([name for name, _ in first.sim.executed[len(executed):]], ["close"])
+        self.assertIsNone(first.sim.station)
+
+    def propose_unstarted(self, rig, name="transfer_exact", **args):
+        args = args or {"direction": "take", "item": RAW, "quantity": 8}
+        return rig.engine.propose(name, args, rig.engine.observe())
+
+    def test_only_close_is_proposed_before_the_start_off_origin_or_without_position(self):
+        for menu, hide in (("chest", False), ("furnace", True), ("crafting", True), ("furnace", False)):
+            with self.subTest(menu=menu, hide_f3=hide):
+                rig = self.leave_menu_open(menu)
+                rig.sim.hide_f3 = hide
+                for name in ("transfer_exact", "open", "target"):
+                    result = self.propose_unstarted(rig, name) if name == "transfer_exact" else \
+                        rig.engine.propose(name, {} if name == "open" else {"target": list(CHEST)},
+                                           rig.engine.observe())
+                    self.assertNotEqual(result["status"], "confirmed", (name, result))
+                self.assertEqual(rig.sim.executed, [])
+                self.assertFalse(rig.engine.started)
+                closed = rig.engine.propose("close", {}, rig.engine.observe())
+                self.assertEqual(closed["status"], "confirmed", closed)
+                self.assertEqual([name for name, _ in rig.sim.executed], ["close"])
+
+    def test_a_chest_left_open_at_the_origin_keeps_its_behavior(self):
+        rig = self.leave_menu_open("chest", off_origin=False)
+        result = self.propose_unstarted(rig)
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual([name for name, _ in rig.sim.executed], ["transfer_exact"])
+
+    def test_a_menu_off_origin_with_a_carried_stack_gets_no_input(self):
+        rig = self.leave_menu_open("furnace")
+        rig.sim.cursor_empty = False
+        report = self.drive(rig)
+        self.assertEqual((report["status"], report["reason"]), ("blocked", "carried_stack"))
+        self.assertEqual(rig.sim.executed, [])
+
+    def test_an_unknown_menu_off_origin_gets_no_input(self):
+        for override in ("pause", "inconnu"):
+            with self.subTest(menu=override):
+                rig = self.leave_menu_open("furnace")
+                rig.sim.menu_override = override
+                report = self.drive(rig)
+                self.assertEqual((report["status"], report["reason"]), ("blocked", "observation_unavailable"))
+                self.assertEqual(rig.sim.executed, [])
+
+    def test_the_stop_file_before_the_off_origin_close_sends_no_input(self):
+        rig = self.leave_menu_open("furnace")
+        self.start(rig, SMELT)
+        rig.sim.stop_flag = True
+        for _ in range(10):
+            rig.session.run_sub_mission_step()
+            if not rig.session.busy():
+                break
+        report = rig.session.request_status("sub")["result"]["report"]
+        self.assertEqual((report["status"], report["reason"]), ("blocked", "stopped"))
+        self.assertEqual(rig.sim.executed, [])
+
+    def test_a_missing_close_proof_off_origin_ends_uncertain_without_a_second_attempt(self):
+        rig = self.leave_menu_open("chest")
+        original = rig.engine.confirm
+
+        def failing(before, action):
+            if action.label == "close":
+                raise RuntimeError("preuve perdue")
+            return original(before, action)
+
+        rig.engine.confirm = failing
+        report = self.drive(rig, steps=20)
+        self.assertEqual((report["status"], report["reason"]), ("uncertain", "effect_unverified"))
+        self.assertEqual([name for name, _ in rig.sim.executed], ["close"])
+
     def refused_leftover(self, reason, **change):
         first = self.interrupt_midway()
         first.sim.hide_f3 = True
