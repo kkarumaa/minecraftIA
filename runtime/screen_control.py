@@ -163,7 +163,7 @@ SESSION_QUALIFIED = ("open", "close", "transfer_exact", "target")
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
 # (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. ``craft``, ``smelt``, ``collect`` :
-# simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (docs/execution-ecran.md 10.86).
+# simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.86).
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.84).
