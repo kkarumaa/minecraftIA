@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Un but bloqué referme son menu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet et opérateur ; développement Sonnet.
+- **Objectif de la session** — Corriger le menu laissé ouvert par un but bloqué (demande du joueur) et le qualifier en jeu.
+- **Réalisé** — `GoalRun._close_on_block` (`9463618`) : un seul `close` validé, motif conservé, aucune entrée après arrêt, perte de focus, effet incertain, annulation ou état illisible ; action réservée (+1 action, +6 s annoncés). Section 10.80.
+- **Vérifications** — Simulation : suite complète 2342 OK (agent), 141 tests ciblés et ruff propres (chef de projet). Minecraft 1.20.6 vanilla, FTB, solo : `smelt` bloqué `choice_unqualified`, coffre refermé par le but (2 actions, 2,4 s) ; F3 masqué : blocage sans aucune entrée. Monde restauré IDENTIQUE, aucun fichier d’arrêt.
+- **Décisions** — Choix gardés, à valider par le joueur : l’annulation n’envoie toujours aucune entrée ; la fermeture est une action réservée au-delà de `max_actions`.
+- **Non terminé / blocages** — `9463618` et la documentation de l’essai non poussés ; établi, four et inventaire fermés sur blocage non mesurés en jeu.
+- **Passation** — Prochaines étapes d’`etat.md`.
+
 ## 2026-12-17 — E8.5 : sous-missions asynchrones qualifiées en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet et opérateur ; conception et développement Sonnet.

@@ -1410,3 +1410,12 @@ Essai du 2026-12-17 autorisé par le joueur, sur `69ba5d2` : Minecraft Java 1.20
 3. Nouveau serveur, `delegate` avec `resume`, **sans aucune entrée de l’opérateur** : **`succeeded`** en 42,5 s, 4 actions (fermeture du four resté ouvert, réouverture, attente de la fin de cuisson, récupération de 8 lingots avec conservation exacte, fermeture). Aucune duplication.
 
 Constats : la fermeture d’un menu resté ouvert au démarrage d’un but est qualifiée pour le four en vanilla solo. Un but **bloqué** en cours de route laisse le menu qu’il avait ouvert (le but suivant le ferme désormais au démarrage). Non mesurés : coffre, établi et inventaire laissés ouverts ; joueur hors de l’origine à la fermeture.
+
+### 10.80 But bloqué qui referme son coffre
+
+Essai du 2026-12-17 autorisé par le joueur, sur `9463618` : Minecraft Java 1.20.6 vanilla, solo (FTB), 2752×1104, échelle 4, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), scène de 10.76 sans fabrication préalable (coffre avec charbon **et** 10 bûches), aucun fichier d’arrêt.
+
+1. Premier `delegate` `smelt` 8 fer brut, F3 masqué par l’opérateur : **`blocked` `observation_unavailable`** en 0,1 s, `actions_used` 0, aucune entrée (champs F3 `masked`). Comportement voulu : aucune fermeture tentée sans état lisible.
+2. F3 affiché, second `delegate` : `actions_bound` 19 et `deadline_seconds` 224 annoncés (action réservée). **`blocked` `choice_unqualified`** à `inspect_source` (charbon ou bûches), puis `close_on_block` → `close` confirmé : `evidence.close_on_block` = `{menu: chest, status: closed}`, 2 actions, 2,4 s. Capture suivante : vue de jeu, coffre refermé, aucune entrée de l’opérateur.
+
+Constat : la fermeture d’un menu par un but bloqué est qualifiée pour le coffre en vanilla solo. Non mesurés : établi, four et inventaire ; pile portée au blocage ; refus ou preuve manquante de la fermeture.
