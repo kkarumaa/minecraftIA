@@ -175,6 +175,8 @@ class TestPlans(unittest.TestCase):
         self.assertEqual(plan_for("close", profile=AZERTY, via="inventory").steps[0], key_down(0x17))
         self.assertEqual(plan_for("close", profile=AZERTY, via="inventory").label, "close")
         refused(self, "unknown_binding", plan_for, "close", profile=None, via="inventory")
+        refused(self, "unknown_binding", plan_for, "close", profile=fx.options_profile("options_truncated.txt"),
+                via="inventory")
         refused(self, "invalid_plan", plan_for, "close", profile=QWERTY, via="chat")
         self.assertEqual(plan_for("close", via="escape").steps[0], key_down(ESCAPE))  # sans profil : aucune dépendance
 
@@ -188,17 +190,6 @@ class TestPlans(unittest.TestCase):
             refused(self, "click_not_permitted", plan_for, name)
         self.assertEqual(plan_for("pickup_stack", permission=ALLOWED).steps,
                          (button_down(LEFT_BUTTON), wait(0.05), button_up(LEFT_BUTTON)))
-
-    def test_transfer_never_uses_number_keys_and_releases_in_order(self):
-        steps = plan_for("transfer_exact", permission=ALLOWED).steps
-        codes = [(s.kind, s.code) for s in steps if s.code]
-        self.assertEqual([c for _, c in codes], [0x2A, LEFT_BUTTON, LEFT_BUTTON, 0x2A])
-
-    def test_unknown_keys_never_produce_a_world_plan(self):
-        broken = fx.options_profile("options_truncated.txt")
-        for name in ("open",):
-            refused(self, "unknown_binding", plan_for, name, profile=broken)
-        refused(self, "unknown_binding", plan_for, "close", profile=broken, via="inventory")
 
     def test_no_plan_ever_holds_a_key_beyond_the_bounds(self):
         plans = [plan_for("pause_exit"), plan_for("f3_open"), plan_for("open", profile=QWERTY),

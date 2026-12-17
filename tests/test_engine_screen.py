@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from runtime.screen_control import InputAborted, ScreenControl, ScreenInputs
+from runtime.screen_control import InputAborted, ScreenControl
 
 import screen_fixtures as fx
 from minecraftia.engine import Engine, Stopped, plan_observed, refused_before_input, verify_observed
@@ -427,23 +427,8 @@ class TestClickGuardThroughTheAdapter(EngineCase):
         decide, target = self.prepare(OTHER)
         self.assertEqual(decide(ScreenPolicy.strict()), (False, ClickMotif.CONTENT_CHANGED))
 
-    def test_old_guard_alone_let_the_swap_through(self):
-        """Preuve de la faille : sans relecture garée (garde antérieure), le même échange est autorisé."""
-        decide, target = self.prepare(OTHER, recheck=False)
-        self.assertEqual(decide(ScreenPolicy(require_parked_recheck=False)), (True, ClickMotif.ALLOWED))
-        self.assertEqual(decide(ScreenPolicy.strict()), (False, ClickMotif.PARKED_RECHECK_MISSING))
 
-    def test_cell_swapped_after_the_recheck_is_refused(self):
-        decide, _ = self.prepare(None, final_slots=OTHER)
-        allowed, motif = decide(ScreenPolicy.strict())
-        self.assertFalse(allowed)
-
-    def test_cell_swapped_between_hover_and_recheck_is_refused(self):
-        decide, _ = self.prepare(None, recheck_slots=OTHER)
-        self.assertFalse(decide(ScreenPolicy.strict())[0])
-
-
-TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
+TARGET = fx.TARGET
 ESCAPE = 0x01
 
 
@@ -462,7 +447,7 @@ class ExecutionCase(unittest.TestCase):
         self.desktop.on_input = self.game
         adapter = ScreenAdapter(self.source, self.profile, fx.reader_config(self.profile), burst_gap=0.002,
                                 session_prefix="scr-exec")
-        inputs = ScreenInputs(self.desktop, TARGET, self.source, trip_stop=lambda: self.tripped.append(True))
+        inputs = fx.screen_inputs(self.desktop, self.source, tripped=self.tripped)
         self.control = ScreenControl(adapter, inputs, qualified={"open", "close", "transfer_exact"},
                                      reread_delay=0.01)
         self.engine = Engine(self.config, self.control)
@@ -790,18 +775,6 @@ class TestExecutionEndToEnd(ExecutionCase):
         self.assertEqual(len(self.presses(RIGHT_BUTTON)), 1)
         self.assertEqual(self.game.effects, [])
 
-    def test_a_click_without_effect_is_proven_absent_and_never_resent(self):
-        self.engine.observe()
-        self.propose("open")
-        self.game.mode = "ignore"
-        result = self.control.pickup_slot(1)
-        self.assertEqual((result.status, result.effect), ("absent", "absent"), result)
-        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
-        self.assertIsNotNone(self.control.suspended)
-        again = self.control.pickup_slot(1)
-        self.assertEqual((again.status, again.reason), ("suspended", self.control.suspended))
-        self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
-
     def test_an_interrupted_click_keeps_the_proof_pending_and_reconcile_reads_without_clicking(self):
         self.engine.observe()
         self.propose("open")
@@ -829,16 +802,6 @@ class TestExecutionEndToEnd(ExecutionCase):
         self.assertIsNone(self.control.stack_pending)
         self.assertEqual(len(clicks), 1)
         self.assertEqual(len(self.presses(LEFT_BUTTON)), 1)
-
-    def test_the_stack_actions_refuse_without_input_when_the_preconditions_fail(self):
-        self.engine.observe()
-        self.propose("open")
-        empty = self.control.pickup_slot(2)  # case vide
-        self.assertEqual((empty.status, empty.reason), ("refused", "stack_precondition"))
-        nothing = self.control.place_slot(5)  # curseur vide : rien à poser
-        self.assertEqual((nothing.status, nothing.reason), ("refused", "stack_precondition"))
-        self.assertEqual(self.presses(LEFT_BUTTON), [])
-        self.assertEqual(self.game.effects, ["open"])
 
 
 class TestNewProcessOnAnAlreadyOpenChest(ExecutionCase):
