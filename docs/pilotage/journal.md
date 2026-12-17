@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Nuit : heure exacte en solo, joueur sur serveur, préférence de mission
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Implémenter les décisions du joueur sur la nuit (solo, serveur, mission).
+- **Réalisé** — Commité par une autre session dans `4f27e74` (travail de cette session, non commité à ce moment) : mesure en jeu 10.94 (la pause écrit `DayTime` dans `level.dat` dans la seconde, temps figé pendant la pause ; pas besoin de quitter la partie) ; `level_time.py`, `day_sync.py`, `ScreenControl.sync_day_from_save` (solo prouvé par `pause_stops_time`, Échap prouvé, attente bornée, origine `level_dat`, sortie de pause, commande `day-sync`) ; pas `day_sync` au démarrage d'un but en solo quand l'heure est inconnue (`pause_left_open` si la pause peut être restée ouverte) ; sur serveur, `night_player_decision` (ni le modèle ni le code ne tranchent) ; préférence `night` (`ask`/`sleep`/`continue`) de la mission par `mission_create` et `mission_plan`, gardée dans le JSON de mission (`initial_night`), relance sans nouvelle question ; `ScreenManagedSession.mission_create` accepte `night`. Cause du fichier d'arrêt vide des suites de tests trouvée et corrigée par l'autre session (`eda6039`, `TestSessionMonitorProcess`).
+- **Vérifications** — Minecraft 1.20.6 vanilla solo (FTB, monde restauré, IDENTIQUE) : mesure 10.94. Simulation sur `00ae90b` : ruff propre, unittest 2620 OK (2 ignorés, suite allégée par l'autre session), compileall et pip check OK, aucun fichier d'arrêt créé.
+- **Décisions** — Joueur : réponse de nuit gardée au niveau de la mission ; le reste au 2026-12-17.
+- **Non terminé / blocages** — Qualification en jeu : `day_sync` enchaîné à un but réel, nuit évaluée avec l'heure `level_dat`, préférence `night`. Serveur non disponible.
+- **Passation** — Essai en jeu sur `MinecraftIA-Qualification` (accord du joueur).
+
 ## 2026-12-18 — Mémoire virtuelle épuisée par les tests parallèles
 
 - **Agent / modèle** — Claude Code (Opus 5.5).
