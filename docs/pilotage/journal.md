@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Carte du terrain et mémoire version 4 (N1, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : carte du terrain et migration de la mémoire.
+- **Réalisé** — `src/minecraftia/terrain.py` (cases pleines, vides, inconnues ; sondes par lancer de rayon ; preuves de marche ; eau traitée comme un trou ; contradictions), `WorldMemory.save_terrain`, `load_terrain`, `terrain_summary`, `clear_terrain` (table `terrain`, migration paresseuse 3 → 4), `mc.py memory --terrain` et `--clear-terrain`, `--backend screen`. Tests `tests/test_terrain.py`. Conception mise à jour ([deplacement.md](../deplacement.md#état-de-n1-2026-12-17)).
+- **Vérifications** — Simulation seulement : ruff propre, unittest 2398 tests dont le même échec hors périmètre que la session précédente (fins de ligne CRLF de `tests/data/options_default_qwerty.txt` dans le worktree), 28 ignorés, compileall OK, pip check OK. Aucun essai en jeu.
+- **Décisions** — Migration paresseuse : une mémoire existante n’est modifiée qu’au premier enregistrement de terrain (les tests existants de la version 3 restent valides). Le résumé de `memory --terrain` ne liste aucune coordonnée.
+- **Non terminé / blocages** — Boucle de marche (N2) non branchée ; carte non qualifiée en jeu ; branche non fusionnée ni poussée.
+- **Passation** — Brancher `ScreenTracker` et `TerrainMap.record` dans une marche surveillée, enregistrer par lots, puis qualifier en jeu.
+
 ## 2026-12-17 — Lecture réduite de F3 (N1, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

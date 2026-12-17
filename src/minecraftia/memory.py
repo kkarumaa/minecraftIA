@@ -62,6 +62,19 @@ _CRITERIA_SCHEMA = """CREATE TABLE mission_criteria (
 )"""
 
 
+# Carte du terrain (docs/deplacement.md, N1) : version 4. Migration **paresseuse** : une mémoire en version 3 reste
+# inchangée tant qu'aucune case de terrain n'est enregistrée ; le premier enregistrement crée la table et passe en 4.
+_TERRAIN_SCHEMA = """CREATE TABLE terrain (
+    world_id TEXT NOT NULL, dimension TEXT NOT NULL,
+    x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('solid', 'empty')), block TEXT,
+    observed_unix REAL NOT NULL, source TEXT NOT NULL,
+    confirmations INTEGER NOT NULL, contradictions INTEGER NOT NULL,
+    PRIMARY KEY (world_id, dimension, x, y, z)
+)"""
+MAX_TERRAIN_CELLS = 200_000
+
+
 def _identifier(value, label):
     if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value.strip() != value
             or any(ord(char) < 32 or ord(char) == 127 for char in value)):
@@ -232,7 +245,7 @@ class WorldMemory:
             elif version == 1:
                 db.execute("ALTER TABLE requests ADD COLUMN prepared TEXT")
                 db.execute("UPDATE requests SET prepared = '{}' WHERE status IN ('pending', 'uncertain')")
-            elif version not in (2, 3):
+            elif version not in (2, 3, 4):
                 raise Uncertain("Version de mémoire SQLite inconnue.")
             if version < 3:
                 db.execute(_CRITERIA_SCHEMA)
@@ -332,6 +345,78 @@ class WorldMemory:
             )
             db.executemany("INSERT INTO facts VALUES (?, ?, ?, ?)",
                            [(insert.lastrowid, *fact) for fact in facts])
+
+    def save_terrain(self, world_id, dimension, cells):
+        """Enregistre des cases de terrain (``{(x, y, z): terrain.Cell}``, par exemple ``TerrainMap.take_changes()``),
+        en remplaçant l'état connu de chacune. Crée la table au premier appel (version 3 -> 4). Rend le nombre de
+        cases écrites. Planification seulement : jamais une preuve pour une action."""
+        from .terrain import Cell, _key
+        scope = _scope(world_id, dimension)
+        rows = []
+        for key, cell in cells.items():
+            if not isinstance(cell, Cell):
+                raise Uncertain("Case de terrain invalide pour la mémoire.")
+            rows.append((*scope, *_key(key), cell.state, cell.block, cell.observed_at, cell.source,
+                         cell.confirmations, cell.contradictions))
+        with self._connect(write=True) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+                db.execute(_TERRAIN_SCHEMA)
+                db.execute("PRAGMA user_version = 4")
+            known = db.execute("SELECT COUNT(*) FROM terrain WHERE world_id = ? AND dimension = ?", scope).fetchone()[0]
+            if known + len(rows) > MAX_TERRAIN_CELLS:
+                raise Uncertain("Carte du terrain pleine pour ce monde : effacer ou réduire avant d'enregistrer.")
+            db.executemany("INSERT OR REPLACE INTO terrain VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        return len(rows)
+
+    def _terrain_rows(self, scope, where="", args=()):
+        with self._connect() as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+                return []
+            return db.execute(f"SELECT * FROM terrain WHERE world_id = ? AND dimension = ? {where}",
+                              (*scope, *args)).fetchall()
+
+    def load_terrain(self, world_id, dimension, *, center=None, radius=None, max_age=None):
+        """``TerrainMap`` des cases enregistrées, éventuellement limitée à un cube (``center``, ``radius``) et aux
+        cases observées depuis moins de ``max_age`` secondes (validité plus courte sur un serveur)."""
+        from .terrain import Cell, TerrainMap, _key
+        scope = _scope(world_id, dimension)
+        where, args = [], []
+        if (center is None) != (radius is None):
+            raise Uncertain("Le centre et le rayon de la carte vont ensemble.")
+        if center is not None:
+            center = _key(center)
+            if type(radius) is not int or not 0 <= radius <= 1024:
+                raise Uncertain("Rayon de carte invalide.")
+            for axis, value in zip("xyz", center, strict=True):
+                where.append(f"AND {axis} BETWEEN ? AND ?")
+                args += [value - radius, value + radius]
+        if max_age is not None:
+            if type(max_age) not in (int, float) or not 0 <= max_age < math.inf:
+                raise Uncertain("L’âge maximal du terrain doit être positif ou nul et fini.")
+            where.append("AND observed_unix >= ?")
+            args.append(self.wall_clock() - max_age)
+        cells = {}
+        for row in self._terrain_rows(scope, " ".join(where), args):
+            cells[(row["x"], row["y"], row["z"])] = Cell(row["state"], row["block"], row["observed_unix"],
+                                                         row["source"], row["confirmations"], row["contradictions"])
+        return TerrainMap(cells)
+
+    def terrain_summary(self, world_id, dimension):
+        """Comptes, étendue et dates de la carte enregistrée (consultation ``mc.py memory --terrain``)."""
+        scope = _scope(world_id, dimension)
+        terrain = self.load_terrain(*scope)
+        summary = terrain.summary()
+        times = [cell.observed_at for cell in terrain.cells.values()]
+        summary["oldest_unix"], summary["newest_unix"] = (min(times), max(times)) if times else (None, None)
+        return summary
+
+    def clear_terrain(self, world_id, dimension):
+        """Efface la carte d'un monde et d'une dimension ; rend le nombre de cases effacées."""
+        scope = _scope(world_id, dimension)
+        with self._connect(write=True) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+                return 0
+            return db.execute("DELETE FROM terrain WHERE world_id = ? AND dimension = ?", scope).rowcount
 
     def query(self, world_id, dimension, *, kind=None, session_id=None,
               max_age=None, limit=100, history=False):

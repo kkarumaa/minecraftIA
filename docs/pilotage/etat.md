@@ -124,6 +124,6 @@ La référence de qualification en jeu est Minecraft Java 1.20.6 vanilla en solo
 
 ### Questions pour le joueur
 
-- **Déplacement** : approche validée par le joueur le 2026-12-17 (balayage par F3, marche continue surveillée, carte du terrain enregistrée) ; mesures N0 faites en jeu ([10.83](../execution-ecran.md#1083-mesures-n0-du-déplacement-sans-modification-du-moteur)) ; QD7 tranchée (eau contournée comme un trou) ; lecture réduite de F3 livrée et qualifiée en jeu ([10.84](../execution-ecran.md#1084-lecture-réduite-de-f3-n1-du-déplacement)) ; reste N1 : carte du terrain et migration de la mémoire.
+- **Déplacement** : approche validée par le joueur le 2026-12-17 (balayage par F3, marche continue surveillée, carte du terrain enregistrée) ; mesures N0 faites en jeu ([10.83](../execution-ecran.md#1083-mesures-n0-du-déplacement-sans-modification-du-moteur)) ; QD7 tranchée (eau contournée comme un trou) ; lecture réduite de F3 livrée et qualifiée en jeu ([10.84](../execution-ecran.md#1084-lecture-réduite-de-f3-n1-du-déplacement)) ; carte du terrain et mémoire version 4 (migration paresseuse) livrées en simulation ; reste : marche surveillée et qualification en jeu de la carte.
 
 - Aucune question ouverte sur E8.4 : décisions du 2026-12-16 consignées ci-dessus ; essais en jeu en [10.75](../execution-ecran.md#1075-sleep-par-le-moteur-regard-levé-et-réveil-e84).
