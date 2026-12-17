@@ -221,6 +221,7 @@ class ServeJournal:
     def __init__(self, log, control, destination):
         self.log, self.control, self.destination = log, control, destination
         self.buffer, self.sent, self.status, self.reason = "", 0, "closed", "input_closed"
+        self.managed = None  # ``ManagedSession`` du service (posée à sa création) : sous-mission en cours à l'arrêt
 
     def event(self, **fields):
         self.log.write(json.dumps({**fields, "at": time.time()}, ensure_ascii=True, allow_nan=False, default=str)
@@ -242,6 +243,12 @@ class ServeJournal:
             self.sent = max([self.sent, *(entry["index"] for entry in entries)])
             if entries:
                 self.event(event="control", entries=entries)
+
+    def attach(self, managed):
+        """Session gérée du service : l'arrêt d'urgence ne ferme pas le service tant qu'un compte rendu de sous-mission
+        reste à rendre."""
+        self.managed = managed
+        return managed
 
     def flush(self):
         self.destination.flush()
@@ -266,12 +273,23 @@ class JournalRequests:
         if line is None or line is EOF:
             return line
         journal = self.journal
+        managed = journal.managed
         try:
             journal.control.inputs.desktop.check_stop()
-        except ControlError as error:  # rien n'est envoyé après l'arrêt d'urgence ; la requête n'est pas servie
+        except ControlError as error:
             journal.status, journal.reason = "stopped", str(error)
-            self.finished = True
-            return EOF
+            if managed is not None and managed.keeps_serving_after_stop():
+                # Sous-mission en cours ou conclue ``stopped`` : le compte rendu reste à rendre (``request_status``,
+                # ``request_cancel``). Le service reste ouvert ; la session refuse toute autre opération tant que
+                # l'arrêt est levé et rien n'est envoyé (le pas de but vérifie l'arrêt avant toute entrée).
+                managed.emergency_stop = True
+                journal.event(event="stop", reason=str(error))
+            else:  # rien n'est envoyé après l'arrêt d'urgence ; la requête n'est pas servie
+                self.finished = True
+                return EOF
+        else:
+            if managed is not None:
+                managed.emergency_stop = False
         journal.event(event="request", line=line.rstrip("\r\n"))
         return line
 
@@ -319,7 +337,7 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
         try:
             serve_backend(args, config, control, streams=(journal.requests(source), journal),
                           engine_factory=LearningEngine,  # identification par survol en mission (ID4, 10.54)
-                          session_factory=lambda *parts: screen_managed_session(*parts, control))
+                          session_factory=lambda *parts: journal.attach(screen_managed_session(*parts, control)))
         except BaseException as error:
             journal.status, journal.reason = "error", type(error).__name__
             raise

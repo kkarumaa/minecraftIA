@@ -39,6 +39,8 @@ from .state import GoalRefused, SubMissionActive, Uncertain
 # Opérations permises pendant une sous-mission (sans observation ni entrée) ; ``delegate`` décide lui-même (rejeu).
 ALWAYS = frozenset({"capabilities", "memory", "mission_status", "request_status", "request_cancel", "recipe",
                     "mission_create", "mission_plan", "mission_define", "delegate"})
+# Opérations encore servies pendant un arrêt d'urgence : ni observation ni entrée.
+FOLLOW_UP = frozenset({"capabilities", "memory", "mission_status", "request_status", "request_cancel", "recipe"})
 # Lectures de l'écran : refusées jusqu'à l'échéance ou au retour anticipé de l'agent.
 OBSERVE = frozenset({"state", "context", "mission_verify"})
 SAVE_EVERY = 5.0  # s au plus entre deux enregistrements de la progression quand rien d'autre n'a changé
@@ -77,6 +79,9 @@ class SubMissionMixin:
     goal_env_factory = None
     recipe_book = None
 
+    emergency_stop = False  # posé par le transport tant que F8 ou le fichier d'arrêt est levé
+    stopped_sub_mission = False  # une sous-mission de ce service a été conclue ``stopped``
+
     def init_sub_missions(self):
         self.active = None
         self.interrupted = self.memory.interrupt_in_progress(
@@ -110,6 +115,9 @@ class SubMissionMixin:
 
     def guard_operation(self, operation):
         """Refuse sans effet l'opération qui observerait ou agirait pendant la sous-mission (``SubMissionActive``)."""
+        if self.emergency_stop and operation not in FOLLOW_UP:
+            raise Stopped("Arrêt d'urgence (F8 ou fichier d'arrêt) : seuls le suivi et l'annulation de la "
+                          "sous-mission, la mémoire et les lectures sans observation sont servis tant qu'il est levé.")
         if self.active is None or operation in ALWAYS:
             return
         if operation in OBSERVE and self.remaining() <= 0:
@@ -245,22 +253,53 @@ class SubMissionMixin:
         active = self.active
         if active is None:
             return None
+        steps_before = active.step_no
         try:
-            check = getattr(active.env, "check_stop", None)
-            if check is not None:
-                check()
+            self.check_stop(active)
             report = active.run.step()
         except Stopped as error:
             report = active.run.abort("stopped", detail=str(error))
-        except (ValueError, RuntimeError, OSError) as error:  # un pas a pu partir : rien n'est conclu à sa place
-            report = active.run.abort("step_failed", status="uncertain", detail=f"{type(error).__name__}: {error}")
+        except Exception as error:  # un pas ne doit jamais faire sortir la boucle du serveur
+            # Un arrêt d'urgence qui remonte sous une autre forme (``ControlError`` d'une lecture) conclut
+            # ``stopped`` si aucune entrée n'a pu partir pendant ce pas ; sinon rien n'est conclu à sa place.
+            stop = self.check_stop(active, quiet=True) if active.step_no == steps_before else None
+            if stop is not None:
+                report = active.run.abort("stopped", detail=str(stop))
+            else:
+                report = active.run.abort("step_failed", status="uncertain",
+                                          detail=f"{type(error).__name__}: {error}")
         if report is None:
             self.save_progress(active)
             return None
         return self.finish_sub_mission(active, report)
 
+    @staticmethod
+    def check_stop(active, quiet=False):
+        """Arrêt d'urgence de l'environnement du but (sans entrée) : lève ``Stopped``, ou la rend avec ``quiet``
+        (``None`` si aucun arrêt n'est levé, ou si l'environnement ne sait pas le dire)."""
+        check = getattr(active.env, "check_stop", None)
+        if check is None:
+            return None
+        try:
+            check()
+        except Stopped as error:
+            if not quiet:
+                raise
+            return error
+        except Exception:  # lecture de l'arrêt elle-même en échec : pas d'arrêt établi
+            if not quiet:
+                raise
+        return None
+
+    def keeps_serving_after_stop(self):
+        """Vrai si le service doit rester ouvert après un arrêt d'urgence : une sous-mission est en cours ou a été
+        conclue ``stopped`` (son compte rendu reste à rendre par ``request_status`` ou ``request_cancel``)."""
+        return self.active is not None or self.stopped_sub_mission
+
     def finish_sub_mission(self, active, report):
         final = "cancelled" if report.reason in CANCEL_REASONS else FINAL_OF[report.status]
+        if report.reason == "stopped":
+            self.stopped_sub_mission = True
         result = {**self.progress_record(active, "uncertain" if final == "unverified" else final),
                   "reason": report.reason, "report": report.to_dict(), "finished_unix": self.memory.wall_clock()}
         result = json.loads(json.dumps(result, default=str))  # preuves du backend : jamais un refus de sérialisation

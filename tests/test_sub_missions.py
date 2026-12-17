@@ -14,12 +14,15 @@ import threading
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+
+from runtime.minecraft_control import ControlError
 
 from goal_sim import CHEST, COAL, FURNACE, HOPPER, IRON, OAK, RAW, Clock, Rig
 from minecraftia import mcp, memory, protocol
@@ -852,6 +855,103 @@ class TestOneThreadLoop(unittest.TestCase):
             self.assertEqual(rig.sim.stock()[HOPPER], 5)
 
 
+class StopServing(Fixture):
+    """Arrêt d'urgence pendant une sous-mission, avec le vrai filtre ``ServeJournal`` du backend écran : le compte rendu
+    ``stopped`` est rendu par le même serveur, qui reste ouvert (simulation, aucune fenêtre)."""
+
+    def serve_journal(self, rig, items):
+        cli = TestJournalRequests().cli()
+        control = SimpleNamespace(inputs=SimpleNamespace(desktop=SimpleNamespace(check_stop=rig.sim.check_stop)),
+                                  journal_dicts=lambda: [])
+        journal = cli.ServeJournal(io.StringIO(), control, io.StringIO())
+        journal.managed = rig.session
+        wire, output = Wire(self.KIND), io.StringIO()
+        serve = protocol.serve if wire.kind == "json" else mcp.serve
+        serve(rig.engine, journal.requests(Script(wire, items)), output, None, rig.session)
+        return journal, wire.parse(output.getvalue())
+
+    def stop(self, rig):
+        return lambda: setattr(rig.sim, "stop_flag", True)
+
+    def test_the_stopped_report_is_returned_by_the_same_server_which_stays_open(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        execute = Item("execute", {"request_id": "r", "action": {"name": "close", "args": {}},
+                                   "observation": REFERENCE})
+        journal, replies = self.serve_journal(rig, [
+            delegate("sub", CRAFT), status(), status(), Item("request_status", {"request_id": "sub"},
+                                                             before=self.stop(rig)),
+            status(), execute, status(), Item("request_cancel", {"request_id": "sub"}), status()])
+        self.assertEqual(len(replies), 9)  # aucune requête n'est perdue, le serveur ne se ferme qu'à la fin de l'entrée
+        final = replies[4].value
+        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("blocked", "stopped"), final)
+        self.assertIsNone(replies[5].value)  # aucune nouvelle action tant que le fichier d'arrêt existe
+        self.assertIn("message", replies[5].error)
+        self.assertEqual(replies[6].value["status"], "blocked")
+        self.assertEqual(replies[7].value["status"], "blocked")  # request_cancel rend le même compte rendu final
+        self.assertEqual(replies[8].value["status"], "blocked")
+        self.assertEqual(self.record(rig)["status"], "blocked")
+        self.assertEqual(journal.status, "stopped")
+        self.assertLess(len(rig.sim.executed), 11)
+
+    def test_a_stop_without_any_sub_mission_still_ends_the_service(self):
+        rig = self.rig(chest=CRAFT_STOCK)
+        _, replies = self.serve_journal(rig, [Item("capabilities", before=self.stop(rig)), Item("capabilities")])
+        self.assertEqual(replies, [])
+
+
+class StopServingJson(StopServing, unittest.TestCase):
+    KIND = "json"
+
+
+class StopServingMcp(StopServing, unittest.TestCase):
+    KIND = "mcp"
+
+
+class TestStepNeverEndsTheLoop(Fixture, unittest.TestCase):
+    KIND = "json"
+
+    def started(self, request_id="sub"):
+        rig = self.rig(chest=CRAFT_STOCK)
+        rig.session.delegate("m", request_id, "Sous-mission", {"goal": CRAFT})
+        return rig
+
+    def test_a_control_error_that_is_a_stop_concludes_stopped_without_input(self):
+        rig = self.started()
+
+        def stopping():
+            rig.sim.stop_flag = True
+            raise ControlError("Stopped: F8 or stop file.")
+
+        with mock.patch.object(rig.session.active.run, "step", side_effect=stopping):
+            # la vérification préalable passe : l'arrêt se lève pendant le pas, avant toute entrée
+            record = rig.session.run_sub_mission_step()
+        self.assertEqual((record["status"], record["result"]["report"]["reason"]), ("blocked", "stopped"), record)
+        self.assertEqual(rig.sim.executed, [])
+
+    def test_an_unexpected_error_is_uncertain_and_never_escapes_the_loop(self):
+        for number, error in enumerate((ControlError("fenêtre perdue"), KeyError("x"))):
+            with self.subTest(error=type(error).__name__):
+                rig = self.started(f"sub{number}")
+                with mock.patch.object(rig.session.active.run, "step", side_effect=error):
+                    record = rig.session.run_sub_mission_step()
+                self.assertEqual((record["status"], record["result"]["report"]["reason"]),
+                                 ("unverified", "step_failed"), record)
+                self.assertIsNone(rig.session.active)
+
+    def test_an_error_after_an_input_stays_uncertain_even_if_stopped(self):
+        rig = self.started()
+        run = rig.session.active.run
+
+        def input_then_stop():
+            rig.session.active.step_no += 1  # une entrée a pu partir pendant ce pas
+            rig.sim.stop_flag = True
+            raise ControlError("Stopped: F8 or stop file.")
+
+        with mock.patch.object(run, "step", side_effect=input_then_stop):
+            record = rig.session.run_sub_mission_step()
+        self.assertEqual((record["status"], record["result"]["report"]["reason"]), ("unverified", "step_failed"))
+
+
 class TestJournalRequests(unittest.TestCase):
     """``ServeJournal.requests`` : arrêt d'urgence vérifié et journal écrit dans le fil appelant, lecture avec délai."""
 
@@ -897,6 +997,22 @@ class TestJournalRequests(unittest.TestCase):
             next(feed)
         self.assertEqual(journal.status, "stopped")
         self.assertIs(feed.get(), EOF)
+
+    def test_an_emergency_stop_keeps_serving_while_a_sub_mission_is_unreported(self):
+        from types import SimpleNamespace
+
+        journal, _, _ = self.journal(lambda: state["stop"])
+        state = {"stop": False}
+        journal.managed = SimpleNamespace(keeps_serving_after_stop=lambda: True, emergency_stop=False)
+        feed = journal.requests(iter(["a\n", "b\n", "c\n"]))
+        self.assertEqual(next(feed), "a\n")
+        state["stop"] = True
+        self.assertEqual(next(feed), "b\n")  # l'arrêt ne ferme plus le service : le suivi reste servi
+        self.assertTrue(journal.managed.emergency_stop)
+        self.assertEqual(journal.status, "stopped")
+        state["stop"] = False
+        self.assertEqual(next(feed), "c\n")
+        self.assertFalse(journal.managed.emergency_stop)
 
     def test_a_poll_without_a_line_neither_checks_nor_logs(self):
         journal, log, checks = self.journal()

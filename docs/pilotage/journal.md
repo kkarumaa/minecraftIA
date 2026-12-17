@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Compte rendu `stopped` rendu par le même serveur
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; développement Sonnet.
+- **Objectif de la session** — Corriger la perte du compte rendu `stopped` d’une sous-mission (demande du joueur).
+- **Réalisé** — Cause : `JournalRequests.get` (`scripts/mc.py`) changeait toute requête reçue après l’arrêt en fin d’entrée ; le `request_status` était jeté et le serveur fermé (la réponse « sans statut » de 10.79 était la fin du flux vue par le script d’opérateur). Le service reste désormais ouvert tant qu’une sous-mission est en cours ou conclue `stopped`, rend ce compte rendu et refuse toute autre opération que le suivi tant que l’arrêt est levé ; un pas de but n’emporte plus la boucle ; un `ControlError` d’arrêt sans entrée conclut `stopped`.
+- **Vérifications** — Simulation : ruff propre, unittest 2350 OK (2 ignorés), compileall et pip check OK, git diff --check propre. Pas d’essai en jeu.
+- **Décisions** — Sans sous-mission, l’arrêt ferme toujours le service, comme avant.
+- **Non terminé / blocages** — Qualification en jeu (fichier d’arrêt et F8 pendant une cuisson) ; commit non poussé.
+- **Passation** — Prochaines étapes d’`etat.md`.
+
 ## 2026-12-17 — Un but bloqué referme son menu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet et opérateur ; développement Sonnet.
