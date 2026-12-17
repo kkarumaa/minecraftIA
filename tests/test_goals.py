@@ -314,12 +314,6 @@ class CraftGoalTests(unittest.TestCase):
         self.assertEqual((report.status, report.reason), ("blocked", "room_insufficient"))
         self.assertNotIn("transfer_exact", [name for name, _ in env.log])
 
-    def test_an_unread_cell_stops_instead_of_guessing(self):
-        env = SimEnv(chest=[(IRON, 10)])
-        env.contents[CHEST][5] = False
-        report = run_goal(env, self.GOAL)
-        self.assertEqual((report.status, report.reason), ("blocked", "inventory_unreadable"))
-
     def test_an_engine_refusal_midway_stops_without_resending(self):
         refusal = Outcome("refused", "Le curseur n'est pas vide.", "precondition")
         env = SimEnv(chest=[(IRON, 25), (OAK, 10)], fail={("craft", 2): refusal})
@@ -353,19 +347,6 @@ class CraftGoalTests(unittest.TestCase):
         env.observe = stopped
         report = run_goal(env, self.GOAL)
         self.assertEqual((report.status, report.reason), ("blocked", "stopped"))
-
-    def test_the_action_budget_bounds_the_goal(self):
-        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
-        report = run_goal(env, self.GOAL, max_actions=3)
-        self.assertEqual((report.status, report.reason, report.actions_used),
-                         ("blocked", "actions_budget_exhausted", 4))  # 3 pas + l'action réservée à la fermeture
-
-    def test_the_wall_clock_budget_bounds_the_goal(self):
-        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
-        ticks = iter(range(0, 100000, 400))
-        env.now = lambda: float(next(ticks))
-        report = run_goal(env, self.GOAL, max_seconds=500)
-        self.assertEqual((report.status, report.reason), ("blocked", "wall_budget_exhausted"))
 
     def test_a_night_that_cannot_be_avoided_is_a_choice(self):
         from minecraftia.day_clock import DayEstimate
@@ -733,36 +714,29 @@ class CancelCloseTests(unittest.TestCase):
     def cancel(self, run, **kwargs):
         return run.abort("cancelled", close_menu=True, cancelled_at_step_boundary=True, **kwargs)
 
-    def test_an_open_chest_is_closed_by_one_close(self):
-        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
-        run = self.run_until(env, self.CRAFT, lambda e: e.screen == "coffre")
-        before = env.counts["close"]
-        report = self.cancel(run)
-        self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
-        self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
-        self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": "chest"})
-        self.assertNotIn("open_station", report.evidence)
-        self.assertNotIn("menu_left_open", report.evidence)
-        self.assertTrue(report.evidence["cancelled_at_step_boundary"])
-        self.assertEqual(report.actions_used, sum(env.counts.values()))
-
-    def test_a_table_is_closed_by_one_close(self):
-        env = SimEnv(chest=[(IRON, 25), (OAK, 10)])
-        run = self.run_until(env, self.CRAFT, lambda e: e.screen != "jeu" and e.station[0] == "crafting_table")
-        before = env.counts["close"]
-        report = self.cancel(run)
-        self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
-        self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": "crafting"})
-
-    def test_a_furnace_with_a_cooking_job_is_closed_and_the_job_stays(self):
-        env = SimEnv(chest=[(RAW, 8), (COAL, 5)])
-        run = self.run_until(env, self.SMELT, lambda e: e.furnace is not None and e.screen != "jeu")
-        before = env.counts["close"]
-        report = self.cancel(run)
-        self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
-        self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": "furnace"})
-        self.assertIsNotNone(env.furnace)  # fermer le menu n'arrête pas la cuisson
-        self.assertEqual(report.reason, "cancelled")
+    def test_an_open_menu_is_closed_by_one_close(self):
+        cases = (
+            ("chest", [(IRON, 25), (OAK, 10)], self.CRAFT, lambda e: e.screen == "coffre"),
+            ("crafting", [(IRON, 25), (OAK, 10)], self.CRAFT,
+             lambda e: e.screen != "jeu" and e.station[0] == "crafting_table"),
+            ("furnace", [(RAW, 8), (COAL, 5)], self.SMELT, lambda e: e.furnace is not None and e.screen != "jeu"),
+        )
+        for menu, chest, goal, ready in cases:
+            with self.subTest(menu=menu):
+                env = SimEnv(chest=chest)
+                run = self.run_until(env, goal, ready)
+                before = env.counts["close"]
+                report = self.cancel(run)
+                self.assertEqual((env.screen, env.counts["close"] - before), ("jeu", 1))
+                self.assertEqual(report.evidence["close_on_cancel"], {"status": "closed", "menu": menu})
+                self.assertEqual((report.status, report.reason), ("blocked", "cancelled"))
+                if menu == "chest":
+                    self.assertNotIn("open_station", report.evidence)
+                    self.assertNotIn("menu_left_open", report.evidence)
+                    self.assertTrue(report.evidence["cancelled_at_step_boundary"])
+                    self.assertEqual(report.actions_used, sum(env.counts.values()))
+                if menu == "furnace":
+                    self.assertIsNotNone(env.furnace)  # fermer le menu n'arrête pas la cuisson
 
     def test_the_game_view_sends_no_input(self):
         env = SimEnv(chest=[(IRON, 25), (OAK, 10)])

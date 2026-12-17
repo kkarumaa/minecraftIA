@@ -7,53 +7,27 @@ import json
 import sys
 import time
 import unittest
-from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from minecraftia.engine import Engine
+from manager_support import CHEST, SUB_MISSION, ManagerCase, follower
 from minecraftia.manager import ManagedSession
 from minecraftia.mcp import tool_result, tools_for
 from minecraftia.memory import WorldMemory
 from minecraftia.protocol import serve
 from minecraftia.simulation import ITEM, make_simulation
-from minecraftia.state import Config, FocusLost, Uncertain
+from minecraftia.state import FocusLost, Uncertain
 
-CHEST = [102, 65, 100]
-SUB_MISSION = [{"name": "target", "args": {"target": CHEST}}, {"name": "open", "args": {}},
-               {"name": "transfer_exact", "args": {"direction": "take", "item": ITEM, "quantity": 12}},
-               {"name": "close", "args": {}}]
 INVENTORY = {"id": "stock", "kind": "inventory", "owner": "chest", "chest": CHEST, "item": ITEM,
              "min": 0, "max": 0}
 
 
-def follower():
-    agent = Mock()
-    agent.decide.side_effect = lambda objective, state, caps: {"kind": "action",
-                                                                 **objective["permitted_actions"][0]}
-    return agent
-
-
-class Base(unittest.TestCase):
-    def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.database = Path(folder.name) / "worlds.sqlite3"
-        self.config = Config.load(ROOT / "config.example.json")
-
+class Base(ManagerCase):
     def session(self, agent=None, backend=None):
-        backend = backend or make_simulation(self.config, "normal")
-        self.engine = Engine(self.config, backend)
-        return ManagedSession(self.engine, WorldMemory(self.database), "test", "simulation", agent)
-
-    def with_focus(self, backend, focused):
-        """Simulation dont les observations publient ``metadata.focused`` (comme les backends écran et Forge)."""
-        original = backend.observe
-        backend.observe = lambda: replace(original(), metadata={"focused": focused[0]})
+        return self.new_session(backend or make_simulation(self.config, "normal"), agent)
 
 
 class FocusLostTests(Base):
@@ -61,10 +35,6 @@ class FocusLostTests(Base):
         backend = self.engine.backend
         error = FocusLost("La fenêtre du client n'est plus au premier plan.")
         return patch.object(backend, "observe" if observe else "guard", side_effect=error)
-
-    def reference(self, session):
-        observation = session.state()["observation"]
-        return {key: observation[key] for key in ("session_id", "tick")}
 
     def test_the_code_is_stable_on_every_tool_that_reaches_the_window(self):
         session = self.session(agent=follower())

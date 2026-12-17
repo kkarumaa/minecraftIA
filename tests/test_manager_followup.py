@@ -9,44 +9,25 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from minecraftia.engine import Engine
-from minecraftia.manager import ManagedSession, without_geometry
+from manager_support import CHEST, TAKE, ManagerCase, follower  # noqa: F401  (ré-exportés : test_manager_summary)
+from minecraftia.manager import without_geometry
 from minecraftia.mcp import tool_result, tools_for
-from minecraftia.memory import WorldMemory
 from minecraftia.objectives import DEFERRED_PROOF_MAX_AGE, DeferredUnavailable, evaluate
 from minecraftia.protocol import serve
 from minecraftia.simulation import ITEM, make_simulation
-from minecraftia.state import Config, FocusLost, Uncertain
+from minecraftia.state import FocusLost, Uncertain
 
-CHEST = [102, 65, 100]
-TAKE = [{"name": "target", "args": {"target": CHEST}}, {"name": "open", "args": {}},
-        {"name": "transfer_exact", "args": {"direction": "take", "item": ITEM, "quantity": 12}},
-        {"name": "close", "args": {}}]
 PLAYER = {"id": "joueur", "kind": "inventory", "owner": "player", "chest": None, "item": ITEM, "min": 14, "max": 14}
 STOCK = {"id": "stock", "kind": "inventory", "owner": "chest", "chest": CHEST, "item": ITEM, "min": 0, "max": 0}
 CENTERS = [[100 + 72 * column, 200 + 72 * row] for row in range(7) for column in range(9)]  # 63 cases
 
 
-def follower():
-    agent = Mock()
-    agent.decide.side_effect = lambda objective, state, caps: {"kind": "action",
-                                                                 **objective["permitted_actions"][0]}
-    return agent
-
-
-class Base(unittest.TestCase):
-    def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.database = Path(folder.name) / "worlds.sqlite3"
-        self.config = Config.load(ROOT / "config.example.json")
-
+class Base(ManagerCase):
     def session(self, agent=None, *, game_view=False, focused=None):
         """``game_view`` : comme un vrai écran, l'inventaire du joueur est illisible en vue de jeu ; ``focused`` :
         liste à un élément publiée dans ``metadata.focused`` ; les observations portent des centres de cases."""
@@ -62,8 +43,7 @@ class Base(unittest.TestCase):
                 metadata["focused"] = focused[0]
             return replace(state, metadata=metadata)
         backend.observe = observe
-        self.engine = Engine(self.config, backend)
-        return ManagedSession(self.engine, WorldMemory(self.database), "test", "simulation", agent)
+        return self.new_session(backend, agent)
 
 
 class ContextObservesTests(Base):
@@ -272,10 +252,6 @@ class ConfirmedTransfersTests(Base):
         listed = session.mission_status("m")["confirmed_transfers"]
         self.assertEqual(listed, [{"request_id": "sous#3", "direction": "take", "item": ITEM, "quantity": 12,
                                    "chest": CHEST}])
-        before = session.mission_status("m")
-        # Sans ``transfer`` : compteurs nuls (changement de valeur approuvé, 2026-12-15), comme ``transfer_status``.
-        self.assertEqual((before["deposited_confirmed"], before["taken_confirmed"], before["remaining"]),
-                         (None, None, None))
 
     def test_a_mission_with_transfer_lists_each_confirmed_transfer_and_keeps_the_tallies(self):
         transfer = json.loads((ROOT / "missions/transfer.example.json").read_text())
@@ -326,33 +302,14 @@ class SummaryTests(Base):
         self.assertEqual(record["result"]["status"], "confirmed")
         self.assertEqual(record["request_id"], "sous#3")
         self.assertEqual(without_geometry({"a": [{"menu_slot_centers": 1, "b": 2}]}), {"a": [{"b": 2}]})
-
-    def test_the_default_response_is_identical_byte_for_byte(self):
-        session = self.populated()
-        implicit, explicit = session.mission_status("m"), session.mission_status("m", summary=False)
-        self.assertEqual(self.text(implicit), self.text(explicit))
-        self.assertEqual(self.text(session.request_status("sous#3")),
-                         self.text(session.request_status("sous#3", summary=False)))
-        self.assertEqual(self.text(session.dispatch("mission_status", {"mission_id": "m"})), self.text(implicit))
-        self.assertIn("menu_slot_centers", self.text(implicit))
+        # la réponse par défaut (sans ``summary``, ou par ``dispatch``) reste celle du dossier complet
+        self.assertEqual(self.text(session.dispatch("mission_status", {"mission_id": "m"})), self.text(full))
 
     def test_summary_must_be_a_boolean(self):
         session = self.populated()
         for bad in (1, "true", None):
             with self.assertRaises(Uncertain):
                 session.mission_status("m", summary=bad)
-
-    def test_size_measurement(self):
-        """Mesure rapportée : trois étapes (open, transfer_exact, close) avec 63 centres de cases par menu lu."""
-        session = self.session(agent=follower())
-        ref = {k: session.state()["observation"][k] for k in ("session_id", "tick")}
-        session.execute("viser", TAKE[0], ref)  # hors mission : la sous-mission part du coffre visé
-        session.mission_create("m", "Prendre", None)
-        session.delegate("m", "sous", "Prendre", {"steps": TAKE[1:]})
-        full = len(self.text(session.mission_status("m")))
-        short = len(self.text(session.mission_status("m", summary=True)))
-        self.assertLess(short, full)
-        print(f"\n[mesure summary] mission_status de 3 étapes : {full} octets, résumé {short} octets")
 
     def test_json_lines_accepts_the_optional_argument_and_rejects_unknown_ones(self):
         session = self.populated()

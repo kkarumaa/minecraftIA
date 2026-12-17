@@ -4,7 +4,6 @@ Résultats **en simulation** : bureau et jeu simulés (``FakeDesktop``, ``ChestG
 compare l'âge des trames à ``time.monotonic``. Aucune fenêtre Minecraft, aucune entrée envoyée au système."""
 
 import contextlib
-import importlib.util
 import io
 import json
 import sys
@@ -23,6 +22,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from runtime.minecraft_control import INPUT_LOCK_HELD_MESSAGE, InputLockHeld, Windows
 from runtime.screen_control import EXECUTION_QUALIFICATION
 
+from cli_support import load_cli, shared_cli
 from minecraftia.manager import ManagedSession
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_input import LEFT_BUTTON, RIGHT_BUTTON
@@ -32,13 +32,6 @@ TAKE = {"direction": "take", "item": "minecraft:cobblestone", "quantity": 64}
 TRANSFER_EFFECT = ("shift", 1, ("minecraft:cobblestone", 64), 64)
 
 
-def load_cli():
-    spec = importlib.util.spec_from_file_location("mc_cli_serve", ROOT / "scripts" / "mc.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class ServeCase(ExecutionCase):
     """Sert un script de requêtes à ``serve_screen`` sur le ``ScreenControl`` simulé de ``ExecutionCase``."""
 
@@ -46,7 +39,7 @@ class ServeCase(ExecutionCase):
 
     def setUp(self):
         super().setUp()
-        self.cli = load_cli()
+        self.cli = shared_cli()  # les tests de ``ServeCase`` ne modifient pas le module
         self.tmp = Path(tempfile.mkdtemp(prefix="mc-serve-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
         data = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
