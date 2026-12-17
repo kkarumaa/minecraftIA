@@ -1376,3 +1376,21 @@ class SimCamera:
         if key not in self._cache:
             self._cache[key] = world_scene(replace(self.spec, yaw=key[0], pitch=key[1]))
         self.bench.fixture = self._cache[key]
+
+
+# --- ScreenInputs de test -------------------------------------------------------------------------------------------
+
+TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
+
+
+def screen_inputs(desktop, source, *, clock=None, tripped=None, target=None, **options):
+    """``ScreenInputs`` de test : ``clock`` donné, il sert d'horloge, d'horloge murale et de sommeil (``clock.advance``,
+    sauf ``sleep`` explicite) ; ``tripped`` reçoit ``True`` à chaque arrêt d'urgence déclenché, sinon l'arrêt ne fait
+    rien ; ``target`` vaut ``TARGET`` par défaut. Les autres options vont telles quelles à ``ScreenInputs``."""
+    from runtime.screen_control import ScreenInputs
+    if clock is not None:
+        options.setdefault("clock", clock)
+        options.setdefault("wall", clock)
+        options.setdefault("sleep", clock.advance)
+    options.setdefault("trip_stop", (lambda: None) if tripped is None else (lambda: tripped.append(True)))
+    return ScreenInputs(desktop, TARGET if target is None else target, source, **options)

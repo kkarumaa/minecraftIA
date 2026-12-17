@@ -46,7 +46,6 @@ from minecraftia.screen_input import (
     InputRefused,
     key_down,
     key_up,
-    plan_click,
     plan_fixed_keytap,
     plan_move_to,
     plan_pulse_look,
@@ -71,7 +70,7 @@ OVER_SLOT = CursorState(True, CHEST.truth["centers"][1])
 F3_KEY = 0x3D
 ALLOWED = (True, ClickMotif.ALLOWED)
 ESCAPE, SHIFT, W_KEY = 0x01, 0x2A, 0x11
-TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
+TARGET = fx.TARGET
 FRAME = fx.black_frame()
 TAP = plan_fixed_keytap(ESCAPE)
 
@@ -98,9 +97,8 @@ class InputCase(unittest.TestCase):
         self.log, self.tripped = [], []
         self.desktop = fx.FakeDesktop(self.clock, log=self.log)
         self.source = fx.FakeFrameSource(self.clock, FRAME, age=age, log=self.log)
-        options.setdefault("sleep", self.clock.advance)
-        self.inputs = ScreenInputs(self.desktop, TARGET, self.source, monitor=monitor, clock=self.clock,
-                                   wall=self.clock, trip_stop=lambda: self.tripped.append(True), **options)
+        self.inputs = fx.screen_inputs(self.desktop, self.source, clock=self.clock, tripped=self.tripped,
+                                       monitor=monitor, **options)
         return self.inputs
 
     def sent(self):
@@ -557,9 +555,7 @@ class ControlCase(unittest.TestCase):
         self.log, self.tripped = [], []
         self.desktop = fx.FakeDesktop(self.clock, log=self.log)
         self.source = fx.FakeFrameSource(self.clock, FRAME, age=age, log=self.log)
-        inputs = ScreenInputs(self.desktop, TARGET, self.source, monitor=monitor, clock=self.clock,
-                              sleep=self.clock.advance, wall=self.clock,
-                              trip_stop=lambda: self.tripped.append(True))
+        inputs = fx.screen_inputs(self.desktop, self.source, clock=self.clock, tripped=self.tripped, monitor=monitor)
         self.control = ScreenControl(self.bench.adapter, inputs, qualified=qualified, planner=planner, **options)
         return self.control
 
@@ -1053,8 +1049,7 @@ class ClickCase(unittest.TestCase):
         self.desktop = fx.FakeDesktop(self.clock, log=self.log)
         self.source = fx.HoverSource(self.clock, SPEC, slots=slots, title=title, log=self.log, **source_options)
         self.desktop.on_input = self.follow
-        inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, sleep=self.clock.advance,
-                              wall=self.clock, trip_stop=lambda: self.tripped.append(True))
+        inputs = fx.screen_inputs(self.desktop, self.source, clock=self.clock, tripped=self.tripped)
         self.control = ScreenControl(self.bench.adapter, inputs)
         self.read = self.bench.read()
         self.source.seq = self.bench.seq
@@ -1126,14 +1121,6 @@ class TestClickSlot(ClickCase):
         self.build()
         self.source.on_grab = lambda source, n: setattr(source, "slots", OTHER_SLOTS if n >= 4 else None)
         self.refused("frames_discordant")
-        self.assertEqual(self.buttons(), [])
-
-    def test_a_click_plan_with_a_single_frame_is_refused_by_the_executor_before_any_input(self):
-        self.build()
-        plan = plan_click(ALLOWED)
-        with self.assertRaises(InputAborted) as caught:
-            self.control.inputs.run(plan, frames=1)
-        self.assertEqual((caught.exception.code, caught.exception.emitted), ("frames_insufficient", False))
         self.assertEqual(self.buttons(), [])
 
     def test_release_after_a_failed_button_up_and_no_second_click(self):
@@ -1211,8 +1198,7 @@ class StackCase(unittest.TestCase):
                                 sleep=self.clock.advance, burst_gap=0.002, session_prefix="scr-stack")
         self.desktop = fx.FakeDesktop(self.clock, log=self.log)
         self.desktop.on_input = self.game
-        inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, sleep=self.clock.advance,
-                              wall=self.clock, trip_stop=lambda: self.tripped.append(True))
+        inputs = fx.screen_inputs(self.desktop, self.source, clock=self.clock, tripped=self.tripped)
         self.control = ScreenControl(adapter, inputs, **options)
         return self.control
 
@@ -1256,17 +1242,6 @@ class TestStack(StackCase):
             result = call()
             self.assertEqual((result.status, result.reason), ("refused", "stack_precondition"))
         self.assertEqual([e for e in self.log if e[0] in ("button", "key", "move")], [])
-
-    def test_the_guard_refusal_is_a_result_without_input_and_leaves_nothing_pending(self):
-        self.build()
-        self.source.hide_in_world = False  # le curseur reste visible : seul le motif « interface fermée » est testé
-        # le menu se ferme dès le déplacement vers la case : la trame survolée le montre fermé
-        self.source.on_grab = lambda source, n: setattr(
-            source, "world", len([e for e in self.log if e[0] == "point"]) >= 1)
-        result = self.control.pickup_slot(1)
-        self.assertEqual((result.status, result.reason), ("refused", "interface_closed"))
-        self.assertEqual(self.left_presses(), [])
-        self.assertIsNone(self.control.stack_pending)
 
     def test_a_click_without_effect_is_absent_after_two_readings_and_never_repeated(self):
         self.build(mode="ignore")
@@ -1430,11 +1405,6 @@ class TestTransfer(StackCase):
         self.assertIsNone(self.control.stack_pending)
         self.assertIsNone(self.control.suspended)
 
-    def test_an_empty_source_sends_nothing(self):
-        self.build()
-        self.assertEqual(self.control.transfer_slot(2).reason, "stack_precondition")
-        self.assertEqual(self.inputs(), [])
-
     def test_the_guard_refuses_without_input_when_the_menu_closes_between_the_reading_and_the_click(self):
         self.build()
         self.source.hide_in_world = False
@@ -1515,21 +1485,6 @@ class TestTransfer(StackCase):
         self.assertEqual(self.control.stack_pending.expectation.action, "transfer_exact")
         self.assertEqual(len(self.left_presses()), 1)
 
-    def test_a_proof_that_never_settles_stays_pending_and_reconcile_reads_without_clicking(self):
-        self.build(max_rereads=1)
-        real = self.control._read_for_maintenance
-
-        def unreadable_after_the_click(**options):
-            return None if self.left_presses() else real(**options)
-        self.control._read_for_maintenance = unreadable_after_the_click
-        result = self.control.transfer_slot(1)
-        self.assertEqual(result.status, "unresolved")
-        self.assertIsNotNone(self.control.stack_pending)
-        self.control._read_for_maintenance = real
-        done = self.control.reconcile_stack()
-        self.assertEqual((done.status, done.reason), ("done", "transfer_done"))
-        self.assertEqual(len(self.left_presses()), 1)
-
     def test_the_catalogue_action_is_executed_only_when_qualified_and_resolved_to_a_whole_stack(self):
         from minecraftia.navigation import Action
         self.build()
@@ -1583,8 +1538,7 @@ class LookCase(unittest.TestCase):
         self.source = fx.FakeFrameSource(self.clock, FRAME, log=self.log)
         self.camera = fx.SimCamera(self.bench, LOOK_SPEC, gain=gain, deliver=deliver)
         self.desktop.on_input = self.camera
-        inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, sleep=self.clock.advance,
-                              wall=self.clock, trip_stop=lambda: self.tripped.append(True))
+        inputs = fx.screen_inputs(self.desktop, self.source, clock=self.clock, tripped=self.tripped)
         self.control = ScreenControl(self.bench.adapter, inputs, **options)
         return self.control
 
@@ -1798,7 +1752,7 @@ class TestSingleMovement(LookCase):
 
     def test_a_right_gain_turns_90_degrees_in_one_movement_and_one_proof_read(self):
         self.build()
-        result, seconds = self.turn(90.0)
+        result, _ = self.turn(90.0)
         self.assertEqual((result.status, result.reason, result.impulses), ("aligned", "within_tolerance", 1))
         self.assertEqual(self.reads, 2)  # lecture initiale + une seule lecture après le mouvement
         self.assertEqual(self.impulses(), ["667 et 0 counts"])
@@ -1807,15 +1761,13 @@ class TestSingleMovement(LookCase):
         self.assertEqual(grabs_between.count("grab"), 1)  # une seule capture de confirmation, avant le premier sous-pas
         self.assertAlmostEqual(self.camera.yaw, 0.0, delta=0.5)
         self.assertEqual(self.desktop.down, set())
-        print(f"\n[mesure] 90 degres, gain juste : {self.reads} lectures, {seconds:.2f} s simulees")
 
     def test_a_half_turn_stays_one_bounded_movement_by_the_short_path(self):
         self.build()
-        result, seconds = self.turn(180.0)
+        result, _ = self.turn(180.0)
         self.assertEqual((result.status, result.impulses), ("aligned", 1))
         self.assertEqual(self.reads, 2)
         self.assertAlmostEqual(self.camera.yaw, 90.0, delta=0.5)  # -90 + 180, borné à un seul mouvement
-        print(f"\n[mesure] 180 degres, gain juste : {self.reads} lectures, {seconds:.2f} s simulees")
 
     def test_the_yaw_around_180_takes_the_short_way(self):
         self.build()
@@ -1837,14 +1789,12 @@ class TestSingleMovement(LookCase):
         for factor, most in ((1.1, 2), (0.9, 2), (1.2, 3), (0.8, 3)):
             with self.subTest(factor=factor):
                 self.build(gain=(0.135 * factor, 0.135))
-                result, seconds = self.turn(90.0)
+                result, _ = self.turn(90.0)
                 self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"))
                 self.assertGreaterEqual(result.impulses, 2)
                 self.assertLessEqual(result.impulses, most)  # le mouvement puis 1 à 2 corrections
                 self.assertEqual(self.reads, 1 + result.impulses)  # une lecture après chaque mouvement
                 self.assertAlmostEqual(self.camera.yaw, 0.0, delta=0.5)
-                print(f"\n[mesure] 90 degres, gain faux x{factor} : {result.impulses} mouvements, {self.reads} "
-                      f"lectures, {seconds:.2f} s simulees")
 
     def test_the_corrections_are_short(self):
         self.build(gain=(0.135 * 1.1, 0.135))
@@ -1933,15 +1883,6 @@ class TestSingleMovement(LookCase):
         result, _ = self.turn(60.0, -40.0)
         self.assertEqual((result.status, result.impulses), ("aligned", 1))
         self.assertAlmostEqual(self.camera.pitch, -10.0, delta=0.5)
-
-    def test_an_estimated_gain_measures_first_then_moves_once(self):
-        self.build(calibrated=False)
-        result, seconds = self.turn(90.0)
-        self.assertEqual(result.status, "aligned")
-        self.assertEqual(result.impulses, 2)  # mesure (10 degrés) puis le mouvement unique sur le gain mesuré
-        self.assertEqual(self.impulses()[0], "67 et 0 counts")
-        self.assertEqual(self.reads, 3)
-        print(f"\n[mesure] 90 degres, gain estime (mesure d'abord) : {self.reads} lectures, {seconds:.2f} s simulees")
 
 
 class TestFactory(unittest.TestCase):

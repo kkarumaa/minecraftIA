@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from runtime.minecraft_control import ControlError
-from runtime.screen_control import InputAborted, ScreenInputs
+from runtime.screen_control import InputAborted
 from runtime.screen_walk import ScreenWalker
 
 import screen_fixtures as fx
@@ -264,8 +264,7 @@ class SimTracker:
 def rig(world, **kw):
     desktop = world
     desktop.focus = desktop.focus  # attribut d'état ; ``focus`` (méthode) n'est pas utilisé sans focus_first
-    inputs = ScreenInputs(desktop, {"hwnd": 1}, SimpleNamespace(grab=None), clock=world.clock,
-                          sleep=world.clock.advance, wall=world.clock, trip_stop=lambda: None)
+    inputs = fx.screen_inputs(desktop, SimpleNamespace(grab=None), clock=world.clock, target={"hwnd": 1})
     return ScreenWalker(inputs, SimTracker(world), clock=world.clock, wall=world.clock,
                         final=lambda: tuple(world.position), **kw)
 
@@ -339,8 +338,7 @@ class WalkTests(unittest.TestCase):
 
 class HoldDuringTests(unittest.TestCase):
     def inputs(self, world):
-        return ScreenInputs(world, {"hwnd": 1}, SimpleNamespace(grab=None), clock=world.clock,
-                            sleep=world.clock.advance, wall=world.clock, trip_stop=lambda: None)
+        return fx.screen_inputs(world, SimpleNamespace(grab=None), clock=world.clock, target={"hwnd": 1})
 
     def test_invalid_holds_send_nothing(self):
         world = SimWorld()

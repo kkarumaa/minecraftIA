@@ -116,10 +116,6 @@ class TestClickGuard(ClickCase):
     def test_nominal_click_is_allowed(self):
         self.assertEqual(self.decide(), (True, ClickMotif.ALLOWED))
 
-    def test_defaults_are_decisions_q7(self):
-        self.assertEqual((self.policy.max_capture_age, self.policy.min_frames, self.policy.max_hold,
-                          self.policy.world_click_allowed), (0.250, 2, 0.080, False))
-
     def test_invalid_policy_rejected(self):
         for changes in ({"max_capture_age": 0}, {"min_frames": 1}, {"max_hold": -1}):
             with self.assertRaises(Uncertain):

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime import minecraft_control
 from runtime.minecraft_control import POINTER_SETTLE, ControlError, Windows
-from runtime.screen_control import InputAborted, InputStopped, ScreenInputs
+from runtime.screen_control import InputAborted, InputStopped
 
 import screen_fixtures as fx
 from minecraftia import crafting_actions as ca
@@ -36,7 +36,6 @@ from minecraftia.screen_input import (
     plan_move_to,
     wait,
 )
-from test_screen_control import TARGET
 
 
 class Timeline:
@@ -200,9 +199,7 @@ class StepCase(unittest.TestCase):
         self.log, self.tripped = [], []
         self.desktop = fx.FakeDesktop(self.clock, log=self.log)
         self.source = fx.FakeFrameSource(self.clock, fx.black_frame(), log=self.log)
-        options.setdefault("sleep", self.clock.advance)
-        self.inputs = ScreenInputs(self.desktop, TARGET, self.source, clock=self.clock, wall=self.clock,
-                                   trip_stop=lambda: self.tripped.append(True), **options)
+        self.inputs = fx.screen_inputs(self.desktop, self.source, clock=self.clock, tripped=self.tripped, **options)
         return self.inputs
 
     def visit(self, count=1, **options):

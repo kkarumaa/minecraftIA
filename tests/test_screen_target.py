@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from runtime.screen_control import SESSION_QUALIFIED, ScreenControl, ScreenInputs
+from runtime.screen_control import SESSION_QUALIFIED, ScreenControl
 
 import screen_fixtures as fx
 from minecraftia.engine import Engine
@@ -29,7 +29,7 @@ from minecraftia.screen_target import EYE_HEIGHT, TargetRefused, aim_angles, aim
 from minecraftia.state import Config, Uncertain
 from target_fixtures import TargetCamera, direction, ray_hit
 
-TARGET = {"hwnd": 1001, "pid": 4242, "minimized": False}
+TARGET = fx.TARGET
 ORIGIN = (100.5, 65.0, 100.5)
 CHEST, DEPOT = (102, 65, 100), (106, 65, 100)
 TABLE, FURNACE, BED = (101, 65, 102), (99, 65, 102), (104, 65, 103)
@@ -187,8 +187,7 @@ class TargetCase(unittest.TestCase):
         self.desktop.on_input = self.camera
         adapter = ScreenAdapter(self.source, self.profile, fx.reader_config(self.profile), burst_gap=0.002,
                                 session_prefix="scr-target")
-        inputs = ScreenInputs(self.desktop, TARGET, self.source, limits=FAST,
-                              trip_stop=lambda: self.tripped.append(True))
+        inputs = fx.screen_inputs(self.desktop, self.source, tripped=self.tripped, limits=FAST)
         self.control = ScreenControl(adapter, inputs, qualified=set(qualified or self.qualified), limits=FAST,
                                      reread_delay=0.01, look_settle=0.0)
         self.engine = Engine(self.config, self.control)
