@@ -1531,3 +1531,16 @@ Livré : `minecraftia/approach.py` (`approach_column` : colonne d’arrivée sur
 | Éloignement vers le nord-est | le tronçon d’éloignement **monte sur un bloc non plein** (hauteur lue −59,4375 : 0,5625 bloc, celle d’un lit) : arrêt `y_changed`, effet **incertain**, aucune autre entrée ; le but refuse ensuite (attente à réconcilier) |
 
 Limite constatée : la marche automatique du jeu franchit les blocs de moins d’un demi-bloc et plus (lit, dalle) ; sur terrain inconnu la surveillance de `y` arrête alors le tronçon en incertain. Le contournement et les montées prévues restent à faire (plus court chemin sur la carte, DP2). Tests en simulation : `tests/test_approach.py`.
+
+### 10.88 Contournement d’un obstacle par itinéraire sur la carte (DP2 du déplacement)
+
+Essai du 2026-12-17 autorisé par le joueur, code de la branche `deplacement` : mêmes conditions que 10.83 (vanilla 1.20.6, solo, FTB, 2752×1104, échelle 4, monde restauré avant et après, IDENTIQUE). Script d’opérateur local `captures/deplacement/essai_route.py` (ignoré) : mur de pierre de 7 blocs de large et 2 de haut posé entre le départ (8 blocs au sud) et le coffre déclaré, puis `GoalRun.station(coffre)` deux fois sur la même session (même carte).
+
+Livré : `minecraftia/route.py` (`next_column` : A* sur les colonnes à la hauteur des pieds, trous et obstacles connus évités, colonnes inconnues permises à coût 1,5, pas de coin coupé, arrivées limitées à la zone ; seul le prochain tronçon dégagé le plus lointain est rendu, la carte est relue et l’itinéraire recalculé après chaque tronçon). `GoalRun.station` l’utilise quand l’environnement expose une carte (`ScreenGoalEnv.terrain`) ; un tronçon sans avance est toléré une fois (obstacle appris, nouvel itinéraire), deux fois de suite arrêtent `path_blocked`. `screen_walk.swept_columns` est partagé avec `choose_mode`.
+
+| Passe | Résultat |
+| --- | --- |
+| Mur inconnu | **ouvert** : 10 tronçons (4 arrêts contre le mur, appris en marchant), contournement par l’ouest, puis `target` et `open` confirmés ; 47 s ; fermeture confirmée |
+| Même carte, mur connu à l’ouest | **ouvert** : 8 tronçons, contournement par l’est (partie du mur encore inconnue : 3 arrêts), 38 s ; fermeture confirmée |
+
+Aucun effet incertain, aucune chute ; tous les tronçons accroupis (terrain inconnu au-delà de l’arrivée). Limite constatée : un arrêt contre le mur n’apprend que la case visée devant le joueur, d’où un contournement case par case (deux tronçons par colonne du mur). Piste : balayage du regard à l’arrêt pour apprendre plusieurs cases d’un coup. Tests en simulation : `tests/test_route.py`.

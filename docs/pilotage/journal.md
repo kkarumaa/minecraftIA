@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-17 — Contournement par itinéraire sur la carte (DP2, worktree `deplacement`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Demande du joueur : contournement par plus court chemin sur la carte.
+- **Réalisé** — `src/minecraftia/route.py` (A*, prochain tronçon dégagé) ; `GoalRun.station` l’utilise avec la carte de la session (`ScreenGoalEnv.terrain`), un tronçon sans avance toléré une fois ; `screen_walk.swept_columns` partagé. Tests `tests/test_route.py`.
+- **Vérifications** — Simulation : ruff propre, unittest 2455 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.88](../execution-ecran.md#1088-contournement-dun-obstacle-par-itinéraire-sur-la-carte-dp2-du-déplacement)) : coffre ouvert derrière un mur inconnu (47 s) puis connu en partie (38 s), aucun effet incertain ; monde restauré IDENTIQUE.
+- **Décisions** — Colonne inconnue permise à coût 1,5 (marche accroupie) ; pas de montée (même hauteur) ; deux tronçons sans avance consécutifs arrêtent le but.
+- **Non terminé / blocages** — Balayage à l’arrêt (contournement case par case aujourd’hui), montées, mission de bout en bout ; branche non fusionnée ni poussée.
+- **Passation** — Balayage du regard à l’arrêt, puis montées par saut.
+
 ## 2026-12-17 — Approche d’une station (N3, worktree `deplacement`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.

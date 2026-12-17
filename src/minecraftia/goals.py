@@ -54,13 +54,15 @@ from .crafting_plan import (
     slots_needed,
 )
 from .day_clock import finishes_before_night, sleep_advice
-from .engine import ITEM, Stopped
+from .engine import ITEM, WALK_ZONE_MARGIN, Stopped
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
+from .route import next_column
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
 
-MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins arrête l'approche (obstacle)
+MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
+MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
 
 DEFAULT_MAX_ACTIONS = 80
 DEFAULT_MAX_SECONDS = 1800.0
@@ -522,6 +524,7 @@ class GoalRun:
         self.max_actions, self.max_seconds, self.poll = max_actions, max_seconds, poll
         self.resume = resume  # instantané de ``smelting.job_snapshot`` d'une cuisson à reprendre (``SmeltGoal.resume``)
         self.actions = 0
+        self.stalled = 0  # tronçons d'approche consécutifs sans avance
         self.reads = 0
         self.waits = 0
         self.steps = []
@@ -727,8 +730,14 @@ class GoalRun:
         vers une colonne à portée de la station (étape intermédiaire au-delà de 12 blocs). Un tronçon confirmé mais
         sans avance (obstacle sur la ligne : aucun contournement) arrête le but ``path_blocked``."""
         start = reading.position
+        terrain = getattr(self.env, "terrain", None)
         try:
-            column = approach_column(start, block)
+            if terrain is None:
+                column = approach_column(start, block)
+            else:  # carte du terrain : itinéraire qui évite trous et obstacles connus (DP2)
+                zone = getattr(self.env.config, "zone", None)
+                contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+                column = next_column(terrain, start, block, contains=contains)
         except Uncertain as error:
             raise _Stop("blocked", "not_in_position", station=kind, needed="walk_segment",
                         detail=str(error)) from error
@@ -740,7 +749,12 @@ class GoalRun:
                             **stop.evidence) from stop
             raise
         after = self.read(self.env.observe).reading.position
-        if math.hypot(after[0] - start[0], after[2] - start[2]) < MIN_APPROACH_PROGRESS:
+        if math.hypot(after[0] - start[0], after[2] - start[2]) >= MIN_APPROACH_PROGRESS:
+            self.stalled = 0
+            return
+        # Sans avance : un obstacle appris par la carte peut ouvrir un autre itinéraire ; deux fois de suite, arrêt.
+        self.stalled += 1
+        if terrain is None or self.stalled >= MAX_STALLED_SEGMENTS:
             raise _Stop("blocked", "path_blocked", station=kind, position_reached=list(after))
 
     # -- phases : ``craft`` ------------------------------------------------------------------------

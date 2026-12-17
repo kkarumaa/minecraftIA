@@ -84,6 +84,26 @@ def _cells_under(x, z):
             for cz in (z - PLAYER_HALF_WIDTH + 1e-6, z + PLAYER_HALF_WIDTH - 1e-6)}
 
 
+def _sweep(x0, z0, ux, uz, a, b):
+    out = set()
+    steps = max(1, math.ceil((b - a) / 0.1))
+    for i in range(steps + 1):
+        t = a + (b - a) * i / steps
+        out |= _cells_under(x0 + ux * t, z0 + uz * t)
+    return out
+
+
+def swept_columns(start, end):
+    """Colonnes ``(x, z)`` que le corps couvre de ``start`` (``(x, y, z)``) à ``end`` (``(x, z)``). Une case que le
+    corps chevauche déjà au départ et dont le tronçon s'éloigne n'est pas franchie (joueur collé à un coffre ou à un
+    mur) : elle n'y figure pas."""
+    x0, _, z0 = start
+    length = math.dist((x0, z0), end)
+    ux, uz = (end[0] - x0) / length, (end[1] - z0) / length
+    behind = {(cx, cz) for cx, cz in _cells_under(x0, z0) if (cx + 0.5 - x0) * ux + (cz + 0.5 - z0) * uz < 0}
+    return _sweep(x0, z0, ux, uz, 0.0, length) - behind
+
+
 def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=0.5):
     """Mode de marche du tronçon (DP3) d'après la carte : chaque case que le corps couvre le long de la ligne doit être
     praticable (sinon ``Uncertain`` : ``hole_on_path``, ``blocked_on_path`` ou ``unknown_ground``). Debout seulement si
@@ -94,24 +114,12 @@ def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=
         raise Uncertain("unknown_ground: départ hors d'une hauteur entière (dalle, saut).")
     length = math.dist((x0, z0), end)
     ux, uz = (end[0] - x0) / length, (end[1] - z0) / length
-
-    def columns(a, b):
-        out = set()
-        steps = max(1, math.ceil((b - a) / 0.1))
-        for i in range(steps + 1):
-            t = a + (b - a) * i / steps
-            out |= _cells_under(x0 + ux * t, z0 + uz * t)
-        return out
-
-    # Une case que le corps chevauche déjà au départ et dont le tronçon s'éloigne n'est pas franchie (joueur collé à
-    # un coffre ou à un mur) : elle n'entre pas dans le contrôle du trajet.
-    behind = {(cx, cz) for cx, cz in _cells_under(x0, z0) if (cx + 0.5 - x0) * ux + (cz + 0.5 - z0) * uz < 0}
-    states = {(cx, cz): terrain.classify((cx, feet, cz)) for cx, cz in sorted(columns(0.0, length) - behind)}
+    states = {(cx, cz): terrain.classify((cx, feet, cz)) for cx, cz in sorted(swept_columns(start, end))}
     for wanted, reason in (("hole", "hole_on_path"), ("blocked", "blocked_on_path"), ("unknown", "unknown_ground")):
         for (cx, cz), state in states.items():  # un trou connu l'emporte sur une case inconnue voisine
             if state == wanted:
                 raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
-    beyond = columns(length, length + calibration.glide + margin)
+    beyond = _sweep(x0, z0, ux, uz, length, length + calibration.glide + margin)
     if all(terrain.classify((cx, feet, cz)) == "walkable" for cx, cz in beyond):
         return STANDING
     return SNEAKING
