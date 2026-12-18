@@ -83,6 +83,16 @@ _DAY_CLOCK_SCHEMA = """CREATE TABLE IF NOT EXISTS day_clock (
     mode TEXT NOT NULL, origin TEXT NOT NULL, session_id TEXT
 )"""
 
+# Temps de cassage mesurés (docs/monde-casser.md C6) : une ligne par (monde, version, bloc, objet tenu), mesures
+# récentes bornées en JSON. Même régime que ``day_clock`` : table créée à la première écriture, ``user_version``
+# inchangée. Planification seulement : le temps borne et prévoit, il ne prouve rien.
+_BREAK_TIMES_SCHEMA = """CREATE TABLE IF NOT EXISTS break_times (
+    world_id TEXT NOT NULL, version TEXT NOT NULL, block_id TEXT NOT NULL, held_item_id TEXT NOT NULL,
+    samples TEXT NOT NULL, median REAL NOT NULL, updated_unix REAL NOT NULL, no_progress REAL,
+    PRIMARY KEY (world_id, version, block_id, held_item_id)
+)"""
+MAX_BREAK_SAMPLES = 20
+
 
 def _identifier(value, label):
     if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value.strip() != value
@@ -270,6 +280,23 @@ class DayClockStore:
 
     def clear(self):
         self.memory.clear_day_clock(self.world_id)
+
+
+class BreakTimeStore:
+    """Temps de cassage d'un monde dans la mémoire (contrat de ``BreakTimes.attach``) : ``load()`` rend
+    ``{(version, bloc, objet tenu): {"samples": [...], "no_progress": secondes | None}}``, ``save(clé, mesures,
+    no_progress)`` remplace la ligne de la clé."""
+
+    def __init__(self, memory, world_id):
+        self.memory, self.world_id = memory, world_id
+
+    def load(self):
+        return {(row["version"], row["block_id"], row["held_item_id"]):
+                {"samples": row["samples"], "no_progress": row["no_progress"]}
+                for row in self.memory.load_break_times(self.world_id)}
+
+    def save(self, key, samples, no_progress=None):
+        self.memory.save_break_time(self.world_id, *key, samples, no_progress=no_progress)
 
 
 class WorldMemory:
@@ -497,6 +524,55 @@ class WorldMemory:
     def day_clock_store(self, world_id):
         """Magasin de l'heure du jeu d'un monde, au contrat de ``DayClock`` (``load``, ``save``, ``clear``)."""
         return DayClockStore(self, _identifier(world_id, "monde"))
+
+    def save_break_time(self, world_id, version, block_id, held_item_id, samples, *, no_progress=None):
+        """Garde les mesures récentes (secondes, au plus ``MAX_BREAK_SAMPLES``, les plus récentes) du temps de cassage
+        de ``block_id`` tenu avec ``held_item_id`` (``"empty"`` : main vide). ``no_progress`` : plus long appui
+        (secondes) qui n'a rien cassé, ou ``None``. ``samples`` vide permis avec ``no_progress``."""
+        world_id = _identifier(world_id, "monde")
+        for label, value in (("version", version), ("bloc", block_id), ("objet tenu", held_item_id)):
+            _identifier(value, label)
+        if no_progress is not None and (type(no_progress) not in (int, float) or not math.isfinite(no_progress)
+                                        or no_progress <= 0):
+            raise Uncertain("Mesures de temps de cassage invalides pour la mémoire.")
+        if (not isinstance(samples, (list, tuple)) or (not samples and no_progress is None)
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in samples)):
+            raise Uncertain("Mesures de temps de cassage invalides pour la mémoire.")
+        kept = [float(v) for v in samples][-MAX_BREAK_SAMPLES:]
+        ordered = sorted(kept)
+        middle = len(ordered) // 2
+        median = (0.0 if not ordered else ordered[middle] if len(ordered) % 2
+                  else (ordered[middle - 1] + ordered[middle]) / 2)
+        with self._connect(write=True) as db:
+            db.execute(_BREAK_TIMES_SCHEMA)
+            db.execute("INSERT OR REPLACE INTO break_times VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (world_id, version, block_id, held_item_id, _json(kept), median, self.wall_clock(),
+                        None if no_progress is None else float(no_progress)))
+
+    def load_break_times(self, world_id):
+        """Mesures gardées pour ce monde : liste de ``{version, block_id, held_item_id, samples, median,
+        updated_unix, no_progress}`` ; vide si la table est absente."""
+        world_id = _identifier(world_id, "monde")
+        with self._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'break_times'"
+                          ).fetchone() is None:
+                return []
+            rows = db.execute("SELECT * FROM break_times WHERE world_id = ? ORDER BY version, block_id, held_item_id",
+                              (world_id,)).fetchall()
+        out = []
+        for row in rows:
+            try:
+                samples = [float(v) for v in json.loads(row["samples"])]
+            except (ValueError, TypeError):
+                continue  # ligne illisible : ignorée, la mémoire ne sert qu'à planifier
+            out.append({"version": row["version"], "block_id": row["block_id"], "held_item_id": row["held_item_id"],
+                        "samples": samples, "median": row["median"], "updated_unix": row["updated_unix"],
+                        "no_progress": row["no_progress"]})
+        return out
+
+    def break_time_store(self, world_id):
+        """Magasin des temps de cassage d'un monde, au contrat de ``BreakTimes.attach``."""
+        return BreakTimeStore(self, _identifier(world_id, "monde"))
 
     def query(self, world_id, dimension, *, kind=None, session_id=None,
               max_age=None, limit=100, history=False):
