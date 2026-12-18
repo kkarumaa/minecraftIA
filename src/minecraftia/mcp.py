@@ -32,11 +32,17 @@ CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
 })]}
 # Ajout additif v1 (E8.5 lot 2) : ``goal`` délègue un but à l'agent local, sous-mission asynchrone (réponse immédiate
 # ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``).
+# Ajout additif v1, 2026-12-18 : ``place_blocks`` (plan de poses ordonnées, docs/monde-poser.md) et sa clé
+# ``placements`` (1 à 64 poses ``{target, item}``) ; ``resume`` sert aussi à reprendre un plan de poses.
+PLACEMENT = object_schema({"target": BLOCK, "item": {"type": "string",
+                                                     "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"}})
 GOAL = {"type": "object", "properties": {
-    "kind": {"enum": ["craft", "smelt"]}, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
+    "kind": {"enum": ["craft", "smelt", "place_blocks"]},
+    "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,
-                                                                        "maxLength": 118}},
+                                                                        "maxLength": 118},
+    "placements": {"type": "array", "items": PLACEMENT, "minItems": 1, "maxItems": 64}},
     "required": ["kind"], "additionalProperties": False}
 CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 # Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``context``, ``mission_status`` et ``request_status``
@@ -90,12 +96,13 @@ def tools_for(engine, agent, managed=None):
             "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
                          "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères. offered dépend "
                          "de la dernière lecture de l’écran : delegate revérifie préconditions, fraîcheur et capacités "
-                         "avant toute entrée. criteria.goal (craft, smelt, resume) lance une sous-mission asynchrone : "
-                         "réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; jusqu'à "
-                         "l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
-                         "mission_execute, mission_advance, request_reconcile et un nouveau delegate sont refusés "
-                         "(code sub_mission_active, délai restant) ; suivre par request_status, annuler par "
-                         "request_cancel.", {
+                         "avant toute entrée. criteria.goal (craft, smelt, resume, place_blocks : poses ordonnées "
+                         "placements [{target, item}], arrêt à la première pose non prouvée) lance une "
+                         "sous-mission asynchrone : réponse immédiate in_progress avec deadline_seconds et "
+                         "next_poll_seconds ; jusqu'à l'échéance ou au retour de l'agent, state, context, "
+                         "mission_verify, execute, mission_execute, mission_advance, request_reconcile et un "
+                         "nouveau delegate sont refusés (code sub_mission_active, délai restant) ; suivre par "
+                         "request_status, annuler par request_cancel.", {
                 **TRACKED, "objective": TEXT, "criteria": CRITERIA,
             }),
             "execute": ("Exécuter une action validée avec une référence d’observation.", {

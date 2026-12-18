@@ -8,7 +8,9 @@ Un **but** est un objectif borné confié à une sous-mission :
   seulement pour ce qui manque ; ``source`` : coffre déclaré où prendre les matériaux ;
 - ``{"kind": "smelt", "item", "quantity"?, "source", "destination", "furnace"?}`` : cuire ``item`` (objet à cuire, ou
   produit) pris dans le coffre ``source``, dans un four déclaré, puis déposer le produit dans le coffre
-  ``destination`` ou le laisser dans l'inventaire (``"player"``).
+  ``destination`` ou le laisser dans l'inventaire (``"player"``) ;
+- ``{"kind": "collect_drops", ...}`` (``collect_run``) et ``{"kind": "place_blocks", "placements", "resume"?}``
+  (``place_plan``, plan de poses ordonnées) : exécuteurs dérivés de ``GoalRun``.
 
 L'exécuteur calcule lui-même (nomenclature, combustible, durée, place, ``finishes_before_night``) et décide tout ce qui
 est déterministe. Il produit des **pas bornés, une capacité à la fois**, que le moteur valide (``Engine.propose(...,
@@ -94,6 +96,7 @@ LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un d�
 NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable", "not_at_origin")
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
+GOAL_KINDS = ("craft", "smelt", "collect_drops", "place_blocks")  # valeurs de « kind » d'un but de sous-mission
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -229,14 +232,18 @@ def _only(declared, key, label):
 
 
 def parse_goal(goal, config):
-    """``CraftGoal``, ``SmeltGoal`` ou ``CollectDropsGoal`` d'après un dictionnaire de but et la configuration de la
-    session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est
-    jamais ouvert hors de la configuration."""
-    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt", "collect_drops"):
-        raise Uncertain("But : « kind » vaut craft, smelt ou collect_drops.")
+    """``CraftGoal``, ``SmeltGoal``, ``CollectDropsGoal`` ou ``place_plan.PlaceBlocksGoal`` d'après un dictionnaire de
+    but et la configuration de la session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un
+    bloc non déclaré. Rien n'est jamais ouvert hors de la configuration."""
+    if not isinstance(goal, dict) or goal.get("kind") not in GOAL_KINDS:
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops ou place_blocks.")
     kind = goal["kind"]
     if kind == "collect_drops":
         return parse_collect_goal(goal, config)
+    if kind == "place_blocks":  # plan de poses (docs/monde-poser.md) : import tardif, sans cycle
+        from .place_plan import parse_place_goal
+
+        return parse_place_goal(goal, config)
     resuming = kind == "smelt" and "resume" in goal
     allowed = ({"kind", "item", "quantity", "source", "table"} if kind == "craft"
                else {"kind", "resume", "destination", "furnace"} if resuming
@@ -1502,6 +1509,10 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
             from .collect_run import CollectRun
 
             run = CollectRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        elif type(parsed).__name__ == "PlaceBlocksGoal":  # plan de poses (docs/monde-poser.md)
+            from .place_plan import PlacePlanRun
+
+            run = PlacePlanRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         else:
             run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
                           objective=objective, night=night)
@@ -1511,7 +1522,7 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
 
 
 __all__ = ["ACTION_SECONDS", "ASYNC_POLL", "AgentChoiceDecider", "CHOICE_ALLOWANCE", "CHOICE_TIMEOUT_CAP",
-           "ConstrainedBook", "CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome",
+           "ConstrainedBook", "CraftGoal", "CraftPlan", "GOAL_KINDS", "GoalReport", "GoalRun", "Inventory", "Outcome",
            "SmeltGoal", "SmeltPlan", "agent_choice_decider", "announce_goal", "find_choices", "goal_budget",
            "NIGHT_PREFERENCES", "night_choice", "option_ids", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt",
            "run_goal", "subset_sum"]

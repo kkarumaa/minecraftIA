@@ -45,6 +45,7 @@ from .goals import (
     parse_goal,
 )
 from .memory import SUB_MISSION_FINAL, SUB_MISSION_STATES
+from .place_plan import PlaceBlocksGoal, PlacePlanRun, announce_place, placed_from_record
 from .smelting import job_snapshot
 from .state import GoalRefused, SubMissionActive, Uncertain
 
@@ -196,6 +197,8 @@ class SubMissionMixin:
             run = CollectRun(parsed, env, settings=settings, max_actions=DEFAULT_MAX_ACTIONS,
                              max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, PlaceBlocksGoal):  # plan de poses : ni livre de recettes, ni choix
+            return self.delegate_place_plan(mission_id, request_id, request, goal, parsed)
         snapshot = remaining_cook = None
         if isinstance(parsed, SmeltGoal) and parsed.resume is not None:
             snapshot = self.resume_snapshot(parsed.resume)
@@ -215,6 +218,38 @@ class SubMissionMixin:
         run = GoalRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=goal_budget(
             announce["deadline_seconds"]), poll=ASYNC_POLL, resume=snapshot, chooser=chooser,
             objective=objective if isinstance(objective, str) else "", night=night)
+        return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+
+    def place_resume(self, resume_id):
+        """Poses déjà prouvées d'une sous-mission ``place_blocks`` terminée, annulée ou interrompue (``resume``) :
+        liste de ``(cible, objet)`` sautés par la reprise. ``GoalRefused`` sinon. Aucune lecture du jeu."""
+        row = self.memory.get(*self.scope, resume_id)
+        if row is None or row["status"] not in SUB_MISSION_FINAL:
+            raise GoalRefused("resume : aucune sous-mission terminée, annulée ou interrompue sous cet identifiant.")
+        try:
+            return placed_from_record(row)
+        except Uncertain as error:
+            raise GoalRefused(str(error)) from error
+
+    def delegate_place_plan(self, mission_id, request_id, request, goal, parsed):
+        """``delegate`` d'un but ``place_blocks`` (docs/monde-poser.md, « Plan de poses ») : chaque pas passe par
+        ``goal_performer`` (requête durable ``<sous-mission>#<n>``) ; le dernier résultat complet du moteur (champs
+        additifs ``place`` et ``hotbar``) est rendu au but par ``details`` ; l'objet tenu est lu par le backend
+        (``held_item``) s'il sait le faire. Aucune lecture du jeu, aucune entrée ici."""
+        done = self.place_resume(parsed.resume) if parsed.resume is not None else ()
+        last = {}
+
+        def performer(name, args, observation):
+            result = self.goal_performer(name, args, observation)
+            last["value"] = result
+            return result
+
+        env = self.goal_env_factory(performer)
+        announce = announce_place(parsed, done)
+        run = PlacePlanRun(parsed, env, held=getattr(getattr(self.engine, "backend", None), "held_item", None),
+                           details=lambda: last.pop("value", None), done=done,
+                           max_actions=announce["actions_bound"],
+                           max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
         return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
 
     def start_goal(self, mission_id, request_id, request, goal, run, env, announce):
@@ -301,8 +336,14 @@ class SubMissionMixin:
                 code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", None) or "precondition"
                 return {"status": "refused", "reason": str(error), "code": code}
             result = record.get("result") or {}
-        return {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
+        step = {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
                 "reason": result.get("reason", ""), "code": result.get("code", "")}
+        for key in ("place", "hotbar"):  # champs additifs du moteur (pose, refus structuré de la barre) s'ils existent
+            if isinstance(result.get(key), dict):
+                step[key] = result[key]
+        if isinstance(result.get("detail_code"), str):  # motif précis d'un refus du moteur (ajout)
+            step["detail_code"] = result["detail_code"]
+        return step
 
     def run_sub_mission_step(self):
         """Un pas borné de la sous-mission (appelé par la boucle à un seul fil, entre deux requêtes). F8, fichier

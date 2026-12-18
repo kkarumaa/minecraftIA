@@ -66,6 +66,42 @@ Plus tard, sur `main`, vanilla 1.20.6 solo, monde de qualification restauré, av
 6. Orientation obtenue pour une bûche et un escalier (constat seulement).
 7. `key.use` réaffecté à une touche clavier.
 
+## Plan de poses (`place_blocks`)
+
+**Simulation seulement** (2026-12-18). But de sous-mission asynchrone (`delegate` avec `criteria.goal`, protocole v1 par ajout seulement) qui enchaîne des poses `place_block` dans l'ordre donné par la manageuse. Module `src/minecraftia/place_plan.py` (`parse_place_goal`, `PlacePlanRun`, `announce_place`, `placed_from_record`, `run_place_plan`) ; branché dans `goals.parse_goal`/`run_goal` et `ManagedSession.delegate_place_plan` (`sub_missions.py`) ; schéma MCP `GOAL` (`kind` `place_blocks`, clé `placements`).
+
+**Forme du but** : `{"kind": "place_blocks", "placements": [{"target": [x, y, z], "item": "minecraft:..."}, ...], "resume"?: "<request_id>"}`. Refus au chargement, sans ligne ni entrée (`invalid_goal`, motif lisible) : liste vide ou de plus de `MAX_PLACEMENTS` (64) poses, clé inconnue (but ou pose), `target` non entier ou répété, `item` invalide (`stone` vaut `minecraft:stone`), `resume` invalide. La permission `placing` (cibles, objets, zone) n'est **pas** dupliquée : le moteur la vérifie à chaque pose et son refus arrête le plan.
+
+**Déroulé** (un pas borné par tour de la boucle du serveur, chaque pas proposé par `goal_performer`, requête durable `<sous-mission>#<n>`, même circuit `Engine.propose` que tout le reste) :
+
+1. lecture de départ : vue de jeu exigée (`unexpected_screen` sinon, aucun menu n'est fermé par le plan) ;
+2. pour chaque pose, dans l'ordre, sans réordonnancement : lecture neuve de l'objet tenu (sans entrée) ; objet différent, main vide, pile vide ou objet **inconnu** (dessin jamais appris dans un menu) : `hold_item {"item"}` (qui ouvre l'inventaire si la barre est illisible, où le dessin s'apprend), puis relecture : toujours inconnu, arrêt `held_unknown` ; autre objet, arrêt `held_mismatch` ;
+3. `place_block {target, item}` ; `confirmed` : pose suivante ; échec prouvé (`failed` / `action_failed`, `place.status` `not_placed`) : arrêt `place_absent` ; effet incertain (`effect_unverified`) : arrêt immédiat `place_unverified`, **aucune nouvelle entrée**, l'attente du moteur reste posée (`request_reconcile` sur l'étape) ; refus : arrêt avec le code du refus.
+
+Lecteur de l'objet tenu : `env.held_item(observation)` s'il existe, sinon `held_item` du backend (`ScreenControl.held_item`, objet tenu de la lecture dont le numéro est le `tick`). **Sans lecteur** (autre backend) : `hold_item` avant la première pose et à chaque changement d'objet ; une pose refusée avant toute entrée qui suit une pose du même objet sans `hold_item` intercalé (pile épuisée) est proposée **une seule fois** de plus après un `hold_item` ; un second refus arrête le plan.
+
+Un refus `hotbar_full` de `hold_item` passe d'abord par la relance de l'agent local (`free_slot`, QB2, dans `goal_performer`) ; s'il reste refusé, il arrête le plan avec le code `hotbar_full` et le champ `hotbar` du refus. Arrêt d'urgence (F8, fichier d'arrêt), perte de focus, budget d'actions ou délai mural : comme les autres buts (`stopped`, `focus_lost`, `actions_budget_exhausted`, `wall_budget_exhausted`), sans entrée de plus.
+
+**Budgets et délai annoncé** (`announce_place`, sans lecture) : `deadline_seconds` = 30 + 6 × (poses restantes + suites de poses du même objet) ; `actions_bound` (= `max_actions`) ajoute, pour chaque pose qui suit une pose du même objet, un `hold_item` et une seconde proposition. Délai mural : `goal_budget` (deux fois le délai annoncé plus une minute).
+
+**Compte rendu** (`report`, `GoalReport.to_dict()` ; champs existants inchangés, `produced` et `missing` vides). `status` / `reason` : `succeeded` / `blocks_placed` ; `blocked` / `place_absent`, `held_unknown`, `held_mismatch`, `hotbar_full` (ou autre motif structuré de la barre), le motif précis d'un refus du moteur (`no_support`, `target_occupied`, `out_of_reach`… : champ additif `detail_code` de la réponse refusée de `Engine.propose`, relayé par `goal_performer`), à défaut `engine_refused`, `stopped`, `focus_lost`, `unexpected_screen`, `actions_budget_exhausted`, `wall_budget_exhausted`, `observation_unavailable`, `cancelled` ; `uncertain` / `place_unverified` ou `hold_unverified` (sous-mission `unverified`). Clés ajoutées à `report.evidence` (et `placed`, `remaining`, `total`, `skipped` aussi au premier niveau de `result` pendant l'avancement) :
+
+| Clé | Forme |
+| --- | --- |
+| `placed` | liste, dans l'ordre, des poses **prouvées** par ce but : `{"index", "target": [x, y, z], "item", "support"?: [x, y, z], "face"?: "up" \| "down" \| "north" \| …, "sneaked"?: bool}` ; `support`, `face`, `sneaked` viennent du champ `place` du moteur quand il est rendu (backend écran) |
+| `failed_at` | `null` si tout est posé, sinon `{"index", "target", "item", "step": "place_block" \| "hold_item" \| null, "code", "reason", "engine_code"?}` : `code` est le motif d'arrêt ci-dessus, `reason` le texte du moteur, `engine_code` son code brut (`action_failed`, `effect_unverified`, `precondition`, `focus_lost`…) ; `step` `null` pour un arrêt hors pas (budget, arrêt entre deux pas) |
+| `remaining` | nombre de poses ni prouvées par ce but ni sautées (la pose en échec comprise) |
+| `total` | nombre de poses du plan |
+| `skipped` | (reprise seulement) poses sautées car prouvées par la sous-mission reprise : `{"index", "target", "item"}` |
+| `place` | (arrêt sur une pose) champ `place` du moteur pour cette pose, s'il est rendu |
+| `hotbar` | (refus structuré de la barre) champ `hotbar` du refus |
+
+Le chantier « Vérification des constructions » lit `placed` (cibles prouvées et appui) et `failed_at`/`remaining` : seule une cible de `placed` est prouvée posée par ce but ; une pose arrêtée `place_unverified` peut exister dans le monde (à réconcilier, jamais à reposer).
+
+**Reprise** : `{"kind": "place_blocks", "placements": [...], "resume": "<request_id>"}` saute les poses `(target, item)` prouvées par la sous-mission désignée (terminée, annulée ou interrompue par un redémarrage : `result.placed`, enregistré après chaque pas, et `result.report.evidence.placed`). Les autres poses sont exécutées dans l'ordre donné. Un effet incertain doit d'abord être réconcilié (`delegate` refusé tant qu'une étape est en attente). Limite : une pose confirmée seulement par réconciliation après un arrêt n'est pas dans `placed` ; reproposée, elle est refusée par le moteur (`target_occupied`), sans double pose, et le plan s'arrête. La manageuse peut aussi relancer un plan neuf avec les seules poses restantes.
+
+**Non fait** : qualification en jeu ; ordre de pose vérifié (le plan ne réordonne rien et ne contrôle pas les appuis à l'avance : le refus `no_support` du moteur l'arrête) ; le code précis d'un refus de pose (`no_support`, `out_of_reach`…) n'est connu que par le texte `reason` (le moteur rend `precondition`).
+
 ## Questions au joueur
 
 - **QP1** : ajouts à valider : clé de configuration `placing`, capacité `place_block {target, item}` au catalogue v1 (validés le 2026-12-18).

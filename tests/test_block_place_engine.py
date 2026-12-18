@@ -61,6 +61,8 @@ class FakeBackend:
         if self.outcome == "place":
             self.placed = True
             return
+        if self.outcome == "no_support":  # refus avant toute entrée (motif précis du backend)
+            raise PlaceRefused("no_support", "Aucun appui admissible.")
         if self.outcome == "proven_absent":  # échec prouvé (QP3) : rien en attente, rendu à l'agent local
             raise PlaceAbsent("place_absent", "Bloc non apparu, quantité inchangée : échec prouvé, réessayer.")
         raise PlaceUncertain("place_absent", "Bloc non apparu, quantité inchangée.")
@@ -119,6 +121,13 @@ class EnginePlacingTests(unittest.TestCase):
                                 engine.observe())
         self.assertEqual(result["status"], "refused")  # précondition du moteur : aucune entrée
         self.assertEqual(backend.executed, [])
+        self.assertIsNone(engine.pending)
+
+    def test_a_backend_refusal_carries_its_precise_code(self):
+        engine, backend = self.engine(outcome="no_support")
+        result = engine.propose("place_block", {"target": TARGET, "item": "minecraft:cobblestone"}, engine.observe())
+        self.assertEqual((result["status"], result["code"], result.get("detail_code")),
+                         ("refused", "precondition", "no_support"))
         self.assertIsNone(engine.pending)
 
     def test_an_absent_placement_stays_pending_until_the_block_is_seen(self):

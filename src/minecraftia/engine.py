@@ -1001,6 +1001,10 @@ class Engine:
                        "focus_lost" if focus_lost else "precondition"}
             if isinstance(getattr(outcome.error, "hotbar", None), dict):  # refus structuré (QB2), additif
                 refused["hotbar"] = outcome.error.hotbar
+            detail = getattr(outcome.error, "code", None)
+            if isinstance(detail, str) and detail and refused["code"] == "precondition":
+                # Ajout v1 (2026-12-18) : motif précis du refus (``no_support``, ``out_of_reach``…), ``code`` inchangé.
+                refused["detail_code"] = detail
             return refused
         return finish({"status": outcome.status, "reason": str(outcome.error),
                        "code": "stopped" if isinstance(outcome.error, Stopped) else
