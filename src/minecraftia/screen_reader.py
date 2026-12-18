@@ -45,6 +45,7 @@ from .screen_f3 import (
     DEFAULT_CHECKS,
     DEFAULT_FORMAT,
     DEFAULT_GEOMETRY,
+    F3_MAX_BLANK_RUN,
     F3_STYLE,
     F3Checks,
     F3Format,
@@ -635,7 +636,8 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     scale = profile.gui_scale.value if profile.gui_scale.ok else None
 
     # -- lectures --------------------------------------------------------------------------------------
-    cache = (_LineCache(config.font, scale, style=config.f3_style) if scale is not None else None)
+    cache = (_LineCache(config.font, scale, style=config.f3_style, max_blank_run=F3_MAX_BLANK_RUN)
+             if scale is not None else None)
     shallow = read_interface(first.frame, profile, captured_at=first.captured_at, cursor=first.cursor,
                              style=config.menu_style, templates=config.templates, contents=False)
     deep = read_interface(last.frame, profile, captured_at=last.captured_at, cursor=last.cursor, font=config.font,

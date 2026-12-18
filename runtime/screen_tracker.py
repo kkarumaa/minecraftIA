@@ -6,8 +6,7 @@ entrée n'est envoyée. Une lecture non ``usable`` (ligne sortie de la bande, fe
 efface l'étalonnage : l'appelant refait une lecture complète, et le suiveur s'étalonne de nouveau au prochain appel.
 """
 
-from minecraftia.screen_f3 import scan_f3
-from minecraftia.screen_text import TemplateGlyphReader
+from minecraftia.screen_f3 import f3_reader, scan_f3
 from minecraftia.screen_track import read_track, track_layout
 from minecraftia.state import Uncertain
 
@@ -33,7 +32,7 @@ class ScreenTracker:
         if tuple(profile.resolution) != size:
             raise Uncertain("Lecture réduite impossible : profil calculé pour une autre taille de fenêtre.")
         scale = profile.gui_scale.value
-        reader = TemplateGlyphReader(config.font, scale, style=config.f3_style)
+        reader = f3_reader(config.font, scale, style=config.f3_style)
         scan = scan_f3(captured.frame, reader, config.f3_geometry, captured.captured_at)
         self.layout = track_layout(scan.texts, size, scale, fmt=config.f3_format, geometry=config.f3_geometry)
         self.reader = reader

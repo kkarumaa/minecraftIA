@@ -42,6 +42,10 @@ POSITION_NOT_CROSSED = 0.9  # position lue sans la ligne « Block » pour la rec
 F3_KEY = "key.keyboard.f3"  # touche physique fixe en vanilla (pas un raccourci d'options.txt) ; surchargeable
 DIRECTIONS = {"north": 180.0, "east": -90.0, "south": 0.0, "west": 90.0}  # lacet central de chaque direction
 MAX_STATE_ROWS = 8  # lignes de propriétés d'état du bloc visé lues au plus (un bloc vanilla en a au plus 7)
+# F3 formate ``Mem: %2d%%`` et ``Allocated: %2d%%`` : sous 10 %, deux espaces se suivent (« Mem:  6% … »). Une ligne
+# lue avec une seule espace au plus était illisible et empêchait d'établir « rien n'est visé » dans sa colonne
+# (essai 10.102 du 2026-12-18, mémoire de Java sous 10 %). Trois espaces de suite restent refusées.
+F3_MAX_BLANK_RUN = 2
 
 # Style du texte de F3 : mesuré sur 1.20.6 vanilla, 2026-12-12 : texte gris clair (221, 221, 221) SANS ombre, sur un
 # fond translucide par ligne ; les valeurs booléennes des propriétés du bloc visé sont colorées : ``false`` mesuré
@@ -294,10 +298,15 @@ def read_f3(frame, profile: ClientProfile, *, captured_at, font: GlyphFont, form
     if not profile.gui_scale.ok or type(profile.gui_scale.value) is not int or profile.gui_scale.value < 1:
         return _blind(captured_at, seq, Quality.UNREADABLE, "échelle d'interface non validée", "profile.gui_scale")
     scale = profile.gui_scale.value
-    reader = TemplateGlyphReader(font, scale, style=style, alphabet=alphabet)
+    reader = f3_reader(font, scale, style=style, alphabet=alphabet)
     scan = scan_f3(frame, reader, geometry, captured_at)
     state = F3State.CLOSED if scan.lines == 0 else None  # sinon fixé après la reconnaissance des lignes
     return assemble_f3(scan, state, profile, captured_at, seq, format, checks)
+
+
+def f3_reader(font, scale, *, style=F3_STYLE, alphabet=None):
+    """Lecteur de glyphes des lignes de F3 (deux espaces de suite admises, voir ``F3_MAX_BLANK_RUN``)."""
+    return TemplateGlyphReader(font, scale, style=style, alphabet=alphabet, max_blank_run=F3_MAX_BLANK_RUN)
 
 
 def scan_f3(frame, reader, geometry, captured_at):

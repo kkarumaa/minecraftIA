@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Récolte en jeu (10.102, étapes 9 à 11) et lecture de F3 à deux espaces
+
+- **Agent / modèle** — Claude Code (Opus 5.5), opérateur des essais, sur `main` (`45aab0c`), à la demande du joueur après son abandon de l'attente `b0-200835`.
+- **Objectif de la session** — Rejouer les étapes 9 à 11 de 10.102 ; corriger aussi la lecture sous la pluie (demande du joueur).
+- **Réalisé** — Minecraft Java 1.20.6 vanilla, solo, FTB. Le script d'ouverture a d'abord ouvert `MinecraftIA-Qualification-Nature` (premier de la liste), quitté aussitôt sans action, puis restauré. Cause des preuves `unreadable` face au ciel : ligne `Mem:  6%` (deux espaces) refusée par le lecteur de glyphes ; correction `F3_MAX_BLANK_RUN = 2` pour les lecteurs de F3, avec test. Étape 9 prouvée par temps clair et deux fois sous la pluie ; étape 10 : 6 bûches, gain 6 ; étape 11 : 2 bûches sur 4 (écart). Une attente née d'un essai avant correction a été réconciliée (`confirmed`) en reconstituant le même état et la même pose. Les deux mondes ont été restaurés (IDENTIQUE).
+- **Vérifications** — ruff propre ; pytest 5636 tests, 0 échec, 2 ignorés ; compileall OK ; pip check OK ; `git diff --check` propre. En jeu : 113 lectures de `Mem:  X%`, toutes lues ; 96 sur 96 sous la pluie.
+- **Décisions** — Lecture de F3 à deux espaces (etat.md). La pluie n'empêche pas la lecture de F3 dans les mesures faites.
+- **Non terminé / blocages** — `connected` : bûche cachée par une autre bûche du tas non découverte ; suivi réduit aveugle face au ciel (temps non mesuré) ; feuille gênante et bûche hors de portée non jouées ; `ouvrir.py` (opérateur, hors Git) choisit le premier monde de la liste.
+- **Passation** — Écarts listés dans la dette d'etat.md ; ensuite, essais 10.101, survie et constructions dans le monde naturel.
+
 ## 2026-12-18 — Essais en jeu de la pose (10.103) et du cassage (10.102)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), coordinateur et opérateur des essais, sur `main` (`9fa7efa`), avec l'accord du joueur (« Lancer les essais »).

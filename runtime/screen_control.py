@@ -137,7 +137,7 @@ from minecraftia.screen_aim import (
 )
 from minecraftia.screen_click import ClickSequencer, TooltipPending
 from minecraftia.screen_contracts import Rect
-from minecraftia.screen_f3 import scan_f3
+from minecraftia.screen_f3 import f3_reader, scan_f3
 from minecraftia.screen_icons import (
     TOOLTIP_STYLE,
     ConfirmStatus,
@@ -1039,7 +1039,7 @@ class _PlaceTracker(ScreenTracker):
         if tuple(profile.resolution) != size:
             raise Uncertain("Lecture réduite impossible : profil calculé pour une autre taille de fenêtre.")
         scale = profile.gui_scale.value
-        reader = TemplateGlyphReader(config.font, scale, style=config.f3_style)
+        reader = f3_reader(config.font, scale, style=config.f3_style)
         scan = scan_f3(captured.frame, reader, config.f3_geometry, captured.captured_at)
         self.layout = track_layout(scan.texts, size, scale, fmt=config.f3_format, geometry=config.f3_geometry,
                                    target_state=True)

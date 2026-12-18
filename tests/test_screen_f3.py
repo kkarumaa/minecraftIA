@@ -612,6 +612,24 @@ class AbsentTargetTests(unittest.TestCase):
         self.assertEqual(reading.problems, ())
         self.assertEqual(reading.position.value, VANILLA_TRUTH["position"])
 
+    def test_memory_under_ten_percent_padded_with_two_spaces_keeps_the_absence_proven(self):
+        # Essai 10.102 (2026-12-18) : F3 formate « Mem: %2d%% » ; sous 10 %, deux espaces se suivent. La ligne était
+        # illisible, et l'absence de la ligne du bloc visé n'était plus établie (cassage face au ciel non prouvé).
+        right = list(SKY_RIGHT)
+        right[1] = "Mem:  6 400/1000MB"
+        reading = vanilla_read(vanilla_frame(VANILLA_LEFT, right))
+        for field in (reading.target_block, reading.target_type):
+            self.assertTrue(field.ok, field.evidence)
+            self.assertIsNone(field.value)
+        self.assertEqual(reading.problems, ())
+
+    def test_three_spaces_in_a_row_stay_unreadable_and_the_absence_unproven(self):
+        right = list(SKY_RIGHT)
+        right[1] = "Mem:   6 400/1000MB"
+        reading = vanilla_read(vanilla_frame(VANILLA_LEFT, right))
+        self.assertFalse(reading.target_block.ok)
+        self.assertIs(reading.target_block.quality, Quality.UNREADABLE)
+
     def test_bubble_covering_the_whole_line_makes_the_absence_unprovable(self):
         # lignes de droite lues au-dessus d'une bulle (rangée 2) qui recouvre entièrement la ligne attendue
         right = ["Java: 21 64bit", "Mem: 40 400/1000MB", "Allocated: 19 1164MB", "Off-heap: 190MB",

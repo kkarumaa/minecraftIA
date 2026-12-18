@@ -38,11 +38,11 @@ from .screen_f3 import (
     _plan_row,
     _Scan,
     assemble_f3,
+    f3_reader,
     scan_f3,
     target_state_lines,
 )
 from .screen_observation import NOT_READ, Field, Problem, Quality, Source
-from .screen_text import TemplateGlyphReader
 from .state import Uncertain
 
 POSITION_KEYS = ("xyz", "block", "facing")
@@ -227,7 +227,7 @@ def read_track(frame, layout: TrackLayout, profile, *, captured_at, font, style,
             or tuple(profile.resolution) != tuple(layout.size)):
         return _unknown_reading(captured_at, seq, Quality.INCONSISTENT,
                                 "échelle ou taille de fenêtre différente de l'étalonnage", "layout_changed")
-    reader = reader or TemplateGlyphReader(font, layout.scale, style=style)
+    reader = reader or f3_reader(font, layout.scale, style=style)
     scan = _scan_cells(frame, reader, layout, captured_at) if layout.cells else _scan_band(frame, reader, layout,
                                                                                             captured_at)
     f3 = assemble_f3(scan, None, profile, captured_at, seq, fmt, checks)
