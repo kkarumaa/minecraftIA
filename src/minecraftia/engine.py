@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass, replace
 
 from .interactions import near, plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, Action, bed_distance, check_state, verify_motion
-from .state import FocusLost, Reading, Uncertain, vector
-from .terrain import floor_level, same_floor
+from .state import FocusLost, Reading, Uncertain, start_anywhere, vector
+from .terrain import MAX_DROP, floor_level, same_floor
 from .transaction import transact
 
 VERSION = 1
@@ -436,8 +436,11 @@ def plan_walk_segment(config, reading, to):
 
 
 def plan_step_segment(config, reading, to):
-    """Préconditions d'une marche d'un bloc (``step_segment``) ; ``Action`` dont ``target`` est l'arrivée ``(x, y, z)``
-    (centre de la colonne, pieds au bloc ``to[1]``)."""
+    """Préconditions d'une marche (``step_segment``) ; ``Action`` dont ``target`` est l'arrivée ``(x, y, z)`` (centre de
+    la colonne, pieds au bloc ``to[1]``). Montée d'un bloc au plus ; descente de 1 à ``MAX_DROP`` blocs (chute bornée,
+    lot A du déplacement : changement additif, une descente de 2 blocs naguère refusée est admise) ; au-delà, refus
+    ``drop_too_high`` sans entrée. La carte (colonne d'arrivée praticable, cases de chute vides) est vérifiée par
+    l'itinéraire et par le backend."""
     if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
         raise Uncertain("Une marche d'un bloc exige la vue de jeu avec position et angles lus.")
     x, y, z = reading.position
@@ -445,8 +448,12 @@ def plan_step_segment(config, reading, to):
     if abs(y - feet) > POSITION_ERROR:
         raise Uncertain("Une marche d'un bloc part de pieds à une hauteur entière.")
     column = (math.floor(x), math.floor(z))
-    if abs(to[0] - column[0]) + abs(to[2] - column[1]) != 1 or abs(to[1] - feet) != 1:
-        raise Uncertain("Marche d'un bloc : colonne voisine de côté, un bloc plus haut ou plus bas.")
+    rise = to[1] - feet
+    if abs(to[0] - column[0]) + abs(to[2] - column[1]) != 1 or rise == 0 or rise > 1:
+        raise Uncertain("Marche d'un bloc : colonne voisine de côté, un bloc plus haut ou de 1 à "
+                        f"{MAX_DROP} blocs plus bas.")
+    if rise < -MAX_DROP:
+        raise Uncertain(f"drop_too_high: descente de {-rise} blocs au-delà de la chute bornée ({MAX_DROP}).")
     end = (to[0] + 0.5, float(to[1]), to[2] + 0.5)
     if not config.zone.contains(end, WALK_ZONE_MARGIN):
         raise Uncertain("L'arrivée de la marche sort de la zone autorisée (avec marge).")
@@ -814,7 +821,10 @@ class Engine:
             # Menu fermable resté ouvert (établi, four, inventaire, coffre) : lu sans exiger l'origine (position
             # inconnue sous F3 recouvert, ou joueur hors de l'origine). Seul ``close`` est offert, par le même
             # circuit de validation ; l'origine se vérifie sur une lecture neuve en vue de jeu, après la fermeture.
-            off = position is not None and math.dist(position, self.config.zone.origin) > ORIGIN_ERROR
+            # DP7 (clé facultative ``start_anywhere``) : toute position lue dans la zone (``check_state`` ci-dessus,
+            # avec sa marge) vaut l'origine pour le démarrage ; l'origine reste le centre du rayon.
+            off = (position is not None and math.dist(position, self.config.zone.origin) > ORIGIN_ERROR
+                   and not start_anywhere(self.config))
             if (leftover or state.reading.screen == "coffre" and self.permits("close")) and (position is None or off):
                 self._leftover_seen = True
                 return state
@@ -822,8 +832,7 @@ class Engine:
                 if self._closing and self._leftover_seen:  # preuve de la fermeture : retour en vue de jeu, hors origine
                     return state
                 raise NotAtOrigin("Le démarrage exige la vue de jeu à l’origine configurée.")
-            if (state.reading.screen not in ("jeu", "coffre") and not leftover
-                    or math.dist(position, self.config.zone.origin) > ORIGIN_ERROR):
+            if state.reading.screen not in ("jeu", "coffre") and not leftover or off:
                 raise Uncertain("Le démarrage exige la vue de jeu à l’origine configurée.")
             if state.reading.screen == "jeu":  # coffre déjà ouvert : lecture rendue, démarrage après le retour en jeu
                 self.started = True
