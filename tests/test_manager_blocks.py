@@ -227,6 +227,33 @@ class ManagedBlocksTests(ManagerCase):
         session.mission_create("m", "Construire", None)
         session.mission_define("m", 1, [response["criterion"]])
 
+    # -- décisions du joueur QV1 et QV2 (2026-12-18) -------------------------------------------------------------------
+
+    def test_uncertain_place_invalidates_known_fact(self):
+        session = self.session()
+        self.place(session, "p1")
+        self.assertTrue(self.fact(session)["proven"])
+        self.place(session, "p2", status="uncertain")
+        fact = self.fact(session)
+        self.assertEqual((fact["invalidated"], fact["proven"], fact["proof"]), (True, False, "placed"))
+
+    def test_walked_cells_copied_as_weak_proof(self):
+        from minecraftia.terrain import TerrainMap
+
+        session = self.session()
+        session.state()
+        terrain = TerrainMap()
+        terrain.observe(tuple(CELL), "solid", STONE, session.memory.wall_clock(), "probe")
+        self.engine.backend.terrain = terrain
+        try:
+            self.assertEqual(session.sync_walked_blocks(), 1)
+            self.assertEqual(session.sync_walked_blocks(), 0)  # rien de neuf depuis le repère
+            fact = self.fact(session)
+            self.assertEqual((fact["proof"], fact["source"], fact["proven"]), ("walked", "terrain", False))
+            self.assertEqual(len(terrain.take_changes()), 1)  # la carte du terrain n'a pas été vidée
+        finally:
+            del self.engine.backend.terrain
+
     def test_build_plan_invalid_template_refused(self):
         session = self.session()
         with self.assertRaises(Uncertain):

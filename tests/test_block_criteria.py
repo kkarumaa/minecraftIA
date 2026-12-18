@@ -59,10 +59,12 @@ class BlockAtTests(unittest.TestCase):
     def test_freshness_other_session_and_age(self):
         other = judge(self.CRITERION, known(c0_64_0=("solid", PLANKS, "old")))
         self.assertEqual((other["status"], other["evidence"]["remembered"]), ("unavailable", 1))
-        stale = judge(self.CRITERION, known(c0_64_0=("solid", STONE, "s1", 601.0)))
-        self.assertEqual(stale["status"], "unavailable")  # contraire mais périmé : rien n'est conclu
-        longer = {**self.CRITERION, "max_age_seconds": 3600}
-        self.assertEqual(judge(longer, known(c0_64_0=("solid", PLANKS, "s1", 601.0)))["status"], "confirmed")
+        # QV1 : un fait de la session prouve toute la session ; ``max_age_seconds`` donné borne encore l'âge.
+        self.assertEqual(judge(self.CRITERION, known(c0_64_0=("solid", STONE, "s1", 7200.0)))["status"], "unmet")
+        bounded = {**self.CRITERION, "max_age_seconds": 600}
+        stale = judge(bounded, known(c0_64_0=("solid", STONE, "s1", 601.0)))
+        self.assertEqual(stale["status"], "unavailable")  # contraire mais au-delà de la borne : rien n'est conclu
+        self.assertEqual(judge(bounded, known(c0_64_0=("solid", PLANKS, "s1", 599.0)))["status"], "confirmed")
         self.assertEqual(judge(self.CRITERION, known(c0_64_0=("solid", PLANKS)), session=None)["status"],
                          "unavailable")
 

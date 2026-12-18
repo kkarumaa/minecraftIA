@@ -142,7 +142,9 @@ Conception : [vérifier une construction](monde-construire.md) (B1–B10). **Sim
 
 Le moteur tient, par monde et dimension, une **carte des blocs prouvés** (table `block_facts` de la mémoire, créée à la première écriture, `user_version` inchangée) : un fait par case (`state` `solid`/`empty`, `block` identifiant ou `null`, `proof`, `source`, `session_id`, `request_id`, `observed_unix`). Elle est alimentée par les résultats **confirmés** : pose (`place.status: placed` → `proof: placed`), cassage (`break.status: broken` → `broken`), revérification (`inspect` → `inspected`), et par le bloc visé de chaque observation en vue de jeu (`targeted`, identifiant connu seulement pour un coffre, un établi ou un four déclarés). Une pose incertaine ou un échec prouvé n'inscrit rien ; une erreur d'écriture de la carte ne change jamais le statut de l'action (clé additive `block_map_error` du résultat).
 
-**Fraîcheur.** Un fait ne prouve que s'il vient de la session d'observation courante et a au plus `max_age_seconds` (défaut 600 s, de 1 à 3600, à qualifier) ; sinon il est seulement **remémoré** (planification) et la case est « non prouvée ».
+**Fraîcheur (décision du joueur QV1, 2026-12-18).** Un fait prouve **pendant toute la session d'observation** qui l'a établi, sauf s'il a été **invalidé** (`invalidated: true`) par une action qui a pu changer la case : pose ou cassage à l'effet incertain (sa cible), cassage confirmé sous un bloc à gravité connu (la case du dessus). Une observation neuve de la case (pose, cassage, `blocks_inspect`, bloc visé) le rétablit. `max_age_seconds` (1 à 3600) reste accepté et borne alors aussi l'âge. Un fait d'une autre session est seulement **remémoré** (planification) et la case est « non prouvée ».
+
+**Preuve faible `walked` (décision du joueur QV2, 2026-12-18).** Les cases vues pendant la marche (carte du terrain du déplacement, copiée en lecture seule à chaque action et chaque lecture) entrent dans la carte avec `proof: "walked"`, `source: "terrain"` : elles servent à planifier (`build_plan` s'y appuie) mais **ne suffisent jamais** à conclure un critère (case non prouvée, comptée dans `evidence.weak`). Elles ne remplacent pas un fait plus fort qu'elles confirment ; un vide traversé contre un bloc plein plus fort l'invalide seulement.
 
 | Type | Champs en plus de `id` et `kind` | Preuve |
 | --- | --- | --- |
@@ -157,7 +159,7 @@ Tous acceptent `max_age_seconds` ; au plus 4 096 cases par critère. Résultat :
 {"id": "abri", "status": "unavailable", "reason": "1 case(s) non prouvée(s) dans cette session …",
  "evidence": {"evidence": "block_map", "cells": 11, "proven": 10, "contrary": [], "contrary_count": 0,
               "unproven": [[101, 65, 99]], "unproven_count": 1, "remembered": 1, "recheck": [[101, 65, 99]],
-              "max_age_seconds": 600, "session_id": "…"}}
+              "weak": 0, "invalidated": 0, "max_age_seconds": null, "session_id": "…"}}
 ```
 
 `contrary` (≤ 32 positions), `unproven` (≤ 64, inconnues ou seulement remémorées ; `remembered` compte celles qui ont un fait seulement remémoré), `recheck` (≤ 16, les plus proches de la position lue) : cases à passer à `blocks_inspect`.

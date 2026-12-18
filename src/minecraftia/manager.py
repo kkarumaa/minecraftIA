@@ -11,9 +11,11 @@ from .block_map import (
     box_bounds,
     box_volume,
     cell_key,
+    cells_to_invalidate,
     criterion_cells,
     facts_from_observation,
     facts_from_result,
+    facts_from_terrain,
     is_proven,
 )
 from .build_plan import plan_build, validate_template
@@ -272,7 +274,54 @@ class ManagedSession(SubMissionMixin):
                 at = epoch + observation.captured_at if isinstance(epoch, (int, float)) else None
                 self.record_block_facts(entries, session_id=observation.session_id, at=at)
         except Exception:  # noqa: BLE001 - la carte des blocs ne bloque jamais une lecture
-            return
+            pass
+        self.sync_walked_blocks()
+
+    def sync_walked_blocks(self):
+        """QV2 (décision du joueur du 2026-12-18) : copie en **preuve faible** (``walked``) les cases de la carte du
+        terrain du backend (chantier « Déplacement », ``backend.terrain``) observées depuis la dernière copie. Lecture
+        seule de ``terrain.cells`` : la carte du terrain n'est jamais modifiée (ni ``take_changes``). Jamais bloquant ;
+        rend le nombre de cases copiées."""
+        try:
+            terrain = getattr(self.engine.backend, "terrain", None)
+            cells = getattr(terrain, "cells", None)
+            latest = self.engine.latest
+            if not isinstance(cells, dict) or not cells or latest is None:
+                return 0
+            if getattr(self, "_walked_source", None) is not terrain:  # nouvelle carte : tout est nouveau
+                self._walked_source, self._walked_mark = terrain, None
+            entries = facts_from_terrain(cells, self._walked_mark)
+            if not entries:
+                return 0
+            box = ([min(e[0][a] for e in entries) for a in range(3)], [max(e[0][a] for e in entries) for a in range(3)])
+            known = self.memory.load_block_map(*self.scope, box=box)
+            for cell, state, block, at in sorted(entries, key=lambda entry: entry[3]):
+                known.record(cell, state, block, proof="walked", source="terrain", session_id=latest.session_id,
+                             at=at)
+            self.memory.save_block_facts(*self.scope, known.take_changes())
+            self._walked_mark = max(entry[3] for entry in entries)
+            return len(entries)
+        except Exception:  # noqa: BLE001 - la carte des blocs ne bloque jamais une lecture ni une action
+            return 0
+
+    def invalidate_block_facts(self, action, result):
+        """QV1 : la preuve d'une case tombe si une action a pu la changer (pose ou cassage incertains, bloc à gravité
+        au-dessus d'un cassage). Rend ``None`` ou le texte de l'erreur (jamais levée)."""
+        try:
+            def known(cell):
+                return self.memory.load_block_map(*self.scope, box=(cell, cell)).get(cell)
+
+            cells = cells_to_invalidate(action, result, known)
+            if not cells:
+                return None
+            box = ([min(c[a] for c in cells) for a in range(3)], [max(c[a] for c in cells) for a in range(3)])
+            facts = self.memory.load_block_map(*self.scope, box=box)
+            for cell in cells:
+                facts.invalidate(cell)
+            self.memory.save_block_facts(*self.scope, facts.take_changes())
+        except Exception as error:  # noqa: BLE001 - une erreur de la carte ne change jamais le statut
+            return f"{type(error).__name__}: {error}"
+        return None
 
     def block_facts_of(self, result, request_id):
         """Point d'accroche B3 : inscrit les faits d'un résultat **confirmé** (``place``, ``break``, ``inspect``).
@@ -848,10 +897,11 @@ class ManagedSession(SubMissionMixin):
                           "reason": f"Observation non enregistrée après l'entrée, effet non prouvé "
                                     f"({type(error).__name__}: {error}). Relire l'état sans rien renvoyer."}
                 status = "uncertain"
-        if result.get("status") == "confirmed":
-            failure = self.block_facts_of(result, request_id)
-            if failure is not None:  # clé additive, absente sans erreur : la réponse reste celle d'avant
-                result = {**result, "block_map_error": failure}
+        failure = self.block_facts_of(result, request_id) if result.get("status") == "confirmed" else None
+        failure = self.invalidate_block_facts(action, result) or failure
+        if failure is not None:  # clé additive, absente sans erreur : la réponse reste celle d'avant
+            result = {**result, "block_map_error": failure}
+        self.sync_walked_blocks()
         return self.memory.finish(*self.scope, request_id, result, status=status, reconcile=reconcile)
 
     def execute(self, request_id, action, observation):
