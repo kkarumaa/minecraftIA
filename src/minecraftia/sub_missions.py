@@ -177,7 +177,9 @@ class SubMissionMixin:
         previous = self.replay(request_id, request)
         if previous is not None:  # rejeu d'une réponse perdue : le suivi courant, rien n'est relancé
             return self.request_status(request_id)
-        night = self.mission(mission_id)["mission"].get("night")  # préférence lue au moment du ``delegate``
+        # préférence lue au moment du ``delegate`` ; sans mission (ramassage enchaîné à un ``execute`` direct,
+        # décision du joueur du 2026-12-18 : casser puis ramasser relève de l'agent local), aucune préférence
+        night = None if mission_id is None else self.mission(mission_id)["mission"].get("night")
         if self.active is not None:
             raise self.refusal("delegate")
         if self.goal_env_factory is None:

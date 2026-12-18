@@ -819,7 +819,8 @@ class ManagedSession(SubMissionMixin):
         sa propre observation et sa propre preuve par l'inventaire). Rend ``record`` avec le champ additif ``collect``
         (``status`` ``in_progress`` et suivi par ``request_status``, ou ``not_started`` et son motif) ; ``record`` tel
         quel sans ``collect``. Jamais d'entrée ici : seul le but, ensuite, agit. Un rejeu ne rechaîne rien (la réponse
-        est relue)."""
+        est relue). Hors mission (``execute`` direct), le ramassage est lancé de même, sans mission (décision du joueur
+        du 2026-12-18 : le refus ``mission_required`` est retiré)."""
         result = record.get("result") if isinstance(record, dict) else None
         action = (result or {}).get("action") or {}
         if action.get("name") != "break_block" or (action.get("args") or {}).get("collect") is not True:
@@ -831,8 +832,6 @@ class ManagedSession(SubMissionMixin):
             goal = request_from_break(result.get("break"))
         except Uncertain as error:
             return {**record, "collect": {"status": "not_started", "reason": str(error)}}
-        if mission_id is None:
-            return {**record, "collect": {"status": "not_started", "reason": "mission_required", "goal": goal}}
         collect_id = f"{request_id}+collect"
         try:
             started = self.delegate_goal(mission_id, collect_id, f"Ramasser les objets du bloc cassé ({request_id}).",

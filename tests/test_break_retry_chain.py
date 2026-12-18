@@ -154,10 +154,13 @@ class ChainTests(unittest.TestCase):
         reply = self.chain(live, record("confirmed", found=BROKEN, action=self.ACTION))
         self.assertEqual((reply["collect"]["status"], reply["collect"]["code"]), ("not_started", "goal_unavailable"))
 
-    def test_without_a_mission_the_chain_is_reported_not_started(self):
+    def test_without_a_mission_the_collect_is_still_chained(self):
+        # décision du joueur du 2026-12-18 : casser puis ramasser relève de l'agent local, hors mission comme dedans
         live = session([])
         reply = self.chain(live, record("confirmed", found=BROKEN, action=self.ACTION), mission_id=None)
-        self.assertEqual(reply["collect"]["reason"], "mission_required")
+        self.assertEqual(reply["collect"]["status"], "in_progress", reply)
+        self.assertEqual(reply["collect"]["request_id"], "req+collect")
+        self.assertNotIn("reason", reply["collect"])
 
     def test_a_chained_collect_stops_the_plan_and_the_reply_says_it_is_in_progress(self):
         confirmed = {**record("confirmed", found=BROKEN, action=self.ACTION),
