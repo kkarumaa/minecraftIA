@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Essai de pose 10.100, deux lots en parallèle (en cours)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux lots délégués (Sonnet, worktrees) : l'agent local choisit la case à libérer sur `hotbar_full` (QB2), et l'identification de l'objet tenu en vue de jeu par le dessin de l'icône (solution B).
+- **Objectif de la session** — Premier essai en jeu de `place_block` (accord du joueur), développement en parallèle.
+- **Réalisé** — Essai [10.100](../execution-ecran.md#10100-poser-une-bûche--objet-tenu-illisible-en-vue-de-jeu) : pose refusée sans entrée `held_unknown` (icône de bloc illisible sur le fond translucide de la barre). Décision du joueur : solution B (voir etat.md).
+- **Vérifications** — En jeu : 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), fichier d'arrêt non créé. Simulation des lots : à l'intégration.
+- **Décisions** — Solution B pour l'objet tenu en vue de jeu.
+- **Non terminé / blocages** — Deux lots en cours dans leurs worktrees ; essai de pose à refaire après intégration de B.
+- **Passation** — Intégrer et vérifier les deux lots, refaire l'essai de pose (pose au sol puis accroupie contre un établi).
+
 ## 2026-12-18 — Confirmation du cassage, essai en jeu 10.99
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet, sans délégation.

@@ -1698,3 +1698,13 @@ Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE)
 | 2 (`require_drop: true`) | Cassage accepté sans refus : `drop: expected`, `expected_drop: minecraft:oak_log` (appris à l’essai 1). Cassé en 3,33 s, effet confirmé, ramassage enchaîné `succeeded` `drops_collected`, gain 1 `oak_log`. |
 
 Constat : le cycle casser → ramasser → apprendre est vérifié en jeu sur la bûche à main nue. Non observé ici : le nombre de relectures de la main (non journalisé), la recherche dans les colonnes voisines (l’objet était dans la colonne du bloc).
+
+### 10.100 Poser une bûche : objet tenu illisible en vue de jeu
+
+Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), `main` à `2bb727a`, configuration de 10.99 plus `placing {blocks [minecraft:oak_log], radius 6}`. 4 bûches de chêne en case 0 (choisie), case cible au sol libre à 2,5 blocs.
+
+| Essai | Résultat |
+| --- | --- |
+| 1 | `place_block` refusé **sans entrée** `held_unknown` (« L'objet tenu ou sa quantité n'est pas lu »). Diagnostic en lecture seule : case choisie lue (0), quantité lue (4), objet illisible : « texel non uniforme hors zones neutralisées ». |
+
+Constat : en vue de jeu, le fond de la barre rapide est translucide sur le monde ; l'icône d'un bloc (cube 3D) n'est reconnue que par une empreinte exacte apprise sur le fond gris uni des menus, qui ne peut pas correspondre. Le refus est sûr (rien n'est émis) mais toute pose est bloquée tant que l'objet tenu n'est pas identifiable en vue de jeu. Pose accroupie non essayée (même blocage).
