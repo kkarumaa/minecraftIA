@@ -500,6 +500,7 @@ class TestReleaseOnEveryPath(BreakCase):
 class TestUncertain(BreakCase):
     def test_a_block_that_reappears_is_uncertain_and_never_pressed_again(self):
         self.build(revert=True)
+        self.world.day_clock.pause_stops_time = None  # mode inconnu : règle prudente (en solo : chute, lot A)
         result = self.propose()
         self.assertEqual((result["status"], result["code"]), ("uncertain", "effect_unverified"), result)
         report = result["break"]
@@ -550,6 +551,7 @@ class TestFailureAndCollect(BreakCase):
 
     def test_a_failure_is_never_requalified_from_an_uncertain_effect(self):
         self.build(revert=True)
+        self.world.day_clock.pause_stops_time = False  # serveur : un bloc revu reste incertain
         result = self.propose()
         self.assertEqual(result["status"], "uncertain")  # attente d'observation, jamais ``failed``
         presses = self.world.presses

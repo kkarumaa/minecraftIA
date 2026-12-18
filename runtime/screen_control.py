@@ -58,7 +58,9 @@ from minecraftia.block_break import (
     BreakResult,
     FinalReading,
     check_break,
+    held_name,
     prove_break,
+    tool_change,
 )
 from minecraftia.block_place import PlaceAbsent, PlaceRefused, PlaceSettings, held_from_hotbar, place_block
 from minecraftia.block_tools import drops_with, tool_for_block
@@ -1811,7 +1813,8 @@ class ScreenControl:
 
     def _break_preconditions(self, action, before):
         """Lectures et contrôles de ``break_block`` avant l'appui : ``(lecture réduite de départ, durée maximale,
-        clé de mesure, objet tenu, ``drop``, source du temps)``. ``InputRefused`` sans entrée sinon."""
+        clé de mesure, ``drop``, source du temps, objet tenu lu, nom de l'objet tenu)`` (nom : identifiant, ``empty``
+        ou ``unknown``, voir ``held_name``). ``InputRefused`` sans entrée sinon."""
         target, block = tuple(action.target), action.item
         read = self._break_read(before)
         observation, f3 = read.observation, read.f3
@@ -1858,7 +1861,7 @@ class ScreenControl:
             raise InputRefused("no_progress_known", "no_progress_known : un appui aussi long n'a rien cassé sur ce "
                                "bloc avec cet objet ; aucune relance à l'identique.")
         source = self.break_times.estimate(version, block, held_id)[1]
-        return start, budget, key, drop, source, held_known
+        return start, budget, key, drop, source, held_known, held_name(held_known, held)
 
     def _break(self, action, before):
         """``break_block`` : appui maintenu de la touche « Attaquer » effective par ``hold_during`` (garde de la
@@ -1870,7 +1873,7 @@ class ScreenControl:
         self.last_break = None
         code = self._break_request(action)
         self._break_reference(action, before)
-        start, budget, key, expected, source, held_known = self._break_preconditions(action, before)
+        start, budget, key, expected, source, held_known, held = self._break_preconditions(action, before)
         target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
         state = {"monitor": None}
         if not action.collect:
@@ -1894,16 +1897,29 @@ class ScreenControl:
         released = monitor.reason if monitor is not None and monitor.reason is not None else "unknown"
         duration = report.ended_at - started
         server = self._on_server()
+        # Bloc revu après un cassage vu : en solo **prouvé** (``pause_stops_time`` vrai), c'est la chute du bloc du
+        # dessus (sable, gravier) ; sur serveur ou mode inconnu, la règle prudente ``reverted`` reste (C9, lot A).
+        solo = getattr(getattr(self.observer, "day_clock", None), "pause_stops_time", None) is True
         self._journal("input", "break_block", released, f"Appui relâché ({released}) après {duration:.2f} s.",
                       at=report.ended_at)
         self._pause(limits.settle_for(server))
+        self._break_final_hand = None
         final = self._break_final(report.ended_at)
         if monitor is None:
             raise Uncertain("break_block : aucune lecture pendant l'appui, effet non prouvé : relire sans renvoyer.")
         result = prove_break(target, block, released, final, monitor=monitor, server=server, duration=duration,
-                             timing_source=source, drop=expected, limits=limits)
+                             timing_source=source, drop=expected, refill=solo, limits=limits)
+        result = self._break_tool_change(result, held)
+        learned = self.drop_knowledge.obtained(key) if held_known else None
+        if result.drop == "expected" and learned is not None and len(learned) == 1:
+            # objet obtenu appris pour (bloc, objet tenu) : plus probable que le bloc lui-même (pierre -> pavé)
+            result = replace(result, expected_drop=next(iter(learned)))
         self.last_break = result
-        if result.status == "broken":  # la case est prouvée vide : la carte l'apprend (ramassage dans la colonne)
+        if result.reason == "refilled":  # la case est de nouveau pleine : rien n'est inscrit vide sur la carte
+            self._journal("verification", "break_block", "refilled",
+                          f"Bloc revu en {list(target)} après le cassage, en solo : chute du bloc du dessus ; case non "
+                          "inscrite vide, bloc de nouveau cassable.")
+        elif result.status == "broken":  # la case est prouvée vide : la carte l'apprend (ramassage dans la colonne)
             try:
                 self.terrain.cleared(target, time.time())
             except Uncertain:
@@ -1944,8 +1960,28 @@ class ScreenControl:
             if (after is not None and after.usable and after.target_block.ok and after.target_id.ok
                     and after.target_block.value is not None and tuple(after.target_block.value) == block):
                 target_id = after.target_id.value
+        hotbar = getattr(read, "hotbar", None)
+        self._break_final_hand = None if hotbar is None else hotbar.main_hand
         return FinalReading(screen, f3.position.value if f3.position.ok else None, f3.yaw.value if f3.yaw.ok else None,
                             f3.pitch.value if f3.pitch.ok else None, block, target_id, known)
+
+    def _break_tool_change(self, result, held):
+        """Objet tenu avant l'appui (``held``) et après (main principale de la lecture complète finale, seulement si
+        lue ``ok``) : champs additifs ``held``, ``held_after`` et ``tool_broken`` du résultat (``tool_change``).
+        Journalise un outil cassé ou un autre changement d'objet tenu (sans conclusion). L'apprentissage n'en dépend
+        pas : le temps mesuré et le contexte de l'objet obtenu restent ceux de l'objet tenu **avant** l'appui."""
+        hand = getattr(self, "_break_final_hand", None)
+        known = hand is not None and hand.ok
+        after = held_name(known, hand.value if known else None)
+        broken = tool_change(held, after)
+        if broken:
+            self._journal("verification", "break_block", "tool_broken",
+                          f"Main vide après l'appui (avant : {held}) : outil cassé probable ; temps et objet obtenu "
+                          "appris pour l'objet tenu avant l'appui.")
+        elif broken is False and after != held:
+            self._journal("verification", "break_block", "held_changed",
+                          f"Objet tenu changé pendant l'appui ({held} -> {after}) : aucune conclusion.")
+        return replace(result, held=held, held_after=after, tool_broken=broken)
 
     def _break_proven(self, action, after):
         """Effet de ``break_block`` : ``broken`` et ``not_broken`` sont des effets connus (le bloc a disparu ou est
@@ -1974,7 +2010,10 @@ class ScreenControl:
                                       action.item, expected_drop=None if result is None else result.expected_drop,
                                       duration=0.0 if result is None else result.duration,
                                       timing_source="default" if result is None else result.timing_source,
-                                      drop="unknown" if result is None else result.drop)
+                                      drop="unknown" if result is None else result.drop,
+                                      held="unknown" if result is None else result.held,
+                                      held_after="unknown" if result is None else result.held_after,
+                                      tool_broken=None if result is None else result.tool_broken)
     # -- tenir un objet (docs/monde-barre-rapide.md, lot D) -------------------------------------------------
     # Suite bornée, chaque étape prouvée par une lecture distincte avant la suivante : (a) ``plan_hold`` sur la barre
     # lue en vue de jeu ; (b) au besoin, ``key.inventory`` puis lecture garée de l'inventaire ; (c) prise et pose de la
