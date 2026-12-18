@@ -3,9 +3,11 @@
 Le module décide sans capture ni entrée. Il lit les constantes vitales publiées par l'observation
 (``Observation.metadata["vitals"]`` : ``health``, ``food``, ``air``, ``armor``, ``max_health`` en **points**, 2 par
 cœur ou par cuisse ; ``states`` ; ``captured_at``), présentes seulement en vue de jeu quand une barre est lue. Une
-valeur absente ou invalide est **inconnue** : elle ne bloque rien et ne prouve rien.
+valeur absente ou invalide est **inconnue** : elle ne prouve rien et ne bloque rien, sauf si l'interrupteur QS2
+(``survival.require_vitals``, désactivé par défaut) est actif hors Paisible : motif ``vitals_unknown``.
 
-- Garde-fous (S5) : ``SurvivalLimits`` (clé facultative ``survival``), ``vitals_block`` ;
+- Garde-fous (S5, QS2) : ``SurvivalLimits`` (clé facultative ``survival``), ``vitals_block``, ``survival_stop``,
+  ``VitalsMemory`` ;
 - dégât pendant une action (S6) : ``damage_between`` ;
 - repas (S7) : ``FOODS``, ``prove_eat`` ;
 - combat minimal (S8, S10) : ``FightPermissions`` (clé facultative ``fighting``), ``check_attack``, ``prove_attack``.
@@ -20,8 +22,11 @@ from dataclasses import dataclass
 from .state import Uncertain
 
 GAME_VIEW = "jeu"
-SURVIVAL_KEYS = ("min_health", "min_food", "on_damage")
+SURVIVAL_KEYS = ("min_health", "min_food", "on_damage", "require_vitals", "difficulty", "vitals_max_age")
 ON_DAMAGE = ("stop",)
+DIFFICULTIES = ("peaceful", "easy", "normal", "hard")
+VITALS_MAX_AGE = 10.0  # s : âge maximal de la dernière lecture en vue de jeu reprise sous un menu (QS2)
+MAX_VITALS_AGE = 60.0  # borne de ``vitals_max_age`` acceptée par la configuration
 FIGHTING_KEYS = ("entities", "deny")
 MAX_POINTS = 40  # bornes des seuils : santé maximale vanilla sans effet (20) et marge pour un client moddé
 _ENTITY_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
@@ -69,14 +74,30 @@ class SurvivalRefused(Uncertain):
 @dataclass(frozen=True)
 class SurvivalLimits:
     """Seuils de la session, en points : sous ``min_health`` (défaut 12, six cœurs) ou ``min_food`` (défaut 6, seuil
-    sous lequel le sprint est perdu), une sous-mission rend la main. ``on_damage`` : ``stop`` (seule valeur)."""
+    sous lequel le sprint est perdu), une sous-mission rend la main. ``on_damage`` : ``stop`` (seule valeur).
+
+    Interrupteur QS2 (ajouts, désactivé par défaut) : ``require_vitals`` vrai et ``difficulty`` autre que
+    ``peaceful`` (absente : inconnue) ⇒ une santé ou une faim **inconnue** arrête le pas (``vitals_unknown``) ; sous
+    un menu, la dernière lecture en vue de jeu de moins de ``vitals_max_age`` s tient lieu de lecture."""
 
     min_health: int = 12
     min_food: int = 6
     on_damage: str = "stop"
+    require_vitals: bool = False
+    difficulty: str | None = None
+    vitals_max_age: float = VITALS_MAX_AGE
+
+    @property
+    def requires_vitals(self):
+        """Interrupteur QS2 effectif : demandé et monde qui n'est pas prouvé Paisible."""
+        return self.require_vitals and self.difficulty != "peaceful"
 
     def to_dict(self):
-        return {"min_health": self.min_health, "min_food": self.min_food, "on_damage": self.on_damage}
+        found = {"min_health": self.min_health, "min_food": self.min_food, "on_damage": self.on_damage}
+        if self.require_vitals or self.difficulty is not None or self.vitals_max_age != VITALS_MAX_AGE:
+            found.update(require_vitals=self.require_vitals, difficulty=self.difficulty,
+                         vitals_max_age=self.vitals_max_age)  # ajouts présents seulement s'ils sont configurés
+        return found
 
 
 DEFAULT_SURVIVAL = SurvivalLimits()
@@ -102,7 +123,16 @@ def parse_survival(data):
     on_damage = value.get("on_damage", DEFAULT_SURVIVAL.on_damage)
     if on_damage not in ON_DAMAGE:
         raise Uncertain("survival.on_damage : " + ", ".join(ON_DAMAGE) + ".")
-    return SurvivalLimits(found["min_health"], found["min_food"], on_damage)
+    require = value.get("require_vitals", False)
+    if type(require) is not bool:
+        raise Uncertain("survival.require_vitals doit être un booléen (défaut faux).")
+    difficulty = value.get("difficulty")
+    if "difficulty" in value and difficulty not in DIFFICULTIES:
+        raise Uncertain("survival.difficulty : " + ", ".join(DIFFICULTIES) + " (absente : inconnue).")
+    age = value.get("vitals_max_age", VITALS_MAX_AGE)
+    if type(age) not in (int, float) or not math.isfinite(age) or not 0 < age <= MAX_VITALS_AGE:
+        raise Uncertain(f"survival.vitals_max_age doit être un nombre de secondes, > 0 et ≤ {MAX_VITALS_AGE:g}.")
+    return SurvivalLimits(found["min_health"], found["min_food"], on_damage, require, difficulty, float(age))
 
 
 def vitals_of(source):
@@ -141,14 +171,95 @@ def vitals_block(vitals, limits=DEFAULT_SURVIVAL):
     return None
 
 
-def survival_stop(observation, limits=DEFAULT_SURVIVAL):
-    """Preuve d'un arrêt de garde-fou sur ``observation`` : ``{"reason", "vitals", "limits"}`` ou ``None``."""
+def _screen_of(source):
+    """Écran lu d'une observation (``reading.screen``) ou d'un dictionnaire (``screen``) ; ``None`` si inconnu."""
+    if isinstance(source, dict):
+        return source.get("screen")
+    return getattr(getattr(source, "reading", None), "screen", None)
+
+
+def _captured_at(source):
+    """Instant de capture d'une observation (horloge du moteur) ; ``None`` s'il n'est pas un nombre fini."""
+    value = source.get("captured_at") if isinstance(source, dict) else getattr(source, "captured_at", None)
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+
+class VitalsMemory:
+    """Dernière lecture des constantes en vue de jeu (QS2), reprise sous un menu où le HUD est caché. Chaque
+    observation en vue de jeu remplace la précédente, même illisible : jamais une valeur plus ancienne qu'une lecture
+    illisible plus récente. Rien n'est deviné ni complété."""
+
+    def __init__(self):
+        self.vitals = None
+        self.at = None
+
+    def note(self, observation):
+        """Retient ``observation`` si elle est en vue de jeu (ou porte des constantes) et plus récente."""
+        vitals = vitals_of(observation)
+        if vitals is None and _screen_of(observation) != GAME_VIEW:
+            return
+        at = _captured_at(observation)
+        if at is None or self.at is not None and at < self.at:
+            return
+        self.vitals = {key: points(vitals, key) for key in ("health", "food", "max_health")}
+        self.at = at
+
+    def recall(self, observation, max_age):
+        """``(constantes, âge)`` de la dernière lecture si elle a au plus ``max_age`` s à l'instant de
+        ``observation`` ; sinon ``(None, None)``."""
+        now = _captured_at(observation)
+        if self.vitals is None or now is None or not 0 <= now - self.at <= max_age:
+            return None, None
+        return dict(self.vitals), now - self.at
+
+
+def vitals_memory(holder):
+    """Mémoire des constantes attachée à ``holder`` (le moteur de la session, partagé par les buts et les étapes
+    déléguées), créée au premier appel ; locale si l'objet refuse l'attribut."""
+    memory = getattr(holder, "_vitals_memory", None)
+    if not isinstance(memory, VitalsMemory):
+        memory = VitalsMemory()
+        try:
+            holder._vitals_memory = memory
+        except (AttributeError, TypeError):
+            pass
+    return memory
+
+
+def survival_stop(observation, limits=DEFAULT_SURVIVAL, memory=None):
+    """Preuve d'un arrêt de garde-fou sur ``observation`` : ``{"reason", "vitals", "limits"}`` ou ``None``.
+
+    Interrupteur QS2 inactif (défaut, ou ``difficulty`` ``peaceful``) : comportement antérieur, ``memory`` ignorée.
+    Actif : ``memory`` (``VitalsMemory``) retient la lecture ; sous un menu sans constantes, la dernière lecture en vue
+    de jeu de moins de ``vitals_max_age`` s est appliquée (``source`` ``memory``, ``age_seconds``) ; santé ou faim
+    encore inconnue ⇒ motif ``vitals_unknown`` (``unknown`` : clés inconnues). Preuve marquée ``require_vitals``."""
+    limits = limits or DEFAULT_SURVIVAL
     vitals = vitals_of(observation)
-    reason = vitals_block(vitals, limits)
+    if not getattr(limits, "requires_vitals", False):
+        reason = vitals_block(vitals, limits)
+        if reason is None:
+            return None
+        seen = {key: points(vitals, key) for key in ("health", "food", "max_health")}
+        return {"reason": reason, "vitals": seen, "limits": limits.to_dict()}
+    memory = memory if isinstance(memory, VitalsMemory) else VitalsMemory()
+    memory.note(observation)
+    source, age = "observation", None
+    if vitals is None and _screen_of(observation) not in (GAME_VIEW, None):
+        vitals, age = memory.recall(observation, limits.vitals_max_age)
+        source = "memory" if vitals is not None else "none"
+    seen = {key: points(vitals, key) for key in ("health", "food", "max_health")}
+    reason = vitals_block(seen, limits)
+    unknown = [key for key in ("health", "food") if seen[key] is None]
+    if reason is None and unknown:
+        reason = "vitals_unknown"
     if reason is None:
         return None
-    seen = {key: points(vitals, key) for key in ("health", "food", "max_health")}
-    return {"reason": reason, "vitals": seen, "limits": (limits or DEFAULT_SURVIVAL).to_dict()}
+    stop = {"reason": reason, "vitals": seen, "limits": limits.to_dict(), "require_vitals": True, "source": source}
+    if age is not None:
+        stop["age_seconds"] = round(age, 3)
+    if unknown:
+        stop["unknown"] = unknown
+    return stop
 
 
 def damage_between(before, after):
@@ -341,8 +452,9 @@ def finite_seconds(value):
 
 
 __all__ = [
-    "ATTACK_PRESS_SECONDS", "ATTACK_SETTLE", "DEFAULT_SURVIVAL", "EAT_SECONDS", "EAT_SETTLE", "FOODS", "NEVER_ATTACK",
-    "AttackResult", "EatResult", "FightPermissions", "SurvivalLimits", "SurvivalRefused", "attack_permitted",
-    "check_attack", "damage_between", "eat_check", "parse_fighting", "parse_survival", "points", "prove_attack",
-    "prove_eat", "survival_stop", "vitals_block", "vitals_of",
+    "ATTACK_PRESS_SECONDS", "ATTACK_SETTLE", "DEFAULT_SURVIVAL", "DIFFICULTIES", "EAT_SECONDS", "EAT_SETTLE", "FOODS",
+    "NEVER_ATTACK", "VITALS_MAX_AGE", "AttackResult", "EatResult", "FightPermissions", "SurvivalLimits",
+    "SurvivalRefused", "VitalsMemory", "attack_permitted", "check_attack", "damage_between", "eat_check",
+    "parse_fighting", "parse_survival", "points", "prove_attack", "prove_eat", "survival_stop", "vitals_block",
+    "vitals_memory", "vitals_of",
 ]

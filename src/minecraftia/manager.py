@@ -28,7 +28,7 @@ from .objectives import CRITERIA_SCHEMA, DeferredUnavailable, action_spec, evalu
 from .simulation import Simulation, approach, validate_mission
 from .state import FocusLost, Reading, Uncertain
 from .sub_missions import SubMissionMixin
-from .survival import DEFAULT_SURVIVAL, survival_stop
+from .survival import DEFAULT_SURVIVAL, survival_stop, vitals_memory
 
 MANAGED_OPERATIONS = {
     "context": (),
@@ -198,11 +198,18 @@ def in_scope(reading, dimension):
 
 
 class SurvivalBlocked(Uncertain):
-    """Étape refusée avant toute entrée par un garde-fou de survie : ``code`` ``low_health`` ou ``low_food``."""
+    """Étape refusée avant toute entrée par un garde-fou de survie : ``code`` ``low_health``, ``low_food`` ou
+    ``vitals_unknown`` (interrupteur QS2 ``require_vitals`` actif hors Paisible)."""
 
     def __init__(self, stop):
-        super().__init__(f"{stop['reason']} : constantes lues sous les seuils de la session ({stop['vitals']} ; "
-                         f"seuils {stop['limits']}) ; la sous-mission rend la main.")
+        if stop["reason"] == "vitals_unknown":
+            message = (f"vitals_unknown : santé ou faim non lues ({', '.join(stop.get('unknown', ()))} ; source "
+                       f"{stop.get('source')}) alors que la session exige les constantes ; la sous-mission rend la "
+                       "main.")
+        else:
+            message = (f"{stop['reason']} : constantes lues sous les seuils de la session ({stop['vitals']} ; "
+                       f"seuils {stop['limits']}) ; la sous-mission rend la main.")
+        super().__init__(message)
         self.code = stop["reason"]
 
 
@@ -1140,7 +1147,7 @@ class ManagedSession(SubMissionMixin):
         stopped = results[-1] if results else {}
         if stopped.get("status") == "uncertain" and isinstance(stopped.get("damage"), dict):
             response["reason"] = "damage_taken"  # S6 (additif) : dégât pendant l'étape, effet à réconcilier
-        elif stopped.get("code") in ("low_health", "low_food"):
+        elif stopped.get("code") in ("low_health", "low_food", "vitals_unknown"):
             response["reason"] = stopped["code"]  # S5 (additif) : garde-fou de survie avant l'étape, aucune entrée
         return response
 
@@ -1270,13 +1277,20 @@ class ManagedSession(SubMissionMixin):
         return self.perform(request_id, request, live, held["action"], journal=records, internal=True,
                             extra={"local_agent": held["local_agent"]})
 
-    def survival_guard(self):
+    def survival_guard(self, choices=None):
         """Garde-fou de survie (docs/monde-survie.md S5) sur la dernière observation du moteur : ``SurvivalBlocked``
-        (code ``low_health`` ou ``low_food``) avant toute entrée ; valeurs inconnues : rien."""
+        (code ``low_health`` ou ``low_food``) avant toute entrée ; valeurs inconnues : rien. Interrupteur QS2 actif
+        (``require_vitals`` hors Paisible) : valeur inconnue ⇒ ``vitals_unknown`` (sous un menu, dernière lecture en
+        vue de jeu récente), et une étape qui ne permet que ``close`` n'est jamais retenue (rendre la vue de jeu)."""
         limits = getattr(self.engine, "survival", None) or DEFAULT_SURVIVAL
-        stop = survival_stop(self.engine.latest, limits)
-        if stop is not None:
-            raise SurvivalBlocked(stop)
+        required = getattr(limits, "requires_vitals", False)
+        memory = vitals_memory(self.engine) if required else None
+        stop = survival_stop(self.engine.latest, limits, memory)
+        if stop is None:
+            return
+        if required and choices and all(choice.get("name") == "close" for choice in choices):
+            return
+        raise SurvivalBlocked(stop)
 
     def delegate_one(self, mission_id, request_id, request, payload, choices):
         """Une délégation. Pendant les étapes d'une sous-mission (``delegate_steps``) : garde-fou de survie sur la
@@ -1292,7 +1306,7 @@ class ManagedSession(SubMissionMixin):
         if state["suspended"]:
             raise Uncertain("La requête en attente doit être réconciliée.")
         if getattr(self, "_survival_steps", False):
-            self.survival_guard()
+            self.survival_guard(choices)
         before = self.engine.latest
         allowed = {choice["name"] for choice in choices}
         capabilities = [cap for cap in self.engine.capabilities() if cap["name"] in allowed]

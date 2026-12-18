@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Survie (E11) : combat enchaîné, recul, interrupteur `vitals_unknown`
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier « Survie » ; deux lots délégués (Opus, même copie de travail, fichiers disjoints), branche `claude/survie-combat` partie de `main` (`741ee9d`).
+- **Objectif de la session** — Appliquer les réponses du joueur aux QS1–QS7 : combat enchaîné, réconciliation après un recul, interrupteur QS2, procédure pour le monde naturel Facile.
+- **Réalisé** — Lot C : `combat.py` (arme, réacquisition, machine du combat), `fight_entity` interne (`ScreenControl`, `Engine`), tolérance de recul (`RECOIL_MAX`) pour `attack_entity`/`fight_entity` et pour la réconciliation d'une action en attente après un dégât, `damage` aussi sur une réponse `uncertain`. Lot D : `require_vitals`, `difficulty`, `vitals_max_age` dans `survival`, motif `vitals_unknown` (buts et `delegate_steps`), procédure d'essai réécrite pour le monde naturel Facile commun (repères à relever), QS1–QS7 tranchées dans monde-survie.md. README (section Survie).
+- **Vérifications** — Simulation seulement : ruff propre, pytest 3589 réussis (23 ignorés, 1 échec propre au worktree : `test_client_profile`), compileall et pip check OK, `git diff --check` propre.
+- **Décisions** — Réponses du joueur QS1–QS7 (etat.md) ; tolérance de recul de 3 blocs (choix technique).
+- **Non terminé / blocages** — Monde naturel Facile à préparer par le joueur (nom et graine) puis procédure 10.101 du déplacement à aligner ; `fight_entity` pas encore proposé à l'agent local par les buts ; `hostile_targeted`.
+- **Passation** — Jouer la procédure de monde-survie.md sur `main` une fois le monde prêt.
+
 ## 2026-12-18 — Chantier « Poser des blocs » (E6.P, E6.B)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, même copie de travail, fichiers séparés) : plan de poses (`place_blocks`), QP2b (forme réelle des appuis partiels).

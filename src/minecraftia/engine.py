@@ -147,10 +147,26 @@ INTERNAL_RULES = {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
     "attack_entity": ("Frapper une fois l'entité visée, autorisée par la session (un seul clic court).", {
         "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
+    # Combat enchaîné (docs/monde-survie.md, lot C) : coups vérifiés un à un jusqu'à la disparition de l'entité visée,
+    # bornés en coups et en durée ; même permission ``fighting``. ``weapon`` faux : garder l'objet tenu.
+    "fight_entity": ("Frapper l'entité visée autorisée jusqu'à ce qu'elle disparaisse (coups vérifiés un à un, "
+                     "bornés), en la cherchant du regard si elle bouge.", {
+        "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
+        "max_hits": {**integer(1, 20), "optional": True},
+        "max_seconds": {**integer(1, 30), "optional": True},
+        "weapon": {"type": "boolean", "optional": True}}),
 }
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
-                      "attack_entity")
+                      "attack_entity", "fight_entity")
+# Recul (lot C) : un coup reçu déplace le joueur. Combat : la stabilité de position n'est jamais exigée (vue de jeu,
+# même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs, à qualifier). Autres actions restées en attente à cause
+# d'un dégât (S6) : ``reconcile`` applique la même tolérance, puis la preuve propre du backend.
+RECOIL_MAX = 3.0
+RECOIL_ACTIONS = frozenset({"attack_entity", "fight_entity"})
+RECOIL_RECONCILE = RECOIL_ACTIONS | frozenset({"break_block", "place_block", "select_hotbar", "hold_item", "eat",
+                                               "scan_area", "inspect_block", "craft", "smelt", "collect"})
+FIGHT_DEFAULTS = (8, 15)  # max_hits, max_seconds (combat.MAX_HITS, combat.MAX_SECONDS)
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
 WALK_ZONE_MARGIN = 0.5
@@ -207,7 +223,15 @@ INTERNAL_EVIDENCE = {
                       "Un seul clic court de key.attack, puis lecture distincte : gone (plus visée), still_targeted ou "
                       "uncertain, dans le champ « attack » ; ni dégâts ni mort prouvables, rien en attente, aucune "
                       "relance automatique."),
+    "fight_entity": ("Comme attack_entity ; avant chaque coup, lecture récente en vue de jeu montrant l'entité visée "
+                     "égale à entity (sinon aucun clic) ; meilleure arme de la barre rapide tenue d'abord par "
+                     "hold_item (sauf weapon faux).",
+                     "Champ « fight » : status gone (plus visée ni retrouvée par la recherche bornée du regard), "
+                     "lost_target (recherche non concluante : rendre la main), max_hits, max_seconds, low_health, "
+                     "view_lost ou uncertain ; coups, coups non tirés faute de cible, arme, santé avant et après. "
+                     "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique."),
 }
+SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
 
@@ -639,6 +663,13 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : manger ou frapper exige la vue de jeu prouvée (aucun menu).")
         return Action(name, item=args.get("item", args.get("entity")), seconds=0.0)
+    if name == "fight_entity":
+        if reading.screen != "jeu":
+            raise Uncertain("not_game_view : combattre exige la vue de jeu prouvée (aucun menu).")
+        # ``quantity`` : coups au plus ; ``seconds`` : durée maximale ; ``kind`` ``keep_weapon`` : objet tenu gardé.
+        return Action(name, item=args["entity"], quantity=args.get("max_hits", FIGHT_DEFAULTS[0]),
+                      seconds=float(args.get("max_seconds", FIGHT_DEFAULTS[1])),
+                      kind="keep_weapon" if args.get("weapon") is False else None)
     if name == "hold_item":
         if reading.screen != "jeu":
             raise Uncertain("Tenir un objet exige la vue de jeu prouvée (aucun menu).")
@@ -750,13 +781,41 @@ def verify_step(old, new, end):
         raise Uncertain("La position observée ne correspond ni à l'arrivée ni au départ de la marche d'un bloc.")
 
 
-def verify_observed(config, before, after, action):
+def verify_recoil(before, after, action):
+    """Effet observé toléré après un recul (lot C) : écran attendu (vue de jeu, ou même menu et curseur vide pour une
+    capacité de menu), même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs ; caméra libre. ``place_block`` garde
+    son bloc visé. L'effet lui-même reste prouvé par le backend (``effect_proven``)."""
+    old, new = before.reading, after.reading
+    menu = action.label in INTERNAL_MENU
+    if menu:
+        if new.screen != "autre" or after.menu_kind != before.menu_kind or not after.cursor_empty:
+            raise Uncertain("Le menu a changé ou le curseur contient un objet.")
+    elif new.screen != "jeu":
+        raise Uncertain("La vue de jeu n'est plus prouvée après l'action.")
+    if old.dimension != new.dimension:
+        raise Uncertain("La dimension a changé pendant l'action.")
+    if old.position is None or new.position is None:
+        if not menu:
+            raise Uncertain("Position non lue avant ou après l'action : recul non mesurable.")
+    elif math.dist(old.position, new.position) > RECOIL_MAX:
+        raise Uncertain(f"recoil_exceeded : déplacement de plus de {RECOIL_MAX:g} blocs pendant l'action.")
+    if action.label == "place_block" and new.target != action.target:
+        raise Uncertain("La pose n'est pas confirmée : bloc visé différent de celui attendu.")
+
+
+def verify_observed(config, before, after, action, *, recoil=False):
+    """Effet observé de ``action``. ``recoil`` (réconciliation d'une action restée en attente à cause d'un dégât, S6) :
+    pour ``RECOIL_RECONCILE``, la stabilité de position n'est plus exigée (``verify_recoil``) ; ``attack_entity`` et
+    ``fight_entity`` la tolèrent toujours."""
     old, new = before.reading, after.reading
     old_meta, new_meta = before.metadata or {}, after.metadata or {}
     if (before.size != after.size or new_meta.get("focused") is False
             or any(old_meta.get(k) != new_meta.get(k) for k in ("window", "pid", "hwnd"))):
         raise Uncertain("La fenêtre de jeu a changé ou perdu le focus.")
     check_state(config, new)
+    if action.label in RECOIL_ACTIONS or recoil and action.label in RECOIL_RECONCILE:
+        verify_recoil(before, after, action)
+        return
     if action.label == "navigate":
         dx, dz = (end - start for start, end in zip(old.position[::2], new.position[::2], strict=True))
         distance = math.hypot(dx, dz)
@@ -819,9 +878,9 @@ def verify_observed(config, before, after, action):
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
-    elif action.label in ("eat", "attack_entity"):
-        # Ni le repas ni le clic ne déplacent le joueur : vue de jeu, position et caméra stables ; l'effet est jugé par
-        # le backend (``effect_proven``). Un recul (coup reçu) rend la preuve incertaine.
+    elif action.label == "eat":
+        # Le repas ne déplace pas le joueur : vue de jeu, position et caméra stables ; l'effet est jugé par le backend
+        # (``effect_proven``). Un recul (coup reçu) rend la preuve incertaine (sauf réconciliation après dégât).
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le repas ou le clic.")
@@ -890,6 +949,7 @@ class Engine:
         limits = getattr(backend, "survival_limits", None)  # posé par ``prepare_screen_control`` (clé ``survival``)
         self.survival = limits if isinstance(limits, SurvivalLimits) else None
         self.last_damage = None
+        self.pending_damage = None  # baisse de santé de l'action en attente (S6) : réconciliation avec recul toléré
 
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
@@ -938,7 +998,7 @@ class Engine:
                                   if name == "inspect_block"
                                   else "Relire la faim et l'objet tenu ; jamais de renvoi." if name == "eat"
                                   else "Rien en attente : relire l'entité visée ; jamais de relance automatique."
-                                  if name == "attack_entity"
+                                  if name in ("attack_entity", "fight_entity")
                                   else "Relire sans clic l'effet du lot ; jamais de renvoi."),
                     "qualification": getattr(self.backend, "qualification", "backend_declared"),
                     "parameters": {"type": "object", "properties": specs,
@@ -1024,11 +1084,11 @@ class Engine:
     def state(self):
         return {"observation": self.observe().public(), "suspended": self.pending is not None}
 
-    def confirm(self, before, action):
+    def confirm(self, before, action, *, recoil=False):
         after = self._observe_after(action)
         if after.tick <= before.tick or after.captured_at < before.captured_at:
             raise Uncertain("Aucune observation distincte après l’action.")
-        verify_observed(self.config, before, after, action)
+        verify_observed(self.config, before, after, action, recoil=recoil)
         if action.label == "place_block":
             proof = getattr(self.backend, "effect_proven", None)
             if proof is None:
@@ -1152,6 +1212,7 @@ class Engine:
         def execute(prepared):
             before, action = prepared
             self.pending = prepared
+            self.pending_damage = None
             self._proposed = action
             ran.append(action)
             try:
@@ -1176,7 +1237,7 @@ class Engine:
             inspected = getattr(self.backend, "inspect_report", None)
             if ran and ran[0].label == "inspect_block" and inspected is not None and (found := inspected()) is not None:
                 result = {**result, "inspect": found}  # champ additif : issue de la revérification (B7)
-            for label, key in (("eat", "eat"), ("attack_entity", "attack")):  # comptes rendus additifs (survie)
+            for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
                     result = {**result, key: found}
@@ -1184,11 +1245,13 @@ class Engine:
 
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
         if outcome.status == "confirmed":
-            damage = self._damage_taken()
+            # Combat enchaîné (lot C) : les coups reçus sont attendus et rendus dans le champ « fight » ; le combat
+            # terminé ne laisse rien en attente.
+            damage = None if ran and ran[0].label == "fight_entity" else self._damage_taken()
             if damage is not None:
                 # S6 : un dégât pendant l'action rend l'effet incertain ; il reste en attente et ``reconcile`` le
                 # prouve par relecture seule (sans regarder la santé). Jamais de renvoi.
-                self.last_damage = damage
+                self.last_damage = self.pending_damage = damage
                 drop = f"{damage['health_before']} -> {damage['health_after']} points"
                 return finish({"status": "uncertain", "code": "effect_unverified", "damage": damage,
                                "reason": f"damage_taken : santé lue en baisse pendant l'action ({drop}) ; effet à "
@@ -1217,10 +1280,18 @@ class Engine:
                 # Ajout v1 (2026-12-18) : motif précis du refus (``no_support``, ``out_of_reach``…), ``code`` inchangé.
                 refused["detail_code"] = detail
             return refused
-        return finish({"status": outcome.status, "reason": str(outcome.error),
-                       "code": "stopped" if isinstance(outcome.error, Stopped) else
-                       "effect_unverified" if outcome.status == "uncertain" else
-                       "focus_lost" if focus_lost else "precondition"})
+        result = {"status": outcome.status, "reason": str(outcome.error),
+                  "code": "stopped" if isinstance(outcome.error, Stopped) else
+                  "effect_unverified" if outcome.status == "uncertain" else
+                  "focus_lost" if focus_lost else "precondition"}
+        if self.pending is not None and outcome.status == "uncertain":
+            # Lot C : effet incertain et santé lue en baisse (un coup reçu a pu déplacer le joueur) : champ additif
+            # ``damage`` (S6) et tolérance au recul en réconciliation. Le combat enchaîné rend ses coups reçus à part.
+            damage = None if ran and ran[0].label == "fight_entity" else self._damage_taken()
+            if damage is not None:
+                self.last_damage = self.pending_damage = damage
+                result["damage"] = damage
+        return finish(result)
 
     def reconcile(self):
         if self.pending is None:
@@ -1230,13 +1301,13 @@ class Engine:
             if prepare is not None:  # lecture et stationnement du pointeur seulement : jamais de renvoi
                 prepare()
             self._closing = self.pending[1].label == "close"
-            observation = self.confirm(*self.pending)
+            observation = self.confirm(*self.pending, recoil=self.pending_damage is not None)
         except (ValueError, RuntimeError, OSError) as exc:
             return {"status": "uncertain", "reason": str(exc)}
         finally:
             self._closing = False
         _, action = self.pending
-        self.pending = None
+        self.pending = self.pending_damage = None
         self._leftover_seen = False
         self._track_opened(action)
         released = getattr(self.backend, "after_reconcile", None)
@@ -1246,7 +1317,7 @@ class Engine:
         report = getattr(self.backend, "break_report", None)
         if action.label == "break_block" and report is not None and (found := report()) is not None:
             result = with_break(result, found)  # champ additif : résultat du cassage réconcilié par relecture
-        for label, key in (("eat", "eat"), ("attack_entity", "attack")):  # comptes rendus additifs (survie)
+        for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)
             if action.label == label and survived is not None and (found := survived()) is not None:
                 result = {**result, key: found}

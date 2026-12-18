@@ -67,6 +67,15 @@ from minecraftia.block_place import PlaceAbsent, PlaceRefused, PlaceSettings, he
 from minecraftia.block_tools import drops_with, tool_for_block
 from minecraftia.break_timing import BreakTimes, DropKnowledge, break_key
 from minecraftia.collect_drops import REFERENCE_MAX_AGE
+from minecraftia.combat import (
+    FightMachine,
+    FightResult,
+    Sight,
+    choose_weapon,
+    fight_limits,
+    hit_interval,
+    reacquire_plan,
+)
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
@@ -84,7 +93,7 @@ from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_
 from minecraftia.interactions import sleep_blocker
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
-from minecraftia.navigation import Action, angle_difference
+from minecraftia.navigation import POSITION_ERROR, Action, angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.route import drop_clear
 from minecraftia.screen_actions import (
@@ -166,12 +175,15 @@ from minecraftia.state import FocusLost, IdentityConfig, Uncertain
 from minecraftia.survival import (
     ATTACK_PRESS_SECONDS,
     ATTACK_SETTLE,
+    DEFAULT_SURVIVAL,
     EAT_SECONDS,
     EAT_SETTLE,
     AttackResult,
+    SurvivalLimits,
     SurvivalRefused,
     check_attack,
     eat_check,
+    points,
     prove_attack,
     prove_eat,
     vitals_of,
@@ -215,9 +227,10 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # ``scan_area`` (lot B du déplacement, balayage du regard sur place) : simulation seulement.
 # ``inspect_block`` (docs/monde-construire.md, B7) : simulation seulement, regard et lecture réduite.
 # ``eat`` et ``attack_entity`` (docs/monde-survie.md, lot B) : simulation seulement ; ``attack_entity`` n'est
-# offert qu'avec une permission ``fighting`` (``ScreenControl.fighting``).
+# offert qu'avec une permission ``fighting`` (``ScreenControl.fighting``). ``fight_entity`` (lot C, combat enchaîné) :
+# simulation seulement, même permission.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
-                      "hold_item", "scan_area", "inspect_block", "eat", "attack_entity")
+                      "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -278,6 +291,8 @@ SESSION_QUALIFICATION = {
            "faim lue en hausse et quantité tenue réduite de un, EAT_SETTLE)",
     "attack_entity": "simulation seulement (survie, lot B) : à qualifier en direct (ligne « Targeted Entity » de F3, "
                      "un clic court de key.attack, ATTACK_SETTLE, entité visée relue)",
+    "fight_entity": "simulation seulement (survie, lot C) : à qualifier en direct (coups enchaînés vérifiés un à un, "
+                    "HIT_INTERVAL, réacquisition par petits regards, choix de l'arme par hold_item)",
     "inspect_block": "simulation seulement (B7) : à qualifier en direct (rotation vers le centre de la case, lecture "
                      "réduite distincte, portée de F3, reducedDebugInfo)",
     "scan_area": "simulation seulement (lot B du déplacement) : à qualifier en direct (regards par look_by, lecture "
@@ -1151,6 +1166,8 @@ class ScreenControl:
         self.eat_seconds = EAT_SECONDS
         self.last_eat = None  # ``EatResult`` du dernier repas
         self.last_attack = None  # ``AttackResult`` du dernier clic d'attaque
+        self.last_fight = None  # ``FightResult`` du dernier combat enchaîné (lot C)
+        self.fight_interval = None  # s de recharge imposée ; ``None`` : ``combat.hit_interval`` selon l'arme tenue
         self._eat_before = None  # ``(objet, constantes, objet tenu)`` lus avant le dernier maintien de key.use
 
     # -- cycle de vie ------------------------------------------------------------------------------------
@@ -1215,7 +1232,7 @@ class ScreenControl:
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item", "eat")
-                          else self._attack_offered() if name == "attack_entity"
+                          else self._attack_offered() if name in ("attack_entity", "fight_entity")
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
@@ -1391,6 +1408,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "attack_entity":
             self._attack(action, before)
+            return
+        if getattr(action, "label", None) == "fight_entity":
+            self._fight(action, before)
             return
         if getattr(action, "label", None) == "scan_area":
             self._scan_area(action, before)
@@ -1658,7 +1678,7 @@ class ScreenControl:
         if name == "hold_item":
             self._hold_request(action)
             return None, ()
-        if name in ("eat", "attack_entity"):
+        if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
         if name in WALK_CAPABILITIES + SCAN_CAPABILITIES:
@@ -1756,6 +1776,11 @@ class ScreenControl:
             self._hotbar_proven(action, after)
             return
         if action.label == "break_block":
+            if self._recoiled(before, after) and (self.last_break is None
+                                                  or self.last_break.status not in ("broken", "not_broken")):
+                # Recul (coup reçu, lot C) : le rayon du regard a bougé avec le joueur ; « le bloc n'est plus visé » ne
+                # prouverait plus le cassage. Seul un résultat déjà jugé pendant l'appui est accepté.
+                raise Uncertain("Cassage non prouvé : le joueur a été déplacé depuis l'appui ; relire, aucun renvoi.")
             self._break_proven(action, after)
             return
         if action.label == "hold_item":
@@ -1766,6 +1791,9 @@ class ScreenControl:
             return
         if action.label == "attack_entity":
             self._attack_proven(action)
+            return
+        if action.label == "fight_entity":
+            self._fight_proven(action)
             return
         if action.label == "scan_area":
             scan = self.last_scan
@@ -2192,7 +2220,7 @@ class ScreenControl:
     def _survival_request(self, action):
         """Refus avant toute entrée qui ne demande aucune lecture : permission absente (``attack_entity``), effet en
         attente, raccourci effectif inconnu. Rend le code de ``key.use`` (``eat``) ou de ``key.attack``."""
-        if action.label == "attack_entity" and self.fighting is None:
+        if action.label in ("attack_entity", "fight_entity") and self.fighting is None:
             raise InputRefused("fighting_not_permitted", "Aucune permission fighting dans la session : aucune entrée.")
         if self.suspended is not None or self.stack_pending is not None or self.batch_pending is not None:
             raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
@@ -2369,6 +2397,203 @@ class ScreenControl:
         ``uncertain`` (réconcilié par relecture seule, aucune relance)."""
         if self.last_attack is None or self.last_attack.entity != action.item:
             self.last_attack = AttackResult("uncertain", "reconciled", action.item)
+
+    # -- combat enchaîné (docs/monde-survie.md, lot C) ----------------------------------------------------------------
+    # ``fight_entity`` : décisions pures de ``minecraftia.combat`` ; chaque coup = lecture complète récente montrant
+    # l'entité demandée, un appui court de key.attack (comme ``attack_entity``), recharge gardée, lecture distincte.
+
+    def fight_report(self):
+        """Compte rendu additif ``fight`` du dernier combat enchaîné, ou ``None``."""
+        return None if self.last_fight is None else self.last_fight.to_dict()
+
+    def _recoiled(self, before, after):
+        """Le joueur a-t-il été déplacé (recul) entre deux observations du moteur ? Faux si une position manque."""
+        first = getattr(getattr(before, "reading", None), "position", None)
+        last = getattr(getattr(after, "reading", None), "position", None)
+        return first is not None and last is not None and math.dist(first, last) > POSITION_ERROR
+
+    def _fight_sight(self, read):
+        """``Sight`` d'une lecture complète (``None`` : illisible)."""
+        if read is None:
+            return Sight(False, False, None)
+        seen = getattr(getattr(read, "f3", None), "target_entity", None)
+        known = seen is not None and seen.ok
+        age = self.inputs.clock() - read.observation.captured_at
+        return Sight(self._game_view(read), known, seen.value if known else None, self._vitals_for(read, None),
+                     0 <= age <= self.break_limits.max_observation_age)
+
+    def _fight_read(self, not_before):
+        try:
+            return self.observer.observe_report(not_before=not_before)
+        except Stopped:
+            raise
+        except Uncertain:
+            return None
+
+    def _fight_click(self, code):
+        """Un appui court de ``key.attack`` (relâché sur tous les chemins) ; rend la fin de l'appui."""
+        clock = self.inputs.clock
+        deadline = clock() + ATTACK_PRESS_SECONDS
+
+        def step():
+            left = deadline - clock()
+            if left <= 0:
+                return None
+            self.inputs.sleep(min(0.01, left))
+            return {code}
+        report = self.inputs.hold_during((code,), step, max_seconds=1.0, label="fight_entity")
+        self.last_input = report
+        return report.ended_at
+
+    def _fight_wait(self, seconds):
+        """Recharge entre deux coups, gardée (arrêt d'urgence, fenêtre) par pas courts ; aucune entrée."""
+        deadline = self.inputs.clock() + seconds
+        while True:
+            self.guard()
+            left = deadline - self.inputs.clock()
+            if left <= 0:
+                return
+            self._pause(min(0.05, left))
+
+    def _fight_weapon(self, action, read, before):
+        """Choix de l'arme (``combat.choose_weapon``) sur la barre lue ; changement par ``hold_item`` (même circuit et
+        même preuve). Rend ``(compte rendu, objet tenu)``. Un refus de ``hold_item`` sans entrée garde l'objet tenu."""
+        hotbar = getattr(read, "hotbar", None)
+        hand = None if hotbar is None else hotbar.main_hand
+        held_known = hand is not None and hand.ok
+        held = hand.value if held_known else None
+        items = None
+        if hotbar is not None and getattr(hotbar, "slots", None):
+            items = [slot.item.value for slot in hotbar.slots if slot.item.ok and slot.item.value is not None]
+        choice = choose_weapon(held_known=held_known, held=held, items=items, tags=self._tags(),
+                               enabled=action.kind != "keep_weapon")
+        report = {**choice.to_dict(), "changed": False}
+        if choice.status != "change":
+            return report, held
+        hold = Action("hold_item", item=choice.item, seconds=0.0)
+        try:
+            self._hold_item(hold, before)
+        except InputAborted:
+            raise
+        except InputRefused as refusal:
+            self._journal("decision", "fight_entity", "weapon_kept", f"hold_item refusé ({refusal.code}) : objet tenu "
+                          "gardé.")
+            return {**report, "status": "keep", "reason": f"hold_refused:{refusal.code}"}, held
+        ended = self.last_hold.get("ended_at") or self.inputs.clock()
+        after, _ = self._read_after(ended)
+        if after is None:
+            raise Uncertain("Arme non prouvée en main après hold_item : relire, aucun coup porté.")
+        self._hold_proven(after)  # ``Uncertain`` : arme non prouvée, aucun coup
+        self._journal("verification", "fight_entity", "weapon_held", f"{choice.item} en main (avant : {held}).")
+        return {**report, "changed": True}, choice.item
+
+    def _fight(self, action, before):
+        """``fight_entity`` : mêmes refus que ``attack_entity`` avant toute entrée (``check_attack``), arme choisie,
+        puis boucle bornée (``FightMachine``) : lecture complète récente, coup seulement si l'entité visée lue est
+        l'entité demandée, recharge, lecture distincte ; sinon réacquisition par petits regards (``look_by``), une
+        lecture après chacun. Le résultat est un compte rendu (rien en attente) ; un arrêt d'urgence ou une perte de
+        focus après une entrée émise remonte comme entrée émise (effet ``uncertain`` réconcilié par relecture)."""
+        self.last_fight = None
+        self._internal_request(action)
+        code = self._survival_request(action)
+        try:
+            limits = fight_limits(action.quantity, action.seconds)
+        except Uncertain as error:
+            raise InputRefused("invalid_plan", str(error)) from error
+        read = self._break_read(before)
+        field_ = getattr(getattr(read, "f3", None), "target_entity", None)
+        known = field_ is not None and field_.ok
+        try:
+            check_attack(permissions=self.fighting, screen=GAME_VIEW if self._game_view(read) else "autre",
+                         reduced_debug=self._reduced_debug(read), target_entity=field_.value if known else None,
+                         target_known=known, entity=action.item)
+        except SurvivalRefused as refusal:
+            raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
+        survival = self.__dict__.get("survival_limits")
+        clock, started = self.inputs.clock, self.inputs.clock()
+        vitals = self._vitals_for(read, before)
+        machine = FightMachine(action.item, started, limits,
+                               survival if isinstance(survival, SurvivalLimits) else DEFAULT_SURVIVAL,
+                               health_before=points(vitals, "health"))
+        state = {"emitted": False, "weapon": None}
+
+        def finish(**fields):
+            self.last_fight = machine.result(seconds=clock() - started, weapon=state["weapon"], **fields)
+            self._journal("verification", "fight_entity", self.last_fight.reason,
+                          f"{self.last_fight.status} : {machine.hits} coups, {machine.missed} non tirés, "
+                          f"{machine.looks} regards.")
+        try:
+            state["weapon"], held = self._fight_weapon(action, read, before)
+            state["emitted"] = state["weapon"]["changed"]
+            interval = hit_interval(held, self._tags()) if self.fight_interval is None else self.fight_interval
+            floor = self.last_input.ended_at if state["emitted"] and self.last_input is not None else 0.0
+            while True:
+                sight = self._fight_sight(self._fight_read(floor))
+                decision = machine.decide(sight, clock())
+                if decision == "stop":
+                    break
+                if decision == "reread":
+                    continue
+                if decision == "hit":
+                    state["emitted"] = True
+                    floor = self._fight_click(code)
+                    machine.hit()
+                    self._journal("input", "fight_entity", "hit", f"Coup {machine.hits} émis.", at=floor)
+                    self._fight_wait(interval - ATTACK_PRESS_SECONDS)
+                    continue
+                floor = self._fight_reacquire(machine, sight, floor, state)
+        except (InputAborted, Stopped) as error:
+            finish(status="uncertain", reason=error.code if isinstance(error, InputAborted) else "stopped")
+            converted = self._fight_emitted(error, state["emitted"])
+            if converted is error:
+                raise
+            raise converted from error
+        except BaseException:
+            finish(status="uncertain", reason="interrupted")
+            raise
+        finish()
+
+    def _fight_reacquire(self, machine, sight, floor, state):
+        """Recherche bornée de l'entité autour de la dernière orientation lue (``combat.reacquire_plan``) ; arrête dès
+        que F3 la montre visée. Rend l'instant plancher de la lecture suivante."""
+        read = self.observer.last_read
+        f3 = getattr(read, "f3", None)
+        if f3 is None or not (f3.yaw.ok and f3.pitch.ok):
+            machine.search_end(["unknown"])
+            return floor
+        verdicts = []
+        for yaw, pitch in reacquire_plan(f3.yaw.value, f3.pitch.value):
+            look = self.look_by(to=(yaw, pitch))  # ``InputAborted`` remonte (arrêt, focus) après relâchement
+            if look.impulses:
+                state["emitted"] = True
+            if look.status not in ("aligned", "unaligned"):
+                machine.search_end(verdicts + ["unknown"])
+                return floor
+            floor = self.inputs.clock()
+            verdict = machine.seen(self._fight_sight(self._fight_read(floor)), self.inputs.clock(),
+                                   aligned=look.status == "aligned")
+            if verdict in ("found", "stop"):
+                return floor
+            verdicts.append(verdict)
+        machine.search_end(verdicts)
+        return floor
+
+    @staticmethod
+    def _fight_emitted(error, emitted):
+        """Erreur à relever : une entrée déjà émise pendant le combat (coup, regard, arme) rend l'effet possible, même
+        si l'appui interrompu n'a lui-même rien émis (le moteur ne doit pas conclure « refusé sans entrée »)."""
+        if not emitted or not isinstance(error, InputAborted) or error.emitted:
+            return error
+        return type(error)(error.code, str(error), emitted=True, completed=error.completed, ended_at=error.ended_at,
+                           released=error.released, release_errors=error.release_errors)
+
+    def _fight_proven(self, action):
+        """Le combat est un compte rendu : rien en attente quand il se termine ; un combat interrompu est rendu
+        ``uncertain`` (réconcilié par relecture seule, aucune relance)."""
+        if self.last_fight is None or self.last_fight.entity != action.item:
+            self.last_fight = FightResult("uncertain", "reconciled", action.item)
+        elif self.last_fight.status == "uncertain" and not self.last_fight.reason.endswith("_reconciled"):
+            self.last_fight = replace(self.last_fight, reason=f"{self.last_fight.reason}_reconciled")
 
     # -- tenir un objet (docs/monde-barre-rapide.md, lot D) -------------------------------------------------
     # Suite bornée, chaque étape prouvée par une lecture distincte avant la suivante : (a) ``plan_hold`` sur la barre

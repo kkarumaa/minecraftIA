@@ -87,7 +87,7 @@ from .recipes import DEFAULT_COOKING_TIME
 from .route import next_move, visible
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
-from .survival import DEFAULT_SURVIVAL, survival_stop
+from .survival import DEFAULT_SURVIVAL, survival_stop, vitals_memory
 
 MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
 MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
@@ -122,9 +122,10 @@ MAX_CHOICE_OBJECTIVE = 2000
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
 # Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
 # Garde-fous de survie (docs/monde-survie.md S5) : en vue de jeu (seule source des constantes vitales), aucun menu à
-# fermer ; le but rend la main aussitôt.
+# fermer ; le but rend la main aussitôt. ``vitals_unknown`` (QS2, interrupteur ``require_vitals``) : même chemin, aucune
+# entrée de fermeture (la manageuse décide ; ``close`` lui-même n'est jamais retenu par la garde).
 NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable", "not_at_origin",
-                    "low_health", "low_food")
+                    "low_health", "low_food", "vitals_unknown")
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 # Valeurs de « kind » d'un but de sous-mission.
@@ -936,15 +937,20 @@ class GoalRun:
 
     def _survival_guard(self, name):
         """S5 : seuils de la session (``env.survival`` ou ``engine.survival`` ; défauts sinon) appliqués à la dernière
-        observation du moteur. Valeurs inconnues ou absentes : aucun blocage. ``close`` n'est jamais retenu (rendre la
-        vue de jeu reste permis)."""
+        observation du moteur. Valeurs inconnues ou absentes : aucun blocage, sauf interrupteur QS2 actif
+        (``require_vitals`` hors Paisible) : arrêt ``blocked`` motif ``vitals_unknown``, sous un menu après la
+        dernière lecture en vue de jeu récente. ``close`` n'est jamais retenu (rendre la vue de jeu reste permis)."""
         if name == "close":
             return
         engine = self._engine()
         limits = getattr(self.env, "survival", None) or getattr(engine, "survival", None) or DEFAULT_SURVIVAL
-        stop = survival_stop(getattr(engine, "latest", None), limits)
+        # QS2 : mémoire de la dernière lecture en vue de jeu, partagée par la session (attachée au moteur).
+        required = getattr(limits, "requires_vitals", False)
+        memory = vitals_memory(engine if engine is not None else self) if required else None
+        stop = survival_stop(getattr(engine, "latest", None), limits, memory)
         if stop is not None:
-            raise _Stop("blocked", stop["reason"], step=name, vitals=stop["vitals"], survival=stop["limits"])
+            extra = {key: stop[key] for key in ("source", "age_seconds", "unknown") if key in stop}
+            raise _Stop("blocked", stop["reason"], step=name, vitals=stop["vitals"], survival=stop["limits"], **extra)
 
     # -- choix : le modèle local tranche les sortes qualifiées (pas borné, sans entrée) ----------------------------
 
