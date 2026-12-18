@@ -74,6 +74,7 @@ Chantier « Casser, outils et récolte », lot A. Niveau de preuve : **simulatio
 - `src/minecraftia/block_break.py` (pur) : `BreakPermissions` (`parse_breaking`), `check_break(...)` (codes de refus), `BreakMonitor.step(reading, now)`, `prove_break(...)`, `BreakResult.to_dict()`.
 - Mémoire : table additive `break_times` créée à la première écriture (comme `day_clock`), `user_version` inchangée. Table additive `drop_outcomes` (D6, même régime, par monde, `DropStore`) : **table à part** plutôt qu'une colonne de `break_times`, car ses lignes ont une autre nature (un gain prouvé ou un compteur de « rien », pas des durées) et que `break_times` impose des durées ; aucune migration, les données existantes restent lisibles telles quelles.
 - `ScreenControl.break_block` (runtime) et branche `break_block` d'`Engine` (propose, vérification).
+- Récolte d'une série de blocs (but `harvest`, visée `target` d'un bloc cassable) : [monde-recolter.md](monde-recolter.md).
 
 ## Mesures à faire en jeu
 
