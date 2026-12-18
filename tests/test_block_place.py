@@ -55,6 +55,7 @@ class World:
         self.place_cell = None
         self.place_id = None
         self.track_ok = True
+        self.sneaks = []  # une entrée par impulsion : Sneak maintenue ou non
 
     # -- rayon
     def hit(self):
@@ -109,10 +110,11 @@ class World:
             return bp.Held(None, 0, 0)
         return bp.Held(self.item, self.count, 0)
 
-    def press_use(self):
+    def press_use(self, sneak=False):
         if self.use_error is not None:
             raise self.use_error
         self.uses += 1
+        self.sneaks.append(sneak)
         if self.mode in ("place", "no_count"):
             self.pending = self.latency
 
@@ -241,7 +243,8 @@ class PermissionTests(unittest.TestCase):
         self.assertIsNone(bp.parse_placing({"placing": None}, ZONE))
 
     def test_invalid(self):
-        for placing in ({}, {"blocks": []}, {"blocks": ["stone"]}, {"blocks": ["#minecraft:planks"]},
+        for placing in ({}, {"blocks": []}, {"blocks": ["stone"]}, {"blocks": ["#planks"]},
+                        {"blocks": [STONE], "supports": ["#minecraft:planks"]},
                         {"blocks": [STONE], "extra": 1}, {"blocks": [STONE], "supports": "x"}, "texte",
                         {"blocks": [STONE], "radius": 0}, {"blocks": [STONE], "radius": True},
                         {"blocks": [STONE], "radius": 25},
@@ -426,8 +429,8 @@ class PlaceFlowTests(unittest.TestCase):
         self.assertEqual(result.candidates_tried, 2)
         self.assertEqual(world.uses, 1)
 
-    def test_only_interactive_support(self):
-        world = floor_world(extra={(0, 63, 3): "minecraft:chest"})
+    def test_only_non_sneakable_interactive_support(self):
+        world = floor_world(extra={(0, 63, 3): "minecraft:oak_door"})
         # les autres voisins sont de l'air : ils sont visés mais le rayon traverse jusqu'au sol
         with self.assertRaises(bp.PlaceRefused) as caught:
             run(world, (0, 64, 3))
@@ -540,10 +543,19 @@ class PlaceFlowTests(unittest.TestCase):
 class ProofTests(unittest.TestCase):
     def test_absent_proven(self):
         world = floor_world(mode="refuse")
-        with self.assertRaises(bp.PlaceUncertain) as caught:
+        with self.assertRaises(bp.PlaceAbsent) as caught:  # échec prouvé (QP3), rendu à l'agent local
             run(world, (0, 64, 3))
         self.assertEqual(caught.exception.code, "place_absent")
+        self.assertTrue(caught.exception.effect_absent)
         self.assertEqual(world.uses, 1)
+
+    def test_unproven_is_not_an_absent_failure(self):
+        # effet incertain : attente d'observation, jamais requalifié en échec (aucune seconde pose)
+        world = floor_world(mode="no_count")
+        with self.assertRaises(bp.PlaceUncertain) as caught:
+            run(world, (0, 64, 3))
+        self.assertNotIsInstance(caught.exception, bp.PlaceAbsent)
+        self.assertFalse(getattr(caught.exception, "effect_absent", False))
 
     def test_unproven_block_without_count_drop(self):
         world = floor_world(mode="no_count")

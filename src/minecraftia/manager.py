@@ -871,7 +871,7 @@ class ManagedSession(SubMissionMixin):
             result = record.get("result") or {}
             step = {"request_id": step_id, "status": result.get("status", record.get("status")),
                     "reason": result.get("reason"), "action": result.get("action")}
-            for key in ("code", "local_agent", "break"):  # ajouts v1 : présents seulement s'ils existent
+            for key in ("code", "local_agent", "break", "place"):  # ajouts v1 : présents seulement s'ils existent
                 if result.get(key) is not None:
                     step[key] = result[key]
             results.append(step)

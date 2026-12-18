@@ -60,7 +60,7 @@ from minecraftia.block_break import (
     check_break,
     prove_break,
 )
-from minecraftia.block_place import PlaceRefused, PlaceSettings, held_from_hotbar, place_block
+from minecraftia.block_place import PlaceAbsent, PlaceRefused, PlaceSettings, held_from_hotbar, place_block
 from minecraftia.block_tools import drops_with, tool_for_block, tool_kind, tool_tier
 from minecraftia.break_timing import HARDNESS, TIER_SPEED, BreakTimes, break_key, formula_seconds
 from minecraftia.day_clock import finishes_before_night, sleep_advice
@@ -75,7 +75,7 @@ from minecraftia.engine import (
     inventory_view,
     same_evidence,
 )
-from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, plan_hold
+from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_summary, plan_hold
 from minecraftia.interactions import sleep_blocker
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
@@ -1056,7 +1056,10 @@ class ScreenControl:
         # acceptation de la main vide pour un bloc sans outil adapté (non exposée par les paramètres de la capacité).
         self.last_hold = None
         self.tag_source = None
-        self.hold_allow_empty_hand = False
+        # Main vide pour un bloc sans outil (QB3, décision du 2026-12-18) : active par défaut ; ``plan_hold`` ne
+        # l'accepte que si le bloc donne son objet à main nue d'après les tags et n'est pas incassable.
+        self.hold_allow_empty_hand = True
+        self.last_place_report = None  # compte rendu additif ``place`` de la dernière pose (posée ou échec prouvé)
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1145,9 +1148,11 @@ class ScreenControl:
                 "blocks": sorted(permission.blocks), "area": permission.area, "radius": permission.radius,
                 "supports": sorted(permission.supports)}
             limits["place_limits"] = (
-                "Appui plein et non interactif voisin de la cible, face prouvée par le regard ; une seule impulsion "
-                "« utiliser » ; orientation non choisie ; fluide et entités non détectés (effet absent ou fluide "
-                "remplacé) ; bloc à gravité seulement sur la face du dessus ; aucune seconde pose sans relecture.")
+                "Appui plein voisin de la cible (ou bloc interactif admis, accroupi : Sneak du profil tenue pendant "
+                "l'impulsion), face prouvée par le regard ; une seule impulsion « utiliser » ; orientation non "
+                "choisie ; fluide et entités non détectés (effet absent ou fluide remplacé) ; bloc à gravité "
+                "seulement sur la face du dessus ; effet absent prouvé = échec rendu (place_absent), effet incertain "
+                "= attente, aucune seconde pose sans relecture.")
         return limits
 
     def observe(self):
@@ -1383,7 +1388,7 @@ class ScreenControl:
         if self.placing is None:
             raise PlaceRefused("placing_not_permitted", "La session n'autorise aucune pose (clé placing absente).")
         check_place(action.target, action.item, before, self.placing, held=self.held_item(before),
-                    terrain=self.terrain, settings=self.place_settings)
+                    terrain=self.terrain, settings=self.place_settings, block_tags=self.block_tags)
         self.calibration()
 
     def _place_track(self):
@@ -1404,21 +1409,49 @@ class ScreenControl:
         ``PlaceUncertain`` : pose émise, effet non prouvé (aucune nouvelle pose)."""
         self._place_request(action, before)
         self.last_place = None
+        self.last_place_report = None
 
-        def press_use():
-            self.last_input = self.inputs.run(self._plan(action, before))
+        def press_use(sneak=False):
+            # Appui interactif : Sneak (``key.sneak`` du profil) maintenue pendant l'impulsion ; le plan est un seul
+            # ``InputPlan`` exécuté par la garde des entrées (focus, délai, arrêt), qui relâche tout, échec compris.
+            shown = replace(action, keys=("key.sneak",)) if sneak else action
+            self.last_input = self.inputs.run(self._plan(shown, before))
 
         def journal(code, detail):
             self._journal("decision", "place_block", code, detail)
 
-        result = place_block((action.target, action.item), before, observe=self.observe, track=self._place_track,
-                             look_to=lambda yaw, pitch: self.look_by(to=(yaw, pitch)), press_use=press_use,
-                             held=self.held_item, terrain=self.terrain, settings=self.place_settings,
-                             permission=self.placing, journal=journal,
-                             sleep=getattr(self.observer, "sleep", time.sleep))
+        try:
+            result = place_block((action.target, action.item), before, observe=self.observe, track=self._place_track,
+                                 look_to=lambda yaw, pitch: self.look_by(to=(yaw, pitch)), press_use=press_use,
+                                 held=self.held_item, terrain=self.terrain, settings=self.place_settings,
+                                 permission=self.placing, journal=journal, block_tags=self.block_tags,
+                                 sneak_available=self._sneak_available(),
+                                 sleep=getattr(self.observer, "sleep", time.sleep))
+        except PlaceAbsent as absent:  # échec prouvé (QP3) : rendu à l'agent local, rien en attente, aucun renvoi ici
+            self.last_place_report = {"status": "not_placed", "code": absent.code,
+                                      "support": None if absent.support is None else list(absent.support),
+                                      "face": absent.face, "target": list(action.target), "item": action.item}
+            self._journal("verification", "place_block", "place_absent", str(absent))
+            raise
         self.last_place = (tuple(action.target), action.item, result)
+        self.last_place_report = {"status": "placed", "support": list(result.support), "face": result.face,
+                                  "sneaked": result.sneaked, "target": list(action.target), "item": action.item}
         self._journal("verification", "place_block", "placed",
                       f"Bloc posé contre la face {result.face} de l'appui, prouvé en {result.reads} lectures.")
+
+    def place_report(self):
+        """Compte rendu de la dernière pose (champ additif ``place`` de la réponse), ou ``None``."""
+        return self.last_place_report
+
+    def _sneak_available(self):
+        """Vrai si ``key.sneak`` est lié dans le profil (jamais supposé) et distinct de ``key.use`` : un appui
+        interactif n'est sinon pas admis."""
+        try:
+            profile = self.observer.profile
+            sneak = resolve_binding(profile, "key.sneak")
+            return sneak != resolve_binding(profile, "key.use")
+        except InputRefused:
+            return False
 
     def _place_proven(self, action, before, after):
         """Preuve de ``place_block`` pour ``Engine.confirm`` : la dernière pose prouvée par ``place_block``, ou, en
@@ -1893,14 +1926,17 @@ class ScreenControl:
         hotbar = getattr(read, "hotbar", None)
         if hotbar is None or not hotbar.selected.ok or type(hotbar.selected.value) is not int:
             raise InputRefused("hotbar_unreadable", "Barre rapide ou case choisie non lue : aucune entrée.")
-        intent = HoldIntent(item=action.item, for_block=action.kind, allow_empty_hand=self.hold_allow_empty_hand)
+        intent = HoldIntent(item=action.item, for_block=action.kind, allow_empty_hand=self.hold_allow_empty_hand,
+                            free_slot=action.quantity)
         tags = self._hold_tags(intent)
         try:
             plan = plan_hold(intent, hotbar, tags)
         except Uncertain as error:
             raise InputRefused("invalid_request", str(error)) from error
-        if plan.status == "unavailable" or plan.status == "unknown" and plan.reason != "hotbar_unreadable":
-            raise InputRefused(plan.reason, f"Objet non tenable ({plan.status} : {plan.reason}) : aucune entrée.")
+        if plan.status == "unavailable" or (plan.status == "unknown"
+                                            and plan.reason not in ("hotbar_unreadable", "inventory_needed")):
+            raise InputRefused(plan.reason, f"Objet non tenable ({plan.status} : {plan.reason}) : aucune entrée."
+                               + self._full_hotbar_advice(plan.reason, hotbar))
         if self.planner is None:
             raise InputRefused("not_qualified", "Aucun planificateur d'entrées pour hold_item (ScreenControl).")
         if plan.status == "unknown":
@@ -1984,26 +2020,60 @@ class ScreenControl:
         if plan.status in ("unavailable", "unknown"):
             reason = plan.reason if plan.status == "unavailable" or plan.reason != "hotbar_unreadable" \
                 else "hotbar_unreadable"
-            self._hold_leave(InputRefused(reason, f"Objet non tenable après lecture de l'inventaire : {reason}."))
-        if plan.status == "from_inventory":
+            self._hold_leave(InputRefused(reason, f"Objet non tenable après lecture de l'inventaire : {reason}."
+                                          + self._full_hotbar_advice(reason, hotbar, menu)))
+        if plan.status in ("from_inventory", "make_room"):
             plan = self._hold_move(plan, menu)
         self._hold_close()
         return plan
 
+    @staticmethod
+    def _full_hotbar_advice(reason, hotbar, menu=None):
+        """Texte pour l'agent local quand la barre ou l'inventaire est plein (QB2) : contenu des neuf cases et la suite
+        possible. L'agent local choisit la case à libérer ; la manageuse n'a pas à le faire."""
+        if reason not in ("hotbar_full", "inventory_full"):
+            return ""
+        summary = hotbar_summary(hotbar, menu)
+        if reason == "inventory_full":
+            return (f" Cases de la barre : {summary}. L'inventaire principal n'a aucune case vide pour ranger "
+                    "l'objet de la case à libérer : libérer de la place d'abord.")
+        return (f" Cases de la barre : {summary}. Choisir la case à libérer (0 à 8) et relancer hold_item avec "
+                "free_slot = cette case : son objet sera rangé dans une case vide de l'inventaire principal.")
+
     def _hold_move(self, plan, menu):
         """Prise et pose de la pile entière de ``plan.source`` dans la case ``plan.slot`` de la barre (la case ``n`` du
         menu d'inventaire est l'indice ``37 + n``). Rend le plan ``select`` suivant. Sans clic émis : refus après
-        fermeture ; effet non prouvé : ``Uncertain`` et menu laissé tel quel."""
+        fermeture ; effet non prouvé : ``Uncertain`` et menu laissé tel quel. Barre pleine avec case à libérer
+        (``plan.evict_to``, QB2) : la pile de la case ``plan.slot`` est d'abord rangée dans la case vide
+        ``evict_to`` de l'inventaire principal (prise et pose prouvées, comme pour la pile voulue) ; un échec de la
+        seconde étape après la première est toujours incertain (l'état a changé)."""
+        moved = False
+        if plan.evict_to is not None:
+            evicted = slot_state(menu.slots[HOTBAR_MENU_OFFSET + plan.slot])
+            result = self.split_slots(HOTBAR_MENU_OFFSET + plan.slot, evicted.count, (plan.evict_to,))
+            self._hold_check_move(result, f"rangement de {evicted.item} x{evicted.count} dans l'inventaire", False)
+            self._journal("verification", "hold_item", "slot_freed",
+                          f"{evicted.item} x{evicted.count} rangé dans l'inventaire : case {plan.slot} libre.")
+            moved = True
+        if plan.source is None:  # main vide : la case libérée est la case à choisir
+            return HoldPlan("select", None, plan.slot, reason="empty_hand")
         state = slot_state(menu.slots[plan.source])
         result = self.split_slots(plan.source, state.count, (HOTBAR_MENU_OFFSET + plan.slot,))
+        self._hold_check_move(result, "pile voulue", moved)
+        self._journal("verification", "hold_item", "stack_moved", f"{state.item} x{state.count} dans la barre.")
+        return HoldPlan("select", plan.item, plan.slot)
+
+    def _hold_check_move(self, result, what, changed):
+        """Issue d'un déplacement de pile : ``done`` passe ; sinon refus (aucun clic, rien n'a changé avant) ou
+        incertitude, menu laissé tel quel quand l'état n'est pas prouvé."""
         if result.status == "done":
-            self._journal("verification", "hold_item", "stack_moved", f"{state.item} x{state.count} dans la barre.")
-            return HoldPlan("select", plan.item, plan.slot)
-        if result.status == "refused" and result.clicks == 0:
+            return
+        if result.status == "refused" and result.clicks == 0 and not changed:
             self._hold_leave(InputRefused(result.reason, result.detail or f"Pile non déplaçable : {result.reason}."))
-        if result.status in ("restored", "absent"):  # état d'avant prouvé de nouveau, curseur vide
+        if result.status in ("restored", "absent") and not changed:  # état d'avant prouvé de nouveau, curseur vide
             self._hold_leave(Uncertain(f"Pile non déplacée ({result.status} : {result.reason}) : aucun renvoi."))
-        raise Uncertain(f"Pile non prouvée déplacée ({result.status} : {result.reason}) : menu laissé tel quel.")
+        raise Uncertain(f"Pile non prouvée déplacée ({what} : {result.status} : {result.reason}) : menu laissé tel "
+                        "quel, aucun renvoi.")
 
     def _hold_leave(self, failure):
         """Referme l'inventaire ouvert par ``hold_item`` (curseur prouvé vide) puis lève ``failure`` ; si la vue de jeu

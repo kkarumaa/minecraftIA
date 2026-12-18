@@ -14,11 +14,13 @@ from minecraftia.block_tools import (
     TagCollector,
     classify_tag_member,
     drops_with,
+    empty_hand_drops,
     parse_tags,
     rank_tools,
     tool_for_block,
     tool_kind,
     tool_tier,
+    unbreakable,
 )
 
 
@@ -262,6 +264,39 @@ class RankTests(unittest.TestCase):
     def test_tiers_order(self):
         self.assertEqual(TIERS[0], "wooden")
         self.assertEqual(TIERS[-1], "netherite")
+
+
+class EmptyHandTests(unittest.TestCase):
+    """QB3 : main vide seulement sans perte (le bloc donne son objet à main nue) et jamais pour un bloc incassable."""
+
+    def tags(self, *, immune=True):
+        blocks = {"minecraft:mineable/shovel": frozenset({"minecraft:dirt"}),
+                  "minecraft:impermeable": frozenset({"minecraft:glass", "minecraft:bedrock"})}
+        if immune:
+            blocks["minecraft:wither_immune"] = frozenset({"minecraft:bedrock", "minecraft:barrier"})
+        return BlockTags(blocks=blocks, items={})
+
+    def test_bedrock_needs_no_tool_but_is_never_breakable(self):
+        tags = self.tags()
+        bedrock = tool_for_block("minecraft:bedrock", tags)
+        self.assertIs(bedrock.requires_tool, False)
+        self.assertIs(drops_with(bedrock, None, tags), True)  # le piège : « donne son objet » sans outil
+        self.assertIs(unbreakable("minecraft:bedrock", tags), True)
+        self.assertFalse(empty_hand_drops(bedrock, tags))
+
+    def test_a_block_that_drops_by_hand_and_is_breakable(self):
+        tags = self.tags()
+        glass = tool_for_block("minecraft:glass", tags)
+        self.assertIs(unbreakable("minecraft:glass", tags), False)
+        self.assertTrue(empty_hand_drops(glass, tags))
+
+    def test_unknown_data_is_never_guessed(self):
+        tags = self.tags()
+        self.assertFalse(empty_hand_drops(tool_for_block("minecraft:dirt", tags), tags))  # requires_tool inconnu
+        self.assertFalse(empty_hand_drops(tool_for_block("minecraft:nothing", tags), tags))
+        no_tag = self.tags(immune=False)
+        self.assertIsNone(unbreakable("minecraft:glass", no_tag))
+        self.assertFalse(empty_hand_drops(tool_for_block("minecraft:glass", no_tag), no_tag))
 
 
 if __name__ == "__main__":

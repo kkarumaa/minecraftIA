@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from minecraftia.block_place import (
     Held,
+    PlaceAbsent,
     PlacePermission,
     PlaceRefused,
     PlaceSettings,
@@ -60,6 +61,8 @@ class FakeBackend:
         if self.outcome == "place":
             self.placed = True
             return
+        if self.outcome == "proven_absent":  # échec prouvé (QP3) : rien en attente, rendu à l'agent local
+            raise PlaceAbsent("place_absent", "Bloc non apparu, quantité inchangée : échec prouvé, réessayer.")
         raise PlaceUncertain("place_absent", "Bloc non apparu, quantité inchangée.")
 
     def effect_proven(self, action, before, after):

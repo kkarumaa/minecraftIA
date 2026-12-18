@@ -280,6 +280,27 @@ def drops_with(requirement, item, tags):
     return TIERS.index(tier) >= TIERS.index(requirement.min_tier)
 
 
+UNBREAKABLE_TAG = "minecraft:wither_immune"  # bedrock, barrière, blocs de commande, portails, structure… : incassables
+
+
+def unbreakable(block, tags):
+    """Le bloc est-il incassable en survie d'après les tags lus ? ``True`` : il figure dans ``#minecraft:wither_immune``
+    (bedrock, barrière, blocs de commande, cadre et portails du Bout, bloc de structure…) ; ``False`` : le tag est lu et
+    ne le liste pas ; ``None`` : le tag n'est pas dans les données (jamais deviné). Sert à ne jamais prendre un bloc
+    incassable pour cassable à main vide : ``requires_tool`` est faux pour la bedrock (aucun tag d'outil), ce qui ne
+    veut pas dire qu'on peut la casser."""
+    members = tags.blocks.get(UNBREAKABLE_TAG)
+    if members is None:
+        return None
+    return block in members
+
+
+def empty_hand_drops(requirement, tags):
+    """Main vide **sans perte** : le bloc donne son objet à main nue d'après les données (``drops_with`` vrai) et n'est
+    pas incassable (``unbreakable`` faux, donc lu). Inconnu ou incassable : ``False`` (refus par défaut)."""
+    return drops_with(requirement, None, tags) is True and unbreakable(requirement.block, tags) is False
+
+
 def rank_tools(requirement, items, tags):
     """Parmi ``items``, ceux de la bonne famille dont ``drops_with`` n'est pas ``False``, le meilleur d'abord : palier
     connu du plus haut au plus bas, puis palier inconnu ; ordre stable ; vide sans famille connue pour le bloc."""
@@ -301,4 +322,5 @@ def rank_tools(requirement, items, tags):
 
 
 __all__ = ["TIERS", "BlockTags", "ToolRequirement", "TagCollector", "parse_tags", "parse_tag_document",
-           "classify_tag_member", "tool_for_block", "tool_kind", "tool_tier", "drops_with", "rank_tools"]
+           "classify_tag_member", "tool_for_block", "tool_kind", "tool_tier", "drops_with", "empty_hand_drops",
+           "rank_tools", "unbreakable"]

@@ -510,6 +510,28 @@ def plan_smooth_look(dx, dy, *, profile=None, limits=DEFAULT_LIMITS):
     return validate_plan(plan, limits)
 
 
+SNEAK_SETTLE = 0.1  # s : Sneak -> impulsion « utiliser », puis impulsion -> relâchement de Sneak ; à qualifier
+
+
+def plan_use_sneaking(profile, hold=None, *, label="", limits=DEFAULT_LIMITS):
+    """Impulsion de ``key.use`` **accroupi** (QP2 de docs/monde-poser.md : poser contre un bloc interactif) : la touche
+    Sneak effective du profil (``key.sneak``, jamais codée en dur) est pressée, maintenue pendant l'impulsion
+    « utiliser » (``key.use``, jamais le bouton gauche), puis relâchée **après** elle ; Sneak est un modificateur qui
+    enveloppe
+    l'impulsion, donc relâché par la garde des entrées même en cas d'échec ou de perte de focus. Refus : liaison
+    inconnue, Sneak et « utiliser » sur la même touche, l'une des deux liée au bouton gauche."""
+    use, sneak = resolve_binding(profile, "key.use"), resolve_binding(profile, "key.sneak")
+    if LEFT_BUTTON in (use, sneak):
+        raise InputRefused("world_click_forbidden", "Un raccourci est lié au bouton gauche : refusé en monde.")
+    if use == sneak:
+        raise InputRefused("invalid_plan", "Sneak et « utiliser » sont sur la même touche : impossible accroupi.")
+    hold = _hold(hold, limits)
+    settle = max(limits.modifier_settle, min(SNEAK_SETTLE, (limits.max_modifier_hold - hold) / 2))
+    steps = (key_down(sneak), wait(settle), press(use), wait(hold), release(use), wait(settle), key_up(sneak))
+    plan = InputPlan(steps, 2 * settle + hold + limits.tap_hold, label, PlanScope.WORLD, modifiers=frozenset({sneak}))
+    return validate_plan(plan, limits)
+
+
 def plan_move_to(point, size, *, label="move_to", limits=DEFAULT_LIMITS):
     """Déplacement absolu du curseur système vers ``point`` (pixels client), sans touche ni bouton."""
     if (not isinstance(point, (tuple, list)) or len(point) != 2 or not all(_int(v) for v in point)
@@ -561,6 +583,6 @@ __all__ = [
     "FixedKeys", "HoldAnalysis", "InputLimits", "InputPlan", "InputRefused", "InputStep", "PlanScope",
     "StepKind", "analyze_holds", "button_down", "button_up", "held_after", "key_down", "key_up", "motion_steps",
     "plan_click", "plan_fixed_keytap", "plan_hotbar_select", "plan_keytap", "plan_move_to", "plan_pulse_look",
-    "plan_shift_click", "plan_smooth_look", "press", "release", "release_steps", "require_fresh", "resolve_binding",
-    "validate_plan", "wait",
+    "plan_shift_click", "plan_smooth_look", "plan_use_sneaking", "press", "release", "release_steps", "require_fresh",
+    "resolve_binding", "SNEAK_SETTLE", "validate_plan", "wait",
 ]
