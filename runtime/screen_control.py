@@ -151,6 +151,7 @@ REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence 
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
+HOTBAR_SETTLE = 0.05  # s, entre le relâchement de key.hotbar.N et la lecture qui prouve la case choisie (à qualifier)
 OPEN_SETTLE = 0.15  # s, estimation de trois ticks de 50 ms pour stabiliser le rendu, à mesurer en jeu
 MAX_OPEN_SETTLE = 0.50  # s, borne du délai explicite avant la rafale qui prouve une ouverture
 MISSION_HOVER_BUDGET = 12  # survols d'apprentissage au plus par mission (ID4, I5) ; réarmé par reset_hover_budget
@@ -167,7 +168,8 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
 # (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. ``craft``, ``smelt``, ``collect`` :
 # simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.88).
-INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment")
+# ``select_hotbar`` (docs/monde-barre-rapide.md, lot C) : simulation seulement.
+INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -206,6 +208,8 @@ SESSION_QUALIFICATION = {
     "smelt": "simulation seulement (lot E8.3) : à qualifier en direct (chargement du four, flèche et flamme)",
     "smelt_status": "simulation seulement (lot E8.3) : lecture, aucune entrée",
     "collect": "simulation seulement (lot E8.3) : à qualifier en direct (Maj + clic sur la sortie du four)",
+    "select_hotbar": "simulation seulement (lot C) : à qualifier en direct (key.hotbar.N du profil, délai "
+                     "HOTBAR_SETTLE, repère de sélection relu, rangée des chiffres AZERTY)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -983,6 +987,8 @@ class ScreenControl:
         self.walk_calibration = DEFAULT_CALIBRATION
         self._tracker = None
         self.last_walk, self.last_sweep = None, None
+        self.last_hotbar = None  # ``{"slot", "previous", "ended_at"}`` du dernier choix de case (lot C)
+        self.hotbar_settle = HOTBAR_SETTLE
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1031,7 +1037,16 @@ class ScreenControl:
         lecture : menu reconnu, curseur lu). Lues par ``Engine.permits(..., internal=True)``."""
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
-                     and ("walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
+                     and (self._hotbar_offered() if name == "select_hotbar"
+                          else "walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
+
+    def _hotbar_offered(self):
+        """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
+        read = self.observer.last_read
+        interface = None if read is None else read.observation.interface
+        hud = None if read is None else getattr(read, "hud", None)
+        return (interface is not None and interface.ok and interface.value is Interface.WORLD
+                and hud is not None and hud.selected.ok)
 
     def capability_limits(self, name):
         limits = dict(self.observer.capability_limits(name))
@@ -1149,6 +1164,9 @@ class ScreenControl:
         if getattr(action, "label", None) == "walk_segment":
             self._walk(action, before)
             return
+        if getattr(action, "label", None) == "select_hotbar":
+            self._select_hotbar(action, before)
+            return
         if getattr(action, "label", None) == "step_segment":
             self._step(action, before)
             return
@@ -1250,6 +1268,9 @@ class ScreenControl:
             raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
         if name == "collect":
             return None, ()
+        if name == "select_hotbar":
+            self._hotbar_request(action)
+            return None, ()
         if name in WALK_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
@@ -1296,9 +1317,51 @@ class ScreenControl:
                 result.status == "partial" and action.label != "collect"):
             raise Uncertain(f"{action.label} non prouvé ({result.status} : {result.reason}) : relire sans renvoyer.")
 
+    def _hotbar_request(self, action):
+        """Refus avant toute entrée de ``select_hotbar`` : plan introuvable ou raccourci inconnu (``InputRefused``),
+        vue de jeu non prouvée (sous un menu la touche numérique transférerait la pile survolée), case choisie non lue.
+        Rend ``(plan, case choisie lue)``."""
+        read = self.observer.last_read
+        interface = None if read is None else read.observation.interface
+        if interface is None or not interface.ok or interface.value is not Interface.WORLD:
+            raise InputRefused("not_world_view", "Choisir une case exige la vue de jeu prouvée : aucune entrée.")
+        hud = getattr(read, "hud", None)
+        if hud is None or not hud.selected.ok or type(hud.selected.value) is not int:
+            raise InputRefused("hotbar_unreadable", "Case choisie de la barre rapide non lue : aucune entrée.")
+        if self.planner is None:
+            raise InputRefused("not_qualified", "Aucun planificateur d'entrées pour select_hotbar (ScreenControl).")
+        plan = self.planner(action, None)
+        if not isinstance(plan, InputPlan):
+            raise InputRefused("invalid_plan", "Le plan d'entrées de select_hotbar est invalide.")
+        return validate_plan(plan, self.limits), hud.selected.value
+
+    def _select_hotbar(self, action, before):
+        """``select_hotbar`` : une impulsion de ``key.hotbar.N`` du profil par le circuit des entrées (focus, arrêt,
+        relâchement garanti), puis ``HOTBAR_SETTLE``. Case déjà choisie : aucune entrée. L'effet est prouvé par la
+        lecture distincte postérieure de ``effect_proven`` ; jamais de renvoi."""
+        self._internal_request(action)
+        plan, current = self._hotbar_request(action)
+        slot = action.quantity
+        self.last_hotbar = {"slot": slot, "previous": current, "ended_at": None}
+        if current == slot:
+            self._journal("decision", "select_hotbar", "already_selected", "Case déjà choisie : aucune entrée.")
+            return
+        try:
+            report = self.inputs.run(plan)
+        except InputAborted as error:
+            self._journal("aborted", "select_hotbar", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = report
+        self.last_hotbar["ended_at"] = report.ended_at
+        self._journal("input", "select_hotbar", "pressed", "Touche de la case émise.", at=report.ended_at)
+        self._pause(self.hotbar_settle)
+
     def effect_proven(self, action, before, after):
         """Preuve de l'effet d'une capacité interne, lue dans le dernier lot : ``Uncertain`` sinon. Appelée par
         ``Engine.confirm`` après la vérification de l'observation distincte (même menu, même fenêtre)."""
+        if action.label == "select_hotbar":
+            self._hotbar_proven(action, after)
+            return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
             if walk is None or walk.status not in ("proven", "stopped"):
@@ -1317,6 +1380,25 @@ class ScreenControl:
             proven = result.status in ("done", "partial")
         if not proven:
             raise Uncertain(f"{action.label} non prouvé ({result.status} : {result.reason}).")
+
+    def _hotbar_proven(self, action, after):
+        """Lecture distincte postérieure à l'appui : repère de sélection sur la case demandée = fait ; sur l'ancienne
+        case = absent ; autre ou illisible = incertain. Dans les trois cas ``Uncertain`` hors du fait : le moteur garde
+        l'attente et ne renvoie jamais la touche."""
+        state, read = self.last_hotbar, self.observer.last_read
+        if state is None or state["slot"] != action.quantity or self.suspended is not None:
+            raise Uncertain("Le choix de la case n'est pas prouvé : aucune entrée suivie par la session.")
+        hud = None if read is None else getattr(read, "hud", None)
+        if hud is None or not hud.selected.ok or read.observation.seq != after.tick:
+            raise Uncertain("Case choisie illisible dans la lecture postérieure : suspension, aucun renvoi.")
+        if state["ended_at"] is not None and read.observation.captured_at <= state["ended_at"]:
+            raise Uncertain("La lecture ne suit pas l'appui : relire, aucun renvoi.")
+        seen = hud.selected.value
+        if seen == action.quantity:
+            return
+        if seen == state["previous"]:
+            raise Uncertain("Effet absent : la case choisie est restée l'ancienne ; relire, aucun renvoi automatique.")
+        raise Uncertain("Autre case choisie que celle demandée : suspension, aucun renvoi.")
 
     # -- tronçon de marche (docs/deplacement.md, N2) --------------------------------------------------------
 

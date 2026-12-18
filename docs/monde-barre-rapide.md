@@ -83,7 +83,8 @@ class HotbarReading:
     def find(self, item: str) -> tuple[int, ...]   # cases dont l'objet est identifié à ``item``
     def empty_slots(self) -> tuple[int, ...]       # cases prouvées vides
 
-def read_hotbar(frame, scale, *, captured_at, style=HudStyle(), icons=None, ink=()) -> HotbarReading
+def read_hotbar(frame, scale, *, captured_at, style=HudStyle(), icons=None, ink=(), font=None,
+                menu_style=DEFAULT_MENU_STYLE) -> HotbarReading  # font : chiffres des quantités (sinon inconnues)
 ```
 
 Publication (ajouts) : `ScreenRead.hotbar: HotbarReading | None` et `WorldReading.hotbar: HotbarReading | None` (`None` hors vue de jeu). Sous un menu, les cases de la barre restent celles du menu (`menu_roles`, rôle `player_hotbar`). `WorldReading.empty_hands` est inchangé.
@@ -117,6 +118,7 @@ def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags: BlockTags | None 
               inventory: MenuReading | None = None) -> HoldPlan
 ```
 
+- Identité des objets de la barre : en vue de jeu, le fond translucide rend la plupart des icônes non identifiables (voir l’état du lot B). Quand l’objet voulu n’est pas trouvé dans la barre lue en vue de jeu et que des cases y restent inconnues, `hold_item` ouvre le menu d’inventaire et lit la barre dans ses cases (`player_hotbar`, fond opaque) avant de conclure.
 - Moteur : `INTERNAL_RULES["hold_item"] = {"item": objet (facultatif), "for_block": bloc (facultatif)}` — exactement l’un des deux.
 - Déroulé du backend écran : objet déjà en main → rien ; dans la barre → `select_hotbar` ; sinon ouverture du menu d’inventaire (`key.inventory`), lecture garée, **prise** de la pile entière dans l’inventaire principal puis **pose** dans une case vide de la barre (primitives `pickup_stack`/`place_stack` sous garde du clic, chacune prouvée par lecture distincte ; pas de Maj + clic, qui équiperait une armure ou un bouclier), fermeture, puis `select_hotbar`. Case de destination : la case choisie si elle est vide, sinon la première case vide de la barre. Barre pleine : refus `hotbar_full` (pas d’échange dans cette version). Dans le menu d’inventaire, la case `n` de la barre est l’indice `37 + n` (`menu_roles`).
 - Motifs de refus (sans entrée) : `item_not_found`, `no_suitable_tool`, `tool_unknown` (données insuffisantes), `hotbar_unreadable`, `hotbar_full`, `inventory_unreadable`, plus ceux du moteur.
@@ -137,3 +139,19 @@ def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags: BlockTags | None 
 4. Ouverture du menu d’inventaire par `key.inventory`, Maj + clic de l’inventaire principal vers la barre, fermeture.
 5. Tags lus sur le jar vanilla 1.20.6 et sur le client Forge 1.20.1 (outils de mods) ; comparaison avec le comportement réel pour quelques blocs (pierre à la main, minerai de fer à la pioche en bois).
 6. Nom de l’objet tenu affiché au-dessus de la barre après un changement de case : non utilisé (non qualifié).
+
+## État du lot A (outils)
+
+**Simulation seulement.** `minecraftia.block_tools` (pur) et `runtime/tag_files.py` (lecture des jars, mêmes découverte et bornes que `recipe_files`) respectent l’interface §1 ; tests : `tests/test_block_tools.py`, `tests/test_tag_files.py` (jars fictifs). Précisions : un palier tiré de `incorrect_for_*` n’est retenu que si le bloc figure dans l’un de ces tags (sinon la pierre ou la terre auraient un palier « bois » et `requires_tool` vrai à tort) ; le palier d’un outil se déduit de l’identifiant `minecraft:<palier>_<famille>` seulement (les tags d’objets d’outils mélangent les paliers), un outil de mod garde un palier inconnu ; les documents conditionnels (`forge:conditions`…) sont ignorés ; les tags d’outils sous `tools/` (par ex. `forge:tools/pickaxes`) sont admis comme familles. Lecture réelle du jar 1.20.6 faite en lecture seule (structure et quelques blocs) ; mesures en jeu et jars de mods réels : non faits.
+
+## État du lot C (select_hotbar)
+
+**Simulation seulement.** Capacité interne `select_hotbar` (`slot` 0..8) : `screen_input.plan_hotbar_select` (impulsion de `key.hotbar.<slot+1>` résolue dans le profil, jamais de défaut supposé, refus si lié au bouton gauche ; `plan_keytap` refuse toujours `key.hotbar.*`), `INTERNAL_RULES` et `INTERNAL_EVIDENCE` du moteur (plan : vue de jeu exigée ; vérification : position et caméra inchangées), fiche `SHEETS["select_hotbar"]` (catégorie `internal`), exécution par `ScreenControl` (`INTERNAL_QUALIFIED`, délai `HOTBAR_SETTLE` = 0,05 s à qualifier, preuve par `hud.selected` d'une lecture distincte postérieure à l'appui). Case déjà choisie : aucune entrée, effet prouvé par la lecture. Écart constaté : le moteur n'a pas d'état « absent » qui libère l'attente ; l'ancienne case, une autre case et une lecture illisible laissent toutes l'effet en attente (aucun renvoi), seul le motif diffère. Tests : `tests/test_hotbar_select.py`. Non fait : qualification en jeu (rangée des chiffres AZERTY, délai réel).
+
+## État du lot B (lecture)
+
+Lecture de la barre rapide implémentée dans `minecraftia.hotbar` (`read_hotbar`, `HotbarReading`, `HotbarSlot`), **en simulation seulement** ; publiée en ajout sur `ScreenRead.hotbar` et `WorldReading.hotbar` (`None` hors vue de jeu, exclue de `jsonable` et de `to_engine` : le protocole v1 ne l'expose pas). Géométrie, repère de sélection, preuve de case vide et recouvrement par F3 : ceux de `read_hud` (`HudStyle`), appliqués aux neuf cases. Quantité : lecture des chiffres des menus (`screen_menus`), police et style de menu passés en arguments facultatifs ajoutés à la fin de la signature (`font=None`, `menu_style`) ; sans police, la quantité d'une case occupée reste inconnue.
+
+- **Fond translucide** : l'empreinte d'icône est un hachage exact des pixels ; les texels transparents d'un objet laissent voir le monde, donc une icône apprise dans un menu ne correspond pas dans la barre : la case reste inconnue (jamais devinée ni prise pour vide). L'identification n'est opérante que pour une calibration apprise sur la barre ou des icônes opaques : **à qualifier**.
+- Constantes non mesurées, **à qualifier** : cadre de 18 px des chiffres (`count_top` = 10) et neutralisation du pourtour (`bevel=True`) transposés des menus à la barre ; zone de l'ombre de la quantité par rapport aux contours de la case ; ordre de dessin (repère de sélection sous les objets) ; chiffres de quantité de la case voisine dans la marge de recouvrement de F3 (couleur 252 des chiffres contre 221 de F3 : jamais confondus en théorie, à vérifier en jeu).
+- Limite connue : à l'échelle 1, aucune case n'est prouvée vide (comme `read_hud`).
