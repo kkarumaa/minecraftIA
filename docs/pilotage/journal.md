@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Chantier « Casser, outils et récolte » (E10)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, worktrees) : A (outil cassé, sable et gravier, blocs de début de partie), B (but `harvest`).
+- **Objectif de la session** — Rendre la récolte des ressources de début de partie prête pour la qualification en jeu, sans Minecraft.
+- **Réalisé** — Lot A (`1b06cc3`) : champs additifs `held`, `held_after`, `tool_broken` de `break` ; `refilled` en solo (bloc tombé revu, recassable) ; `expected_drop` rend l'objet appris ; tests des blocs de début de partie avec des tags fictifs 1.20.6. Lot B (`72c457b`, fusion `4741874`) : but `harvest` (`column`, `connected`, outil, sûreté, référence d'inventaire de la série, ramassage final unique, apprentissage borné), `target` étendu aux blocs cassables par ajout, [monde-recolter.md](../monde-recolter.md). Intégration : `76696b9` refus `mission_required` retiré (décision du joueur) ; `97d43f0` `hold_item` lit l'inventaire principal avant `no_suitable_tool` / `item_not_found` ; schéma MCP `criteria.goal` avec `collect_drops` et `harvest` ; `docs/manager.md` complété ; procédure en jeu [10.101](../execution-ecran.md#10101-procédure-à-jouer-sur-main--outils-blocs-de-début-de-partie-et-récolte-dun-arbre).
+- **Vérifications** — Simulation seulement, sur `caed6a4` : ruff propre, pytest 3272 réussis (28 ignorés), 1 échec propre aux worktrees (`test_client_profile`, fins de ligne), compileall, pip check, `git diff --check` propres. Aucun essai en jeu.
+- **Décisions** — Techniques : `refilled` seulement en solo prouvé ; série `harvest` : apprentissage seulement si même clé et gain divisible, jamais « rien » ; `hold_item` ouvre l'inventaire avant de conclure à l'absence (déroulé déjà documenté de la barre rapide). Proposition de « fluidité du cassage » non implémentée (en attente de l'accord du joueur).
+- **Non terminé / blocages** — Procédure 10.101 à jouer sur `main` ; dette listée dans etat.md (usure illisible, `settle` et chute du sable, `BREAK_SECONDS`, visée d'un bloc non déclaré, aucun déplacement dans la récolte).
+- **Passation** — Jouer 10.101 avec l'accord du joueur ; si la fluidité du cassage est acceptée, l'appliquer dans `check_break` / `DropKnowledge` (`NOTHING_CONFIRMATIONS`).
+
 ## 2026-12-18 — Vérification des constructions (E12), simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier, lancé par la session principale ; trois lots délégués dans la même copie de travail, fichiers disjoints : A carte, mémoire, critères, opérations (Opus), B plan de construction (Sonnet), C capacité `inspect_block` (Sonnet).
