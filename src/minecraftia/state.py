@@ -58,6 +58,12 @@ def vector(values, size):
     raise Uncertain(f"Il faut {size} nombres finis.")
 
 
+# Rayon maximal de la zone d'une session (blocs) : 20 jusqu'au 2026-12-18, relevé à 64 par décision du joueur (déplacement
+# sur terrain naturel, itinéraires et recherche de ressources jusqu'à ``route.ROUTE_RADIUS``). Toute configuration valide
+# auparavant le reste.
+MAX_ZONE_RADIUS = 64
+
+
 @dataclass(frozen=True)
 class Zone:
     origin: tuple
@@ -361,8 +367,8 @@ class Config:
             dimension = data["dimension"]
         except (KeyError, TypeError) as exc:
             raise Uncertain("Configuration incomplète ou invalide.") from exc
-        if not (0 < radius <= 20 and 1 <= travel <= 3 and radius > travel):
-            raise Uncertain("Rayon ≤ 20 et marge de déplacement entre 1 et 3 blocs.")
+        if not (0 < radius <= MAX_ZONE_RADIUS and 1 <= travel <= 3 and radius > travel):
+            raise Uncertain(f"Rayon ≤ {MAX_ZONE_RADIUS} et marge de déplacement entre 1 et 3 blocs.")
         zone = Zone(origin, low, high, radius, travel)
         if not zone.contains(origin, travel + 0.02):
             raise Uncertain("Le départ doit être dans le volume avec sa marge de déplacement.")

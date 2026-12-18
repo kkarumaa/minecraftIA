@@ -113,7 +113,8 @@ def find(env, resource, **goal):
 class ParseTests(unittest.TestCase):
     def test_find_is_accepted_by_parse_goal_and_others_are_unchanged(self):
         parsed = parse_goal({"kind": "find", "resource": "arbre", "radius": 50, "seconds": 120}, CONFIG)
-        self.assertEqual((parsed.resource.name, parsed.radius, parsed.seconds), ("tree", 20, 120))
+        self.assertEqual((parsed.resource.name, parsed.radius, parsed.seconds),
+                         ("tree", min(50, int(CONFIG.zone.radius)), 120))
         self.assertTrue(parsed.radius_clamped)
         self.assertEqual(parsed.resource.tags, ("minecraft:logs",))
         with self.assertRaises(Uncertain):
