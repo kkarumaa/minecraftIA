@@ -1666,3 +1666,14 @@ Minecraft Java 1.20.6 vanilla, solo, monde `MinecraftIA-Qualification` restauré
 | 4 | But `collect_drops` délégué seul à la position du bloc | `blocked` `drops_missing` après 14 s : la bûche était **déjà dans l’inventaire** avant le but (ramassée automatiquement, le bloc étant à portée de ramassage), donc aucun gain mesuré. Le joueur s’est approché (marche bornée), inventaire lu en entier avant et après (36 cases). |
 
 Constats : (a) l’objet obtenu à main nue n’est pas déductible des tags pour les blocs sans palier (bûche, terre, pierre) : à apprendre par observation ou à trancher (QB3b) ; (b) un objet attendu inconnu ne doit pas empêcher le ramassage enchaîné ; (c) la référence d’inventaire d’un ramassage enchaîné doit être prise **avant** le cassage : un objet ramassé pendant l’appui est sinon invisible pour la preuve ; (d) la mesure de 3,0 s est la première durée apprise réelle.
+
+### 10.97 Bûche après les corrections : ramassage enchaîné lancé, objet hors de portée
+
+Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), `main` à `5d9440c`. Même préparation qu’en 10.96 (bûche à 2 blocs au nord, main vide, F3 affiché).
+
+| Essai | Situation | Résultat |
+| --- | --- | --- |
+| 1 | `break_block` avec `collect`, `require_drop: false` | Référence d’inventaire complète lue avant l’appui (vide). Bloc cassé en **3,02 s**, durée issue du temps appris en 10.96 (`timing_source: learned`), 208 lectures F3, `break.drop: unknown`. Ramassage **enchaîné lancé** (`+collect`) : marche bornée jusqu’à la colonne voisine (pieds à 0,95 bloc du centre du bloc cassé, jugée dans la boîte de ramassage de 1,3), 4 lectures complètes en 2,5 s : `blocked` `drops_missing`, rien appris. La capture montre la bûche au sol environ un bloc plus loin (case du bloc suivant), hors de portée réelle. |
+| 2 | Nouvelle bûche, `require_drop: true` | Refus `drop_unknown` sans entrée, avec la raison attendue (premier cassage d’apprentissage avec `require_drop: false`). |
+
+Constats : les corrections 1 à 3 de 10.96 fonctionnent (référence avant l’appui, ramassage enchaîné sans objet attendu, refus distinct) ; le modèle « objet au repos au centre du bloc » est faux : l’objet a roulé d’environ un bloc. Le ramassage doit aller **dans** la colonne du bloc cassé (vide prouvée par le cassage) et, sans gain, chercher plus loin de façon bornée (ou viser une observation de l’objet), avant de conclure `drops_missing`.

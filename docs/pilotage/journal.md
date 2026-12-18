@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Essai en jeu de la bûche après corrections
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Vérifier en jeu les corrections de `96faa04` (accord du joueur).
+- **Réalisé** — Essai consigné en [10.97](../execution-ecran.md#1097-bûche-après-les-corrections--ramassage-enchaîné-lancé-objet-hors-de-portée).
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE) : cassage 3,02 s (temps appris), référence lue avant l’appui, ramassage enchaîné lancé puis `drops_missing` (objet roulé à un bloc, hors de portée) ; second cassage refusé `drop_unknown` sans entrée. Fichier d’arrêt non créé.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Ramassage : se placer dans la colonne du bloc cassé et chercher de façon bornée ; apprentissage de l’objet obtenu non encore réalisé en jeu.
+- **Passation** — Corriger le placement du ramassage, refaire l’essai.
+
 ## 2026-12-18 — Corrections après l’essai en jeu 10.96
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; un lot délégué (Sonnet, worktree).
