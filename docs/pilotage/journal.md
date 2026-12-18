@@ -29,6 +29,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md, étape 6 ajoutée).
 - **Passation** — Jouer la procédure d'essai sur `main` avec l'accord du joueur.
 
+## 2026-12-18 — Déplacement : rayon de zone 64 et chute de 3 blocs (décisions du joueur)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier déplacement, sans délégation ; branche `claude/deplacement-rayon-chute` partie de `main`.
+- **Objectif de la session** — Appliquer les réponses du joueur aux questions du chantier déplacement.
+- **Réalisé** — `state.MAX_ZONE_RADIUS` = 64 (rayon de zone accepté par `Config.load`, 20 auparavant ; toute configuration valide le reste) ; `explore.MAX_FIND_RADIUS` = 64 ; `terrain.MAX_DROP` = 3 (descente de 1 à 3 blocs, `drop_too_high` au-delà) ; textes du catalogue interne de `step_segment` ; tests `test_relief.py` (chute de 3 admise et planifiée, 4 refusée), `test_dp7_start.py` (rayon 64 accepté, 65 refusé), `test_explore.py` et `test_find_goal.py` (bornes du rayon de `find`). Procédure [10.101](../execution-ecran.md#10101-procédure-dessai-en-jeu-du-déplacement-sur-terrain-naturel-à-jouer-sur-main) réécrite pour le monde naturel en Facile (sites à repérer, coordonnées à relever à la préparation, essais de jour, essai `find` au rayon 64). Questions tranchées retirées d’etat.md, décision consignée.
+- **Changements d'interface (ajouts seulement)** — Configuration : rayon de zone admis jusqu’à 64. Capacité interne `step_segment` : descente de 3 blocs admise. But `find` : `radius` borné par `min(64, rayon de la zone)`. Le critère `position` des objectifs garde son rayon de tolérance ≤ 20 (autre notion, inchangée).
+- **Vérifications** — Voir etat.md (dernière vérification).
+- **Décisions** — Du joueur : monde naturel Facile préparé par lui, rayon 64, chute 3, `start_anywhere` et autres ajouts validés. QV2 (blocs vus pendant la marche inscrits sur la carte des blocs) confiée au chantier construction.
+- **Non terminé / blocages** — Essais en jeu après la préparation du monde.
+- **Passation** — Préparer le monde naturel Facile, relever les sites de 10.101, jouer la procédure sur `main`.
+
 ## 2026-12-18 — Chantier « Poser des blocs » (E6.P, E6.B)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, même copie de travail, fichiers séparés) : plan de poses (`place_blocks`), QP2b (forme réelle des appuis partiels).

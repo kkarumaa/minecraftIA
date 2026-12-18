@@ -1711,32 +1711,54 @@ Constat : en vue de jeu, le fond de la barre rapide est translucide sur le monde
 
 ### 10.101 Procédure d’essai en jeu du déplacement sur terrain naturel (à jouer sur `main`)
 
-Procédure rédigée le 2026-12-18 par le chantier « Déplacement sur relief et recherche de ressources » : **rien n’a encore été essayé en jeu**, tout est prouvé en simulation seulement ([déplacement](deplacement.md#terrain-naturel--relief-obstacles-et-dangers-2026-12-18-simulation), [recherche](deplacement.md#recherche-dune-ressource--but-find-2026-12-18-simulation)). Chaque série d’entrées reste soumise à l’accord du joueur (N12).
+Procédure rédigée le 2026-12-18 par le chantier « Déplacement sur relief et recherche de ressources », adaptée le même jour aux décisions du joueur (monde naturel en Facile, rayon de zone jusqu’à 64, chute bornée à 3 blocs, `start_anywhere` validé). **Rien n’a encore été essayé en jeu**, tout est prouvé en simulation seulement ([déplacement](deplacement.md#terrain-naturel--relief-obstacles-et-dangers-2026-12-18-simulation), [recherche](deplacement.md#recherche-dune-ressource--but-find-2026-12-18-simulation)). Chaque série d’entrées reste soumise à l’accord du joueur (N12).
 
-**Relief exigé.** Le monde `MinecraftIA-Qualification` est plat (superflat) : il ne permet ni pente, ni chute, ni arbre, ni affleurement, ni mare. L’essai demande un **monde de qualification avec relief**, figé et restauré avant chaque essai comme le monde plat, contenant à moins de 20 blocs de l’origine (rayon de zone actuel) : un escalier naturel de 3 marches, une chute de 2 blocs et une de 3, une rangée de dalles basses et une de dalles hautes, un tapis et un lit, une bande de blocs de magma avec une brèche, un cactus et un buisson de baies, une haie et un sol de feuilles, un passage étroit, au moins un arbre visible depuis l’origine, un arbre caché derrière un relief ou un mur, un affleurement de pierre, une mare. Deux façons de l’obtenir sont proposées au joueur ([questions](pilotage/etat.md#questions-pour-le-joueur)) : un monde naturel à graine fixe choisi pour son terrain, ou ce parcours construit une fois dans une copie du monde plat puis figé comme copie de référence.
+**Monde.** Le monde plat `MinecraftIA-Qualification` ne permet ni pente, ni chute, ni arbre, ni mare. Décision du joueur : un **seul nouveau monde naturel, en Facile, à graine fixe**, figé avec sa copie de référence et restauré avant chaque essai comme le monde plat ; il sert aux essais de relief et de survie, et c’est **le joueur qui le prépare** ([monde de qualification](monde-qualification.md)). La procédure est écrite sans l’avoir vu : les coordonnées sont à relever à la préparation (F3, bloc des pieds ou bloc visé) et à garder dans `config.local.json` et les comptes rendus, jamais dans le dépôt.
 
-Référence : Minecraft Java 1.20.6 vanilla, solo, instance FTB ; noter le commit de `main`, la configuration (`zone`, `start_anywhere`, stations déclarées) et, pour chaque essai, le résultat, les motifs et les durées. Fichier d’arrêt non créé à la fin.
+**Sites à repérer lors de la préparation**, tous dans la zone de l’essai (rayon ≤ 64 autour de l’origine choisie) ; un élément que le terrain n’offre pas peut être posé une fois pendant la préparation, avant de figer la copie de référence :
+
+| Site | Contenu attendu | Coordonnées |
+| --- | --- | --- |
+| O | Origine de la session : sol plat dégagé, de jour | à relever |
+| S | Escalier naturel : 3 marches montantes d’un bloc, un palier, puis une descente ; coffre déclaré au bas | à relever |
+| C2, C3, C4 | Rebords à pic de 2, 3 et 4 blocs, sol plein et dégagé en bas | à relever |
+| D | Rangée de dalles basses, rangée de dalles hautes, une dalle basse isolée pour un départ | à relever |
+| T | Tapis et lit sur un trajet plat | à relever |
+| H | Bande de blocs de magma avec une brèche ; un cactus et un buisson de baies près d’un trajet | à relever |
+| F | Haie de feuilles à hauteur du corps ; sol de feuilles praticable (canopée basse) | à relever |
+| N | Passage étroit (un bloc) ou porte fermée | à relever |
+| L | Point à 40 blocs ou plus de O, relief entre les deux | à relever |
+| A1 | Arbre visible depuis O | à relever |
+| A2 | Arbre caché derrière un relief depuis son point de départ | à relever |
+| P | Affleurement de pierre à moins de 10 blocs d’un point de départ | à relever |
+| W | Mare ou rivière à moins de 10 blocs d’un point de départ | à relever |
+
+**Configuration.** Zone de rayon jusqu’à 64 (`radius`, boîte `base_min`/`base_max` assez large), stations déclarées (coffre de S, lit pour l’essai de nuit), `start_anywhere: true` pour les essais 10 et suivants si le départ n’est pas O. Monde en Facile : faire les essais **de jour** et noter tout monstre proche ; une poussée par une entité fausse la surveillance (arrêt et réconciliation attendus, pas une erreur du moteur).
+
+Référence : Minecraft Java 1.20.6 vanilla, solo, instance FTB ; noter le commit de `main`, la graine, la configuration et, pour chaque essai, le résultat, les motifs et les durées. Monde restauré avant et après (comparaison à la copie de référence), fichier d’arrêt non créé à la fin.
 
 | # | Essai | Attendu |
 | --- | --- | --- |
-| 1 | Escalier : 3 montées d’un bloc, palier, chute de 2 puis de 1 vers un coffre déclaré (but `station`), deux passes (la seconde avec la carte apprise) | `step_segment` enchaînés, chaque marche prouvée, coffre ouvert ; seconde passe sans heurt |
-| 2 | Chute de 2 isolée, 4 essais ; chute de 3 | Arrivée dans la colonne visée (mesurer la dérive horizontale, `drop_lead` 0,2) ; chute de 3 refusée `drop_too_high` **sans entrée** |
-| 3 | Chute vers une colonne jamais sondée | Refus `drop_unproven` sans entrée, ou `no_route` |
-| 4 | Dalles basses en travers du chemin ; dalles hautes ; départ posé sur une dalle basse | Basses : traversée accroupie sans détour ; hautes : `path_blocked` puis repli borné ; départ : marche accroupie |
-| 5 | Tapis et lit sur le trajet | Marche debout conservée, `y` sur le même plancher |
-| 6 | Bande de magma avec brèche, cactus et buisson de baies dans le corridor | Contournement sans y poser le pied ; tronçon forcé à travers refusé `hazard_on_path` |
-| 7 | Haie de feuilles au corps ; sol de feuilles | Haie contournée, sol de feuilles parcouru ; relever si un rayon F3 traverse les feuilles (contradictions sur la carte) |
-| 8 | Passage étroit ou porte fermée provoquant des heurts répétés | `path_blocked` après au plus 5 écarts, dernière position, `approach_moves` et `approach_setbacks` dans l’évidence, aucune boucle |
-| 9 | Trajet long (le plus long permis par le rayon 20) avec relief | Durée totale, temps de calcul de l’itinéraire |
-| 10 | `start_anywhere: true`, démarrage à 6 blocs de l’origine ; au bord de la boîte ; clé absente | Accepté ; refusé hors zone ; clé absente : `not_at_origin` inchangé |
-| 11 | `find tree`, arbre visible depuis le départ | `found` en un seul `scan_area`, identifiant de bûche, distance cohérente |
-| 12 | `find stone`, affleurement à moins de 10 blocs | `found` (bande `ground`) |
-| 13 | `find water`, mare proche | Relever si la ligne « Targeted Fluid » est à l’écran (échelle d’interface, résolution) ; sinon `not_found` **sans faux positif** |
-| 14 | `find tree`, arbre caché par le relief | `found` après au moins un pas d’exploration, carte mise à jour |
-| 15 | `find minecraft:diamond_ore`, `radius` 4 | `not_found` avec une couverture plausible |
-| 16 | F8 et perte de focus pendant un balayage | Arrêt propre, entrées relâchées, `stopped` ou `focus_lost` |
-| 17 | De nuit, `find` | Balayage permis ; un pas qui éloigne du lit refusé, `no_route` |
-| 18 | Mesures | Durée réelle d’un regard (`LOOK_SECONDS` estimé 0,8 s), fiabilité de la lecture réduite après chaque regard |
+| 1 | S : montée des 3 marches, palier, descente vers le coffre déclaré (but `station`), deux passes (la seconde avec la carte apprise) | `step_segment` enchaînés, chaque marche prouvée, coffre ouvert ; seconde passe sans heurt |
+| 2 | C2 et C3 : 4 descentes chacun, position finale relevée | Arrivée dans la colonne visée (mesurer la dérive horizontale, `drop_lead` 0,2), aucun dégât de chute |
+| 3 | C4 | Refus `drop_too_high` **sans entrée** (ou `no_route` si l’itinéraire seul est demandé) |
+| 4 | Descente vers une colonne jamais sondée | Refus `drop_unproven` sans entrée, ou `no_route` |
+| 5 | D : dalles basses en travers ; dalles hautes ; départ posé sur la dalle isolée | Basses : traversée accroupie sans détour ; hautes : `path_blocked` puis repli borné ; départ : marche accroupie |
+| 6 | T | Marche debout conservée, `y` sur le même plancher |
+| 7 | H : trajet qui longe le magma, le cactus et le buisson | Contournement sans y poser le pied ; tronçon forcé à travers refusé `hazard_on_path` |
+| 8 | F | Haie contournée, sol de feuilles parcouru ; relever si un rayon F3 traverse les feuilles (contradictions sur la carte) |
+| 9 | N : heurts répétés | `path_blocked` après au plus 5 écarts, dernière position, `approach_moves` et `approach_setbacks` dans l’évidence, aucune boucle |
+| 10 | O vers L avec relief (rayon de zone ≥ distance) | Durée totale, temps de calcul de l’itinéraire |
+| 11 | `start_anywhere: true`, démarrage à quelques blocs de O ; au bord de la boîte ; clé absente | Accepté ; refusé hors zone ; clé absente : `not_at_origin` inchangé |
+| 12 | `find tree` depuis O (A1 visible) | `found` en un seul `scan_area`, identifiant de bûche, distance cohérente |
+| 13 | `find stone` près de P | `found` (bande `ground`) |
+| 14 | `find water` près de W | Relever si la ligne « Targeted Fluid » est à l’écran (échelle d’interface, résolution) ; sinon `not_found` **sans faux positif** |
+| 15 | `find tree` vers A2 | `found` après au moins un pas d’exploration, carte mise à jour |
+| 16 | `find minecraft:diamond_ore`, `radius` 4 | `not_found` avec une couverture plausible |
+| 17 | `find tree` avec `radius` 64 (zone de rayon 64) | Rayon non réduit (`radius_clamped` absent) ; durée et nombre de pas relevés, budget respecté |
+| 18 | F8 et perte de focus pendant un balayage | Arrêt propre, entrées relâchées, `stopped` ou `focus_lost` |
+| 19 | De nuit (lit déclaré), `find` | Balayage permis ; un pas qui éloigne du lit refusé, `no_route` ; interrompre si des monstres approchent |
+| 20 | Mesures | Durée réelle d’un regard (`LOOK_SECONDS` estimé 0,8 s), fiabilité de la lecture réduite après chaque regard |
 
 Puis, si le joueur l’accorde : la même série sur Forge 1.20.1 et sur un serveur (latence, autres joueurs, `reducedDebugInfo` : aucune marche).
 

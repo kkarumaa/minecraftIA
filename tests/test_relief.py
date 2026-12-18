@@ -180,16 +180,16 @@ def reading(progress, dy, at):
 
 class DropTests(unittest.TestCase):
     def test_rise_bounds(self):
-        self.assertEqual(MAX_DROP, 2)
-        for rise in (1, -1, -2):
+        self.assertEqual(MAX_DROP, 3)
+        for rise in (1, -1, -2, -3):
             self.assertEqual(check_rise(rise), rise)
         with self.assertRaisesRegex(Uncertain, "drop_too_high"):
-            check_rise(-3)
+            check_rise(-4)
         for rise in (0, 2, 1.0):
             with self.assertRaises(Uncertain):
                 check_rise(rise)
         with self.assertRaisesRegex(Uncertain, "drop_too_high"):
-            StepMonitor(Segment(START, (100.5, 99.5), STANDING), -3, 0.0)
+            StepMonitor(Segment(START, (100.5, 99.5), STANDING), -4, 0.0)
 
     def test_the_monitor_accepts_the_planned_drop_height_only(self):
         seg = Segment(START, (100.5, 99.5), STANDING)
@@ -210,14 +210,15 @@ class DropTests(unittest.TestCase):
         self.assertEqual(prove_step(seg, -2, "arrived", (100.5, 62.0, 99.6)).status, "uncertain")  # trop bas
         self.assertEqual(prove_step(seg, -2, "arrived", (100.5, 65.0, 100.3)).status, "stopped")
         with self.assertRaisesRegex(Uncertain, "drop_too_high"):
-            prove_step(seg, -3, "arrived", (100.5, 62.0, 99.6))
+            prove_step(seg, -4, "arrived", (100.5, 61.0, 99.6))
+        self.assertEqual(prove_step(seg, -3, "arrived", (100.5, 62.0, 99.6)).status, "proven")  # chute de 3 (MAX_DROP)
 
     def test_drop_clear_on_the_map(self):
         terrain = TerrainMap()
         column(terrain, 0, 0, 65)
         column(terrain, 0, -1, 63, clear=5)  # 63 à 67 vides
         self.assertIsNone(drop_clear(terrain, (0, 65, 0), (0, 63, -1)))
-        self.assertEqual(drop_clear(terrain, (0, 65, 0), (0, 62, -1)), "drop_too_high")
+        self.assertEqual(drop_clear(terrain, (0, 65, 0), (0, 61, -1)), "drop_too_high")
         partial = TerrainMap()
         column(partial, 0, 0, 65)
         column(partial, 0, -1, 63, clear=2)  # case de chute (0, 65, -1) inconnue
@@ -239,7 +240,7 @@ class EngineDropTests(unittest.TestCase):
         self.assertEqual(backend.steps, [(100.5, 63.0, 99.5)])
 
     def test_beyond_the_bound_is_refused_without_input(self):
-        for to, reason in (((100, 62, 99), "drop_too_high"), ((100, 67, 99), "")):
+        for to, reason in (((100, 61, 99), "drop_too_high"), ((100, 67, 99), "")):
             with self.subTest(to=to):
                 result, backend = self.propose(to)
                 self.assertEqual(result["status"], "refused")
@@ -289,8 +290,12 @@ class ScreenDropTests(StationCase):
             self.drop(2, mapped=False)
         self.assertEqual(raised.exception.code, "drop_unproven")
         with self.assertRaises(InputRefused):
-            self.drop(3)
+            self.drop(4)
         self.assertEqual(FakeWalker.calls, [])
+
+    def test_a_proven_three_block_drop_is_walked(self):
+        self.drop(3)
+        self.assertEqual(FakeWalker.calls[-1][1], -3)
 
 
 # -- itinéraire : escaliers, chutes, dangers, dalles, longueur ---------------------------------------------------------
@@ -333,9 +338,15 @@ class RouteReliefTests(unittest.TestCase):
         self.assertEqual(position[1], FEET)
 
     def test_a_drop_beyond_the_bound_is_never_planned(self):
-        cliff = world(lambda x, z: FEET + 3 if x <= 80 else FEET, range(70, 110), range(95, 106))
+        cliff = world(lambda x, z: FEET + 4 if x <= 80 else FEET, range(70, 110), range(95, 106))
         with self.assertRaisesRegex(Uncertain, "no_route"):
-            next_move(cliff, (75.5, float(FEET + 3), 100.5), self.BLOCK)
+            next_move(cliff, (75.5, float(FEET + 4), 100.5), self.BLOCK)
+
+    def test_a_three_block_drop_is_planned(self):
+        cliff = world(lambda x, z: FEET + 3 if x <= 80 else FEET, range(70, 110), range(95, 106))
+        moves, position = self.follow(cliff, (75.5, float(FEET + 3), 100.5), self.BLOCK)
+        self.assertIn(FEET, [to[1] for name, to in moves if name == "step_segment"], moves)
+        self.assertEqual(position[1], FEET)
 
     def test_a_drop_into_unknown_fall_cells_is_not_planned(self):
         terrain = world(lambda x, z: FEET + 2 if x <= 80 else FEET, range(70, 110), range(95, 106))
