@@ -111,8 +111,12 @@ _BLOCK_FACTS_SCHEMA = """CREATE TABLE IF NOT EXISTS block_facts (
     state TEXT NOT NULL CHECK (state IN ('solid', 'empty')), block TEXT,
     proof TEXT NOT NULL, source TEXT NOT NULL, session_id TEXT NOT NULL, request_id TEXT,
     observed_unix REAL NOT NULL, confirmations INTEGER NOT NULL, contradictions INTEGER NOT NULL,
+    invalidated INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (world_id, dimension, x, y, z)
 )"""
+# QV1 (2026-12-18) : colonne ``invalidated`` ajoutée à une table créée avant elle, à la première écriture (ajout
+# seulement, ``user_version`` inchangée ; une ligne d'avant se lit non invalidée).
+_BLOCK_FACTS_INVALIDATED = "ALTER TABLE block_facts ADD COLUMN invalidated INTEGER NOT NULL DEFAULT 0"
 MAX_BLOCK_FACTS = 200_000
 
 
@@ -673,19 +677,23 @@ class WorldMemory:
             if not isinstance(fact, BlockFact):
                 raise Uncertain("Fait de bloc invalide pour la mémoire.")
             rows.append((*scope, *cell_key(cell), fact.state, fact.block, fact.proof, fact.source, fact.session_id,
-                         fact.request_id, fact.observed_unix, fact.confirmations, fact.contradictions))
+                         fact.request_id, fact.observed_unix, fact.confirmations, fact.contradictions,
+                         int(fact.invalidated)))
         if not rows:
             return 0
         with self._connect(write=True) as db:
             db.execute(_BLOCK_FACTS_SCHEMA)
+            if "invalidated" not in {row[1] for row in db.execute("PRAGMA table_info(block_facts)")}:
+                db.execute(_BLOCK_FACTS_INVALIDATED)
             known = db.execute("SELECT COUNT(*) FROM block_facts WHERE world_id = ? AND dimension = ?",
                                scope).fetchone()[0]
             fresh = sum(db.execute("SELECT 1 FROM block_facts WHERE world_id = ? AND dimension = ? AND x = ? AND y = ? "
                                    "AND z = ?", row[:5]).fetchone() is None for row in rows)
             if known + fresh > MAX_BLOCK_FACTS:
                 raise Uncertain("Carte des blocs pleine pour ce monde : effacer avant d'enregistrer.")
-            db.executemany("INSERT OR REPLACE INTO block_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           rows)
+            db.executemany("INSERT OR REPLACE INTO block_facts (world_id, dimension, x, y, z, state, block, proof, "
+                           "source, session_id, request_id, observed_unix, confirmations, contradictions, invalidated) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
         return len(rows)
 
     def load_block_map(self, world_id, dimension, *, box=None):
@@ -704,7 +712,8 @@ class WorldMemory:
                               (*scope, *args)).fetchall()
         return BlockMap({(row["x"], row["y"], row["z"]): BlockFact(
             row["state"], row["block"], row["proof"], row["source"], row["session_id"], row["observed_unix"],
-            row["request_id"], row["confirmations"], row["contradictions"]) for row in rows})
+            row["request_id"], row["confirmations"], row["contradictions"],
+            bool(row["invalidated"]) if "invalidated" in row.keys() else False) for row in rows})
 
     def block_map_summary(self, world_id, dimension):
         """Comptes, étendue et dates de la carte des blocs (consultation ``mc.py memory --blocks``)."""

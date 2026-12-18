@@ -137,8 +137,9 @@ def tools_for(engine, agent, managed=None):
             "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
             # Ajouts additifs v1 (E12, docs/monde-construire.md B7, B9) : carte des blocs prouvés.
             "blocks": ("Lire la carte des blocs prouvés dans une boîte (min, max ; au plus 4 096 cases), sans "
-                       "observation ni entrée : état, identifiant, preuve (placed, broken, inspected, targeted), "
-                       "session et proven (fait de la session courante, 600 s au plus).", {"box": BOX}),
+                       "observation ni entrée : état, identifiant, preuve (placed, broken, inspected, targeted, "
+                       "walked), session et proven (fait de la session courante non invalidé, preuve non faible).",
+                       {"box": BOX}),
             "blocks_inspect": ("Revérifier de 1 à 16 cases par le regard seulement (aucune modification du monde) : "
                                "une requête durable <request_id>#<n> par case, arrêt au premier résultat non "
                                "confirmé ; les faits appris (inspected) entrent dans la carte. Refusé pendant une "

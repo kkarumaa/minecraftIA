@@ -82,8 +82,10 @@ class BlockMapTests(unittest.TestCase):
 
     def test_freshness(self):
         fact = BlockFact("solid", PLANKS, "placed", "place_block", "s1", 100.0)
-        self.assertTrue(is_proven(fact, session_id="s1", now=700.0))
-        self.assertFalse(is_proven(fact, session_id="s1", now=700.5))
+        # QV1 : toute la session ; une borne d'âge ne s'applique que si elle est donnée.
+        self.assertTrue(is_proven(fact, session_id="s1", now=100_000.0))
+        self.assertTrue(is_proven(fact, session_id="s1", now=700.0, max_age=600))
+        self.assertFalse(is_proven(fact, session_id="s1", now=700.5, max_age=600))
         self.assertFalse(is_proven(fact, session_id="s2", now=101.0))
         self.assertFalse(is_proven(fact, session_id=None, now=101.0))
 
