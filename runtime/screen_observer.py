@@ -95,6 +95,24 @@ class ScreenObserver(ScreenAdapter):
             policy, self.resource_problems = self.policy_factory(self.profile)
             self.config = dataclasses.replace(self.config, policy=policy)
 
+    def _publish(self, read):
+        super()._publish(read)
+        self._learn_drawings(read)
+
+    def _learn_drawings(self, read):
+        """Enregistre dans la calibration le dessin des objets identifiés valablement dans un menu (``read.drawings``),
+        pour la lecture de la barre en vue de jeu. N'écrit que si un dessin est nouveau ; sans dossier de calibration
+        ou en cas d'échec d'écriture, la lecture continue sans apprendre (jamais d'effet sur l'observation)."""
+        icons = self.config.icons
+        if not read.drawings or self.calibration_dir is None or not hasattr(icons, "with_drawings"):
+            return
+        try:
+            calibration = icons.with_drawings(read.drawings)
+            if calibration is not None:
+                self.adopt_calibration(calibration)
+        except Uncertain:
+            return
+
     def item_names(self):
         """``ItemNames`` (nom affiché -> identifiants) de la langue du profil courant, lus en lecture seule dans le
         fichier de langue du client (lot ID4 : confirmation et apprentissage par l'infobulle). Mémorisés par langue.
