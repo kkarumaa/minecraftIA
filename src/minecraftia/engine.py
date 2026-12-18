@@ -14,6 +14,10 @@ from .transaction import transact
 
 VERSION = 1
 MAX_AGE = 1.5
+# Récolte en 20 s au plus (décision du joueur, 2026-12-18) : une lecture neuve de moins de ``REUSE_AGE`` s, prise
+# **sans aucune exécution depuis**, sert directement de lecture de départ d'un pas **interne** de sous-mission (au lieu
+# d'une relecture identique) ; une proposition du protocole est toujours relue. ``MAX_AGE`` borne toujours l'envoi.
+REUSE_AGE = 0.35
 HANDS_RETRIES = 4  # relectures de la main après un cassage (objet ramassé pendant l'appui)
 HANDS_RETRY_DELAY = 0.25
 # Essai 10.102 (2026-12-18) : une bulle (recette débloquée au premier ramassage, succès) recouvre quelques secondes la
@@ -944,6 +948,8 @@ class Engine:
         self.latest = None
         self.pending = None
         self.started = False
+        self._executions = 0  # exécutions lancées (entrées possibles) : une lecture antérieure n'est plus réutilisée
+        self._latest_executions = 0  # valeur de ``_executions`` à la prise de ``latest``
         self._closing = False  # une fermeture (``close``) est en cours de proposition ou de réconciliation
         self._leftover_seen = False  # un menu fermable a été toléré hors de l'origine (démarrage en attente)
         self.mission_checkpoints = {}
@@ -1039,7 +1045,10 @@ class Engine:
         # Sans effet en attente, un backend peut préparer sa lecture par une entrée d'entretien bornée (ScreenControl :
         # stationnement du pointeur d'un coffre ouvert). Jamais pendant ou après une action non prouvée.
         idle = getattr(self.backend, "observe_idle", None) if self.pending is None else None
-        state = (idle or self.backend.observe)()
+        return self._accept((idle or self.backend.observe)())
+
+    def _accept(self, state):
+        """Contrôles d'une lecture du backend avant qu'elle devienne ``latest`` (session, séquence, âge, démarrage)."""
         if (not isinstance(state, Observation) or not isinstance(state.session_id, str)
                 or not state.session_id or type(state.tick) is not int or state.tick < 0
                 or not 0 <= time.monotonic() - state.captured_at <= MAX_AGE):
@@ -1050,6 +1059,7 @@ class Engine:
         ):
             raise Uncertain("La session ou la séquence des observations a changé.")
         self.latest = state
+        self._latest_executions = self._executions
         if self.opened is not None and (
                 state.reading.screen == "jeu" or state.menu_kind != STATION_MENU.get(self.opened[0])):
             self.opened = None  # le menu ouvert par le moteur n'est plus à l'écran
@@ -1076,6 +1086,22 @@ class Engine:
             if state.reading.screen == "jeu":  # coffre déjà ouvert : lecture rendue, démarrage après le retour en jeu
                 self.started = True
         return state
+
+    def recent(self):
+        """``latest`` s'il est réutilisable comme lecture de départ : pris depuis moins de ``REUSE_AGE`` s, aucune
+        exécution lancée depuis (aucune entrée possible entre la lecture et son usage), rien en attente, session
+        démarrée. Sinon ``None`` : l'appelant relit."""
+        state = self.latest
+        if (state is None or self.pending is not None or not self.started  # démarrage : contrôles de chaque lecture
+                or self._latest_executions != self._executions
+                or not 0 <= time.monotonic() - state.captured_at <= REUSE_AGE):
+            return None
+        return state
+
+    def note_inputs(self):
+        """Entrées émises hors de ``execute`` (lecture de l'inventaire par son menu…) : aucune lecture antérieure n'est
+        plus réutilisée."""
+        self._executions += 1
 
     def closable_menu(self, state):
         """Menu resté ouvert que le moteur peut fermer lui-même (Échap) : inventaire du joueur, établi ou four déclarés.
@@ -1117,6 +1143,18 @@ class Engine:
         même, au plus ``TARGET_RETRIES`` fois espacées de ``TARGET_RETRY_DELAY`` s. Tout autre refus, ou le même
         après la dernière relecture, est rendu inchangé (``effect_unverified``)."""
         allowed = TARGET_FIELDS | ({"empty_hands"} if action.label == "break_block" else set())
+        # Lecture complète déjà prise par le backend **après sa dernière entrée** (visée relue, cassage prouvé) : elle
+        # est la lecture distincte de confirmation, sans nouvelle capture (récolte en 20 s, 2026-12-18).
+        proof = getattr(self.backend, "proof_after", None)
+        if callable(proof):
+            try:
+                state = proof()
+                if state is not None:
+                    return self._accept(state)
+            except Stopped:
+                raise
+            except Uncertain:
+                pass  # lecture déjà prise inutilisable : une lecture neuve, comme sans elle
         attempt = 0
         while True:
             try:
@@ -1185,7 +1223,9 @@ class Engine:
                     or observation != self.latest
                     or not 0 <= time.monotonic() - observation.captured_at <= MAX_AGE):
                 raise Uncertain("Une lecture récente de la session est nécessaire.")
-            before = self.observe()
+            # Pas interne d'une sous-mission (jamais le protocole) : une lecture neuve (``recent``) sert de lecture de
+            # départ sans relecture identique. Une proposition externe est toujours relue.
+            before = observation if internal and self.recent() is observation else self.observe()
             if not self.started and self._leftover_seen and name != "close":
                 raise Uncertain("Avant le démarrage, hors de l’origine ou sans position lue, "
                                 "seule la fermeture du menu est permise.")
@@ -1209,10 +1249,11 @@ class Engine:
             if before_execute is not None:
                 before_execute(before, action)
                 self.backend.guard()
-                fresh = self.observe()
-                if not same_evidence(before, fresh):
-                    raise Uncertain("L’état a changé pendant l’enregistrement de la proposition.")
-                before = fresh  # même preuve, lecture plus récente : c’est elle dont l’âge borne l’envoi
+                if not internal or self.recent() is not before:  # relecture, même preuve exigée
+                    fresh = self.observe()
+                    if not same_evidence(before, fresh):
+                        raise Uncertain("L’état a changé pendant l’enregistrement de la proposition.")
+                    before = fresh  # même preuve, lecture plus récente : c’est elle dont l’âge borne l’envoi
             if time.monotonic() - before.captured_at > MAX_AGE:
                 raise Uncertain("La lecture a expiré avant l’envoi.")
             return before, action
@@ -1224,6 +1265,7 @@ class Engine:
             self.pending = prepared
             self.pending_damage = None
             self._proposed = action
+            self._executions += 1
             ran.append(action)
             try:
                 self.backend.execute(action, before)

@@ -111,7 +111,12 @@ class ScreenGoalEnv:
     # -- lectures ---------------------------------------------------------------------------------------
 
     def observe(self):
-        return self.engine.observe()
+        """Lecture du but : la dernière lecture du moteur si elle est neuve (``Engine.recent`` : moins de
+        ``REUSE_AGE`` s, aucune exécution, aucune entrée ni attente depuis), sinon une lecture neuve. Un but qui attend
+        un changement passe par ``wait``, après quoi la lecture est toujours neuve."""
+        recent = getattr(self.engine, "recent", None)
+        state = recent() if callable(recent) else None
+        return state if state is not None else self.engine.observe()
 
     def inventory(self):
         """Contenu du menu ouvert : coffre (observation du moteur), établi ou four (lecture complète garée)."""
@@ -136,6 +141,7 @@ class ScreenGoalEnv:
         """Port ``PlayerInventoryReader`` (docs/monde-ramasser.md R2) : ``"full"`` ouvre le menu du joueur par
         ``key.inventory``, le lit et le referme, prouvés (``runtime.screen_inventory``) ; ``"hotbar"`` lève
         ``Uncertain`` (``hotbar_unavailable``). Rend une ``PlayerReading``."""
+        self._forget_recent()  # le menu du joueur s'ouvre et se ferme : aucune lecture antérieure n'est réutilisée
         reading = read_player(self.control, source)
         if reading.source == "full":
             self.control.last_inventory = reading  # référence d'une série de ramassages (R2 bis)
@@ -214,7 +220,8 @@ class ScreenGoalEnv:
         internal = name in ("craft", "smelt", "collect")
         if internal:
             self.control.last_batch = None
-        observation = self.engine.observe()
+        recent = getattr(self.engine, "recent", None)
+        observation = (recent() if callable(recent) else None) or self.engine.observe()
         if self.performer is None:
             result = self.engine.propose(name, args, observation, internal=True)
         else:
@@ -228,8 +235,14 @@ class ScreenGoalEnv:
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 
+    def _forget_recent(self):
+        note = getattr(self.engine, "note_inputs", None)
+        if callable(note):
+            note()
+
     def wait(self, seconds):
         """Attente **sans entrée**, par tranches gardées : F8, fichier d'arrêt et garde de la fenêtre à chaque tour."""
+        self._forget_recent()  # après une attente, le but veut voir l'état changé : lecture neuve
         desktop, clock = self.control.inputs.desktop, self.control.inputs.clock
         end = clock() + seconds
         while True:

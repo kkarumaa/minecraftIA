@@ -442,7 +442,9 @@ def find_toasts(frame, scale):
             break
         runs = []
         for row in (y, y + (TOAST_HEIGHT - 1) * scale):
-            black = (pixels[row:row + band] == 0).all(axis=(0, 2))
+            # colonne noire : OU nul de tous ses octets (rangées puis canaux)
+            lit = np.bitwise_or.reduce(pixels[row:row + band].reshape(band, frame.width * 3), axis=0)
+            black = (lit[0::3] | lit[1::3] | lit[2::3]) == 0
             # longueur de la série de colonnes noires collée au bord droit
             runs.append(int(black.size - np.flatnonzero(~black)[-1] - 1) if not black.all() else black.size)
         run = min(runs)

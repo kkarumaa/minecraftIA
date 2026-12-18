@@ -24,12 +24,13 @@ import numpy as np
 
 from .screen_contracts import FrameLike, Rect, frame_ok
 from .screen_observation import Field, Quality, Source
-from .screen_pixels import color_mask
+from .screen_pixels import color_mask, pack_color, packed_rows
 from .state import Uncertain
 
 MAX_GLYPH_HEIGHT = 16  # une colonne de glyphe tient dans un entier de 16 bits
 TEXT_CONFIDENCE = 0.95  # correspondance exacte non recoupée ; 1.0 est réservé au recoupement (Field)
 PRINTABLE_ASCII = "".join(chr(code) for code in range(0x20, 0x7F))
+DECODED_MEMO = 4096  # lignes décodées mémorisées par lecteur (vidée d'un bloc au-delà)
 BLANK_ADVANCES = MappingProxyType({" ": 4})  # hypothèse à qualifier : avance de l'espace dans la police du client
 
 
@@ -158,6 +159,10 @@ class TemplateGlyphReader:
             raise Uncertain("Lecteur de texte : police, échelle, style ou paramètre invalide.")
         self.font, self.scale, self.style = font, scale, style
         self.alphabet, self.max_blank_run = alphabet, max_blank_run
+        # Chemin rapide des couleurs exactes : clés empaquetées des couleurs de glyphe (sans doublon) et de l'ombre.
+        self._ink_keys = tuple(dict.fromkeys(pack_color(c) for c in (style.color, *style.accents)))
+        self._shadow_key = None if style.shadow is None else pack_color(style.shadow)
+        self._decoded = {}  # (colonnes, alphabet, aligné) -> texte ou refus : ``_decode`` est une fonction pure
 
     @property
     def line_cells(self):
@@ -250,10 +255,18 @@ class TemplateGlyphReader:
         return self._read_columns(codes, captured_at, self.alphabet if alphabet is None else alphabet, aligned)
 
     def _read_columns(self, codes, captured_at, alphabet, aligned):
-        try:
-            text = self._decode(codes, self.font.index(alphabet), aligned)
-        except _Reject as reject:
-            return Field.unknown(reject.quality, captured_at, reject.evidence)
+        key = (tuple(codes), None if alphabet is None else frozenset(alphabet), aligned)
+        text = self._decoded.get(key)
+        if text is None:
+            try:
+                text = self._decode(codes, self.font.index(alphabet), aligned)
+            except _Reject as reject:
+                text = (reject.quality, reject.evidence)  # sans l'exception : sa trace retiendrait la pile
+            if len(self._decoded) >= DECODED_MEMO:
+                self._decoded.clear()
+            self._decoded[key] = text
+        if isinstance(text, tuple):
+            return Field.unknown(text[0], captured_at, text[1])
         return Field.valid(text, Source.SCREEN, TEXT_CONFIDENCE, captured_at,
                            f"gabarits exacts, échelle {self.scale}")
 
@@ -265,18 +278,8 @@ class TemplateGlyphReader:
         cells_h, cells_w = rect.height // scale, rect.width // scale
         if cells_h < self.line_cells or cells_w < 1:
             raise _Reject(Quality.UNREADABLE, "région trop petite pour une ligne de texte")
-        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
-        pixels = pixels.reshape(frame.height, frame.width, 3)
-        sub = pixels[rect.y:rect.y + cells_h * scale, rect.x:rect.x + cells_w * scale]
-        if scale == 1:
-            cells = sub
-            uniform = np.ones((cells_h, cells_w), dtype=bool)
-        else:
-            blocks = sub.reshape(cells_h, scale, cells_w, scale, 3)
-            cells = blocks[:, 0, :, 0, :]
-            uniform = (blocks == cells[:, None, :, None, :]).all(axis=(1, 3, 4))
-        text = uniform & self._text_mask(cells)
-        if scale > 1 and int(self._text_mask(sub).sum()) > int(text.sum()) * scale * scale:
+        text, inked, shadow = self._grid(frame, rect, cells_h, cells_w, scale > 1, style.shadow is not None)
+        if scale > 1 and inked > int(text.sum()) * scale * scale:
             # des pixels de la couleur du texte hors des blocs de l'échelle : mauvaise échelle ou texte recouvert,
             # jamais « aucun texte »
             raise _Reject(Quality.UNREADABLE, "pixels de la couleur du texte hors de la grille d'échelle")
@@ -285,7 +288,7 @@ class TemplateGlyphReader:
         else:
             o = style.shadow_offset
             support = np.zeros_like(text)
-            support[:-o, :-o] = (text | (uniform & self._match(cells, style.shadow)))[o:, o:]
+            support[:-o, :-o] = (text | shadow)[o:, o:]
             ink = text & support
         accepted = np.zeros_like(text)
         accepted[:height] = ink[:height]
@@ -299,6 +302,78 @@ class TemplateGlyphReader:
             raise _Reject(Quality.UNREADABLE, "pixels de texte sans ombre (zone recouverte ?)")
         return self._pack_columns(accepted[:height])
 
+    def _grid(self, frame, rect, cells_h, cells_w, count, shadow):
+        """Cellules de la grille d'échelle d'une région valide : ``(texte, pixels de texte, ombre)``.
+
+        Une cellule est uniforme si ses ``échelle x échelle`` pixels sont identiques ; « texte » et « ombre » sont les
+        cellules uniformes de la couleur du texte (ou d'un accent) et de l'ombre. ``pixels de texte`` compte les pixels
+        de la couleur du texte de la région (``None`` sans ``count``) ; ``ombre`` vaut ``None`` sans ``shadow``.
+
+        Couleurs exactes (tolérance 0) d'une trame aux octets immuables : comparaison des clés empaquetées de
+        ``screen_pixels``, l'uniformité n'étant vérifiée que sur les cellules dont le premier pixel a une couleur utile
+        (même résultat) ; sinon canal par canal."""
+        scale = self.scale
+        y0, y1, x0, x1 = rect.y, rect.y + cells_h * scale, rect.x, rect.x + cells_w * scale
+        packed = packed_rows(frame) if self.style.tolerance == 0 else None
+        if packed is not None:
+            sub = packed.region(x0, y0, x1, y1)
+            cells = sub[::scale, ::scale]
+            text = self._key_mask(cells, self._ink_keys)
+            dark = cells == self._shadow_key if shadow else None
+            if scale > 1:
+                rows, cols = np.nonzero(text | dark if shadow else text)
+                blocks = sub.reshape(cells_h, scale, cells_w, scale).transpose(0, 2, 1, 3)[rows, cols]
+                mixed = (blocks != cells[rows, cols][:, None, None]).reshape(len(rows), scale * scale).any(axis=1)
+                text[rows[mixed], cols[mixed]] = False
+                if shadow:
+                    dark[rows[mixed], cols[mixed]] = False
+            inked = int(np.count_nonzero(self._key_mask(sub, self._ink_keys))) if count else None
+            return text, inked, dark
+        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+        pixels = pixels.reshape(frame.height, frame.width, 3)
+        sub = pixels[y0:y1, x0:x1]
+        if scale == 1:
+            cells = sub
+            uniform = np.ones((cells_h, cells_w), dtype=bool)
+        else:
+            blocks = sub.reshape(cells_h, scale, cells_w, scale, 3)
+            cells = blocks[:, 0, :, 0, :]
+            uniform = (blocks == cells[:, None, :, None, :]).all(axis=(1, 3, 4))
+        text = uniform & self._text_mask(cells)
+        inked = int(self._text_mask(sub).sum()) if count else None
+        dark = uniform & self._match(cells, self.style.shadow) if shadow else None
+        return text, inked, dark
+
+    def signature(self, frame: FrameLike, rect: Rect):
+        """Empreinte de ``rect`` qui détermine entièrement ``read_text``/``read_aligned`` (horodatage excepté), ou
+        ``None`` hors du chemin des couleurs exactes (tolérance non nulle, octets modifiables, région invalide).
+
+        C'est la carte, pixel par pixel, des couleurs de glyphe et d'ombre du style (0 : autre couleur) : une cellule
+        n'est du texte (ou de l'ombre) que si tous ses pixels portent exactement cette couleur, et seuls ces pixels sont
+        comptés ; les autres couleurs (fond translucide de F3 sur un monde animé) n'influent pas sur la lecture. Deux
+        régions de même taille et de même empreinte se lisent donc à l'identique."""
+        if (self.style.tolerance != 0 or not frame_ok(frame) or not isinstance(rect, Rect)
+                or not rect.within(frame.width, frame.height)):
+            return None
+        packed = packed_rows(frame)
+        if packed is None:
+            return None
+        scale = self.scale
+        cells_h, cells_w = rect.height // scale, rect.width // scale
+        sub = packed.region(rect.x, rect.y, rect.x + cells_w * scale, rect.y + cells_h * scale)
+        keys = self._ink_keys if self._shadow_key is None else (*self._ink_keys, self._shadow_key)
+        labels = np.zeros(sub.shape, dtype=np.uint8)
+        for label, key in enumerate(dict.fromkeys(keys), start=1):
+            labels[sub == key] = label
+        return rect.width, rect.height, labels.tobytes()
+
+    @staticmethod
+    def _key_mask(keys, wanted):
+        mask = keys == wanted[0]
+        for key in wanted[1:]:
+            mask |= keys == key
+        return mask
+
     def _artwork_cells(self, frame, rect, end_cell):
         """Grilles (couleur du texte, couleur de l'ombre) des cellules uniformes d'une ligne sur illustration."""
         scale = self.scale
@@ -307,13 +382,8 @@ class TemplateGlyphReader:
         cells_h, cells_w = rect.height // scale, rect.width // scale
         if cells_h < self.line_cells or cells_w < max(1, end_cell):
             raise _Reject(Quality.UNREADABLE, "région trop petite pour une ligne de texte")
-        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
-        pixels = pixels.reshape(frame.height, frame.width, 3)
-        sub = pixels[rect.y:rect.y + cells_h * scale, rect.x:rect.x + cells_w * scale]
-        blocks = sub.reshape(cells_h, scale, cells_w, scale, 3)
-        cells = blocks[:, 0, :, 0, :]
-        uniform = (blocks == cells[:, None, :, None, :]).all(axis=(1, 3, 4))
-        return uniform & self._text_mask(cells), uniform & self._match(cells, self.style.shadow)
+        text, _, shadow = self._grid(frame, rect, cells_h, cells_w, False, True)
+        return text, shadow
 
     def _anchored_readings(self, text_cells, shadow_cells, proven, end_cell, max_chars, alphabet):
         """Textes dont l'empreinte entière concorde avec les cellules et qui contiennent toute l'encre prouvée."""
@@ -365,10 +435,15 @@ class TemplateGlyphReader:
                 or rect.width < scale or rect.height < 1):
             return None
         cols = rect.width // scale
-        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
-        pixels = pixels.reshape(frame.height, frame.width, 3)
-        sub = pixels[rect.y:rect.y + rect.height, rect.x:rect.x + cols * scale]
-        return self._text_mask(sub).any(axis=0).reshape(cols, scale).any(axis=1)
+        packed = packed_rows(frame) if self.style.tolerance == 0 else None
+        if packed is not None:
+            sub = packed.region(rect.x, rect.y, rect.x + cols * scale, rect.bottom)
+            mask = self._key_mask(sub, self._ink_keys)
+        else:
+            pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+            pixels = pixels.reshape(frame.height, frame.width, 3)
+            mask = self._text_mask(pixels[rect.y:rect.y + rect.height, rect.x:rect.x + cols * scale])
+        return mask.any(axis=0).reshape(cols, scale).any(axis=1)
 
     def _text_mask(self, cells):
         mask = self._match(cells, self.style.color)

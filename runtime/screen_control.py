@@ -79,6 +79,7 @@ from minecraftia.combat import (
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
+    REUSE_AGE,
     RULES,
     Engine,
     Observation,
@@ -764,6 +765,7 @@ class ScreenInputs:
         self._fine = time.perf_counter if real else clock
         self._local = Holds()
         self._busy = threading.Lock()
+        self.last_input_end = None  # horloge ``clock`` à la fin du dernier plan ou maintien (émis ou non)
 
     @property
     def holds(self):
@@ -790,6 +792,7 @@ class ScreenInputs:
         try:
             return self._run(plan, frames, focus_first, confirm, capture)
         finally:
+            self.last_input_end = self.clock()
             self._busy.release()
 
     def _run(self, plan, frames, focus_first, confirm=None, capture=True):
@@ -861,6 +864,7 @@ class ScreenInputs:
         try:
             return self._hold_during(codes, step, max_seconds, label, focus_first)
         finally:
+            self.last_input_end = self.clock()
             self._busy.release()
 
     def _send_code(self, code, pressed):
@@ -1291,6 +1295,17 @@ class ScreenControl:
                               f"Délai avant la première trame : {first - ended_at:.3f} s ; "
                               f"stabilisation demandée (à qualifier) : {self.open_settle:.3f} s.",
                               at=first, read_seq=read.observation.seq)
+
+    def proof_after(self):
+        """Lecture de confirmation sans nouvelle capture : la dernière lecture complète, si elle a été prise après la
+        fin du dernier plan ou maintien d'entrées et il y a au plus ``REUSE_AGE`` s (``Engine._observe_after``) ;
+        ``None`` sinon, ou après une ouverture (stabilisation exigée), ou si les horloges diffèrent."""
+        since = getattr(self.inputs, "last_input_end", None)
+        observe_since = getattr(self.observer, "observe_since", None)
+        if (since is None or observe_since is None or self._open_ended_at is not None
+                or getattr(self.observer, "clock", None) is not self.inputs.clock):
+            return None
+        return observe_since(since, REUSE_AGE)
 
     def observe_idle(self):
         """Lecture de ``Engine.observe`` sans effet en attente. Avec ``auto_park`` (désactivé par défaut ; activé par

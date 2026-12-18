@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Accélération de la récolte (critère : un arbre en 20 s au plus)
+
+- **Agent / modèle** — Claude Code (Opus 5.5) et un sous-agent (lecture d'écran), sur `main` (`2346819`), à la demande du joueur.
+- **Objectif de la session** — Passer un arbre de 6 bûches de 46 s à 20 s au plus.
+- **Réalisé** — Profil en jeu : 111 lectures complètes de 0,22 s, soit 24 s sur 46. (1) `Engine.recent` : un pas **interne** de sous-mission part d'une lecture de moins de `REUSE_AGE` (0,35 s), sans exécution, entrée ni attente depuis ; une proposition du protocole est toujours relue. `ScreenGoalEnv.observe` suit la même règle, `wait` et `read_player` l'invalident. (2) Lecture moins chère : clés de couleur sur 24 bits, cache de lignes indépendant du fond translucide, conversion d'image par numpy. (3) `proof_after` / `observe_since` : la lecture complète prise par la visée ou le cassage après leur dernière entrée sert de confirmation distincte.
+- **Vérifications** — Simulation : ruff propre, pytest 6968 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Trames réelles rejouées hors jeu : `read_screen` de 95 à 47-57 ms, sorties identiques sur 79 rafales (34 seulement à la taille réelle de la fenêtre). **Minecraft : non mesuré**, le joueur utilisait l'ordinateur.
+- **Décisions** — Écarts au plan annoncé : visée et cassage restent deux actions (contrat de `break_block` inchangé) ; la marche du ramassage reste accroupie, le sol entre le joueur et le tronc étant inconnu de la carte.
+- **Non terminé / blocages** — Mesure en jeu ; critère de 20 s non démontré. Capture Win32 modifiée, à vérifier en jeu.
+- **Passation** — Rejouer l'arbre de 6 bûches, d'abord sans profileur, puis profiler si le temps dépasse 20 s.
+
 ## 2026-12-18 — Essai en jeu du ramassage de toutes les colonnes de chute
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`bab8367`), à la demande du joueur, après son abandon de l'attente `pb-220814#7`.

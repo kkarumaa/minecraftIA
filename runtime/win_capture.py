@@ -4,6 +4,7 @@ import ctypes as C
 from ctypes import wintypes as W
 from dataclasses import dataclass
 
+import numpy as np
 from PIL import Image
 
 
@@ -93,7 +94,7 @@ class ScreenCapture:
             if (not self.gdi.BitBlt(memory, 0, 0, width, height, source, x, y, 0x40CC0020)
                     or not self.gdi.GdiFlush()):
                 raise OSError("La copie des pixels du bureau a échoué.")
-            bgrx = C.string_at(pixels, width * height * 4)
+            rgb = bgrx_to_rgb(pixels.value, width * height)  # copie avant la libération du tampon
         finally:
             if previous:
                 self.gdi.SelectObject(memory, previous)
@@ -102,8 +103,17 @@ class ScreenCapture:
             if memory:
                 self.gdi.DeleteDC(memory)
             self.u.ReleaseDC(None, source)
-        rgb = bytearray(width * height * 3)
-        rgb[0::3] = bgrx[2::4]
-        rgb[1::3] = bgrx[1::4]
-        rgb[2::3] = bgrx[0::4]
-        return Frame(width, height, bytes(rgb))
+        return Frame(width, height, rgb)
+
+
+def bgrx_to_rgb(address, count):
+    """Octets RVB (``bytes``) de ``count`` pixels BGRX lus à ``address`` (tampon d'une section DIB 32 bits).
+
+    Une seule copie par canal dans un tableau numpy (~4 ms à 2752 x 1104, contre ~11 ms pour l'ancienne copie par
+    tranches d'octets) ; le résultat est identique octet pour octet."""
+    bgrx = np.frombuffer((C.c_ubyte * (count * 4)).from_address(address), dtype=np.uint8).reshape(count, 4)
+    rgb = np.empty((count, 3), dtype=np.uint8)
+    rgb[:, 0] = bgrx[:, 2]
+    rgb[:, 1] = bgrx[:, 1]
+    rgb[:, 2] = bgrx[:, 0]
+    return rgb.tobytes()

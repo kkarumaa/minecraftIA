@@ -553,11 +553,13 @@ class ScreenRead:
 
 
 class _LineCache(TemplateGlyphReader):
-    """Lecteur de gabarits qui mémorise les lignes déjà décodées (clé : région + octets des pixels).
+    """Lecteur de gabarits qui mémorise les lignes déjà décodées (clé : région + empreinte des pixels).
 
     Les deux trames d'une rafale et le balayage des propriétés du coffre relisent presque les mêmes lignes de F3 : sans
-    cette mémoire, trois balayages complets coûtent ~200 ms à 1920x1080. Une ligne identique au pixel près donne
-    exactement la même lecture, seul l'horodatage change ; la mémoire ne vit que le temps d'une ``read_screen``."""
+    cette mémoire, trois balayages complets coûtent ~200 ms à 1920x1080. Une ligne de même empreinte donne exactement
+    la même lecture, seul l'horodatage change ; la mémoire ne vit que le temps d'une ``read_screen``. L'empreinte est
+    ``TemplateGlyphReader.signature`` (couleurs de glyphe seules : le fond translucide de F3 change avec le monde
+    derrière lui sans changer la lecture), sinon les octets des pixels de la région."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -566,6 +568,15 @@ class _LineCache(TemplateGlyphReader):
     def read_aligned(self, frame, rect, *, captured_at, alphabet=None):
         if not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height):
             return super().read_aligned(frame, rect, captured_at=captured_at, alphabet=alphabet)
+        signature = self.signature(frame, rect)
+        if signature is not None:
+            key = ("signature", alphabet, signature)
+            cached = self._lines.get(key)
+            if cached is not None:
+                return dataclasses.replace(cached, captured_at=captured_at)
+            result = super().read_aligned(frame, rect, captured_at=captured_at, alphabet=alphabet)
+            self._lines[key] = result
+            return result
         rows = memoryview(frame.rgb)
         stride = frame.width * 3
         crop = b"".join(rows[(rect.y + dy) * stride + rect.x * 3:(rect.y + dy) * stride + rect.right * 3]
