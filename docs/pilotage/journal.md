@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Vérification des constructions : case devenue douteuse sur la carte du terrain
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier construction ; branche `claude/construction-terrain-doute`.
+- **Objectif de la session** — Prendre en compte la précision du chantier « Déplacement » : une observation douteuse incrémente `contradictions` sans changer `observed_at`.
+- **Réalisé** — `afa4116` : `block_map.newly_doubtful`, `ManagedSession.sync_walked_blocks` invalide le fait d'une case devenue douteuse. Interface inchangée (lecture seule de `backend.terrain.cells`), confirmée par le chantier « Déplacement ».
+- **Vérifications** — Simulation sur `afa4116` : ruff propre, pytest 3539 réussis (28 ignorés, 1 échec propre à la copie de travail : `test_client_profile`, CRLF), compileall et pip check OK, `git diff --check` propre.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md).
+- **Passation** — Inchangée.
+
 ## 2026-12-18 — Vérification des constructions : décisions QV1 et QV2
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier construction, sans délégation ; branche `claude/construction-qv1-qv2` partie de `main`.
