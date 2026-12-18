@@ -20,6 +20,7 @@ Règles :
   inconnue (masquée).
 """
 
+import re
 from dataclasses import dataclass
 
 from .block_tools import empty_hand_drops, rank_tools, tool_for_block
@@ -295,5 +296,52 @@ def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags=None, inventory=No
     return _evict(intent, cells, main, menu is not None, "make_room", None, None)
 
 
-__all__ = ["HOTBAR_MENU_OFFSET", "SLOTS", "HoldIntent", "HoldPlan", "HotbarReading", "HotbarSlot", "hotbar_summary",
+# Refus ``hotbar_full`` (QB2) rendu à l'agent local : lecture du texte de ``hotbar_summary`` et choix de la case à
+# libérer. Pures ; le texte du refus reste la seule source (aucun champ ajouté au protocole).
+_REFUSAL = re.compile(r"non tenable après lecture de l'inventaire : (hotbar_full|inventory_full)\.\s+"
+                      r"Cases de la barre : (?P<cells>.+?)\. (?:L'inventaire|Choisir)")
+_UTILITY = re.compile(r"(_pickaxe|_axe|_shovel|_hoe|_sword)$|^minecraft:(shears|bow|crossbow|trident|shield|"
+                      r"fishing_rod|flint_and_steel|bucket|water_bucket|lava_bucket|torch|elytra|"
+                      r"totem_of_undying|ender_pearl|compass|clock|spyglass)$")
+
+
+def parse_hotbar_refusal(reason):
+    """``(motif, cases)`` d'un refus ``hotbar_full`` / ``inventory_full`` rendu par ``hold_item`` : ``cases`` compte
+    neuf entrées (objet, ``None`` si la case est vide, ``"unknown"`` si elle est illisible). ``None`` si le texte n'est
+    pas un tel refus ou si le contenu des cases n'est pas lisible en entier (jamais deviné)."""
+    found = _REFUSAL.search(reason) if isinstance(reason, str) else None
+    if found is None:
+        return None
+    cells = []
+    for index, part in enumerate(found["cells"].split(" ; ")):
+        number, _, label = part.partition(" ")
+        if number != str(index) or not label:
+            return None
+        cells.append(None if label == "(vide)" else _UNKNOWN if label == "(inconnue)" else label)
+    return (found[1], cells) if len(cells) == SLOTS else None
+
+
+def is_utility_item(item):
+    """Outil, arme, bouclier, seau, torche… : libéré en dernier (règle simple, sans tags)."""
+    return isinstance(item, str) and _UTILITY.search(item) is not None
+
+
+def free_slot_candidates(cells, *, item=None, for_block=None, tried=()):
+    """Cases que l'agent local peut libérer : objet identifié (jamais vide ni illisible), différent de l'objet voulu,
+    jamais un outil ou objet utilitaire quand l'étape vise un bloc (``for_block`` : l'outil requis n'est pas connu
+    ici), et pas déjà essayée."""
+    return [index for index, cell in enumerate(cells)
+            if cell not in (None, _UNKNOWN) and cell != item and index not in tried
+            and not (for_block is not None and is_utility_item(cell))]
+
+
+def default_free_slot(cells, candidates):
+    """Choix déterministe sans modèle : un objet non utilitaire d'abord, puis la case de plus grand numéro (la plus
+    éloignée des premières cases, où l'on range d'ordinaire les outils). ``None`` sans candidate."""
+    ordered = sorted(candidates, key=lambda index: (is_utility_item(cells[index]), -index))
+    return ordered[0] if ordered else None
+
+
+__all__ = ["HOTBAR_MENU_OFFSET", "SLOTS", "HoldIntent", "HoldPlan", "HotbarReading", "HotbarSlot",
+           "default_free_slot", "free_slot_candidates", "hotbar_summary", "is_utility_item", "parse_hotbar_refusal",
            "plan_hold", "read_hotbar"]

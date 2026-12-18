@@ -7,6 +7,7 @@ from time import monotonic
 from .collect_drops import request_from_break
 from .engine import INTERNAL_RULES, MAX_AGE, Observation, counts, same_evidence, verify_observed
 from .goals import NIGHT_PREFERENCES
+from .hotbar import default_free_slot, free_slot_candidates, parse_hotbar_refusal
 from .memory import ABSENT as _ABSENT
 from .memory import SUB_MISSION_STATES
 from .navigation import Action
@@ -900,14 +901,23 @@ class ManagedSession(SubMissionMixin):
                 result = record.get("result") or {}
                 # Échec prouvé (bloc intact) : rendu d'abord à l'agent local, qui réessaie ou change d'approche ; la
                 # manageuse ne voit qu'un blocage final. Chaque essai est une requête durable distincte.
-                while (result.get("status") == "failed" and result.get("code") == "action_failed"
-                       and len(attempts) + 1 < self.MAX_LOCAL_ATTEMPTS):
+                # Barre pleine (``hotbar_full``, QB2) : l'agent local choisit la case à libérer et ``hold_item`` repart
+                # avec ``free_slot`` (``hotbar_full_retry``) ; sans case sûre, le refus est rendu tel quel.
+                while len(attempts) + 1 < self.MAX_LOCAL_ATTEMPTS:
+                    failed = result.get("status") == "failed" and result.get("code") == "action_failed"
+                    held = None if failed else self.hotbar_full_retry(result, attempts, objective)
+                    if not failed and held is None:
+                        break
                     attempts.append({"request_id": current_id, "reason": result.get("reason"),
-                                     "break": result.get("break"), "place": result.get("place")})
+                                     "break": result.get("break"), "place": result.get("place"),
+                                     **({"free_slot": held["action"]["args"]["free_slot"]} if held else {})})
                     current_id = f"{step_id}~{len(attempts) + 1}"
                     retry = {**request, "attempt": len(attempts) + 1}
                     hint = {**payload, "attempt": len(attempts) + 1, "previous_attempt": attempts[-1]}
-                    record = self.delegate_one(mission_id, current_id, retry, hint, choices)
+                    if held is not None:
+                        record = self.delegate_hold(mission_id, current_id, retry, held)
+                    else:
+                        record = self.delegate_one(mission_id, current_id, retry, hint, choices)
                     result = record.get("result") or {}
             except Uncertain as error:  # refus avant toute entrée : rien n'est enregistré pour cette étape
                 refusal = {"request_id": current_id, "status": "refused", "reason": str(error)}
@@ -947,6 +957,69 @@ class ManagedSession(SubMissionMixin):
         if chained is not None:
             response["collect"] = chained
         return response
+
+    def hotbar_full_retry(self, result, attempts, objective=""):
+        """Refus ``hotbar_full`` de ``hold_item`` (QB2) rendu à l'agent local : ``{"action", "local_agent"}`` de la
+        relance ``hold_item`` avec ``free_slot``, ou ``None`` (pas de relance : autre refus, ``inventory_full``,
+        contenu des cases illisible, aucune case candidate). Les candidates viennent du code (``free_slot_candidates`` :
+        objet identifié, ni l'objet voulu, ni un outil quand l'étape vise un bloc, ni une case déjà essayée) ; le
+        modèle local en choisit une (``decide``), et une réponse hors candidates, une erreur ou l'absence de modèle
+        donnent le choix déterministe de ``default_free_slot``. Aucune lecture, aucune entrée."""
+        action = result.get("action") or {}
+        if result.get("status") != "refused" or action.get("name") != "hold_item":
+            return None
+        parsed = parse_hotbar_refusal(result.get("reason"))
+        if parsed is None or parsed[0] != "hotbar_full":
+            return None
+        _, cells = parsed
+        args = action.get("args") or {}
+        tried = {attempt["free_slot"] for attempt in attempts if "free_slot" in attempt}
+        candidates = free_slot_candidates(cells, item=args.get("item"), for_block=args.get("for_block"), tried=tried)
+        if not candidates:
+            return None
+        chosen, source, decision, started = None, "rule", None, monotonic()
+        if self.agent is not None:
+            capability = {"name": "hold_item", "description": "Libérer une case de la barre pleine et tenir l'objet.",
+                          "parameters": {"type": "object", "required": ["free_slot"], "additionalProperties": False,
+                                         "properties": {"free_slot": {"type": "integer", "minimum": 0, "maximum": 8}}}}
+            asked = {"objective": "Barre pleine : choisir la case à libérer (free_slot), son objet sera rangé dans "
+                                  "l'inventaire. Ne choisir qu'une case candidate.",
+                     "mission_objective": objective, "wanted": {key: args[key] for key in ("item", "for_block")
+                                                                if key in args},
+                     "hotbar": {str(index): cell for index, cell in enumerate(cells)}, "candidates": candidates}
+            try:
+                decision = self.agent.decide(asked, {"suspended": False}, [capability])
+            except Exception:  # noqa: BLE001 - un modèle en panne laisse la règle déterministe, jamais un refus
+                decision = None
+            given = (decision or {}).get("args", {}).get("free_slot") if (decision or {}).get("kind") == "action" \
+                else None
+            if type(given) is int and given in candidates:
+                chosen, source = given, "model"
+        if chosen is None:
+            chosen = default_free_slot(cells, candidates)
+        local_agent = {"decision": {"kind": "action", "name": "hold_item", "args": {"free_slot": chosen}},
+                       "source": source, "candidates": candidates, "inference_seconds": round(monotonic() - started, 3)}
+        if source == "rule" and decision is not None:
+            local_agent["model_answer"] = decision
+        return {"action": {"name": "hold_item", "args": {**args, "free_slot": chosen}}, "local_agent": local_agent}
+
+    def delegate_hold(self, mission_id, request_id, request, held):
+        """Relance ``hold_item`` avec ``free_slot`` : comme ``delegate_one``, mais l'action est celle que le code a
+        validée (``hotbar_full_retry``) ; capacité interne, jamais offerte à la manageuse. Même circuit : lecture
+        neuve, ``Engine.propose``, preuve par l'observation distincte."""
+        previous = self.replay(request_id, request)
+        if previous is not None:
+            return previous
+        self.mission(mission_id)
+        records = self.memory.list_requests(*self.scope, mission_id)
+        if self.state()["suspended"]:
+            raise Uncertain("La requête en attente doit être réconciliée.")
+        before = self.engine.latest
+        live = self.observe()
+        if not same_evidence(before, live):
+            raise Uncertain("L’état a changé pendant l’inférence.")
+        return self.perform(request_id, request, live, held["action"], journal=records, internal=True,
+                            extra={"local_agent": held["local_agent"]})
 
     def delegate_one(self, mission_id, request_id, request, payload, choices):
         previous = self.replay(request_id, request)
