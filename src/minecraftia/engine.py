@@ -13,6 +13,8 @@ from .transaction import transact
 
 VERSION = 1
 MAX_AGE = 1.5
+HANDS_RETRIES = 4  # relectures de la main après un cassage (objet ramassé pendant l'appui)
+HANDS_RETRY_DELAY = 0.25
 ITEM = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 BLOCK = {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3}
 
@@ -840,7 +842,7 @@ class Engine:
         return {"observation": self.observe().public(), "suspended": self.pending is not None}
 
     def confirm(self, before, action):
-        after = self.observe()
+        after = self._observe_after(action)
         if after.tick <= before.tick or after.captured_at < before.captured_at:
             raise Uncertain("Aucune observation distincte après l’action.")
         verify_observed(self.config, before, after, action)
@@ -855,6 +857,26 @@ class Engine:
                 raise Uncertain("Le backend ne prouve pas l'effet de cette capacité interne.")
             proof(action, before, after)  # ``Uncertain`` si le lot n'est pas prouvé par sa lecture complète
         return after.public()
+
+    def _observe_after(self, action):
+        """Lecture de confirmation. Après ``break_block`` seulement (essai en jeu 10.98) : l'objet ramassé pendant
+        l'appui change la main, dont la case peut être illisible un instant. Une lecture refusée **pour ce seul
+        champ** (``empty_hands`` illisible ou masqué) est relue, au plus ``HANDS_RETRIES`` fois espacées de
+        ``HANDS_RETRY_DELAY`` s, sans aucune entrée ; tout autre refus, ou le même après la dernière relecture, est
+        rendu inchangé (``effect_unverified``)."""
+        for attempt in range(HANDS_RETRIES + 1):
+            try:
+                return self.observe()
+            except Uncertain as error:
+                hands_only = (getattr(error, "names", None) == ("empty_hands",)
+                              and getattr(error, "code", None) in ("unreadable", "masked"))
+                if action.label != "break_block" or not hands_only or attempt == HANDS_RETRIES:
+                    raise
+                guard = getattr(self.backend, "guard", None)
+                if guard is not None:
+                    guard()  # arrêt d'urgence ou perte du premier plan : jamais de relecture
+                time.sleep(HANDS_RETRY_DELAY)
+        raise AssertionError("inatteignable")
 
     def _track_opened(self, action):
         """Suit l'établi ou le four ouvert par le moteur : ``open`` confirmé, ``close`` confirmé."""
