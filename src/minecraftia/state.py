@@ -247,6 +247,26 @@ def load_pause_stops_time(path):
     return parse_pause_stops_time(data)
 
 
+def _parse_breaking(data, zone, crafting_tables, furnaces, chests, bed):
+    """``BreakPermissions`` de la clé facultative ``breaking`` (``None`` si absente). Import tardif : ``block_break``
+    importe ce module. Les stations (coffres, lit, établis, fours) ne sont jamais cassables."""
+    from .block_break import parse_breaking
+
+    stations = (*chests, *crafting_tables, *furnaces, *([bed] if bed is not None else []))
+    return parse_breaking(data, zone, stations)
+
+
+def load_breaking(path, config):
+    """Lit uniquement la clé ``breaking`` d'un fichier de configuration : ``BreakPermissions`` ou ``None`` (fichier ou
+    clé absents). ``config`` : ``Config`` déjà chargée (zone et stations). Rien n'entre dans ``Config``."""
+    if path is None or not Path(path).is_file():
+        return None
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise Uncertain("Configuration JSON invalide.")
+    return _parse_breaking(data, config.zone, config.crafting_tables, config.furnaces, config.chests, config.bed)
+
+
 def _block_list(data, key):
     """Liste facultative de blocs ``[x, y, z]`` d'une clé de configuration (absente : vide)."""
     supplied = data.get(key, [])
@@ -317,6 +337,8 @@ class Config:
         parse_screen_config(data.get("screen"))
         # Même principe pour ``pause_stops_time`` (heure estimée, E8.4) : validée ici, lue à part.
         parse_pause_stops_time(data)
+        # Idem pour ``breaking`` (cassage d'un bloc, docs/monde-casser.md C1) : validée ici, lue à part.
+        _parse_breaking(data, zone, crafting_tables, furnaces, chests, bed)
         return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 
