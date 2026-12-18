@@ -107,9 +107,7 @@ class TestSuccess(InventoryCase):
         control = self.build()
         env = ScreenGoalEnv(mock.Mock(config=None), control)
         self.assertEqual(env.read_player("full").slots[0], (COBBLE, 5))
-        with self.assertRaises(Uncertain) as raised:
-            env.read_player("hotbar")
-        self.assertEqual(raised.exception.code, "hotbar_unavailable")
+        self.assertEqual(env.read_player("hotbar").source, "hotbar")
 
 
 class TestMapping(unittest.TestCase):
@@ -126,12 +124,68 @@ class TestMapping(unittest.TestCase):
         self.assertEqual(player_cells((None,) * 46), (None,) * 36)
 
 
+def _field(value, ok=True):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(ok=ok, value=value)
+
+
+class TestHotbarSource(unittest.TestCase):
+    """``read_player("hotbar")`` : barre lue par ``minecraftia.hotbar`` (lot monde-barre-rapide), sans entrée."""
+
+    def control(self, interface, hotbar):
+        from types import SimpleNamespace
+
+        observation = SimpleNamespace(interface=_field(interface), captured_at=12.0, session_id="s1")
+        control = mock.Mock()
+        control._read_for_maintenance.return_value = SimpleNamespace(observation=observation, hotbar=hotbar)
+        return control
+
+    @staticmethod
+    def hotbar(cells, selected=2):
+        from types import SimpleNamespace
+
+        slots = []
+        for index, cell in enumerate(cells):
+            if cell is False:
+                slots.append(SimpleNamespace(index=index, item=_field(None, False), count=_field(None, False)))
+            elif cell is None:
+                slots.append(SimpleNamespace(index=index, item=_field(None), count=_field(None)))
+            else:
+                slots.append(SimpleNamespace(index=index, item=_field(cell[0]), count=_field(cell[1], cell[1] > 0)))
+        return SimpleNamespace(selected=_field(selected), slots=tuple(slots))
+
+    def test_cells_of_the_hotbar_are_never_guessed(self):
+        from runtime.screen_inventory import hotbar_cells
+
+        bar = self.hotbar([(COBBLE, 3), None, False, (TORCH, 0), None, None, None, None, None])
+        self.assertEqual(hotbar_cells(bar)[:4], ((COBBLE, 3), None, False, False))  # quantité illisible : inconnue
+
+    def test_a_world_view_gives_a_hotbar_reading_without_input(self):
+        control = self.control(Interface.WORLD, self.hotbar([(COBBLE, 3)] + [None] * 8))
+        reading = read_player(control, "hotbar")
+        self.assertEqual((reading.source, reading.slots[0], reading.slots[1], reading.selected),
+                         ("hotbar", (COBBLE, 3), None, 2))
+        self.assertTrue(all(cell is False for cell in reading.slots[9:]))
+        self.assertIs(reading.offhand, False)
+        control.inputs.run.assert_not_called()
+
+    def test_outside_the_world_view_or_without_hotbar_it_is_unavailable(self):
+        for control in (self.control(Interface.INVENTORY, self.hotbar([None] * 9)),
+                        self.control(Interface.WORLD, None)):
+            with self.assertRaises(Uncertain) as raised:
+                read_player(control, "hotbar")
+            self.assertEqual(raised.exception.code, "hotbar_unavailable")
+            control.inputs.run.assert_not_called()
+
+
 class TestRefusals(InventoryCase):
-    def test_hotbar_is_unavailable_without_input(self):
+    def test_hotbar_is_read_in_the_world_view_without_input(self):
         self.build()
-        with self.assertRaises(Uncertain) as raised:
-            self.read("hotbar")
-        self.assertEqual(raised.exception.code, "hotbar_unavailable")
+        reading = self.read("hotbar")
+        self.assertEqual(reading.source, "hotbar")
+        self.assertTrue(all(cell is False for cell in reading.slots[9:]))  # inventaire principal non lu
+        self.assertTrue(all(cell is False or cell is None or isinstance(cell, tuple) for cell in reading.slots[:9]))
         self.assertEqual(self.inputs(), [])
 
     def test_starting_outside_the_game_view_sends_nothing(self):

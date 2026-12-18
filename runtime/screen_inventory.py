@@ -8,7 +8,8 @@ récente de la bonne fenêtre (premier plan, interface attendue, aucun effet en 
 suivie d'une lecture distincte (postérieure à l'entrée) qui prouve l'effet ; jamais de renvoi d'une touche dont l'effet
 est inconnu. Toutes les entrées sont relâchées après tout échec (``ScreenInputs.run``).
 
-``"hotbar"`` n'est pas pris en charge ici (lecture de la barre en vue de jeu : autre lot) : ``hotbar_unavailable``.
+``"hotbar"`` : lecture neuve sans entrée de la barre rapide en vue de jeu (``minecraftia.hotbar``, lot
+``monde-barre-rapide``), cases 9 à 35 non lues ; ``hotbar_unavailable`` si elle est illisible.
 
 Issues (``Uncertain``, ``code``) : ``hotbar_unavailable`` ; refus **sans entrée** (``not_in_world``, ``suspended``,
 ``pending``, ``read_failed``, ``focus_lost``, ``stale``, ``observation_blocked``, ``profile_blocking``,
@@ -69,11 +70,42 @@ def _cell(slot):
 def read_player(control, source):
     """``PlayerInventoryReader.read_player`` du backend écran : ``PlayerReading`` ou ``Uncertain`` (voir le module)."""
     if source == "hotbar":
-        raise InventoryUncertain("hotbar_unavailable", "La barre rapide en vue de jeu n'est pas lue par ce backend : "
-                                 "lecture complète (menu du joueur) seulement.")
+        return hotbar_reading(control)
     if source != "full":
         raise InventoryUncertain("unknown_source", f"Source d'inventaire inconnue : {source!r} (« full » attendu).")
     return _FullRead(control).run()
+
+
+def hotbar_cells(hotbar):
+    """Neuf cases de ``HotbarReading`` (lot ``monde-barre-rapide``) au format de ``PlayerReading`` : ``None`` (vide
+    prouvée), ``(objet, quantité)`` si objet et quantité sont lus, sinon ``False`` (jamais devinée)."""
+    cells = []
+    for slot in hotbar.slots:
+        if not slot.item.ok:
+            cells.append(False)
+        elif slot.item.value is None:
+            cells.append(None)
+        elif slot.count.ok and type(slot.count.value) is int and slot.count.value > 0:
+            cells.append((slot.item.value, slot.count.value))
+        else:
+            cells.append(False)
+    return tuple(cells)
+
+
+def hotbar_reading(control):
+    """``read_player("hotbar")`` : une lecture neuve **sans entrée** en vue de jeu, barre rapide lue par
+    ``minecraftia.hotbar`` ; cases 9 à 35 et main secondaire ``False`` (non lues). ``hotbar_unavailable`` si la vue de
+    jeu n'est pas lue ou si la barre ne l'est pas : l'appelant passe alors à la lecture complète."""
+    read = _FullRead(control)._look()
+    if read is None or _FullRead._interface(read) is not Interface.WORLD:
+        raise InventoryUncertain("hotbar_unavailable", "Barre rapide illisible : vue de jeu non lue.")
+    hotbar = getattr(read, "hotbar", None)
+    if hotbar is None or len(hotbar.slots) != 9:
+        raise InventoryUncertain("hotbar_unavailable", "Barre rapide non lue par l'observateur.")
+    selected = hotbar.selected.value if hotbar.selected.ok and hotbar.selected.value in range(9) else None
+    observation = read.observation
+    return PlayerReading("hotbar", hotbar_cells(hotbar) + (False,) * 27, selected=selected, offhand=False,
+                         at=observation.captured_at, session_id=str(getattr(observation, "session_id", "") or ""))
 
 
 class _FullRead:
