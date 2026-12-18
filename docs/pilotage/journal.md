@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Décisions du joueur sur casser, ramasser, barre rapide et pose
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux lots délégués en parallèle (Sonnet, worktrees).
+- **Objectif de la session** — Poser au joueur les questions ouvertes des quatre lots « agir sur le monde » et appliquer ses réponses en simulation.
+- **Réalisé** — Réponses consignées dans etat.md (décisions). Lot A (casser, ramasser) : table `HARDNESS` et formule vanilla retirées, `collect` sur `break_block`, `not_broken` = `failed / action_failed` retenté par l'agent local (`delegate_steps`, 3 essais), preuve d'inventaire une fois en fin de série (`final`), gain partiel `succeeded` chiffré, sources de tags de `ScreenControl` unifiées (`df181e2`, avance rapide). Lot B (barre rapide, pose) : `hotbar_full` avec `free_slot` choisi par l'agent local, main vide par défaut si le bloc donne son objet sans outil (incassables par `#minecraft:wither_immune`), pose accroupie contre les appuis interactifs pleins (`plan_use_sneaking`), pose sans effet prouvé = échec, tags dans `placing.blocks` (`cd90a1a`). Fusion et intégration `b5ac7af` : conflits `screen_control.py` et `engine.py` résolus, pose sans effet alignée sur `failed / action_failed` pour passer par les mêmes essais.
+- **Vérifications** — Simulation seulement, sur `b5ac7af` : ruff propre, unittest 3034 OK (2 ignorés), compileall et pip check OK, fichier d'arrêt non créé. Aucun lancement de Minecraft.
+- **Décisions** — Voir etat.md (ligne du 2026-12-18 « Réponses du joueur sur les capacités du monde »).
+- **Non terminé / blocages** — Questions QB3b, QP2b et `collect` hors mission ; retentes seulement dans `delegate` à étapes ; boucle de l'agent local ne relit pas encore `hotbar_full`. `main` non poussé.
+- **Passation** — Demander l'accord du joueur pour pousser puis pour les essais en jeu sur `main` (casser, ramasser, poser, barre rapide), monde restauré avant et après.
+
 ## 2026-12-18 — Agir sur le monde : casser un bloc (worktree `monde-casser-b2e88b`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; trois lots délégués (Sonnet).
