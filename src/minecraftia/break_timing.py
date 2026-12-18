@@ -142,8 +142,10 @@ class BreakTimes:
         return min(limits.max_hold, learned * limits.learned_factor + limits.latency_margin)
 
 
-# observations concordantes « rien obtenu » avant de s'y fier (un objet perdu n'en fausse qu'une)
-NOTHING_CONFIRMATIONS = 2
+# observations « rien obtenu » avant de s'y fier
+# Fluidité du cassage (décision du joueur du 2026-12-18) : « rien » dès une observation nette (avant : 2). Un objet
+# perdu peut fausser cette conclusion ; elle ne bloque jamais un cassage et tout gain ultérieur l'efface.
+NOTHING_CONFIRMATIONS = 1
 
 
 class DropKnowledge:

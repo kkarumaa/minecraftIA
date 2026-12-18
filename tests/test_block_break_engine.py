@@ -396,10 +396,11 @@ class TestBreaking(BreakCase):
         self.build(drop=None, tags=lambda: tags, held="iron_axe", perms=permissions(blocks=["#minecraft:mineable/axe"]))
         result = self.propose()
         self.assertEqual(result["status"], "confirmed", result)
-        self.build(drop=None, tags=lambda: tags, held=None)  # main vide : objet obtenu non établi par les données
-        self.refused_without_input(self.propose(), "drop_unknown")
+        # objet obtenu non établi (main vide, jar illisible) : accepté depuis la fluidité du cassage (2026-12-18)
+        self.build(drop=None, tags=lambda: tags, held=None)
+        self.assertEqual(self.propose()["break"]["drop"], "unknown")
         self.build(drop=None, tags=lambda: (_ for _ in ()).throw(Uncertain("jar illisible")))
-        self.refused_without_input(self.propose(), "drop_unknown")
+        self.assertEqual(self.propose()["break"]["drop"], "unknown")
 
 
 class TestReleaseOnEveryPath(BreakCase):

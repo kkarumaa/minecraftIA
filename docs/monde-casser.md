@@ -74,6 +74,10 @@ Chantier « Casser, outils et récolte », lot A. Niveau de preuve : **simulatio
 - **Récolte** d'un tronc ou de blocs voisins : but `harvest` ([monde-recolter.md](monde-recolter.md)), délégable aussi par la manageuse MCP (schéma `criteria.goal` complété, avec `collect_drops`).
 - Résumé des limites (`break_limit_summary`) : ajout de la règle `refilled` en solo.
 
+## Fluidité du cassage (décision du joueur, 2026-12-18)
+
+Le joueur a accepté la proposition : (1) **casser un bloc dont l'objet obtenu est encore inconnu** (objet tenu lu, tags muets, rien d'appris) : le premier cassage sert d'apprentissage, même avec `require_drop` ; le refus `drop_unknown` n'est plus émis (le code reste valide dans le protocole v1) ; (2) **« rien obtenu » dès une observation nette** (`NOTHING_CONFIRMATIONS` = 1, avant 2) ; (3) **une conclusion négative apprise ne bloque jamais un cassage** : « rien » appris donne `drop: none` (aucun ramassage enchaîné) mais le cassage est accepté ; tout gain ultérieur prouvé l'efface. Restent des refus : `no_drop` quand ce sont **les données du jeu** (tags) qui disent que l'objet tenu ne donne rien (fer à la pioche en bois, QC2), et `held_item_unknown` quand l'objet tenu n'est pas lu. Réalisation : `check_break(..., drop_learned=...)`, `ScreenControl._drop` note si la conclusion vient de l'appris. Limite : « rien » appris sur une seule observation peut venir d'un objet perdu (trou, eau) ; sans ramassage enchaîné, il n'est corrigé que par un ramassage explicite (`collect_drops`, `harvest`).
+
 ## Interfaces
 
 - Outils : `minecraftia.block_tools` et `runtime/tag_files.py` de la session barre rapide (non dupliqués ici).
