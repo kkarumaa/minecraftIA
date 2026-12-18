@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Agir sur le monde : casser un bloc (worktree `monde-casser-b2e88b`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; trois lots délégués (Sonnet).
+- **Objectif de la session** — Lot 2 du chantier « agir sur le monde » : action bornée `break_block`.
+- **Réalisé** — Conception [monde-casser.md](../monde-casser.md) (C1–C9, C6b « aucun progrès » demandé par la session barre rapide) ; `block_break.py`, `break_timing.py`, table `break_times` (`900a638`) ; validation de `breaking` hors de `Config` ; intégration moteur, `ScreenControl._break`, `hold_during` aux boutons de souris, `mc.py`, README (`2847b8d`) ; aligné sur `block_tools`/`hotbar` de la barre rapide (fusionnée dans `main` en cours de session) ; mon `block_tools` provisoire abandonné avant commit.
+- **Vérifications** — Simulation seulement : ruff propre, pytest 2713 réussis, 28 ignorés, 1 échec préexistant du worktree (`test_client_profile`, fins de ligne), compileall et pip check OK. Aucun lancement de Minecraft.
+- **Décisions** — Options prudentes, à valider par le joueur (etat.md, questions).
+- **Non terminé / blocages** — Un premier lot d'intégration perdu au redémarrage de l'application, relancé. Mesures en jeu 1 à 7 à faire sur `main`.
+- **Passation** — Qualifier en jeu avec l'accord du joueur (monde de qualification avec blocs cassables) ; brancher `hold_item {for_block}` avant `break_block` dans les sous-missions ; `collect_drops` lit `break.position`/`expected_drop`.
+
 ## 2026-12-18 — Décodage et encodage PNG par Pillow (worktree `pillow-png-c8d56a`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), session déléguée par le chef de projet.
