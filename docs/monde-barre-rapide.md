@@ -83,7 +83,8 @@ class HotbarReading:
     def find(self, item: str) -> tuple[int, ...]   # cases dont l'objet est identifié à ``item``
     def empty_slots(self) -> tuple[int, ...]       # cases prouvées vides
 
-def read_hotbar(frame, scale, *, captured_at, style=HudStyle(), icons=None, ink=()) -> HotbarReading
+def read_hotbar(frame, scale, *, captured_at, style=HudStyle(), icons=None, ink=(), font=None,
+                menu_style=DEFAULT_MENU_STYLE) -> HotbarReading  # font : chiffres des quantités (sinon inconnues)
 ```
 
 Publication (ajouts) : `ScreenRead.hotbar: HotbarReading | None` et `WorldReading.hotbar: HotbarReading | None` (`None` hors vue de jeu). Sous un menu, les cases de la barre restent celles du menu (`menu_roles`, rôle `player_hotbar`). `WorldReading.empty_hands` est inchangé.
@@ -117,6 +118,7 @@ def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags: BlockTags | None 
               inventory: MenuReading | None = None) -> HoldPlan
 ```
 
+- Identité des objets de la barre : en vue de jeu, le fond translucide rend la plupart des icônes non identifiables (voir l’état du lot B). Quand l’objet voulu n’est pas trouvé dans la barre lue en vue de jeu et que des cases y restent inconnues, `hold_item` ouvre le menu d’inventaire et lit la barre dans ses cases (`player_hotbar`, fond opaque) avant de conclure.
 - Moteur : `INTERNAL_RULES["hold_item"] = {"item": objet (facultatif), "for_block": bloc (facultatif)}` — exactement l’un des deux.
 - Déroulé du backend écran : objet déjà en main → rien ; dans la barre → `select_hotbar` ; sinon ouverture du menu d’inventaire (`key.inventory`), lecture garée, **prise** de la pile entière dans l’inventaire principal puis **pose** dans une case vide de la barre (primitives `pickup_stack`/`place_stack` sous garde du clic, chacune prouvée par lecture distincte ; pas de Maj + clic, qui équiperait une armure ou un bouclier), fermeture, puis `select_hotbar`. Case de destination : la case choisie si elle est vide, sinon la première case vide de la barre. Barre pleine : refus `hotbar_full` (pas d’échange dans cette version). Dans le menu d’inventaire, la case `n` de la barre est l’indice `37 + n` (`menu_roles`).
 - Motifs de refus (sans entrée) : `item_not_found`, `no_suitable_tool`, `tool_unknown` (données insuffisantes), `hotbar_unreadable`, `hotbar_full`, `inventory_unreadable`, plus ceux du moteur.
