@@ -1711,7 +1711,7 @@ Constat : en vue de jeu, le fond de la barre rapide est translucide sur le monde
 
 ### 10.101 Procédure à jouer sur `main` : refaire la pose (10.100) avec le dessin des icônes
 
-**Non jouée** (rédigée le 2026-12-18 par le chantier « Poser des blocs », simulation seulement). À jouer sur `main` après la fusion, avec l'accord du joueur : Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE attendu), échelle 4, configuration de 10.100 (`placing {blocks [minecraft:oak_log, minecraft:cobblestone], radius 6}`), fichier d'arrêt prêt. Préparation de l'inventaire : 4 bûches de chêne en case 0, de la pierre taillée (`cobblestone`) dans l'inventaire principal (pas dans la barre), un établi posé à portée.
+**Non jouée** (rédigée le 2026-12-18 par le chantier « Poser des blocs », simulation seulement). À jouer sur `main` après la fusion, avec l'accord du joueur : Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE attendu), échelle 4, configuration de 10.100 (`placing {blocks [minecraft:oak_log, minecraft:cobblestone], radius 6}`), fichier d'arrêt prêt. Outils d'opérateur locaux de 10.100 (ignorés par Git) : préparation de l'inventaire et essai de pose, configuration de pose de la qualification. Préparation de l'inventaire : 4 bûches de chêne en case 0, de la pierre taillée (`cobblestone`) dans l'inventaire principal (pas dans la barre), un établi posé à portée.
 
 | Étape | Action | Ce qu'il faut mesurer ou constater |
 | --- | --- | --- |
