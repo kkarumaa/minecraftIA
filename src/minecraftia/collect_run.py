@@ -124,6 +124,29 @@ class CollectRun(GoalRun):
         evidence.update(extra)
         return evidence
 
+    def _learn_drop(self, stop):
+        """Objet obtenu appris (QB3b) d'une preuve d'inventaire **finale et complète** : un gain prouvé apprend
+        « obtenu » ; un gain nul n'apprend « rien » que sans ambiguïté (inventaire lu en entier avant et après, joueur
+        arrivé dans la boîte de ramassage, attente de ``pickup_timeout`` écoulée, aucun autre gain) ; tout le reste
+        (gain nul ambigu, preuve par la barre, but non final, lecture illisible) n'apprend rien. Le backend relie la
+        position au (bloc, objet tenu) du cassage ; sans lui, rien n'est appris. Erreur de mémoire : ignorée."""
+        learn = getattr(self.env, "learn_drop", None)
+        verdict, before, after = self.verdict, self.before, self.after
+        if not callable(learn) or verdict is None or before is None or after is None or not self.goal.final:
+            return
+        if before.source != "full" or after.source != "full" or stop.status not in ("succeeded", "blocked"):
+            return
+        gain = {item: count for item, count in verdict.gain.items() if count > 0}
+        try:
+            if gain:
+                learn(self.goal.at, gain)
+            elif (stop.reason == "drops_missing" and verdict.unread_cells == 0 and not verdict.other_gains
+                    and before.offhand is not False and after.offhand is not False and self.arrival is not None
+                    and self.waited >= self.settings.pickup_timeout - 1e-9):
+                learn(self.goal.at, {}, nothing=True)
+        except Uncertain:
+            return
+
     def _close_on_block(self, stop, key="close_on_block", cancelled=False):
         """Aucune fermeture automatique de menu dans ce lot (R1) : le but ne l'a jamais ouvert lui-même."""
         return stop
@@ -132,6 +155,7 @@ class CollectRun(GoalRun):
         return super().abort(reason, status, close_menu=False, **evidence)
 
     def _finish(self, stop):
+        self._learn_drop(stop)
         for name, value in self._evidence().items():
             stop.evidence.setdefault(name, value)
         return super()._finish(stop)

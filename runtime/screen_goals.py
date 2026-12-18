@@ -151,6 +151,11 @@ class ScreenGoalEnv:
         """Oublie la référence : un gain prouvé par la barre rapide la rend caduque."""
         self.control.last_inventory = None
 
+    def learn_drop(self, at, gain, *, nothing=False):
+        """Objet obtenu appris d'une preuve d'inventaire (QB3b) : relaie à ``ScreenControl.learn_drop``."""
+        learn = getattr(self.control, "learn_drop", None)
+        return learn(at, gain, nothing=nothing) if callable(learn) else None
+
     def learn(self, cells):
         """Borne basse des tailles de pile d'après des cases lues (le coffre lu par le moteur ; les menus d'établi et de
         four sont appris par ``Batch.read_parked``)."""

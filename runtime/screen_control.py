@@ -62,7 +62,8 @@ from minecraftia.block_break import (
 )
 from minecraftia.block_place import PlaceAbsent, PlaceRefused, PlaceSettings, held_from_hotbar, place_block
 from minecraftia.block_tools import drops_with, tool_for_block
-from minecraftia.break_timing import BreakTimes, break_key
+from minecraftia.break_timing import BreakTimes, DropKnowledge, break_key
+from minecraftia.collect_drops import REFERENCE_MAX_AGE
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
@@ -154,7 +155,7 @@ from minecraftia.screen_target import (
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
-from minecraftia.state import IdentityConfig, Uncertain
+from minecraftia.state import FocusLost, IdentityConfig, Uncertain
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
@@ -979,7 +980,8 @@ class ScreenControl:
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
                  open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None, instance_dir=None,
-                 breaking=None, drop_check=None, break_times=None, tags=None, break_limits=DEFAULT_BREAK_LIMITS):
+                 breaking=None, drop_check=None, break_times=None, tags=None, break_limits=DEFAULT_BREAK_LIMITS,
+                 drop_knowledge=None):
         if (not isinstance(inputs, ScreenInputs) or hover_budget is not None
                 and (type(hover_budget) is not int or hover_budget < 0)
                 or not hasattr(observer, "observe") or settle < 0
@@ -1049,6 +1051,9 @@ class ScreenControl:
         self.breaking = breaking  # ``BreakPermissions`` ou ``None`` (lu par ``Engine.permits``)
         self.break_limits = break_limits
         self.break_times = break_times if break_times is not None else BreakTimes()
+        self.drop_knowledge = drop_knowledge if drop_knowledge is not None else DropKnowledge()
+        # bloc cassé -> {"key", "block"} : relie le gain prouvé d'un ramassage à (bloc, objet tenu)
+        self.break_contexts = {}
         self._drop_check = drop_check  # ``(bloc, objet tenu) -> bool | None`` ; défaut : tags des jars du client
         self._tags_value = None
         self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
@@ -1689,18 +1694,76 @@ class ScreenControl:
             self._tags_value = value
         return self._tags_value or None
 
-    def _drop(self, block, held):
+    def _drop(self, block, held, version="unknown"):
         """L'objet du bloc est-il obtenu avec ``held`` (``None`` : main vide) ? ``True``, ``False`` ou ``None``
-        (inconnu). ``drop_check`` injecté, sinon ``block_tools.drops_with`` d'après les tags du client."""
+        (inconnu). ``drop_check`` injecté, sinon ``block_tools.drops_with`` d'après les tags du client ; quand les tags
+        ne savent pas (bloc sans palier : bûche, terre, pierre), l'objet obtenu **appris** par un ramassage prouvé
+        (``DropKnowledge``, QB3b) ; sinon ``None``."""
         if self._drop_check is not None:
-            return self._drop_check(block, held)
-        tags = self._tags()
-        if tags is None:
+            known = self._drop_check(block, held)
+        else:
+            known = None
+            tags = self._tags()
+            if tags is not None:
+                try:
+                    known = drops_with(tool_for_block(block, tags), held, tags)
+                except (Uncertain, ValueError):
+                    known = None
+        if known is None:
+            known = self.drop_knowledge.drop(break_key(version, block, held))
+        return known
+
+    def attach_drop_memory(self, store):
+        """Branche l'objet obtenu appris sur la mémoire du monde (``DropStore``) ; sans effet sinon."""
+        self.drop_knowledge.attach(store)
+
+    def learn_drop(self, at, gain, *, nothing=False):
+        """Apprend l'objet obtenu d'un bloc cassé en ``at`` d'après la preuve d'inventaire d'un ramassage : ``gain``
+        ``{objet: quantité}`` prouvé (non vide), ou ``nothing`` pour un gain nul **sans ambiguïté** (jugé par le but).
+        Sans cassage confirmé connu en ``at`` : rien n'est appris. Rend ``"obtained"``, ``"nothing"`` ou ``None``."""
+        context = self.break_contexts.get(tuple(at))
+        if context is None:
             return None
+        if gain:
+            self.drop_knowledge.record_obtained(context["key"], gain)
+            return "obtained"
+        if nothing:
+            self.drop_knowledge.record_nothing(context["key"])
+            return "nothing"
+        return None
+
+    def _reference_valid(self):
+        """Une lecture complète valide, assez récente, de l'inventaire est connue (référence d'un ramassage)."""
+        reading = self.last_inventory
+        if reading is None or getattr(reading, "source", None) != "full":
+            return False
+        now = getattr(self.observer, "clock", time.monotonic)()
+        return not (reading.at and not 0 <= now - reading.at <= REFERENCE_MAX_AGE)
+
+    def _break_reference(self, action, before):
+        """``break_block`` avec ``collect`` (essai 10.96) : un objet peut être ramassé **pendant l'appui** (bloc dans la
+        portée de ramassage) ; la preuve du ramassage a donc besoin d'une référence d'inventaire **antérieure à
+        l'appui**. La dernière lecture complète valide en tient lieu ; sinon une lecture complète (menu du joueur
+        ouvert puis refermé, prouvés) est faite **avant toute entrée d'attaque**, après un essai à blanc des
+        préconditions (aucun menu ouvert pour un cassage qui serait refusé). Échec de la lecture : refus, aucune
+        attaque (``reference_unavailable`` si aucune entrée n'a été émise ; sinon l'effet de l'ouverture reste à
+        réconcilier, ``Uncertain``). La référence est ensuite transmise au ramassage (``last_inventory``)."""
+        if not action.collect or self._reference_valid():
+            return
+        self._break_preconditions(action, before)
+        from runtime.screen_inventory import read_player
+
         try:
-            return drops_with(tool_for_block(block, tags), held, tags)
-        except (Uncertain, ValueError):
-            return None
+            self.last_inventory = read_player(self, "full")
+        except (Stopped, FocusLost, InputAborted):
+            raise
+        except Uncertain as error:
+            code = getattr(error, "code", "")
+            if code in ("inventory_not_opened", "inventory_unreadable", "inventory_left_open"):
+                raise Uncertain(f"reference_unavailable : référence d'inventaire non lue avant l'appui ({code}) ; "
+                                f"aucune attaque envoyée : {error}") from error
+            raise InputRefused("reference_unavailable", f"reference_unavailable : référence d'inventaire non lue "
+                               f"avant l'appui ({code or 'illisible'}) ; aucune attaque envoyée : {error}") from error
 
     def _on_server(self):
         """Vrai si le monde est un serveur (``pause_stops_time`` faux) : latence, bloc rétabli possible (C9)."""
@@ -1774,20 +1837,20 @@ class ScreenControl:
         seen = value(f3.target_block)
         target_id = (value(start.target_id) if start.usable and start.target_block.ok and seen is not None
                      and tuple(start.target_block.value) == tuple(seen) else None)
-        drop = self._drop(block, held) if held_known else None
+        version = self._client_version() or "unknown"
+        drop = self._drop(block, held, version) if held_known else None
         try:
             check_break(screen=screen, reduced_debug=reduced_debug, position=value(f3.position), yaw=value(f3.yaw),
                         pitch=value(f3.pitch), target_block=seen, target_id=target_id,
                         age=self.inputs.clock() - observation.captured_at, target=target, block=block,
                         permissions=self.breaking, drop=drop,
-                        limits=self.break_limits, block_tags=self.block_tags)
+                        limits=self.break_limits, block_tags=self.block_tags, held_known=held_known)
         except BreakRefused as refusal:
             raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
         if not start.usable:
             raise InputRefused("target_unreadable", "Lecture réduite de départ inutilisable : aucune entrée.")
         if math.dist(start.position.value, value(f3.position)) > self.break_limits.position_tolerance:
             raise InputRefused("moved", "Le joueur a bougé entre les deux lectures : nouvelle observation requise.")
-        version = self._client_version() or "unknown"
         held_id = held if held_known else "unknown"
         budget = self.break_times.hold_budget(version, block, held_id)
         key = break_key(version, block, held_id)
@@ -1795,7 +1858,7 @@ class ScreenControl:
             raise InputRefused("no_progress_known", "no_progress_known : un appui aussi long n'a rien cassé sur ce "
                                "bloc avec cet objet ; aucune relance à l'identique.")
         source = self.break_times.estimate(version, block, held_id)[1]
-        return start, budget, key, drop is True, source
+        return start, budget, key, drop, source, held_known
 
     def _break(self, action, before):
         """``break_block`` : appui maintenu de la touche « Attaquer » effective par ``hold_during`` (garde de la
@@ -1806,9 +1869,12 @@ class ScreenControl:
         atteint sans changement mémorise l'absence de progrès."""
         self.last_break = None
         code = self._break_request(action)
-        start, budget, key, expected, source = self._break_preconditions(action, before)
+        self._break_reference(action, before)
+        start, budget, key, expected, source, held_known = self._break_preconditions(action, before)
         target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
         state = {"monitor": None}
+        if not action.collect:
+            self.last_inventory = None  # un objet peut être ramassé pendant l'appui : aucune référence n'y survit
 
         def step():
             reading = self._tracker.read()
@@ -1839,6 +1905,10 @@ class ScreenControl:
         self.last_break = result
         if result.reason == "reverted":
             self.reverted_blocks.add(target)
+        if result.status == "broken" and held_known:
+            self.break_contexts[target] = {"key": key, "block": block}
+            while len(self.break_contexts) > 16:
+                del self.break_contexts[next(iter(self.break_contexts))]
         if result.status == "broken" and result.measured_seconds is not None:
             self.break_times.record(key, result.measured_seconds)
         elif result.status == "not_broken" and released == "timeout":
@@ -1895,7 +1965,8 @@ class ScreenControl:
         self.last_break = BreakResult("broken", reason, result.released if result is not None else "unknown", target,
                                       action.item, expected_drop=None if result is None else result.expected_drop,
                                       duration=0.0 if result is None else result.duration,
-                                      timing_source="default" if result is None else result.timing_source)
+                                      timing_source="default" if result is None else result.timing_source,
+                                      drop="unknown" if result is None else result.drop)
     # -- tenir un objet (docs/monde-barre-rapide.md, lot D) -------------------------------------------------
     # Suite bornée, chaque étape prouvée par une lecture distincte avant la suivante : (a) ``plan_hold`` sur la barre
     # lue en vue de jeu ; (b) au besoin, ``key.inventory`` puis lecture garée de l'inventaire ; (c) prise et pose de la
@@ -3566,6 +3637,9 @@ def screen_managed_session(engine, memory, world, source, agent, control):
     attach, store = getattr(control, "attach_break_memory", None), getattr(memory, "break_time_store", None)
     if callable(attach) and callable(store) and getattr(control, "breaking", None) is not None:
         attach(store(session.world))
+        drops, drop_store = getattr(control, "attach_drop_memory", None), getattr(memory, "drop_store", None)
+        if callable(drops) and callable(drop_store):
+            drops(drop_store(session.world))  # objet obtenu appris (table ``drop_outcomes``, additive)
     # E8.5 lot 2 : sous-missions asynchrones (``delegate`` avec ``criteria.goal``) et ``recipe`` sur le backend écran.
     # Seul le backend écran les exécute ; avec un contrôleur sans livre de recettes, ``recipe`` refuse proprement.
     if hasattr(control, "internal") and hasattr(control, "_recipes"):

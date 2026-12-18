@@ -200,11 +200,13 @@ def _block(value):
 
 def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, target_id, age, target, block,
                 permissions, stations=frozenset(), drop=None, limits=DEFAULT_BREAK_LIMITS,
-                block_tags=None):
+                block_tags=None, held_known=False):
     """Préconditions du cassage sur une lecture complète. Rend la portée (œil -> centre du bloc, en blocs) ou lève
     ``BreakRefused``. Aucune table de duretés (décision du joueur, 2026-12-18) : un bloc incassable se reconnaît à
     l'absence de progrès (``BreakTimes.record_no_progress``). ``drop`` : ``True``/``False``/``None`` (résultat de
-    ``drops_with``, inconnu si l'objet tenu l'est). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
+    ``drops_with``, puis objet obtenu appris ; inconnu si l'objet tenu l'est). ``held_known`` : l'objet tenu a été lu
+    (main vide comprise) : ``drop`` inconnu se refuse alors par ``drop_unknown`` (objet obtenu non établi), sinon par
+    ``held_item_unknown`` (objet tenu réellement non lu). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
     visée ; ici ils doivent seulement être connus."""
     if screen != GAME_VIEW:
         raise BreakRefused("not_game_view", "Aucune vue de jeu prouvée : un menu ou un autre écran est ouvert.")
@@ -227,6 +229,11 @@ def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, ta
     if reach > limits.reach:
         raise BreakRefused("out_of_reach", f"Bloc hors de portée ({reach:.2f} > {limits.reach}).")
     if permissions.require_drop:
+        if drop is None and held_known:
+            raise BreakRefused(
+                "drop_unknown", "Objet obtenu inconnu : ni les données du jeu ni un cassage précédent ne disent si ce "
+                "bloc donne un objet avec l'objet tenu. Une mission peut accepter de ne rien récupérer "
+                "(breaking.require_drop: false) pour un premier cassage, avec collect, qui servira d'apprentissage.")
         if drop is None:
             raise BreakRefused("held_item_unknown", "Objet tenu inconnu : l'objet obtenu ne peut pas être garanti.")
         if drop is False:
@@ -328,6 +335,7 @@ class BreakResult:
     readings: int = 0
     unusable: int = 0
     server: bool = False
+    drop: str = "unknown"  # expected (objet attendu) | none (connu comme « rien ») | unknown (ni tags ni appris)
 
     def to_dict(self):
         return {"status": self.status, "reason": self.reason, "released": self.released,
@@ -335,14 +343,16 @@ class BreakResult:
                 "duration": round(self.duration, 3),
                 "measured_seconds": None if self.measured_seconds is None else round(self.measured_seconds, 3),
                 "timing_source": self.timing_source, "readings": self.readings, "unusable": self.unusable,
-                "server": self.server}
+                "server": self.server, "drop": self.drop}
 
 
 def prove_break(target, block, released, final, *, start=None, monitor=None, server=False, reverted=False,
                 duration=0.0, timing_source="default", drop=True, limits=DEFAULT_BREAK_LIMITS):
     """Preuve sur ``final`` (``FinalReading`` ou ``None`` si illisible) après le relâchement. ``start`` : ``(position,
     yaw, pitch)`` de départ (pris du moniteur s'il est donné). ``released == "broken"`` : le moniteur a vu le
-    changement. ``drop`` : objet attendu (``True``) ou non ; ``expected_drop`` rend alors ``block``, sinon ``None``.
+    changement. ``drop`` : ``True`` (objet attendu : ``expected_drop`` rend ``block``), ``False`` (connu comme
+    « rien ») ou ``None`` (inconnu : ``expected_drop`` ``None``, mais le ramassage reste possible,
+    preuve par tout gain).
 
     - ``broken`` : lecture finale valide, immobile, qui montre autre chose que (``target``, ``block``) ;
     - ``not_broken`` : le bloc est toujours visé avec le même identifiant et le moniteur n'a pas vu ``broken`` ;
@@ -357,8 +367,10 @@ def prove_break(target, block, released, final, *, start=None, monitor=None, ser
         readings, unusable = monitor.readings, monitor.unusable
         if monitor.broken_at is not None:
             measured = monitor.broken_at - monitor.started_at
-    extra = {"expected_drop": block if drop else None, "duration": duration, "measured_seconds": measured,
-             "timing_source": timing_source, "readings": readings, "unusable": unusable, "server": server}
+    extra = {"expected_drop": block if drop else None,
+             "drop": "expected" if drop else "none" if drop is False else "unknown", "duration": duration,
+             "measured_seconds": measured, "timing_source": timing_source, "readings": readings,
+             "unusable": unusable, "server": server}
 
     def result(status, reason):
         return BreakResult(status, reason, released, target, block, **extra)

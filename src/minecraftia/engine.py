@@ -468,7 +468,7 @@ def plan_break_block(state, args, breaking, block_tags):
     allowed, code = permits(breaking, target, args["block"], block_tags)
     if not allowed:
         raise Uncertain(f"{code} : cassage refusé par les permissions de la session.")
-    return Action("break_block", target=target, item=args["block"], seconds=0.0)
+    return Action("break_block", target=target, item=args["block"], seconds=0.0, collect=args.get("collect") is True)
 
 
 def plan_observed(config, state, name, args, opened=None, *, breaking=None, block_tags=None):

@@ -40,6 +40,16 @@ Ramasser les objets au sol près d’une position (bloc que `break_block` vient 
 | R12 | **Gain partiel = `succeeded` avec le manque chiffré** ; gain nul reste un échec. | `judge` : `succeeded` / `drops_partial`, `missing` (par objet attendu) et `evidence.missing_count`. Le but attend toujours `pickup_timeout` avant de conclure partiel. |
 | R13 | **`collect_drops` reste un but `delegate`** et le cassage peut l'enchaîner (`collect` sur `break_block`). | Voir [monde-casser.md](monde-casser.md#décisions-du-joueur-2026-12-18) (D2). |
 
+## Corrections après l'essai en jeu 10.96 (2026-12-18)
+
+Simulation seulement (voir [monde-casser.md](monde-casser.md#corrections-après-lessai-en-jeu-1096-2026-12-18) pour le détail côté cassage).
+
+| # | Constat de l'essai | Réalisation |
+| --- | --- | --- |
+| R14 (10.96 b) | Ramassage enchaîné **non lancé** parce que `expected_drop` était vide. | `request_from_break` lance le but dès que le cassage est prouvé, sauf si l'objet est connu comme « rien » (`break.drop` `none`, tags ou appris). Objet inconnu : preuve par tout gain. |
+| R15 (10.96 c) | Objet ramassé **pendant l'appui** : le but le voyait déjà présent et concluait `drops_missing`. | La référence d'inventaire du but enchaîné est la lecture complète **antérieure au premier appui** (`break_block` avec `collect` la prend avant toute attaque et ne l'oublie pas) ; `CollectRun` compare à elle. Série `final: false` : la référence est celle d'avant le premier cassage. |
+| R16 (QB3b) | L'objet obtenu à main nue n'est pas déductible des tags. | La preuve d'inventaire finale **apprend** l'objet obtenu pour (bloc, objet tenu) : `CollectRun` appelle `env.learn_drop` (gain prouvé ; « rien » seulement sans ambiguïté : inventaire lu en entier des deux côtés, joueur dans la boîte, attente écoulée, aucun autre gain). Un but non final, une preuve par la barre ou une lecture illisible n'apprennent rien. |
+
 ## Interface du but
 
 Entrée (`criteria.goal`) :

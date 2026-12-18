@@ -212,7 +212,7 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(data["measured_seconds"], 0.8)
         self.assertEqual(data["timing_source"], "formula")
         self.assertEqual(set(data), {"status", "reason", "released", "position", "block", "expected_drop", "duration",
-                                    "measured_seconds", "timing_source", "readings", "unusable", "server"})
+                                    "measured_seconds", "timing_source", "readings", "unusable", "server", "drop"})
 
     def test_broken_when_nothing_is_targeted(self):
         result = prove_break(TARGET, BLOCK, "broken", final(), start=(POS, -90.0, 0.0), limits=LIMITS)

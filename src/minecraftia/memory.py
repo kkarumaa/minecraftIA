@@ -93,6 +93,15 @@ _BREAK_TIMES_SCHEMA = """CREATE TABLE IF NOT EXISTS break_times (
 )"""
 MAX_BREAK_SAMPLES = 20
 
+# Objet obtenu appris (docs/monde-casser.md, QB3b) : une ligne par (monde, version, bloc, objet tenu). Table à part de
+# ``break_times`` (autre nature : un gain prouvé ou un compteur de « rien », pas des durées) ; créée à la première
+# écriture, ``user_version`` inchangée, données existantes intactes. Planification seulement.
+_DROP_OUTCOMES_SCHEMA = """CREATE TABLE IF NOT EXISTS drop_outcomes (
+    world_id TEXT NOT NULL, version TEXT NOT NULL, block_id TEXT NOT NULL, held_item_id TEXT NOT NULL,
+    obtained TEXT, nothing_count INTEGER NOT NULL, updated_unix REAL NOT NULL,
+    PRIMARY KEY (world_id, version, block_id, held_item_id)
+)"""
+
 
 def _identifier(value, label):
     if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value.strip() != value
@@ -297,6 +306,22 @@ class BreakTimeStore:
 
     def save(self, key, samples, no_progress=None):
         self.memory.save_break_time(self.world_id, *key, samples, no_progress=no_progress)
+
+
+class DropStore:
+    """Objet obtenu appris d'un monde dans la mémoire (contrat de ``DropKnowledge.attach``) : ``load()`` rend
+    ``{(version, bloc, objet tenu): {"obtained": {objet: n} | None, "nothing": n}}``."""
+
+    def __init__(self, memory, world_id):
+        self.memory, self.world_id = memory, world_id
+
+    def load(self):
+        return {(row["version"], row["block_id"], row["held_item_id"]):
+                {"obtained": row["obtained"], "nothing": row["nothing_count"]}
+                for row in self.memory.load_drop_outcomes(self.world_id)}
+
+    def save(self, key, obtained, nothing):
+        self.memory.save_drop_outcome(self.world_id, *key, obtained, nothing)
 
 
 class WorldMemory:
@@ -569,6 +594,48 @@ class WorldMemory:
                         "samples": samples, "median": row["median"], "updated_unix": row["updated_unix"],
                         "no_progress": row["no_progress"]})
         return out
+
+    def save_drop_outcome(self, world_id, version, block_id, held_item_id, obtained, nothing):
+        """Remplace la ligne ``(monde, version, bloc, objet tenu)`` : ``obtained`` ``{objet: n}`` ou ``None``,
+        ``nothing`` nombre d'observations « rien obtenu » (``>= 0``)."""
+        world_id = _identifier(world_id, "monde")
+        for label, value in (("version", version), ("bloc", block_id), ("objet tenu", held_item_id)):
+            _identifier(value, label)
+        if obtained is not None and (not isinstance(obtained, dict) or not obtained or not all(
+                isinstance(k, str) and type(v) is int and v > 0 for k, v in obtained.items())):
+            raise Uncertain("Objet obtenu invalide pour la mémoire.")
+        if type(nothing) is not int or nothing < 0 or (obtained is None and nothing == 0):
+            raise Uncertain("Compteur d'objet obtenu invalide pour la mémoire.")
+        with self._connect(write=True) as db:
+            db.execute(_DROP_OUTCOMES_SCHEMA)
+            db.execute("INSERT OR REPLACE INTO drop_outcomes VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (world_id, version, block_id, held_item_id, None if obtained is None else _json(obtained),
+                        nothing, self.wall_clock()))
+
+    def load_drop_outcomes(self, world_id):
+        """Lignes de ce monde : ``{version, block_id, held_item_id, obtained, nothing_count, updated_unix}`` ; vide si
+        la table est absente ; ligne illisible ignorée."""
+        world_id = _identifier(world_id, "monde")
+        with self._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'drop_outcomes'"
+                          ).fetchone() is None:
+                return []
+            rows = db.execute("SELECT * FROM drop_outcomes WHERE world_id = ? ORDER BY version, block_id, "
+                              "held_item_id", (world_id,)).fetchall()
+        out = []
+        for row in rows:
+            try:
+                obtained = None if row["obtained"] is None else json.loads(row["obtained"])
+            except (ValueError, TypeError):
+                continue
+            out.append({"version": row["version"], "block_id": row["block_id"], "held_item_id": row["held_item_id"],
+                        "obtained": obtained, "nothing_count": row["nothing_count"],
+                        "updated_unix": row["updated_unix"]})
+        return out
+
+    def drop_store(self, world_id):
+        """Magasin de l'objet obtenu appris d'un monde, au contrat de ``DropKnowledge.attach``."""
+        return DropStore(self, _identifier(world_id, "monde"))
 
     def break_time_store(self, world_id):
         """Magasin des temps de cassage d'un monde, au contrat de ``BreakTimes.attach``."""

@@ -119,18 +119,23 @@ def parse_collect_goal(goal, config):
 
 def request_from_break(result):
     """Dictionnaire de but ``collect_drops`` d'après le champ ``break`` que ``break_block`` rend
-    (``BreakResult.to_dict()`` : ``status``, ``position``, ``block``, ``expected_drop``…). Seul un cassage **prouvé**
-    (``status`` ``broken``) donne un but, au bloc ``position``. L'objet obtenu dépend des tables de butin, que le moteur
-    ne lit pas (``expected_drop`` est « probable », par exemple la pierre donne du pavé) : le but n'impose donc pas
-    d'objet, tout gain confirme (note ``item_uncertain``). ``Uncertain`` si le cassage n'est pas prouvé, si aucun objet
-    n'est attendu (``expected_drop`` ``None``) ou si la forme est invalide : rien n'est deviné."""
+    (``BreakResult.to_dict()`` : ``status``, ``position``, ``block``, ``expected_drop``, ``drop``…). Seul un cassage
+    **prouvé** (``status`` ``broken``) donne un but, au bloc ``position``. L'objet obtenu dépend des tables de butin,
+    que le moteur ne lit pas (``expected_drop`` est « probable », par exemple la pierre donne du pavé) : le but n'impose
+    donc pas d'objet, tout gain confirme (note ``item_uncertain``). Un objet **inconnu** (``drop`` ``unknown``, essai
+    10.96) n'empêche pas le ramassage : c'est la preuve par l'inventaire qui le dira (et l'apprendra). Seul un objet
+    **connu comme « rien »** (``drop`` ``none``, par les tags ou appris) ne lance rien.
+    ``Uncertain`` si le cassage n'est pas prouvé, si rien n'est attendu ou si la forme est invalide : rien n'est
+    deviné. Un résultat sans champ ``drop`` (forme antérieure) garde l'ancienne règle : ``expected_drop`` ``None`` ne
+    ramasse pas."""
     if not isinstance(result, dict) or result.get("status") != "broken":
         raise Uncertain("Résultat de casse : un cassage prouvé (status « broken ») est requis pour ramasser.")
     position = result.get("position")
     if (not isinstance(position, (list, tuple)) or len(position) != 3
             or any(type(part) is not int for part in position)):
         raise Uncertain("Résultat de casse : « position » [x, y, z] entière attendue.")
-    if result.get("expected_drop") is None:
+    drop = result.get("drop")
+    if drop == "none" or (drop is None and result.get("expected_drop") is None):
         raise Uncertain("Résultat de casse : aucun objet n'est attendu, rien à ramasser.")
     return {"kind": "collect_drops", "at": list(position)}
 

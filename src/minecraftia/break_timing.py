@@ -140,3 +140,86 @@ class BreakTimes:
         if learned is None:
             return min(limits.max_hold, limits.default_seconds)
         return min(limits.max_hold, learned * limits.learned_factor + limits.latency_margin)
+
+
+# observations concordantes « rien obtenu » avant de s'y fier (un objet perdu n'en fausse qu'une)
+NOTHING_CONFIRMATIONS = 2
+
+
+class DropKnowledge:
+    """Objet obtenu appris par observation, par ``(version, bloc, objet tenu)`` (décision du joueur QB3b, 2026-12-18).
+
+    Les tags des jars ne disent pas si un bloc sans palier (bûche, terre, pierre) donne son objet à main nue ou avec un
+    objet donné : on l'apprend, comme le temps de cassage, d'une **preuve d'inventaire** (ramassage) qui suit un
+    cassage confirmé. Deux issues mémorisées :
+
+    - **obtenu** : un gain prouvé (``{objet: quantité}``), qui prime toujours ;
+    - **rien** : gain nul prouvé sans ambiguïté (menu lu en entier des deux côtés, joueur arrivé dans la boîte de
+      ramassage, attente écoulée). Un objet tombé dans un trou ou dans l'eau donne le même gain nul : on ne s'y fie qu'à
+      partir de ``NOTHING_CONFIRMATIONS`` observations concordantes, et tout gain ultérieur l'efface.
+
+    Planification seulement : la mémoire borne ce que ``check_break`` accepte, elle ne prouve aucun cassage.
+    """
+
+    def __init__(self):
+        self._entries: dict = {}  # clé -> {"obtained": {objet: n} | None, "nothing": int}
+        self._store = None
+
+    def attach(self, store):
+        """Branche un magasin (``DropStore``) : charge ses lignes, puis lui confie chaque mesure. Magasin illisible :
+        objet vide, sans propager ``Uncertain``."""
+        self._store = store
+        try:
+            loaded = store.load()
+        except Uncertain:
+            return 0
+        for key, entry in loaded.items():
+            obtained = entry.get("obtained")
+            if isinstance(obtained, dict):
+                obtained = {k: v for k, v in obtained.items() if isinstance(k, str) and type(v) is int and v > 0}
+            else:
+                obtained = None
+            nothing = entry.get("nothing")
+            self._entries[key] = {"obtained": obtained or None,
+                                  "nothing": nothing if type(nothing) is int and nothing > 0 else 0}
+        return len(loaded)
+
+    def _persist(self, key):
+        if self._store is not None:
+            entry = self._entries[key]
+            try:
+                self._store.save(key, entry["obtained"], entry["nothing"])
+            except Uncertain:
+                pass  # la connaissance reste valable pour la session
+
+    def record_obtained(self, key, gain):
+        """Mémorise un gain prouvé ``{objet: quantité}`` (non vide, quantités entières positives)."""
+        key = break_key(*key)
+        if (not isinstance(gain, dict) or not gain
+                or not all(isinstance(k, str) and k and type(v) is int and v > 0 for k, v in gain.items())):
+            raise Uncertain("gain invalide pour l'objet obtenu appris.")
+        self._entries[key] = {"obtained": dict(sorted(gain.items())), "nothing": 0}
+        self._persist(key)
+
+    def record_nothing(self, key):
+        """Une observation « rien obtenu » sans ambiguïté ; sans effet si un gain a déjà été prouvé pour cette clé."""
+        key = break_key(*key)
+        entry = self._entries.setdefault(key, {"obtained": None, "nothing": 0})
+        if entry["obtained"] is not None:
+            return
+        entry["nothing"] += 1
+        self._persist(key)
+
+    def obtained(self, key):
+        """Gain appris ``{objet: quantité}``, ou ``None``."""
+        entry = self._entries.get(break_key(*key))
+        return None if entry is None or entry["obtained"] is None else dict(entry["obtained"])
+
+    def drop(self, key):
+        """``True`` (un objet a été obtenu), ``False`` (rien, confirmé), ``None`` (rien d'appris ou pas confirmé)."""
+        entry = self._entries.get(break_key(*key))
+        if entry is None:
+            return None
+        if entry["obtained"] is not None:
+            return True
+        return False if entry["nothing"] >= NOTHING_CONFIRMATIONS else None

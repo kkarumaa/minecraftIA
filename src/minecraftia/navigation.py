@@ -28,6 +28,9 @@ class Action:
     prefer: tuple = ()
     # Type du bloc déclaré visé par ``target`` (``chest``, ``crafting_table``, ``furnace``, ``bed``), E8.5 lot 3.
     kind: str | None = None
+    # ``break_block`` avec ``collect`` : le cassage doit disposer d'une référence d'inventaire antérieure à l'appui
+    # (essai 10.96) ; le ramassage lui-même est une étape distincte (``ManagedSession.chain_collect``).
+    collect: bool = False
 
 
 def check_state(config, reading):

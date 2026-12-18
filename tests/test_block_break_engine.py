@@ -19,6 +19,7 @@ import screen_fixtures as fx
 from minecraftia.block_break import parse_breaking
 from minecraftia.block_tools import BlockTags
 from minecraftia.break_timing import BreakTimes, BreakTimingLimits, break_key
+from minecraftia.collect_drops import PlayerReading
 from minecraftia.engine import RULES, Engine
 from minecraftia.navigation import Action
 from minecraftia.screen_input import InputRefused
@@ -396,9 +397,9 @@ class TestBreaking(BreakCase):
         result = self.propose()
         self.assertEqual(result["status"], "confirmed", result)
         self.build(drop=None, tags=lambda: tags, held=None)  # main vide : objet obtenu non établi par les données
-        self.refused_without_input(self.propose(), "held_item_unknown")
+        self.refused_without_input(self.propose(), "drop_unknown")
         self.build(drop=None, tags=lambda: (_ for _ in ()).throw(Uncertain("jar illisible")))
-        self.refused_without_input(self.propose(), "held_item_unknown")
+        self.refused_without_input(self.propose(), "drop_unknown")
 
 
 class TestReleaseOnEveryPath(BreakCase):
@@ -567,6 +568,8 @@ class TestFailureAndCollect(BreakCase):
         self.assertEqual(entry["parameters"]["properties"]["collect"]["type"], "boolean")
         for value in (True, False):
             self.build()
+            self.control.last_inventory = PlayerReading("full", (None,) * 36, selected=0, offhand=None,
+                                                        at=self.clock())  # référence connue : aucun menu à ouvrir
             args = {"target": list(TARGET), "block": BLOCK, "collect": value}
             self.assertEqual(self.engine.propose("break_block", args, self.engine.observe())["status"], "confirmed")
         for bad in ("yes", 1, None, [True]):
