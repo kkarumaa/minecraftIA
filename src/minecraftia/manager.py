@@ -968,7 +968,11 @@ class ManagedSession(SubMissionMixin):
         action = result.get("action") or {}
         if result.get("status") != "refused" or action.get("name") != "hold_item":
             return None
-        parsed = parse_hotbar_refusal(result.get("reason"))
+        structured = result.get("hotbar")  # refus structuré (additif) ; sinon relecture du texte
+        if isinstance(structured, dict) and isinstance(structured.get("slots"), list) and len(structured["slots"]) == 9:
+            parsed = (structured.get("reason"), list(structured["slots"]))
+        else:
+            parsed = parse_hotbar_refusal(result.get("reason"))
         if parsed is None or parsed[0] != "hotbar_full":
             return None
         _, cells = parsed

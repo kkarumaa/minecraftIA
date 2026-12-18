@@ -176,3 +176,62 @@ class RetryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GoalPerformerTests(unittest.TestCase):
+    """Chemin réel : un but (``goal_performer``) rencontre ``hotbar_full`` puis relance avec ``free_slot``."""
+
+    def live(self, outcomes, agent=None):
+        live = Bare()
+        live.agent = agent
+        live.memory = SimpleNamespace()
+        live.holds, live.performed = [], []
+        iterator = iter(outcomes)
+
+        def perform(step_id, request, observation, action, internal=False, **kwargs):
+            live.performed.append((step_id, action, internal))
+            return next(iterator)
+
+        def delegate_hold(mission_id, step_id, request, held):
+            live.holds.append((step_id, request, held))
+            return next(iterator)
+        live.perform, live.delegate_hold = perform, delegate_hold
+        live.active = SimpleNamespace(request_id="goal", mission_id="m", step_no=0, step_ids=[],
+                                      run=SimpleNamespace(objective="Tenir la pioche."))
+        return live
+
+    def perform_goal(self, live):
+        return live.goal_performer("hold_item", {"item": "minecraft:diamond_pickaxe"}, object())
+
+    def test_a_goal_meets_hotbar_full_then_retries_with_free_slot_and_succeeds(self):
+        done = {"status": "finished", "result": {"status": "confirmed", "action": HOLD}}
+        live = self.live([finished(refusal()), done])
+        reply = self.perform_goal(live)
+        self.assertEqual(reply["status"], "confirmed", reply)
+        self.assertEqual([step for step, *_ in live.performed], ["goal#1"])
+        step_id, request, held = live.holds[0]
+        self.assertEqual((step_id, request["attempt"], request["sub_mission"]["step"]), ("goal#2", 2, 2))
+        self.assertEqual(held["action"]["args"]["free_slot"], 8)
+        self.assertEqual(live.active.step_ids, ["goal#1", "goal#2"])
+
+    def test_the_structured_refusal_wins_over_the_text(self):
+        slots = ["minecraft:dirt"] * 9
+        result = {**refusal("0 (inconnue)"), "hotbar": {"reason": "hotbar_full", "slots": slots, "selected": 0}}
+        live = self.live([finished(result), {"status": "finished", "result": {"status": "confirmed"}}])
+        self.assertEqual(self.perform_goal(live)["status"], "confirmed")
+        self.assertEqual(live.holds[0][2]["action"]["args"]["free_slot"], 8)
+
+    def test_no_retry_without_candidate_or_on_inventory_full(self):
+        for text in (refusal(" ; ".join(f"{i} (inconnue)" for i in range(9))), refusal(reason="inventory_full")):
+            live = self.live([finished(text)])
+            reply = self.perform_goal(live)
+            self.assertEqual((reply["status"], live.holds), ("refused", []))
+
+    def test_the_goal_retries_are_bounded(self):
+        live = self.live([finished(refusal())] * ManagedSession.MAX_LOCAL_ATTEMPTS)
+        self.assertEqual(self.perform_goal(live)["status"], "refused")
+        self.assertEqual(len(live.holds), ManagedSession.MAX_LOCAL_ATTEMPTS - 1)
+
+    def test_an_uncertain_first_step_is_not_retried(self):
+        live = self.live([{"status": "uncertain", "result": refusal()}])
+        self.assertEqual((self.perform_goal(live)["status"], live.holds), ("uncertain", []))

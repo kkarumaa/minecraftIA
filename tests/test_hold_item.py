@@ -415,6 +415,9 @@ class TestFullHotbar(HoldCase):
         self.assertIn("hotbar_full", result["reason"])
         self.assertIn("free_slot", result["reason"])
         self.assertIn(f"0 {SWORD} ; 1 {SWORD}", result["reason"])
+        # Refus structuré additif (QB2) : les neuf cases traversent l'engine, le texte reste inchangé.
+        self.assertEqual(result["hotbar"]["reason"], "hotbar_full")
+        self.assertEqual(result["hotbar"]["slots"], [SWORD] * 9)
 
     def test_the_chosen_slot_is_freed_then_the_item_is_selected(self):
         self.build(bar=[SWORD, "minecraft:dirt"] + [SWORD] * 7, hidden=range(9), main={14: TORCH}, selected=0)

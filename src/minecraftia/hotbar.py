@@ -219,6 +219,13 @@ def hotbar_summary(hotbar: HotbarReading, inventory=None) -> str:
     return " ; ".join(f"{index} {labels.get(cell, cell)}" for index, cell in enumerate(_hotbar_cells(hotbar, menu)))
 
 
+def hotbar_cells(hotbar: HotbarReading, inventory=None) -> list:
+    """Contenu des neuf cases pour un refus structuré : objet, ``None`` si la case est vide, ``"unknown"`` si elle est
+    illisible (même lecture que ``hotbar_summary``). Pure."""
+    menu = None if inventory is None else _slots(inventory, Interface.INVENTORY)
+    return [None if cell == _EMPTY else cell for cell in _hotbar_cells(hotbar, menu)]
+
+
 def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags=None, inventory=None) -> HoldPlan:
     """Suite d'actions qui met en main principale l'objet voulu (``intent.item``) ou le meilleur outil pour un bloc
     (``intent.for_block``, classé par ``block_tools.rank_tools``). Pure : aucune entrée, aucune lecture.
@@ -343,5 +350,5 @@ def default_free_slot(cells, candidates):
 
 
 __all__ = ["HOTBAR_MENU_OFFSET", "SLOTS", "HoldIntent", "HoldPlan", "HotbarReading", "HotbarSlot",
-           "default_free_slot", "free_slot_candidates", "hotbar_summary", "is_utility_item", "parse_hotbar_refusal",
-           "plan_hold", "read_hotbar"]
+           "default_free_slot", "free_slot_candidates", "hotbar_cells", "hotbar_summary", "is_utility_item",
+           "parse_hotbar_refusal", "plan_hold", "read_hotbar"]

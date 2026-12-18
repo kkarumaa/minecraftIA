@@ -282,6 +282,25 @@ class SubMissionMixin:
             code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", None) or "precondition"
             return {"status": "refused", "reason": str(error), "code": code}
         result = record.get("result") or {}
+        # Barre pleine (``hotbar_full``, QB2) : l'agent local choisit la case à libérer, ``hold_item`` repart avec
+        # ``free_slot`` (borné par ``MAX_LOCAL_ATTEMPTS``, jamais la même case) ; sinon le refus est rendu au but.
+        attempts = []
+        while len(attempts) + 1 < self.MAX_LOCAL_ATTEMPTS and record["status"] != "uncertain":
+            held = self.hotbar_full_retry(result, attempts, getattr(active.run, "objective", ""))
+            if held is None:
+                break
+            attempts.append({"free_slot": held["action"]["args"]["free_slot"]})
+            active.step_no += 1
+            step_id = f"{active.request_id}#{active.step_no}"
+            active.step_ids.append(step_id)
+            retry = {**request, "action": held["action"], "attempt": len(attempts) + 1,
+                     "sub_mission": {"request_id": active.request_id, "step": active.step_no}}
+            try:
+                record = self.delegate_hold(active.mission_id, step_id, retry, held)
+            except Uncertain as error:
+                code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", None) or "precondition"
+                return {"status": "refused", "reason": str(error), "code": code}
+            result = record.get("result") or {}
         return {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
                 "reason": result.get("reason", ""), "code": result.get("code", "")}
 
