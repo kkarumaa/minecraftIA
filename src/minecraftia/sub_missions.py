@@ -33,10 +33,12 @@ from .collect_drops import CollectDropsGoal, CollectSettings
 from .collect_run import CollectRun, announce_collect
 from .crafting_plan import PlanTooLarge, bill_of_materials
 from .engine import ITEM, Stopped
+from .explore import FindGoal, announce_find
 from .goals import (
     ASYNC_POLL,
     CHOICE_ALLOWANCE,
     DEFAULT_MAX_ACTIONS,
+    FindRun,
     GoalRun,
     SmeltGoal,
     agent_choice_decider,
@@ -195,6 +197,12 @@ class SubMissionMixin:
             announce = announce_collect(parsed, settings)
             run = CollectRun(parsed, env, settings=settings, max_actions=DEFAULT_MAX_ACTIONS,
                              max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, FindGoal):  # recherche d'une ressource (lot B du déplacement) : ni recettes ni choix
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_find(parsed)
+            run = FindRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS,
+                          max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         snapshot = remaining_cook = None
         if isinstance(parsed, SmeltGoal) and parsed.resume is not None:

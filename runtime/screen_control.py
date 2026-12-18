@@ -76,6 +76,7 @@ from minecraftia.engine import (
     inventory_view,
     same_evidence,
 )
+from minecraftia.explore import scan_plan
 from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_cells, hotbar_summary, plan_hold
 from minecraftia.interactions import sleep_blocker
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
@@ -192,8 +193,9 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.88).
 # ``select_hotbar`` (docs/monde-barre-rapide.md, lot C) : simulation seulement.
 # ``hold_item`` (lot D) : simulation seulement, de même.
+# ``scan_area`` (lot B du déplacement, balayage du regard sur place) : simulation seulement.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
-                      "hold_item")
+                      "hold_item", "scan_area")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -205,8 +207,13 @@ SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
 SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
-                               "step_segment", "select_hotbar", "hold_item", "break_block"})
+                               "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area"})
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
+# Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
+# durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
+SCAN_CAPABILITIES = ("scan_area",)
+SCAN_MAX_SECONDS = 90.0
+SCAN_HITS_KEPT = 200
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
@@ -1040,6 +1047,11 @@ class ScreenControl:
         self.walk_calibration = DEFAULT_CALIBRATION
         self._tracker = None
         self.last_walk, self.last_sweep = None, None
+        # Balayage sur place (lot B) : dernier balayage et fluides visés lus (``{case: {"id", "scan"}}``, session
+        # seulement : la carte du terrain ne porte pas de fluide).
+        self.last_scan = None
+        self.fluid_hits = {}
+        self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
         self.placing = None
@@ -1132,7 +1144,8 @@ class ScreenControl:
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item")
-                          else "walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
+                          else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
+                          else "close" in offered))
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -1294,6 +1307,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "step_segment":
             self._step(action, before)
+            return
+        if getattr(action, "label", None) == "scan_area":
+            self._scan_area(action, before)
             return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
@@ -1518,7 +1534,7 @@ class ScreenControl:
         if name == "hold_item":
             self._hold_request(action)
             return None, ()
-        if name in WALK_CAPABILITIES:
+        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -1617,6 +1633,11 @@ class ScreenControl:
             return
         if action.label == "hold_item":
             self._hold_proven(after)
+            return
+        if action.label == "scan_area":
+            scan = self.last_scan
+            if scan is None or scan.get("status") not in ("done", "partial", "interrupted"):
+                raise Uncertain("Le balayage n'a pas été mené par cette session.")
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -2310,6 +2331,86 @@ class ScreenControl:
                            "seconds": round(time.monotonic() - started, 3)}
         self._journal("verification", "walk_segment", "sweep",
                       f"Balayage à l'arrêt : {looks} regards, {cells} cases observées ({why}).")
+
+    def _scan_area(self, action, before):
+        """``scan_area`` : regard tourné vers chaque direction du plan (``explore.scan_plan`` depuis le lacet lu), par
+        ``look_by`` (même circuit que ``target``), puis une lecture réduite (sonde intégrée à la carte du terrain) et le
+        fluide visé de la lecture complète qui a prouvé le regard (``F3Reading.target_fluid``, jamais deviné). Aucune
+        touche de marche ; le monde n'est pas modifié. Un regard non prouvé ou la borne de durée arrête le balayage
+        proprement (``partial``) ; un arrêt d'urgence ou une perte de focus (``InputAborted``) remonte après
+        journalisation (``interrupted``)."""
+        self._internal_request(action)
+        self.scans += 1
+        number = self.scans
+        plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
+        started = time.monotonic()
+        state = {"scan": number, "status": "running", "step": action.quantity, "band": action.kind,
+                 "planned": len(plan), "looks": 0, "reads": 0, "cells": 0, "blocks": {}, "fluids": [],
+                 "reason": "done"}
+        self.last_scan = state
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+
+        def stop(status, reason):
+            state["status"], state["reason"] = status, reason
+
+        try:
+            for yaw, pitch in plan:
+                if time.monotonic() - started > SCAN_MAX_SECONDS:
+                    stop("partial", "time_bound")
+                    break
+                try:
+                    look = self.look_by(to=(yaw, pitch))
+                except InputAborted:
+                    raise
+                except (InputRefused, Uncertain) as error:
+                    stop("partial", f"look: {error}")
+                    break
+                if look.status != "aligned":
+                    stop("partial", f"look_{look.status}")
+                    break
+                state["looks"] += 1
+                self._scan_fluid(state, number)
+                self._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
+                try:
+                    reading = self._tracker.read()
+                except Uncertain:
+                    continue  # une sonde illisible ou incohérente n'apprend rien
+                state["reads"] += 1
+                if not reading.usable:
+                    continue
+                try:
+                    state["cells"] += len(self.terrain.record(reading, time.time(), eye_height=STANDING_EYE))
+                except Uncertain:
+                    continue
+                target, block = reading.target_block, reading.target_id
+                if target.ok and target.value is not None and block.ok and block.value:
+                    seen = state["blocks"]
+                    if len(seen) < SCAN_HITS_KEPT:
+                        seen.setdefault(block.value, []).append(list(target.value))
+            else:
+                stop("done", "done")
+        except InputAborted as error:
+            stop("interrupted", error.code)
+            raise
+        finally:
+            state["seconds"] = round(time.monotonic() - started, 3)
+            self._journal("verification", "scan_area", state["reason"],
+                          f"Balayage {state['status']} : {state['looks']} regards sur {state['planned']}, "
+                          f"{state['cells']} cases observées, {sum(len(v) for v in state['blocks'].values())} "
+                          f"blocs et {len(state['fluids'])} fluides vus.")
+
+    def _scan_fluid(self, state, number):
+        """Fluide visé lu sur la lecture complète qui a prouvé le dernier regard (``observer.last_read.f3``), seulement
+        s'il est validé (ligne lue, identifiant lu, case sur le rayon) : jamais « aucun fluide »."""
+        read = getattr(self.observer, "last_read", None)
+        fluid = getattr(getattr(read, "f3", None), "target_fluid", None)
+        if fluid is None or not fluid.ok or fluid.value is None:
+            return
+        cell, identifier = fluid.value
+        self.fluid_hits[tuple(cell)] = {"id": identifier, "scan": number}
+        if len(state["fluids"]) < SCAN_HITS_KEPT:
+            state["fluids"].append({"block": list(cell), "id": identifier})
 
     def read_smelt_status(self):
         """Lecture seule demandée par ``Engine.query`` : ``smelt_status`` en dictionnaire."""
