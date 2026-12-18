@@ -82,6 +82,7 @@ from minecraftia.level_time import LevelTimeError, read_level_time, written_leve
 from minecraftia.menu_roles import slot_state
 from minecraftia.navigation import Action, angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
+from minecraftia.route import drop_clear
 from minecraftia.screen_actions import (
     Decision,
     Effect,
@@ -153,7 +154,7 @@ from minecraftia.screen_target import (
     aim_at_block,
 )
 from minecraftia.screen_text import TemplateGlyphReader
-from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
+from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, check_rise, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import FocusLost, IdentityConfig, Uncertain
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
@@ -2251,13 +2252,27 @@ class ScreenControl:
             self._sweep(heading((position[0], position[2]), end))
 
     def _step(self, action, before):
-        """``step_segment`` : marche d'un bloc vers la colonne voisine (montée par saut ou descente), regard tourné vers
-        l'arrivée par ``look_by`` puis ``ScreenWalker.step`` ; preuve par lecture complète (``prove_step``)."""
+        """``step_segment`` : marche vers la colonne voisine (montée d'un bloc par saut, ou descente de 1 à
+        ``MAX_DROP`` blocs), regard tourné vers l'arrivée par ``look_by`` puis ``ScreenWalker.step`` ; preuve par
+        lecture complète (``prove_step``). Une chute de plus d'un bloc n'est tentée que si la carte de la session la
+        prouve (``route.drop_clear`` : arrivée praticable, cases de chute vides) ; sinon refus sans entrée
+        (``drop_too_high``, ``drop_unproven``)."""
         self._internal_request(action)
         self.last_walk, self.last_sweep = None, None
         position = before.reading.position
         end = (action.target[0], action.target[2])
         rise = round(action.target[1] - position[1])
+        try:
+            check_rise(rise)
+        except Uncertain as error:
+            raise InputRefused("drop_too_high" if rise < 0 else "walk_refused", str(error)) from error
+        if rise < -1:
+            start = (math.floor(position[0]), round(position[1]), math.floor(position[2]))
+            arrival = (math.floor(action.target[0]), round(action.target[1]), math.floor(action.target[2]))
+            why = drop_clear(self.terrain, start, arrival)
+            if why is not None:
+                raise InputRefused("drop_too_high" if why == "drop_too_high" else "drop_unproven",
+                                   f"{why}: chute de {-rise} blocs non prouvée par la carte.")
         look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH))
         if look.status != "aligned":
             if look.impulses == 0:

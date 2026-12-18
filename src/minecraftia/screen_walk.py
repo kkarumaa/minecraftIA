@@ -12,7 +12,15 @@ import math
 from dataclasses import dataclass
 
 from .state import Uncertain
-from .terrain import PLAYER_HALF_WIDTH, floor_level, same_floor
+from .terrain import (
+    FLOOR_TOLERANCE,
+    MAX_DROP,
+    PLAYER_HALF_WIDTH,
+    SOLID,
+    floor_level,
+    partial_height,
+    same_floor,
+)
 
 STANDING, SNEAKING = "standing", "sneaking"
 SNEAK_EYE = 1.27
@@ -106,17 +114,29 @@ def swept_columns(start, end):
 
 def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=0.5):
     """Mode de marche du tronçon (DP3) d'après la carte : chaque case que le corps couvre le long de la ligne doit être
-    praticable (sinon ``Uncertain`` : ``hole_on_path``, ``blocked_on_path`` ou ``unknown_ground``). Debout seulement si
-    les cases au-delà de l'arrivée, jusqu'à la glissade debout plus ``margin``, sont praticables ; accroupi sinon."""
+    praticable (sinon ``Uncertain`` : ``hazard_on_path``, ``hole_on_path``, ``blocked_on_path`` ou ``unknown_ground``).
+    Debout seulement si les cases au-delà de l'arrivée, jusqu'à la glissade debout plus ``margin``, sont praticables ;
+    accroupi sinon.
+
+    Départ sur un bloc partiel (pieds au-dessus du plancher, au plus ``PARTIAL_STEP``) : admis seulement si la case
+    du corps au départ est un bloc partiel connu de hauteur connue (lit, tapis) ; sinon (dalle de hauteur inconnue,
+    saut en cours, case inconnue) ``unknown_ground`` : l'appelant marche accroupi."""
     x0, y, z0 = start
-    feet = round(y)
-    if abs(y - feet) > 1e-3:
-        raise Uncertain("unknown_ground: départ hors d'une hauteur entière (dalle, saut).")
+    feet = floor_level(y)
+    if not same_floor(y, feet):
+        raise Uncertain("unknown_ground: départ hors d'un plancher (saut, chute).")
+    if y - feet > 1e-3:
+        cell = terrain.get((math.floor(x0), feet, math.floor(z0)))
+        heights = None if cell is None or cell.state != SOLID or cell.contradictions else partial_height(cell.block)
+        if heights is None or heights[0] != heights[1] or abs(heights[1] - (y - feet)) > FLOOR_TOLERANCE:
+            raise Uncertain("unknown_ground: départ sur un bloc partiel de hauteur inconnue (dalle) ou hors d'une "
+                            "hauteur entière.")
     length = math.dist((x0, z0), end)
     ux, uz = (end[0] - x0) / length, (end[1] - z0) / length
     states = {(cx, cz): terrain.classify((cx, feet, cz)) for cx, cz in sorted(swept_columns(start, end))}
-    for wanted, reason in (("hole", "hole_on_path"), ("blocked", "blocked_on_path"), ("unknown", "unknown_ground")):
-        for (cx, cz), state in states.items():  # un trou connu l'emporte sur une case inconnue voisine
+    for wanted, reason in (("hazard", "hazard_on_path"), ("hole", "hole_on_path"), ("blocked", "blocked_on_path"),
+                           ("unknown", "unknown_ground")):
+        for (cx, cz), state in states.items():  # un danger, puis un trou connu, l'emportent sur une case inconnue
             if state == wanted:
                 raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
     beyond = _sweep(x0, z0, ux, uz, length, length + calibration.glide + margin)
@@ -295,6 +315,16 @@ def prove_segment(segment, released, final, *, limits=DEFAULT_WALK_LIMITS, zone_
 UP, DOWN = 1, -1
 
 
+def check_rise(rise):
+    """Dénivelé d'une marche : ``UP`` (montée d'un bloc, jamais plus) ou une descente de 1 à ``MAX_DROP`` blocs.
+    ``Uncertain`` (``drop_too_high`` au-delà de la chute bornée) sinon."""
+    if type(rise) is not int or rise == 0 or rise > UP:
+        raise Uncertain("Marche : montée d'un bloc ou descente attendue.")
+    if rise < -MAX_DROP:
+        raise Uncertain(f"drop_too_high: descente de {-rise} blocs au-delà de la chute bornée ({MAX_DROP}).")
+    return rise
+
+
 @dataclass(frozen=True)
 class StepLimits:
     max_seconds: float = 2.5  # montée mesurée : 0,4 s jusqu'à l'atterrissage ; descente : 0,25 s jusqu'au relâchement
@@ -326,12 +356,12 @@ def edge_distance(start, end):
 
 
 class StepMonitor:
-    """Décision à chaque lecture pendant une marche d'un bloc : ensemble ``{"forward", "jump"}`` des touches à garder,
-    ou un motif de relâchement (``arrived`` ou une condition d'arrêt) dans ``self.reason``."""
+    """Décision à chaque lecture pendant une marche (montée d'un bloc ou descente bornée par ``MAX_DROP`` : la
+    hauteur lue doit rester entre l'arrivée prévue et le départ) : ensemble ``{"forward", "jump"}`` des touches à
+    garder, ou un motif de relâchement (``arrived`` ou une condition d'arrêt) dans ``self.reason``."""
 
     def __init__(self, segment, rise, started_at, *, limits=DEFAULT_STEP_LIMITS, zone_ok=None):
-        if rise not in (UP, DOWN):
-            raise Uncertain("Marche d'un bloc : montée ou descente attendue.")
+        check_rise(rise)
         self.segment, self.rise, self.started_at, self.limits, self.zone_ok = segment, rise, started_at, limits, zone_ok
         self.y0 = segment.start[1]
         self.release_at = edge_distance(segment.start, segment.end) + PLAYER_HALF_WIDTH - limits.drop_lead
@@ -352,7 +382,7 @@ class StepMonitor:
         self.last_seen, self.last = reading.captured_at, reading
         position = reading.position.value
         dy = position[1] - self.y0
-        low, high = (-limits.landed, limits.apex) if self.rise == UP else (-1 - limits.landed, limits.landed)
+        low, high = (-limits.landed, limits.apex) if self.rise == UP else (self.rise - limits.landed, limits.landed)
         if not low <= dy <= high:
             return self._stop("y_changed")
         progress, lateral = self.segment.along(position)
@@ -379,9 +409,11 @@ class StepMonitor:
 
 
 def prove_step(segment, rise, released, final, *, limits=DEFAULT_WALK_LIMITS, zone_ok=None, **extra):
-    """Preuve d'une marche d'un bloc sur la position finale d'une lecture distincte après l'arrêt constaté :
-    ``proven`` si les pieds sont à la hauteur d'arrivée dans la colonne visée ; ``stopped`` s'ils sont à la hauteur de
-    départ sans avoir quitté la colonne de départ (effet connu) ; ``uncertain`` sinon."""
+    """Preuve d'une marche (montée d'un bloc, descente de 1 à ``MAX_DROP``) sur la position finale d'une lecture
+    distincte après l'arrêt constaté : ``proven`` si les pieds sont à la hauteur d'arrivée prévue (``rise``) dans la
+    colonne visée ; ``stopped`` s'ils sont à la hauteur de départ sans avoir quitté la colonne de départ (effet
+    connu) ; ``uncertain`` sinon (dont une chute plus haute que prévue)."""
+    check_rise(rise)
     start = segment.start
     if final is None:
         return SegmentResult("uncertain", "unreadable", start, segment.end, None, STANDING, released=released, **extra)

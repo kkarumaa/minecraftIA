@@ -68,6 +68,13 @@ from .state import Uncertain
 
 MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
 MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
+# Repli borné d'une approche (lot A du déplacement) : au plus ``MAX_APPROACH_SETBACKS`` pas sans avance ou écartés de
+# l'arrivée prévue (chacun suivi d'une replanification depuis la position lue), et au plus ``MAX_APPROACH_MOVES`` pas
+# en tout, par approche d'une même station ; au-delà, ``path_blocked`` avec la dernière position lue.
+MAX_APPROACH_SETBACKS = 4
+MAX_APPROACH_MOVES = 40
+APPROACH_STEPS = ("target", "walk_segment", "step_segment")  # pas d'une même approche (visée refusée comprise)
+APPROACH_DEVIATION = 0.5  # blocs horizontaux entre la position lue et l'arrivée prévue : au-delà, pas écarté
 
 DEFAULT_MAX_ACTIONS = 80
 DEFAULT_MAX_SECONDS = 1800.0
@@ -1096,15 +1103,31 @@ class GoalRun:
     def _approach(self, reading, block, kind):
         """Hors de portée, sur un backend qui offre ``walk_segment`` (N3 du déplacement) : un pas vers une colonne à
         portée de la station. Avec la carte du terrain : itinéraire (``route.next_move``), tronçon en ligne droite ou
-        marche d'un bloc si le backend offre ``step_segment`` ; sans carte : ligne droite (``approach_column``). Deux
-        pas confirmés de suite sans avance (un seul sans carte) arrêtent le but ``path_blocked``."""
+        marche (montée d'un bloc, descente bornée) si le backend offre ``step_segment`` ; sans carte : ligne droite
+        (``approach_column``). Deux pas confirmés de suite sans avance (un seul sans carte) arrêtent le but
+        ``path_blocked``.
+
+        Repli borné (lot A) : chaque pas sans avance ou écarté de l'arrivée prévue (position lue à plus de
+        ``APPROACH_DEVIATION`` bloc du centre de la colonne visée) est un écart ; l'itinéraire suivant repart toujours
+        de la position lue, sur la carte complétée. Au-delà de ``MAX_APPROACH_SETBACKS`` écarts ou de
+        ``MAX_APPROACH_MOVES`` pas pour la même station, ``path_blocked`` avec la dernière position lue. Le compte
+        repart à zéro pour une autre station, ou quand une autre action qu'une visée ou un pas (ouverture, transfert…)
+        a eu lieu depuis le dernier pas."""
         start = reading.position
         terrain = getattr(self.env, "terrain", None)
+        tally = getattr(self, "_approach_tally", None)
+        if tally is None or tally["block"] != tuple(block) or any(
+                step.get("n", 0) > tally["actions"] and step.get("name") not in APPROACH_STEPS for step in self.steps):
+            tally = {"block": tuple(block), "moves": 0, "setbacks": 0, "actions": self.actions}
+        self._approach_tally = tally
+        if tally["moves"] >= MAX_APPROACH_MOVES:
+            raise _Stop("blocked", "path_blocked", station=kind, position_reached=list(start),
+                        approach_moves=tally["moves"], approach_setbacks=tally["setbacks"])
         name = "walk_segment"
         try:
             if terrain is None:
                 args = {"to": list(approach_column(start, block))}
-            else:  # carte du terrain : itinéraire qui évite trous et obstacles connus (DP2), marches d'un bloc
+            else:  # carte du terrain : itinéraire qui évite trous, obstacles et dangers connus (DP2), marches
                 zone = getattr(self.env.config, "zone", None)
                 contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
                 steps = getattr(self.env, "step_offered", None)
@@ -1113,14 +1136,25 @@ class GoalRun:
                 args = {"to": to}
         except Uncertain as error:
             raise _Stop("blocked", "not_in_position", station=kind, needed=name, detail=str(error)) from error
+        tally["moves"] += 1
         try:
             self.act(name, args)
         except _Stop as stop:
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
                 raise _Stop("blocked", "not_in_position", station=kind, needed=name, **stop.evidence) from stop
             raise
+        tally["actions"] = self.actions
         after = self.read(self.env.observe).reading.position
-        if math.hypot(after[0] - start[0], after[2] - start[2]) >= MIN_APPROACH_PROGRESS:
+        planned = args["to"]
+        goal_x, goal_z = (planned[0], planned[1]) if len(planned) == 2 else (planned[0], planned[2])
+        deviated = math.hypot(after[0] - (goal_x + 0.5), after[2] - (goal_z + 0.5)) > APPROACH_DEVIATION
+        progressed = math.hypot(after[0] - start[0], after[2] - start[2]) >= MIN_APPROACH_PROGRESS
+        if not progressed or deviated:
+            tally["setbacks"] += 1
+            if terrain is not None and tally["setbacks"] > MAX_APPROACH_SETBACKS:
+                raise _Stop("blocked", "path_blocked", station=kind, position_reached=list(after),
+                            approach_moves=tally["moves"], approach_setbacks=tally["setbacks"])
+        if progressed:
             self.stalled = 0
             return
         # Sans avance : un obstacle appris par la carte peut ouvrir un autre itinéraire ; deux fois de suite, arrêt.

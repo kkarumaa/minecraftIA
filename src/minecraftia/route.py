@@ -1,10 +1,11 @@
 """Itinéraire vers une station sur la carte du terrain (DP2 du déplacement, docs/deplacement.md). Pur : aucune lecture,
 aucune entrée.
 
-A* sur les cases des pieds ``(x, y, z)`` : une colonne connue comme trou ou obstacle est évitée, une colonne inconnue
-est permise (le tronçon y passera accroupi) mais coûte plus ; une marche d'un bloc (montée par saut, descente) relie
-deux hauteurs voisines quand la carte la prouve. Seul le **prochain pas** est rendu : le but relit la position et la
-carte après chaque pas et replanifie.
+A* sur les cases des pieds ``(x, y, z)`` : une colonne connue comme trou, obstacle ou danger est évitée, une colonne
+inconnue est permise (le tronçon y passera accroupi) mais coûte plus ; une marche relie deux hauteurs voisines quand la
+carte la prouve : montée d'un bloc (saut), descente de 1 à ``MAX_DROP`` blocs (chute bornée, cases de chute connues
+vides, arrivée connue praticable). Les escaliers naturels s'enchaînent marche après marche. Seul le **prochain pas**
+est rendu : le but relit la position et la carte après chaque pas et replanifie.
 """
 
 import heapq
@@ -14,12 +15,17 @@ from .approach import APPROACH_REACH, SEGMENT_MAX, SEGMENT_MIN
 from .interactions import near
 from .screen_walk import swept_columns
 from .state import Uncertain
-from .terrain import SOLID, STANDING_EYE, floor_level, same_floor, traversed
+from .terrain import EMPTY, MAX_DROP, SOLID, STANDING_EYE, floor_level, same_floor, traversed
 
 STEP_COST = 2.0  # une marche d'un bloc : une action de plus, plus lente qu'un pas à plat
+DROP_COST = 1.0  # par bloc de chute au-delà du premier (préférer une descente douce à une chute)
 UNKNOWN_COST = 1.5  # une colonne inconnue coûte plus qu'une colonne connue praticable (marche accroupie, découverte)
-ROUTE_RADIUS = 32  # colonnes : rayon de recherche autour du départ
-ROUTE_MAX_NODES = 6000
+# Rayon de recherche autour du départ (colonnes) et plafond de nœuds : 64 colonnes couvrent le diamètre d'une zone de
+# 32 blocs de rayon, ou le rayon d'une zone de 64 depuis son origine (``Config.load`` borne aujourd'hui le rayon à 20) ;
+# 30 000 nœuds couvrent les 16 641 colonnes d'un tel carré sur plusieurs hauteurs. Mesuré en simulation : trajet de
+# 47 blocs avec relief ≈ 0,1 s ; échec (aucun itinéraire, terrain inconnu autour) ≈ 0,7 s.
+ROUTE_RADIUS = 64
+ROUTE_MAX_NODES = 30_000
 NEIGHBOURS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
 
@@ -61,17 +67,43 @@ def _solid(terrain, key):
     return cell is not None and cell.state == SOLID and cell.contradictions == 0
 
 
+def drop_clear(terrain, start, to):
+    """Motif de refus d'une descente de ``start`` (case des pieds ``(x, y, z)``) vers ``to`` (case des pieds à
+    l'arrivée, colonne voisine), ou ``None`` si la carte la prouve : chute d'au plus ``MAX_DROP`` blocs, colonne
+    d'arrivée connue praticable, cases que le corps traverse en tombant connues vides (pas seulement « non pleines »),
+    case au-dessus de la tête à la hauteur de départ non connue pleine. Motifs : ``drop_too_high``, ``unknown_ground``,
+    ``hazard_on_path``, ``blocked_on_path``."""
+    drop = start[1] - to[1]
+    if drop < 1:
+        return None
+    if drop > MAX_DROP:
+        return "drop_too_high"
+    state = terrain.classify(to)
+    if state == "hazard":
+        return "hazard_on_path"
+    if state != "walkable":
+        return "unknown_ground"
+    x, z = to[0], to[2]
+    if _solid(terrain, (x, start[1] + 1, z)):
+        return "blocked_on_path"
+    for level in range(to[1] + 2, start[1] + 1):  # du dessus de la tête à l'arrivée jusqu'aux pieds au départ
+        cell = terrain.get((x, level, z))
+        if cell is None or cell.state != EMPTY or cell.contradictions:
+            return "unknown_ground"
+    return None
+
+
 def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, max_length=SEGMENT_MAX,
               radius=ROUTE_RADIUS, max_nodes=ROUTE_MAX_NODES, steps=True, arrive=None):
     """Prochain pas vers une colonne d'où ``block`` est à portée : ``("walk_segment", [x, z])`` (ligne droite à la même
     hauteur, le point dégagé le plus lointain) ou ``("step_segment", [x, y, z])`` (colonne voisine de côté, un bloc plus
-    haut ou plus bas ; ``steps`` les permet).
+    haut, ou de 1 à ``MAX_DROP`` blocs plus bas ; ``steps`` les permet).
 
     Montée : le bloc de la marche est connu plein, le corps passe au-dessus (cases non connues pleines), la case
-    au-dessus de la tête au départ n'est pas connue pleine. Descente : la colonne d'arrivée est connue praticable un
-    bloc plus bas (jamais une chute dans l'inconnu). ``terrain`` : ``TerrainMap`` ; ``contains`` : ``(x, y, z) ->
-    bool``, arrivées permises (zone de la session). ``Uncertain`` : départ hors d'une hauteur entière, aucun itinéraire
-    sur la carte (``no_route``), ou aucun tronçon dégagé vers le premier point.
+    au-dessus de la tête au départ n'est pas connue pleine. Descente : ``drop_clear`` (colonne d'arrivée connue
+    praticable, cases de chute connues vides ; jamais une chute dans l'inconnu). ``terrain`` : ``TerrainMap`` ;
+    ``contains`` : ``(x, y, z) -> bool``, arrivées permises (zone de la session). ``Uncertain`` : départ hors d'une
+    hauteur entière, aucun itinéraire sur la carte (``no_route``), ou aucun tronçon dégagé vers le premier point.
 
     ``arrive`` (facultatif) : ``(x, y, z) -> bool`` sur le centre d'une colonne d'arrivée (``y`` : hauteur des pieds) ;
     remplace le critère « ``block`` à portée et visible » et permet de se tenir dans la colonne de ``block`` (objets
@@ -118,9 +150,11 @@ def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, 
             if (_solid(terrain, (nx, level, nz)) and state(up) in ("walkable", "unknown") and allowed(up)
                     and not _solid(terrain, (cx, level + 2, cz))):
                 yield up, STEP_COST
-            down = (nx, level - 1, nz)
-            if state(down) == "walkable" and not _solid(terrain, (nx, level + 1, nz)) and allowed(down):
-                yield down, STEP_COST
+            for drop in range(1, MAX_DROP + 1):
+                down = (nx, level - drop, nz)
+                if allowed(down) and drop_clear(terrain, node, down) is None:
+                    yield down, STEP_COST + DROP_COST * (drop - 1)
+                    break  # la première hauteur praticable porte le joueur : il ne tombe pas plus bas
 
     def goal(node):
         if arrive is not None:
@@ -179,4 +213,4 @@ def _astar(origin, neighbours, goal, estimate, max_nodes):
     return None
 
 
-__all__ = ["next_column", "next_move", "visible"]
+__all__ = ["drop_clear", "next_column", "next_move", "visible"]
