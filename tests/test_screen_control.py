@@ -1631,6 +1631,72 @@ class TestLook(LookCase):
         self.assertEqual((third.status, third.reason, third.impulses), ("refused", "raw_input_not_delivered", 0))
         self.assertEqual(len(self.moves()), 2)
 
+    def drop_first_move(self):
+        """Client qui ignore le premier mouvement relatif reçu (après la fermeture d'un écran, constaté en 10.103)."""
+        dropped = []
+
+        def game(event):
+            if event[0] == "move" and not dropped:
+                dropped.append(event)
+                return
+            self.camera(event)
+        self.desktop.on_input = game
+        return dropped
+
+    def test_without_priming_a_dropped_first_move_leaves_the_look_unverified(self):
+        self.build()
+        self.drop_first_move()
+        result = self.control.look_by(3.0, 0.0)
+        self.assertEqual((result.status, result.reason), ("unverified", "raw_input_not_delivered"))
+
+    def test_priming_absorbs_the_dropped_first_move_then_the_look_is_proven(self):
+        self.build(prime_mouse=True)
+        dropped = self.drop_first_move()
+        result = self.control.look_by(3.0, 0.0)
+        self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"), result)
+        self.assertEqual(dropped, [("move", 1, 0)])  # l'amorce d'un count, perdue sans dommage
+        self.assertEqual(result.impulses, 1)  # l'amorce ne compte pas comme une impulsion de regard
+        self.assertEqual([e.reason for e in self.control.journal if e.kind == "prime"], ["mouse_prime"])
+        self.assertAlmostEqual(self.camera.yaw, -87.0, delta=0.5)
+        self.assertEqual(self.control.aim.undelivered, 0)
+        self.assertEqual(self.desktop.down, set())
+
+    def test_a_delivered_prime_is_harmless_the_target_stays_the_one_of_the_call(self):
+        self.build(prime_mouse=True)
+        result = self.control.look_by(3.0, 0.0)
+        self.assertEqual((result.status, result.reason), ("aligned", "within_tolerance"), result)
+        self.assertEqual(self.camera.moves[0], (1, 0))
+        self.assertAlmostEqual(self.camera.yaw, -87.0, delta=0.5)  # cible relative à l'orientation d'avant l'amorce
+
+    def test_priming_happens_once_then_again_only_after_a_screen_was_read(self):
+        self.build(prime_mouse=True)
+        self.control.look_by(3.0, 0.0)
+        self.control.look_by(-3.0, 0.0)
+        primes = [e for e in self.control.journal if e.kind == "prime"]
+        self.assertEqual(len(primes), 1)
+        self.control.observer.last_menu_seq = self.control.observer.last_read.observation.seq  # un menu a été lu
+        self.control.look_by(3.0, 0.0)
+        self.assertEqual(len([e for e in self.control.journal if e.kind == "prime"]), 2)
+
+    def test_a_menu_read_by_the_adapter_records_its_sequence(self):
+        self.build()
+        self.assertIsNone(self.bench.adapter.last_menu_seq)
+        self.control.look_by(3.0, 0.0)
+        self.assertIsNone(self.bench.adapter.last_menu_seq)  # vue de jeu seulement
+
+    def test_a_prime_interrupted_by_f8_raises_and_releases_everything(self):
+        self.build(prime_mouse=True)
+
+        def stop_on_first_move(event):
+            if event[0] == "move":
+                self.desktop.stop_file = True
+            self.camera(event)
+        self.desktop.on_input = stop_on_first_move
+        with self.assertRaises(InputStopped):
+            self.control.look_by(3.0, 0.0)
+        self.assertEqual(self.desktop.down, set())
+        self.assertEqual([e.reason for e in self.control.journal if e.kind == "aborted"][:1], ["stopped"])
+
     def test_unreadable_f3_refuses_the_look_without_any_input(self):
         self.build()
         self.bench.fixture = fx.world_scene(LOOK_SPEC, f3=False)

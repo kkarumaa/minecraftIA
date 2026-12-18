@@ -383,6 +383,13 @@ def decide_move(report, profile, calibration, target, *, now, limits=DEFAULT_AIM
                         expectation, dx, dy, remaining)
 
 
+def mouse_prime(profile, *, input_limits=DEFAULT_LIMITS):
+    """Plan d'amorce de la souris : un mouvement d'un count en lacet, sans preuve attendue. Après la fermeture d'un
+    écran (inventaire, chat) ou au début d'une session, le client Minecraft peut ignorer ou fausser le premier
+    mouvement relatif (constaté en direct, 10.103) ; l'amorce l'absorbe avant un regard prouvé."""
+    return plan_smooth_look(1, 0, profile=profile, limits=input_limits)
+
+
 def after_look_input(expectation, *, ended_at, settle=0.0):
     """Impulsion émise (même partiellement) : la preuve ne vaut que pour des trames postérieures à la fin."""
     if (not isinstance(expectation, LookExpectation) or type(ended_at) not in (int, float)

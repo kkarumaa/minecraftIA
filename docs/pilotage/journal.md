@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Essais en jeu de la pose (10.103) et du cassage (10.102)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), coordinateur et opérateur des essais, sur `main` (`9fa7efa`), avec l'accord du joueur (« Lancer les essais »).
+- **Objectif de la session** — Jouer en jeu les procédures 10.103 (pose avec le dessin des icônes) et 10.102 (outils, blocs de début de partie, récolte) fusionnées par les chantiers.
+- **Réalisé** — Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE). 10.103 jouée en entier (QP2b en partie) ; 10.102 étapes 1 à 9 et 12. Résultats détaillés dans `execution-ecran.md`. Trois corrections, avec leurs tests : amorce de la souris après un écran (`ScreenControl.prime_mouse`, `ScreenAdapter.last_menu_seq`, `screen_aim.mouse_prime`) ; `inspect_block` inscrit le bloc prouvé dans `TerrainMap` (source `probe`) ; relecture unique dans les préconditions du cassage quand la préparation à froid a vieilli la lecture.
+- **Vérifications** — ruff propre ; pytest 5634 tests, 0 échec, 2 ignorés ; compileall OK ; pip check OK ; `git diff --check` propre. En jeu : voir le tableau des résultats de 10.103 et 10.102.
+- **Décisions** — Corrections ci-dessus (etat.md, décisions). Pendant les essais, chaque préparation remet le jour et le temps clair.
+- **Non terminé / blocages** — 10.102 étapes 10 et 11 (`harvest`) : la délégation est refusée tant que l'attente incertaine `b0-200835`, laissée par l'étape 9, n'est pas abandonnée par le joueur. `mc.py abandon` exige la confirmation ABANDONNER, que l'agent n'a pas donnée à la place du joueur. Écarts ouverts listés dans la dette d'etat.md.
+- **Passation** — Après l'abandon par le joueur : rejouer 10.102 étapes 9 à 11 (temps clair), puis traiter les écarts (case non lue après ramassage, dessin d'un outil déplacé par partage, `refilled`, lecture face au ciel). Ensuite, essais 10.101, survie et constructions dans le monde naturel.
+
 ## 2026-12-18 — Monde de qualification naturel `MinecraftIA-Qualification-Nature`
 
 - **Agent / modèle** — Claude Code (Opus 5.5), coordinateur des cinq chantiers (pose, cassage, déplacement, survie, constructions), opérateur pour la préparation du monde.

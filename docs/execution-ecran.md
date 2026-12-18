@@ -1764,7 +1764,7 @@ Puis, si le joueur l’accorde : la même série sur Forge 1.20.1 et sur un serv
 
 ### 10.102 Procédure à jouer sur `main` : outils, blocs de début de partie et récolte d’un arbre
 
-**À jouer** (aucun résultat encore) après la fusion du chantier « Casser, outils et récolte » (2026-12-18). Niveau de preuve actuel : simulation seulement. Conception : [casser](monde-casser.md), [récolter](monde-recolter.md), [barre rapide](monde-barre-rapide.md), [ramasser](monde-ramasser.md).
+**Jouée en partie le 2026-12-18** (étapes 1 à 9 et 12 ; 10 et 11 en attente, voir les résultats) après la fusion du chantier « Casser, outils et récolte » (2026-12-18). Niveau de preuve actuel : simulation seulement. Conception : [casser](monde-casser.md), [récolter](monde-recolter.md), [barre rapide](monde-barre-rapide.md), [ramasser](monde-ramasser.md).
 
 **Cadre.** Minecraft Java 1.20.6 vanilla, solo, instance FTB vanilla, monde `MinecraftIA-Qualification` restauré avant et après chaque série (comparaison IDENTIQUE), F3 affiché, fichier d’arrêt surveillé, F8 à portée. Avec l’accord du joueur pour la mission : préparation par commandes d’opérateur, comme en 10.96 (inventaire vidé, jour, blocs posés à 2 ou 3 blocs du point de départ ; le monde étant plat, l’arbre des étapes 10 et 11 est construit par commandes : tronc de bûches et quelques feuilles). Configuration de test, clé `breaking` : `blocks` = `#minecraft:logs`, `#minecraft:leaves`, `minecraft:dirt`, `minecraft:grass_block`, `minecraft:sand`, `minecraft:gravel`, `minecraft:stone`, `minecraft:coal_ore`, `minecraft:iron_ore` ; `radius` 6 ; `require_drop` selon l’étape. Relever pour chaque étape : réponse complète (champ `break`, `collect`, compte rendu du but), durée, journal de session, et l’état de la mémoire (`break_times`, `drop_outcomes`).
 
@@ -1787,9 +1787,33 @@ Puis, si le joueur l’accorde : la même série sur Forge 1.20.1 et sur un serv
 
 Après la série : comparer les constantes à qualifier (`default_seconds`, `learned_factor`, `settle`, `reach`, `pickup_delay`, `pickup_timeout`, `BREAK_SECONDS` de la récolte) aux mesures et proposer leurs valeurs. Variantes à faire ensuite, séparément : Forge 1.20.1 (bûches et outils de mod, tags lus dans les jars), serveur (latence, `reverted`).
 
+#### Résultats de 10.102 (2026-12-18, `main` après 9fa7efa, avec les corrections ci-dessous)
+
+Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant la série (IDENTIQUE). Moteur appelé par `Engine.propose` dans un processus d'opérateur (étapes 1 à 7, 12), et par `mc.py json --screen` pour `collect` (2, 8, 9). Les temps mesurés comprennent la latence de détection, de 0,1 à 0,2 s environ.
+
+| Étape | Résultat en jeu |
+| --- | --- |
+| 1 | `hold_item {for_block: stone}` : pioche en bois prise dans l'inventaire principal, menu ouvert, lu et refermé, en 3,3 s. Le premier `break_block` de la session était refusé `observation_stale` : la préparation à froid (suiveur, version, tags) vieillissait la lecture au-delà de 0,5 s. **Corrigé** : une seule relecture, sans entrée. |
+| 2 | Pierre cassée en 1,125 s (vanilla 1,15 s). Ramassage enchaîné **`drops_missing`** : la pierre est bien ramassée en case 1, mais la lecture d'inventaire n'identifie pas la case (35 cases lues, 1 non lue), donc rien n'est appris. Écart ouvert. |
+| 3 | Fer à la pioche en bois : refus `no_drop` (données du jeu), sans appui. Pioche en pierre : `holdfor`, puis cassé en 1,36 s. |
+| 4 | Charbon à la pioche en bois en 2,47 s (vanilla 2,25 s). À main nue : terre 0,72 s, herbe 0,84 s, sable 0,98 s, gravier 1,12 s. Charbon à main nue : `still_there` après le budget, refus sûr. À la pelle en bois : sable 0,58 s, gravier 0,64 s, mais avec `require_drop: false`. La pelle, déplacée par `hold_item` (chemin de partage par clics), n'a pas son **dessin appris** : `held_item_unknown`. Écart ouvert. |
+| 5 | Sable sur sable : le premier cassage est prouvé avec le motif `target_changed` et non `refilled`. Le sable tombé est recassé sans difficulté. |
+| 6 | Feuilles à main nue, `require_drop` vrai : deux cassages acceptés (0,48 et 0,53 s). Sans ramassage, « rien » n'est pas appris. |
+| 7 | Hache en bois à 1 de durabilité, sur une bûche : `tool_broken: true`, `held_after: empty`, 1,70 s (vanilla 1,5 s). Dessin de la hache appris pendant `hold_item`. |
+| 8 | `execute` direct hors mission, avec `collect` : ramassage enchaîné `drops_collected`, gain `oak_log: 1` prouvé, plus de `mission_required`. |
+| 9 | Bûche en hauteur : le premier essai a eu lieu sous la pluie (le temps du monde avait tourné). La preuve finale `unreadable` (lectures du cassage illisibles), l'effet `uncertain`, et l'attente est restée en mémoire. `request_reconcile` depuis une autre session ne peut pas conclure (« la caméra a changé »). L'abandon par `mc.py abandon` demande la confirmation du joueur. |
+| 10, 11 | **Non jouées** : la délégation `harvest` est refusée tant que l'attente de l'étape 9 n'est pas levée par le joueur (`mc.py abandon … --request-id b0-200835`). |
+| 12 | Inventaire ouvert à la main pendant l'appui sur la pierre : appui relâché (« ligne xyz de F3 absente »), effet `uncertain`, réconciliation `uncertain` (menu masqué), aucun second appui, aucune touche restée enfoncée. |
+
+Autres constats :
+
+- Le monde de qualification fait tourner le temps et la météo. Pendant la série, la nuit, la pluie et un marchand ambulant sont arrivés. La préparation remet désormais `/time set 1000` et `/weather clear`.
+- Face à une herbe toute proche, la longue liste de tags F3 déborde et `target_block` devient illisible : l'observation refuse de démarrer, ce qui est sûr.
+- Les messages d'erreur du protocole JSON arrivent avec des accents remplacés quand la sortie de `mc.py json` est lue en UTF-8 sous Windows. À vérifier : encodage de la sortie standard.
+
 ### 10.103 Procédure à jouer sur `main` : refaire la pose (10.100) avec le dessin des icônes
 
-**Non jouée** (rédigée le 2026-12-18 par le chantier « Poser des blocs », simulation seulement). À jouer sur `main` après la fusion, avec l'accord du joueur : Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE attendu), échelle 4, configuration de 10.100 (`placing {blocks [minecraft:oak_log, minecraft:cobblestone], radius 6}`), fichier d'arrêt prêt. Outils d'opérateur locaux de 10.100 (ignorés par Git) : préparation de l'inventaire et essai de pose, configuration de pose de la qualification. Préparation de l'inventaire : 4 bûches de chêne en case 0, de la pierre taillée (`cobblestone`) dans l'inventaire principal (pas dans la barre), un établi posé à portée.
+**Jouée le 2026-12-18** (résultats à la fin de la section ; rédigée le même jour par le chantier « Poser des blocs »). À jouer sur `main` après la fusion, avec l'accord du joueur : Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE attendu), échelle 4, configuration de 10.100 (`placing {blocks [minecraft:oak_log, minecraft:cobblestone], radius 6}`), fichier d'arrêt prêt. Outils d'opérateur locaux de 10.100 (ignorés par Git) : préparation de l'inventaire et essai de pose, configuration de pose de la qualification. Préparation de l'inventaire : 4 bûches de chêne en case 0, de la pierre taillée (`cobblestone`) dans l'inventaire principal (pas dans la barre), un établi posé à portée.
 
 | Étape | Action | Ce qu'il faut mesurer ou constater |
 | --- | --- | --- |
@@ -1804,3 +1828,24 @@ Après la série : comparer les constantes à qualifier (`default_seconds`, `lea
 | 8 | QP2b, appuis de forme partielle ([monde-poser.md](monde-poser.md), QP2b) : porte (basse et haute, fermée et ouverte, deux charnières), trappe (basse, haute, ouverte), portillon (dans un mur ou non), bouton (sol, mur, plafond), levier, enclume, table d'enchantement, tailleur de pierre, lit (tête et pied). Lecture seule d'abord, puis une pose accroupie par famille. | Propriétés lues dans F3 (ensemble et ordre exacts des noms, tags toujours après, couleur réelle de `true` estimée à (84, 252, 84)), en lecture complète et réduite. Côté réel de chaque boîte (centre de face visé confirmé par F3). Case posée = voisine par la face touchée (face intérieure d'une porte fermée, dessus d'une trappe basse, d'un lit, d'une table d'enchantement, face avant d'un bouton). Accroupi : rien ne s'ouvre, ne bascule ni ne s'enfonce, état de l'appui inchangé. Marge `face_margin` (0,1) contre un bouton et le dessus d'un levier, refus attendu contre la tranche d'une porte. Visée provisoire contre une trappe fermée au sol vue depuis la case voisine. Hauteur des yeux accroupi. |
 
 À consigner pour chaque étape : `main` utilisé (commit), réponse JSON, journal du moteur (motifs), durée, état du monde (IDENTIQUE après restauration). Toute fausse identification par le dessin est un **arrêt** de la série : la signaler et ne pas continuer les poses.
+
+#### Résultats de 10.103 (2026-12-18, `main` après 9fa7efa, avec les corrections ci-dessous)
+
+Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant la série (IDENTIQUE), échelle 4, `placing {blocks [oak_log, cobblestone], radius 6}`, `start_anywhere`. Capacités appelées par `Engine.propose` (`internal=True` pour `hold_item` et `inspect_block`), et `place_blocks` par `mc.py json --screen` (`delegate`).
+
+| Étape | Résultat en jeu |
+| --- | --- |
+| 0 | Case 0 inconnue (« aucun dessin d'objet appris »). |
+| 1, 2 | `hold_item {item: oak_log}` confirmé en 1,7 s, dessin appris. Ensuite, en vue de jeu, `oak_log` est identifié par le dessin (« dessin exact »), quantité 4, sur fond de prairie, de ciel et de sol. |
+| 3 | Pose prouvée en 2,4 s (dessus du sol, non accroupi) ; quantité lue 3 ensuite. |
+| 4 | Contre la face sud de l'établi : `sneaked: true`, établi non ouvert, aucune touche restée enfoncée, en 5,8 s. Le dessus de l'établi à 2,5 blocs est refusé `support_obstructed` : aucun regard ne touche ce dessus à la fois debout et accroupi à cette distance. Défaut découvert ici : après `hold_item`, le premier mouvement de souris suivant la fermeture d'un écran (inventaire, chat) est perdu par le client, d'où `raw_input_not_delivered`. **Corrigé** par l'amorce de la souris (`prime_mouse`, voir plus bas). |
+| 5 | `place_blocks` de 3 : deux poses prouvées, arrêt sur la troisième `target_occupied`, compte rendu `placed` / `failed_at` / `remaining`, en 9,1 s. Le refus vient après la visée (rotations émises) mais sans appui d'utilisation. |
+| 6 | `hold_item {item: cobblestone}` depuis l'inventaire principal en 2,2 s : pierre en case 1, dessin appris, pose prouvée. |
+| 7 | Terre et bûche de bouleau (jamais vues dans un menu) restent **inconnues** sur trois fonds ; aucune fausse identification. |
+| 8 | QP2b, sous-ensemble : appui revérifié par `inspect_block`, puis pose accroupie au-dessus, avec le joueur à 0,85 bloc de l'appui. Posés : trappe basse et haute fermées, table d'enchantement, tailleur de pierre, enclume, pied de lit (de 3,9 à 6,7 s). Bouton et levier au sol : refus `support_obstructed`. Dans tous les cas, l'état de l'appui reste inchangé (`execute if block`). Depuis 1,4 bloc, la trappe basse est refusée : la visée provisoire du centre de la case passe au-dessus. Non joués : portes, portillon, boutons et leviers muraux ou au plafond, tête de lit. |
+
+Corrections apportées pendant la série (simulation, puis vérifiées en jeu) :
+
+- **Amorce de la souris** (`ScreenControl.prime_mouse`, actif dans `build_screen_control`). Au premier regard de la session, ou après toute lecture hors vue de jeu (`ScreenAdapter.last_menu_seq`), le moteur émet un mouvement d'un count sans preuve attendue, puis relit F3 avant le regard prouvé. Le plan vient de `screen_aim.mouse_prime`.
+- **`inspect_block` inscrit dans la carte du terrain** le bloc qu'il prouve (source `probe`). La pose suivante connaît ainsi un appui de forme partielle (visée accroupie, puis provisoire).
+- **Cassage** : une relecture si la préparation à froid a vieilli la lecture complète (voir 10.102, étape 1).

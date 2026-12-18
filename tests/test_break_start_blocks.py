@@ -8,6 +8,7 @@ viennent que d'**observations simulées** : le code n'en contient aucun (décisi
 
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -199,6 +200,22 @@ class TestStartBlocks(StartCase):
         self.assertEqual(self.go(STONE)["break"]["expected_drop"], "minecraft:cobblestone")
         self.again(STONE, held=None)  # main nue : les tags ne savent pas, rien d'appris : cassé quand même (fluidité)
         self.assertEqual(self.go(STONE)["break"]["drop"], "unknown")
+
+    def test_a_slow_cold_preparation_reads_once_again_instead_of_refusing(self):
+        # 10.102 : la première préparation d'une session (suiveur, version, tags des jars) vieillissait la lecture
+        # complète au-delà de max_observation_age : refus observation_stale. Une seule relecture, sans entrée.
+        self.start(STONE, "wooden_pickaxe")
+        version, slow = self.control._client_version, []
+
+        def slow_once():
+            if not slow:
+                slow.append(True)
+                time.sleep(self.control.break_limits.max_observation_age + 0.1)
+            return version()
+        self.control._client_version = slow_once
+        result = self.go(STONE)
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(slow, [True])
 
     def test_coal_ore_with_a_wooden_pickaxe(self):
         self.start(COAL_ORE, "wooden_pickaxe")

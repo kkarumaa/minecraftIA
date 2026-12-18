@@ -91,6 +91,10 @@ class ScreenAdapter:
         # ``True`` monde solo, ``False`` serveur, ``None`` inconnu (la pause élargit seulement l'incertitude).
         self.day_clock = DayClock(pause_stops_time=pause_stops_time, mono=self.clock)
         self.last_read: ScreenRead | None = None
+        # Numéro de la dernière lecture hors vue de jeu (menu, chat, interface illisible) : après la fermeture d'un
+        # écran, le client peut ignorer le premier mouvement de souris (constaté en direct, 10.103) ; ``ScreenControl``
+        # amorce alors la souris avant le premier regard.
+        self.last_menu_seq: int | None = None
         self.last_burst: tuple | None = None  # (première, seconde) trame de la dernière lecture
         self.sky_night: SkyRead | None = None  # nuit lue dans le ciel levé, valide ``SKY_VALIDITY`` s (E8.4)
         self._removals = ()
@@ -375,6 +379,8 @@ class ScreenAdapter:
                                    self._thumbnails(read))
         observation = read.observation
         world_view = observation.interface.ok and observation.interface.value is Interface.WORLD
+        if not world_view:
+            self.last_menu_seq = observation.seq
         if (world_view and observation.world.vitals is not None
                 and not any(problem.code in BLOCKING_PROBLEMS for problem in observation.problems)):
             vitals = vitals_dict(observation.world.vitals)

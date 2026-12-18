@@ -125,5 +125,35 @@ class HookTests(unittest.TestCase):
         self.assertTrue(SESSION_QUALIFICATION["inspect_block"].startswith("simulation seulement"))
 
 
+class TerrainRecordTests(unittest.TestCase):
+    """Le bloc prouvé par ``inspect_block`` entre dans la carte du terrain (10.103 étape 8 : appui de forme partielle
+    connu de la pose suivante) ; une issue non prouvée n'y écrit rien."""
+
+    def run_inspect(self, found):
+        from unittest import mock
+
+        import runtime.screen_control as module
+
+        from minecraftia.terrain import TerrainMap
+        stub = SimpleNamespace(terrain=TerrainMap(), last_inspect_report=None, _inspect_request=lambda *a: None,
+                               _journal=lambda *a, **k: None, look_by=None, _place_track=None)
+        action = SimpleNamespace(target=TARGET)
+        with mock.patch.object(module, "inspect_block", lambda *a, **k: found):
+            module.ScreenControl._inspect_block(stub, action, BEFORE)
+        return stub.terrain
+
+    def test_a_solid_cell_with_its_id_is_recorded(self):
+        found = {"target": list(TARGET), "block": "minecraft:oak_trapdoor", "seen": list(TARGET),
+                 "seen_block": "minecraft:oak_trapdoor", "status": "solid"}
+        cell = self.run_inspect(found).get(TARGET)
+        self.assertEqual((cell.state, cell.block, cell.source), ("solid", "minecraft:oak_trapdoor", "probe"))
+
+    def test_occluded_or_empty_outcomes_record_nothing(self):
+        for found in ({"target": list(TARGET), "block": None, "seen": [103, 66, 99], "seen_block": STONE,
+                       "status": "occluded"},
+                      {"target": list(TARGET), "block": None, "seen": None, "seen_block": None, "status": "empty"}):
+            self.assertIsNone(self.run_inspect(found).get(TARGET))
+
+
 if __name__ == "__main__":
     unittest.main()

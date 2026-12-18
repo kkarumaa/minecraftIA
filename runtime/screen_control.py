@@ -130,6 +130,7 @@ from minecraftia.screen_aim import (
     after_look_input,
     decide_move,
     f3_orientation,
+    mouse_prime,
     usable_calibration,
     verify_look,
     wrap_yaw,
@@ -1063,7 +1064,7 @@ class ScreenControl:
 
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
-                 aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
+                 aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE, prime_mouse=False,
                  open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None, instance_dir=None,
                  breaking=None, drop_check=None, break_times=None, tags=None, break_limits=DEFAULT_BREAK_LIMITS,
                  drop_knowledge=None, fighting=None):
@@ -1098,6 +1099,12 @@ class ScreenControl:
         self._lock = None
         self.aim, self.aim_limits, self.aim_path, self.look_settle = aim, aim_limits, aim_path, look_settle
         self.open_settle = open_settle
+        # Amorce de la souris (10.103, constaté en direct) : après la fermeture d'un écran (inventaire, chat) ou au
+        # début de la session, le client ignore le premier mouvement relatif (ou le fausse). ``prime_mouse`` : avant le
+        # premier regard qui suit, un mouvement d'un count sans preuve attendue, puis une relecture de F3 sert de
+        # départ. Une rotation de caméra ne modifie pas le monde : l'amorce ne duplique aucun effet.
+        self.prime_mouse = prime_mouse
+        self._mouse_primed_seq = None  # numéro de lecture après lequel la souris est amorcée (None : jamais)
         self._open_ended_at = None  # entrée d'ouverture émise, première rafale de preuve encore attendue
         self._open_label = "open"  # ``open`` ou ``sleep`` : l'action dont la preuve est attendue
         self.last_click = None  # ``ClickRecord`` du dernier clic émis
@@ -1549,6 +1556,13 @@ class ScreenControl:
         self.last_inspect_report = inspect_block(
             action.target, before, look_to=lambda yaw, pitch: self.look_by(to=(yaw, pitch)), track=self._place_track,
             journal=lambda code, detail: self._journal("decision", "inspect_block", code, detail))
+        # Bloc prouvé par la relecture (case visée = case revérifiée, identifiant lu) : il entre dans la carte du
+        # terrain comme une sonde, pour que la pose suivante connaisse un appui de forme partielle (QP2b : visée
+        # accroupie et visée provisoire d'une trappe, d'un bouton… constaté en 10.103, étape 8).
+        found = self.last_inspect_report
+        if (isinstance(found, dict) and found.get("status") == "solid" and found.get("seen") == list(action.target)
+                and isinstance(found.get("seen_block"), str)):
+            self.terrain.observe(tuple(action.target), SOLID, found["seen_block"], time.time(), "probe")
 
     def inspect_report(self):
         """Issue de la dernière revérification (champ additif ``inspect`` de la réponse), ou ``None``."""
@@ -2000,33 +2014,42 @@ class ScreenControl:
         clé de mesure, ``drop``, source du temps, objet tenu lu, nom de l'objet tenu)`` (nom : identifiant, ``empty``
         ou ``unknown``, voir ``held_name``). ``InputRefused`` sans entrée sinon."""
         target, block = tuple(action.target), action.item
-        read = self._break_read(before)
-        observation, f3 = read.observation, read.f3
-        screen = GAME_VIEW if observation.interface.ok and observation.interface.value is Interface.WORLD else "autre"
-        profile = self.observer.profile
-        reduced_debug = bool(profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True
-                             or any(problem.code == "reduced_debug_info" for problem in f3.problems))
+        # Préparation à froid (première lecture réduite et étalonnage du suiveur, version du client, tags des jars
+        # pour l'objet obtenu) : elle peut vieillir la lecture complète au-delà de ``max_observation_age`` (constaté
+        # en 10.102 : premier cassage d'une session refusé ``observation_stale``). Une seule relecture, sans entrée.
+        for attempt in (0, 1):
+            read = self._break_read(before) if attempt == 0 else self.observer.observe_report()
+            observation, f3 = read.observation, read.f3
+            world = observation.interface.ok and observation.interface.value is Interface.WORLD
+            screen = GAME_VIEW if world else "autre"
+            profile = self.observer.profile
+            reduced_debug = bool(profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True
+                                 or any(problem.code == "reduced_debug_info" for problem in f3.problems))
 
-        def value(field):
-            return field.value if field.ok else None
-        hotbar = getattr(read, "hotbar", None)
-        main_hand = None if hotbar is None else hotbar.main_hand
-        held_known = main_hand is not None and main_hand.ok
-        held = main_hand.value if held_known else None
-        if self._tracker is None:
-            self._tracker = ScreenTracker(self.observer)
-        try:
-            start = self._tracker.read()  # identifiant brut du bloc visé : seule la lecture réduite le porte
-            if not start.usable:  # bande périmée : le suiveur s'étalonne de nouveau, une seule nouvelle tentative
-                start = self._tracker.read()
-        except Uncertain as error:
-            raise InputRefused("target_unreadable", f"Bloc visé illisible (lecture réduite) : {error}") from error
-        seen = value(f3.target_block)
-        target_id = (value(start.target_id) if start.usable and start.target_block.ok and seen is not None
-                     and tuple(start.target_block.value) == tuple(seen) else None)
-        version = self._client_version() or "unknown"
-        self._drop_learned = False  # posé par ``_drop`` : la conclusion vient de l'appris, pas des données du jeu
-        drop = self._drop(block, held, version) if held_known else None
+            def value(field):
+                return field.value if field.ok else None
+            hotbar = getattr(read, "hotbar", None)
+            main_hand = None if hotbar is None else hotbar.main_hand
+            held_known = main_hand is not None and main_hand.ok
+            held = main_hand.value if held_known else None
+            if self._tracker is None:
+                self._tracker = ScreenTracker(self.observer)
+            try:
+                start = self._tracker.read()  # identifiant brut du bloc visé : seule la lecture réduite le porte
+                if not start.usable:  # bande périmée : le suiveur s'étalonne de nouveau, une seule nouvelle tentative
+                    start = self._tracker.read()
+            except Uncertain as error:
+                raise InputRefused("target_unreadable", f"Bloc visé illisible (lecture réduite) : {error}") from error
+            seen = value(f3.target_block)
+            target_id = (value(start.target_id) if start.usable and start.target_block.ok and seen is not None
+                         and tuple(start.target_block.value) == tuple(seen) else None)
+            version = self._client_version() or "unknown"
+            self._drop_learned = False  # posé par ``_drop`` : la conclusion vient de l'appris, pas des données du jeu
+            drop = self._drop(block, held, version) if held_known else None
+            if attempt == 0 and (self.inputs.clock() - observation.captured_at
+                                 > self.break_limits.max_observation_age):
+                continue
+            break
         try:
             check_break(screen=screen, reduced_debug=reduced_debug, position=value(f3.position), yaw=value(f3.yaw),
                         pitch=value(f3.pitch), target_block=seen, target_id=target_id,
@@ -4219,11 +4242,15 @@ class ScreenControl:
                 pending = None
                 if check.effect is not Effect.EXPECTED:
                     return result("unverified", check.code)
+                self._mouse_primed_seq = read.observation.seq  # rotation prouvée : la souris est reçue
             orientation, why = f3_orientation(read)
             if orientation is None:
                 return result("refused", why)
             if target is None:
                 target = (wrap_yaw(orientation[0] + dyaw), orientation[1] + dpitch)
+            if self._mouse_needs_prime(read):
+                self._prime(profile, input_limits, read)
+                continue  # relire F3 : l'orientation d'après l'amorce sert de départ, la cible reste celle de l'appel
             decision = decide_move(read, profile, calibration, target, now=self.observer.clock(), limits=limits,
                                    input_limits=input_limits, measure=impulses == 0)
             self._journal("decision", "look", decision.reason, decision.detail, act=decision.act,
@@ -4252,6 +4279,35 @@ class ScreenControl:
             pending = after_look_input(decision.expectation, ended_at=report.ended_at, settle=self.look_settle)
             self._journal("input", "look", decision.reason, f"{decision.dx} et {decision.dy} counts",
                           at=report.ended_at)
+
+    def _mouse_needs_prime(self, read):
+        """Vrai si ``prime_mouse`` et qu'aucune rotation n'a été reçue depuis le début de la session ou depuis la
+        dernière lecture hors vue de jeu (``ScreenAdapter.last_menu_seq``)."""
+        if not self.prime_mouse:
+            return False
+        primed = self._mouse_primed_seq
+        menu = getattr(self.observer, "last_menu_seq", None)
+        return primed is None or (menu is not None and menu >= primed)
+
+    def _prime(self, profile, input_limits, read):
+        """Un mouvement d'un count (lacet), par le circuit des entrées (focus, arrêt, relâchement), sans preuve
+        attendue : le client peut l'ignorer. Attend ensuite la stabilisation du regard ; la lecture suivante sert de
+        départ. Une interruption remonte (``InputAborted``) comme pour un regard."""
+        plan = mouse_prime(profile, input_limits=input_limits)
+        try:
+            report = self.inputs.run(plan)
+        except InputAborted as error:
+            self._journal("aborted", "look", error.code, f"amorce de la souris ; entrée émise : {error.emitted}")
+            raise
+        self.last_input = report
+        self._mouse_primed_seq = read.observation.seq
+        self._journal("prime", "look", "mouse_prime", "Amorce de la souris : 1 count, sans preuve attendue.",
+                      at=report.ended_at, read_seq=read.observation.seq)
+        clock = getattr(self.observer, "clock", None)
+        delay = self.look_settle
+        if clock is not None:
+            delay = max(delay, report.ended_at + self.look_settle + NOT_BEFORE_MARGIN - clock())
+        self._pause(delay)
 
     def _looked(self, result):
         self.last_look = result
@@ -4385,7 +4441,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
                          fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                          aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, open_settle=OPEN_SETTLE, internal=(),
                          recipe_book=None, breaking=None, drop_check=None, break_times=None, fighting=None,
-                         **observer_options):
+                         prime_mouse=True, **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
     - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
@@ -4418,6 +4474,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
     if source_hwnd is not None and inputs.target.get("hwnd") != source_hwnd:
         raise Uncertain("La fenêtre des entrées doit être celle de la source de trames.")
     control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
+                            prime_mouse=prime_mouse,
                             fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
                             aim_limits=aim_limits, open_settle=open_settle, internal=internal,
                             recipe_book=recipe_book, instance_dir=instance_dir, breaking=breaking,
