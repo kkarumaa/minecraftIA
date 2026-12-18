@@ -39,6 +39,9 @@ RULES = {
     "break_block": ("Casser le bloc visé, autorisé par la session, par un appui maintenu surveillé.", {
         "target": BLOCK,
         "block": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
+        # ``collect`` (défaut faux, ajout additif v1, décision du joueur 2026-12-18) : après un cassage prouvé, la
+        # session enchaîne le but ``collect_drops`` comme étape suivante distincte (propre observation, propre preuve).
+        "collect": {"type": "boolean", "optional": True},
     }),
     # Poser un bloc (docs/monde-poser.md) : offerte seulement si la session porte une permission ``placing``.
     "place_block": ("Poser l'objet tenu (bloc autorisé par la session) dans une case libre autorisée, contre un appui "
@@ -66,9 +69,11 @@ ACTION_EVIDENCE = {
     "break_block": ("Vue de jeu prouvée (aucun menu), bloc visé lu égal à la cible et à l'identifiant attendu, bloc "
                     "autorisé par les permissions de la session (zone, liste, tags, jamais une station), à portée, "
                     "objet tenu connu quand l'objet obtenu est exigé, aucun effet en attente.",
-                    "Lecture complète distincte après stabilisation : le bloc visé n'est plus la cible (cassé), ou "
-                    "le même bloc (non cassé, effet connu), ou illisible ou rétabli (incertain). Le résultat détaillé "
-                    "est dans le champ « break » de la réponse."),
+                    "Lecture complète distincte après stabilisation : le bloc visé n'est plus la cible (cassé, "
+                    "confirmed), ou le même bloc (intact prouvé : status failed, code action_failed, à retenter ou "
+                    "à changer d'approche), ou illisible ou rétabli (incertain). Le résultat détaillé est dans le "
+                    "champ « break » de la réponse ; avec collect vrai, le ramassage est enchaîné ensuite (champ "
+                    "« collect »)."),
     "place_block": ("Vue de jeu, case cible dans la zone et la permission de la session (jamais une station), objet "
                     "tenu lu et égal à l'objet demandé, appui plein voisin à portée dont la face est prouvée par le "
                     "regard.",
@@ -352,6 +357,20 @@ def unidentified_message(item, blockers):
             f"comme {item} ; le stock et la destination de cet objet ne sont pas établis.")
 
 
+def with_break(result, found):
+    """Ajoute le champ additif ``break`` à une réponse de ``break_block``. Un bloc **intact prouvé**
+    (``not_broken``) est un échec : statut ``failed`` (additif v1, 2026-12-18), code ``action_failed``, rendu d'abord à
+    l'agent local, qui réessaie ou change d'approche (``ManagedSession.delegate_steps``) ; la manageuse ne le voit qu'en
+    blocage final. L'effet est connu (rien n'est en attente) : l'observation reste jointe. ``uncertain`` n'est jamais
+    requalifié."""
+    result = {**result, "break": found}
+    if result.get("status") == "confirmed" and found.get("status") == "not_broken":
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"Bloc intact prouvé ({found.get('reason')}, relâché : {found.get('released')}) : le bloc "
+                            "n'a pas été cassé ; rien n'est en attente."}
+    return result
+
+
 def parameters(name, args):
     specs = (RULES[name] if name in RULES else INTERNAL_RULES[name])[1]
     required = {key for key, spec in specs.items() if not spec.get("optional")}
@@ -365,6 +384,8 @@ def parameters(name, args):
         value = args[key]
         if spec["type"] == "integer":
             valid = type(value) is int and spec["minimum"] <= value <= spec["maximum"]
+        elif spec["type"] == "boolean":
+            valid = type(value) is bool
         elif spec["type"] == "array" and spec["items"]["type"] == "string":
             valid = (isinstance(value, (list, tuple)) and len(value) <= spec["maxItems"]
                      and all(isinstance(part, str) and ITEM.fullmatch(part) for part in value))
@@ -750,7 +771,8 @@ class Engine:
              "qualification": getattr(self.backend, "qualification", "backend_declared"),
              **({"limits": found} if (found := self._limits(name)) is not None else {}),
              "parameters": {"type": "object", "properties": specs,
-                            "required": list(specs), "additionalProperties": False}}
+                            "required": [key for key, spec in specs.items() if not spec.get("optional")],
+                            "additionalProperties": False}}
             for name, (description, specs) in RULES.items() if self.permits(name)
         ]
 
@@ -917,7 +939,7 @@ class Engine:
             l'appui a été tenté et que le backend rend un compte rendu ; réponse inchangée sinon."""
             report = getattr(self.backend, "break_report", None)
             if ran and ran[0].label == "break_block" and report is not None and (found := report()) is not None:
-                result = {**result, "break": found}
+                result = with_break(result, found)
             return result
 
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
@@ -963,5 +985,5 @@ class Engine:
         result = {"status": "confirmed", "observation": observation}
         report = getattr(self.backend, "break_report", None)
         if action.label == "break_block" and report is not None and (found := report()) is not None:
-            result["break"] = found  # champ additif : résultat du cassage réconcilié par relecture
+            result = with_break(result, found)  # champ additif : résultat du cassage réconcilié par relecture
         return result

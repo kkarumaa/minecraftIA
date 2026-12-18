@@ -204,13 +204,107 @@ class SuccessTests(unittest.TestCase):
         self.assertEqual(report.evidence["waited_seconds"], 2.0)
 
 
+class SeriesEnv(PickupEnv):
+    """``PickupEnv`` avec la mémoire de la dernière lecture complète valide (``known_inventory``), comme
+    ``ScreenGoalEnv`` : les lectures complètes la posent, ``forget_inventory`` l'oublie."""
+
+    def __init__(self, *args, known=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.known = known
+        self.forgotten = 0
+
+    def read_player(self, source):
+        reading = super().read_player(source)
+        if source == "full":
+            self.known = reading
+        return reading
+
+    def known_inventory(self):
+        return self.known
+
+    def forget_inventory(self):
+        self.known, self.forgotten = None, self.forgotten + 1
+
+
+class SeriesTests(unittest.TestCase):
+    """Preuve par l'inventaire **une seule fois, à la fin de la série** (décision du joueur, 2026-12-18)."""
+
+    def test_a_valid_reference_replaces_the_before_menu_reading(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        reference = env.read_player("full")
+        env.reads.clear()
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(env.reads, ["hotbar"])  # aucune ouverture de menu : référence connue, preuve par la barre
+        self.assertTrue(report.evidence["reference"])
+        self.assertEqual(report.evidence["before"]["source"], reference.source)
+
+    def test_without_a_valid_reference_one_full_reading_starts_the_series(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual(env.reads[0], "full")
+        self.assertFalse(report.evidence["reference"])
+
+    def test_a_stale_reference_is_not_used(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        env.read_player("full")
+        env.clock += 10_000.0
+        env.reads.clear()
+        run_goal(env)
+        self.assertEqual(env.reads[0], "full")
+
+    def test_a_non_final_collect_opens_no_menu_and_proves_nothing(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        env.read_player("full")
+        env.reads.clear()
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 1, final=False))
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_pending_proof"))
+        self.assertEqual(env.reads, ["hotbar"])  # indice sans menu
+        self.assertEqual(report.produced, ())
+        self.assertEqual(report.evidence["proof"], "deferred")
+        self.assertEqual(report.evidence["hotbar_hint"]["gain"], {COBBLE: 1})
+        self.assertEqual(env.forgotten, 0)  # la référence de la série reste celle du départ
+
+    def test_a_non_final_collect_with_an_unreadable_hotbar_still_opens_no_menu(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0)], fail_reads={("hotbar", 1): Uncertain("barre masquée")})
+        env.read_player("full")
+        env.reads.clear()
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 1, final=False))
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_pending_proof"))
+        self.assertEqual(env.reads, ["hotbar"])
+        self.assertIsNone(report.evidence["hotbar_hint"])
+
+    def test_a_series_is_proven_once_at_the_end_against_the_series_start(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0), ((104, 65, 101), COBBLE, 1, 0.0)])
+        _, first = run_goal(env, CollectDropsGoal(AT, COBBLE, 2, final=False))
+        self.assertEqual(first.reason, "drops_pending_proof")
+        _, last = run_goal(env, CollectDropsGoal((104, 65, 101), COBBLE, 2))
+        self.assertEqual((last.status, last.reason), ("succeeded", "drops_collected"), last.evidence)
+        self.assertEqual(last.produced, ({"item": COBBLE, "count": 2},))  # le gain de toute la série
+        self.assertEqual(env.reads.count("full"), 1)  # une seule ouverture du menu, au début de la série
+
+    def test_a_proof_by_the_hotbar_makes_the_reference_obsolete(self):
+        env = SeriesEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        env.read_player("full")
+        run_goal(env)
+        self.assertEqual(env.forgotten, 1)
+        self.assertIsNone(env.known_inventory())
+
+    def test_an_env_without_a_reference_memory_keeps_the_previous_behaviour(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.5)])
+        _, report = run_goal(env)
+        self.assertEqual(env.reads, ["full", "hotbar"])
+        self.assertFalse(report.evidence["reference"])
+
+
 class MissingTests(unittest.TestCase):
-    def test_a_partial_gain_is_blocked_with_what_is_proven_and_never_resent(self):
+    def test_a_partial_gain_succeeds_with_the_shortfall_and_is_never_resent(self):
         env = PickupEnv(drops=[(AT, COBBLE, 2, 0.0)])
         _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 3))
-        self.assertEqual((report.status, report.reason), ("blocked", "drops_partial"))
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_partial"))
         self.assertEqual(report.produced, ({"item": COBBLE, "count": 2},))
         self.assertEqual(report.missing, ({"item": COBBLE, "count": 1},))
+        self.assertEqual(report.evidence["missing_count"], 1)
         self.assertEqual(report.evidence["drop_fate"], "unknown")
         self.assertIn("despawned", report.evidence["possible_causes"])
         self.assertEqual(env.inputs(), ["walk_segment"])

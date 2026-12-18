@@ -3,6 +3,7 @@
 Résultats **en simulation** : menu du joueur synthétique lu par le vrai lecteur, bureau et jeu simulés
 (``FakeDesktop``), horloge simulée. Aucune fenêtre Minecraft, aucune entrée envoyée au système."""
 
+import contextlib
 import sys
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_batch import Batch
+from runtime.screen_control import INVENTORY_NEUTRAL
 from runtime.screen_goals import ScreenGoalEnv
 from runtime.screen_inventory import player_cells, read_player
 
@@ -108,6 +110,26 @@ class TestSuccess(InventoryCase):
         env = ScreenGoalEnv(mock.Mock(config=None), control)
         self.assertEqual(env.read_player("full").slots[0], (COBBLE, 5))
         self.assertEqual(env.read_player("hotbar").source, "hotbar")
+
+    def test_the_last_full_reading_is_the_series_reference_until_the_inventory_may_change(self):
+        control = self.build()
+        env = ScreenGoalEnv(mock.Mock(config=None), control)
+        self.assertIsNone(env.known_inventory())
+        full = env.read_player("full")
+        self.assertIs(env.known_inventory(), full)
+        env.read_player("hotbar")  # la barre ne remplace jamais la référence complète
+        self.assertIs(env.known_inventory(), full)
+        for neutral in ("walk_segment", "break_block", "select_hotbar"):
+            self.assertIn(neutral, INVENTORY_NEUTRAL)
+        self.assertNotIn("place_block", INVENTORY_NEUTRAL)
+        self.assertNotIn("transfer_exact", INVENTORY_NEUTRAL)
+        control.last_inventory = full
+        with contextlib.suppress(Exception):  # une action qui change les quantités : la référence tombe, même en échec
+            control.execute(mock.Mock(label="transfer_exact", target=None), mock.Mock())
+        self.assertIsNone(env.known_inventory())
+        control.last_inventory = full
+        env.forget_inventory()
+        self.assertIsNone(env.known_inventory())
 
 
 class TestMapping(unittest.TestCase):

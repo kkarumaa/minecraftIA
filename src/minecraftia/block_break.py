@@ -199,11 +199,12 @@ def _block(value):
 
 
 def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, target_id, age, target, block,
-                permissions, stations=frozenset(), hardness=None, drop=None, limits=DEFAULT_BREAK_LIMITS,
+                permissions, stations=frozenset(), drop=None, limits=DEFAULT_BREAK_LIMITS,
                 block_tags=None):
     """Préconditions du cassage sur une lecture complète. Rend la portée (œil -> centre du bloc, en blocs) ou lève
-    ``BreakRefused``. ``hardness`` : ``None`` inconnue, ``< 0`` incassable ; ``drop`` : ``True``/``False``/``None``
-    (résultat de ``drops_with``, inconnu si l'objet tenu l'est). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
+    ``BreakRefused``. Aucune table de duretés (décision du joueur, 2026-12-18) : un bloc incassable se reconnaît à
+    l'absence de progrès (``BreakTimes.record_no_progress``). ``drop`` : ``True``/``False``/``None`` (résultat de
+    ``drops_with``, inconnu si l'objet tenu l'est). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
     visée ; ici ils doivent seulement être connus."""
     if screen != GAME_VIEW:
         raise BreakRefused("not_game_view", "Aucune vue de jeu prouvée : un menu ou un autre écran est ouvert.")
@@ -225,8 +226,6 @@ def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, ta
     reach = math.dist(eye_position(position), center)
     if reach > limits.reach:
         raise BreakRefused("out_of_reach", f"Bloc hors de portée ({reach:.2f} > {limits.reach}).")
-    if hardness is not None and hardness < 0:
-        raise BreakRefused("unbreakable", "Bloc incassable.")
     if permissions.require_drop:
         if drop is None:
             raise BreakRefused("held_item_unknown", "Objet tenu inconnu : l'objet obtenu ne peut pas être garanti.")

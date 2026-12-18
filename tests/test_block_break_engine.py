@@ -454,7 +454,9 @@ class TestReleaseOnEveryPath(BreakCase):
     def test_the_hold_deadline_releases_and_remembers_no_progress(self):
         self.build(never=True)
         result = self.propose()
-        self.assertEqual(result["status"], "confirmed", result)  # effet connu : le bloc est toujours là
+        # Bloc intact prouvé = échec (décision du joueur, 2026-12-18), effet connu : rien n'est en attente
+        self.assertEqual((result["status"], result["code"]), ("failed", "action_failed"), result)
+        self.assertIn("observation", result)
         report = result["break"]
         self.assertEqual((report["status"], report["reason"], report["released"]),
                          ("not_broken", "still_there", "timeout"))
@@ -531,6 +533,77 @@ class TestUncertain(BreakCase):
         self.assertEqual(reconciled["break"]["status"], "broken")
         self.assertEqual(self.world.presses, presses)  # jamais de renvoi
         self.assertIsNone(self.engine.pending)
+
+
+class TestFailureAndCollect(BreakCase):
+    """Décisions du joueur (2026-12-18) : bloc intact = échec ; ``collect`` facultatif ; aucune table de duretés."""
+
+    def test_an_intact_block_is_a_failure_with_the_observation_and_nothing_pending(self):
+        self.build(never=True)
+        result = self.propose()
+        self.assertEqual((result["status"], result["code"]), ("failed", "action_failed"), result)
+        self.assertEqual(result["break"]["status"], "not_broken")
+        self.assertIn("observation", result)
+        self.assertIsNone(self.engine.pending)
+        self.assertEqual(self.desktop.down, set())  # relâché après l'échec
+
+    def test_a_failure_is_never_requalified_from_an_uncertain_effect(self):
+        self.build(revert=True)
+        result = self.propose()
+        self.assertEqual(result["status"], "uncertain")  # attente d'observation, jamais ``failed``
+        presses = self.world.presses
+        self.engine.reconcile()
+        self.assertEqual(self.world.presses, presses)  # aucun second appui
+
+    def test_a_broken_block_stays_confirmed(self):
+        self.build()
+        self.assertEqual(self.propose()["status"], "confirmed")
+
+    def test_collect_is_an_optional_boolean_of_the_catalogue(self):
+        self.build()
+        self.engine.observe()
+        entry, = (e for e in self.engine.capabilities() if e["name"] == "break_block")
+        self.assertEqual(entry["parameters"]["required"], ["target", "block"])
+        self.assertEqual(entry["parameters"]["properties"]["collect"]["type"], "boolean")
+        for value in (True, False):
+            self.build()
+            args = {"target": list(TARGET), "block": BLOCK, "collect": value}
+            self.assertEqual(self.engine.propose("break_block", args, self.engine.observe())["status"], "confirmed")
+        for bad in ("yes", 1, None, [True]):
+            self.build()
+            args = {"target": list(TARGET), "block": BLOCK, "collect": bad}
+            self.refused_without_input(self.engine.propose("break_block", args, self.engine.observe()))
+
+    def test_a_stale_observation_is_refused_without_input(self):
+        self.build()
+        stale = self.engine.observe()
+        self.clock.advance(5.0)
+        result = self.engine.propose("break_block", {"target": list(TARGET), "block": BLOCK}, stale)
+        self.assertEqual(result["status"], "refused", result)
+        self.assertEqual(self.events(), [])
+
+    def test_the_press_is_bounded_by_the_fixed_default_before_anything_is_learned(self):
+        self.build(never=True)
+        self.propose()
+        self.assertEqual(self.times.hold_budget(*self.key_for()), FAST.default_seconds)
+
+    def test_tags_are_accepted_in_the_allowed_and_denied_lists(self):
+        tags = SimpleNamespace(blocks={"minecraft:logs": {BLOCK}})
+        self.build(tags=lambda: tags, perms=permissions(blocks=["#minecraft:logs"]))
+        self.assertEqual(self.propose()["status"], "confirmed")
+        self.build(tags=lambda: tags, perms=permissions(blocks=[BLOCK], deny=["#minecraft:logs"]))
+        self.refused_without_input(self.propose(), "block_denied")
+
+    def test_one_tag_source_serves_the_break_and_the_hotbar(self):
+        tags = SimpleNamespace(blocks={})
+        self.build(tags=lambda: tags)
+        self.assertIs(self.control.tag_source(), tags)
+        self.assertIs(self.control._tags(), tags)
+        self.assertIs(self.control._load_tags(), tags)
+        other = SimpleNamespace(blocks={"x": set()})
+        self.control.tag_source = lambda: other  # un changement de source invalide les tags déjà lus
+        self.assertIs(self.control._tags(), other)
+        self.assertFalse(hasattr(self.control, "_tags_source"))
 
 
 class TestEngineRules(unittest.TestCase):

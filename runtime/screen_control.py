@@ -61,8 +61,8 @@ from minecraftia.block_break import (
     prove_break,
 )
 from minecraftia.block_place import PlaceRefused, PlaceSettings, held_from_hotbar, place_block
-from minecraftia.block_tools import drops_with, tool_for_block, tool_kind, tool_tier
-from minecraftia.break_timing import HARDNESS, TIER_SPEED, BreakTimes, break_key, formula_seconds
+from minecraftia.block_tools import drops_with, tool_for_block
+from minecraftia.break_timing import BreakTimes, break_key
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
@@ -202,6 +202,9 @@ WALK_PITCH = 35.0
 # coûtent 7 s au lieu de 4,7 s par balayage.
 SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
 SWEEP_PITCH = 12.0
+# Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
+INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
+                               "step_segment", "select_hotbar", "hold_item", "break_block"})
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
@@ -1047,15 +1050,16 @@ class ScreenControl:
         self.break_limits = break_limits
         self.break_times = break_times if break_times is not None else BreakTimes()
         self._drop_check = drop_check  # ``(bloc, objet tenu) -> bool | None`` ; défaut : tags des jars du client
-        self._tags_source = tags  # appelable sans argument rendant des ``BlockTags`` ; défaut : jars du client
         self._tags_value = None
+        self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
+        # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
+        self.last_inventory = None  # dernière ``PlayerReading`` complète valide (référence d'une série de ramassages)
         self.last_break = None  # ``BreakResult`` du dernier appui (``None`` : aucun, ou refus avant toute entrée)
         self.reverted_blocks = set()  # blocs revus après un cassage vu : plus aucune relance dans la session (C7)
         # Objet tenu (lot D) : dernier ``hold_item`` (``{"slot", "item", "ended_at", "proven"}``), source des tags
         # (appelable sans argument ; par défaut ``tag_files.cached`` sur ``instance_dir``, comme les recettes) et
         # acceptation de la main vide pour un bloc sans outil adapté (non exposée par les paramètres de la capacité).
         self.last_hold = None
-        self.tag_source = None
         self.hold_allow_empty_hand = False
 
     # -- cycle de vie ------------------------------------------------------------------------------------
@@ -1264,6 +1268,8 @@ class ScreenControl:
         ``transfer_exact`` (E6.5) : Maj + clic gardé de la pile entière (``transfer_slot``), prouvé par relecture. Un
         refus sans entrée lève ``InputRefused`` (le moteur rend ``refused``) ; une entrée émise dont l'effet n'est pas
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
+        if getattr(action, "label", None) not in INVENTORY_NEUTRAL:
+            self.last_inventory = None  # l'inventaire peut changer : la référence d'une série de ramassages tombe
         if getattr(action, "label", None) == "walk_segment":
             self._walk(action, before)
             return
@@ -1621,18 +1627,30 @@ class ScreenControl:
         members = None if tags is None else tags.blocks.get(tag)
         return None if members is None else block in members
 
+    @property
+    def tag_source(self):
+        """Source unique des tags de blocs et d'objets de la session (cassage et barre rapide)."""
+        return self._tag_source
+
+    @tag_source.setter
+    def tag_source(self, source):
+        self._tag_source = source
+        self._tags_value = None  # une nouvelle source invalide les tags déjà lus
+
+    def _load_tags(self):
+        """``BlockTags`` rendus par la source de la session, sinon lus dans les jars du client ; ``Uncertain``,
+        ``OSError`` ou ``ValueError`` si illisibles (jamais de supposition)."""
+        if self._tag_source is not None:
+            return self._tag_source()
+        from runtime.tag_files import cached
+
+        return cached(self.instance_dir, self._client_version())
+
     def _tags(self):
-        """``BlockTags`` de la session, lus une fois (même source que la barre rapide) ; ``None`` si illisibles."""
+        """``BlockTags`` de la session, lus une fois ; ``None`` si illisibles (ou aucune instance connue)."""
         if self._tags_value is None:
             try:
-                if self._tags_source is not None:
-                    value = self._tags_source()
-                elif not self.instance_dir:
-                    value = False  # aucune instance connue : aucun jar à lire
-                else:
-                    from runtime.tag_files import cached
-
-                    value = cached(self.instance_dir, self._client_version())
+                value = False if self._tag_source is None and not self.instance_dir else self._load_tags()
             except (Uncertain, OSError, ValueError):
                 value = False  # illisibles : jamais de supposition, et pas de relecture des jars à chaque appel
             self._tags_value = value
@@ -1651,20 +1669,6 @@ class ScreenControl:
         except (Uncertain, ValueError):
             return None
 
-    def _tool_speed(self, block, held):
-        """Vitesse de minage de l'objet tenu pour ce bloc : celle de son palier si sa famille accélère le bloc, sinon 1
-        (main nue, outil d'une autre famille, famille ou palier inconnus : le cas lent, qui allonge le délai)."""
-        tags = self._tags()
-        if tags is None or held is None:
-            return 1.0
-        try:
-            kind = tool_kind(held, tags)
-            if kind is None or kind not in tool_for_block(block, tags).tool_kinds:
-                return 1.0
-            return TIER_SPEED.get(tool_tier(held, tags), 1.0)
-        except (Uncertain, ValueError):
-            return 1.0
-
     def _on_server(self):
         """Vrai si le monde est un serveur (``pause_stops_time`` faux) : latence, bloc rétabli possible (C9)."""
         return getattr(getattr(self.observer, "day_clock", None), "pause_stops_time", None) is False
@@ -1673,7 +1677,7 @@ class ScreenControl:
         times, limits = self.break_times.limits, self.break_limits
         return {"break": {"reach": limits.reach, "settle": limits.settle, "server_settle": limits.server_settle,
                           "max_hold_seconds": times.max_hold, "default_hold_seconds": times.default_seconds,
-                          "timing": "temps appris (médiane), sinon formule vanilla, sinon délai prudent",
+                          "timing": "temps appris (médiane), sinon délai prudent fixe (aucune table de duretés)",
                           "no_progress": "un appui au délai maximal sans changement n'est jamais relancé à l'identique",
                           "server": "stabilisation allongée ; un bloc qui réapparaît rend incertain (reverted)"}}
 
@@ -1742,7 +1746,7 @@ class ScreenControl:
             check_break(screen=screen, reduced_debug=reduced_debug, position=value(f3.position), yaw=value(f3.yaw),
                         pitch=value(f3.pitch), target_block=seen, target_id=target_id,
                         age=self.inputs.clock() - observation.captured_at, target=target, block=block,
-                        permissions=self.breaking, hardness=HARDNESS.get(block), drop=drop,
+                        permissions=self.breaking, drop=drop,
                         limits=self.break_limits, block_tags=self.block_tags)
         except BreakRefused as refusal:
             raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
@@ -1752,13 +1756,12 @@ class ScreenControl:
             raise InputRefused("moved", "Le joueur a bougé entre les deux lectures : nouvelle observation requise.")
         version = self._client_version() or "unknown"
         held_id = held if held_known else "unknown"
-        formula = formula_seconds(block, correct_tool_speed=self._tool_speed(block, held), can_harvest=drop is True)
-        budget = self.break_times.hold_budget(version, block, held_id, formula=formula)
+        budget = self.break_times.hold_budget(version, block, held_id)
         key = break_key(version, block, held_id)
         if self.break_times.known_unbreakable(key, budget):
             raise InputRefused("no_progress_known", "no_progress_known : un appui aussi long n'a rien cassé sur ce "
                                "bloc avec cet objet ; aucune relance à l'identique.")
-        source = self.break_times.estimate(version, block, held_id, formula=formula)[1]
+        source = self.break_times.estimate(version, block, held_id)[1]
         return start, budget, key, drop is True, source
 
     def _break(self, action, before):
@@ -1835,9 +1838,9 @@ class ScreenControl:
 
     def _break_proven(self, action, after):
         """Effet de ``break_block`` : ``broken`` et ``not_broken`` sont des effets connus (le bloc a disparu ou est
-        prouvé toujours là : relance sûre, rien en attente) ; ``uncertain``, ou un appui interrompu sans résultat, reste
-        en attente et se réconcilie par relecture seule : le bloc visé n'est plus la cible dans une lecture
-        postérieure, sauf s'il avait été vu rétabli. Jamais de renvoi."""
+        prouvé toujours là : rien en attente ; ``Engine`` rend ``failed`` pour ``not_broken``) ; ``uncertain``, ou un
+        appui interrompu sans résultat, reste en attente et se réconcilie par relecture seule : le bloc visé n'est
+        plus la cible dans une lecture postérieure, sauf s'il avait été vu rétabli. Jamais de renvoi."""
         target = tuple(action.target)
         result = self.last_break
         if result is not None and (result.position != target or result.block != action.item):
@@ -1871,10 +1874,7 @@ class ScreenControl:
         if intent.for_block is None:
             return None
         try:
-            if self.tag_source is not None:
-                return self.tag_source()
-            from runtime import tag_files
-            return tag_files.cached(self.instance_dir, self._client_version())
+            return self._load_tags()
         except (Uncertain, OSError, ValueError) as error:
             self._journal("decision", "hold_item", "tags_unreadable", f"Tags illisibles : {error}", act=False)
             return None

@@ -13,6 +13,10 @@ Garanties :
   ``walk_segment`` et ``step_segment`` validés par le moteur (``env.propose``) ; **aucun** pas après l'arrivée, **jamais
   de renvoi** : un seul passage (R8) ;
 - l'attente est ``env.wait`` (sans entrée) ; les lectures d'après sont espacées jusqu'à ``pickup_timeout`` ;
+- **la preuve par l'inventaire se fait une seule fois, à la fin de la série** (décision du joueur, 2026-12-18) : la
+  référence est l'inventaire connu au départ (``env.known_inventory()``, dernière lecture complète valide), sinon une
+  seule lecture complète au début ; un but non final (``final`` faux) n'ouvre aucun menu et ne lit que la barre
+  rapide (indice, jamais preuve) ; un gain partiel est ``succeeded`` avec le manque chiffré, un gain nul ``blocked`` ;
 - un menu resté ouvert au départ n'est jamais fermé ici (``unexpected_screen``) ; un but bloqué ne ferme rien non plus.
 """
 
@@ -26,6 +30,7 @@ from .collect_drops import (
     HOTBAR,
     OFFHAND,
     PICKUP_REACH_H,
+    REFERENCE_MAX_AGE,
     CollectSettings,
     in_pickup_box,
     judge,
@@ -90,6 +95,8 @@ class CollectRun(GoalRun):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.settings = settings or CollectSettings()
         self.before = None
+        self.reference = False  # la lecture d'avant est la référence connue (aucun menu ouvert pour elle)
+        self.hint = None
         self.after = None
         self.limit = None  # taille de pile connue de l'objet attendu
         self.approach_steps = 0
@@ -104,6 +111,7 @@ class CollectRun(GoalRun):
     def _evidence(self, **extra):
         evidence = {"before": None if self.before is None else _summary(self.before),
                     "after": None if self.after is None else _summary(self.after),
+                    "reference": self.reference, "final": self.goal.final, "hotbar_hint": self.hint,
                     "waited_seconds": round(self.waited, 3), "drop_fate": "unknown", "possible_causes": [],
                     "gain": {}, "pickup_column": self.arrival, "drop_spread": DROP_SPREAD}
         if self.verdict is not None:
@@ -146,10 +154,33 @@ class CollectRun(GoalRun):
             raise _Stop("blocked", "out_of_zone", at=list(self.goal.at))
         self.phase = "read_before"
 
+    def _reference(self):
+        """Dernière lecture complète valide de l'inventaire (``env.known_inventory()``) : source ``full``, récente.
+        ``None`` : aucune, la lecture complète de départ est alors faite (une seule pour la série)."""
+        known = getattr(self.env, "known_inventory", None)
+        reading = known() if callable(known) else None
+        if reading is None or getattr(reading, "source", None) != "full":
+            return None
+        now = getattr(self.env, "now", None)
+        if callable(now) and reading.at and not 0 <= now() - reading.at <= REFERENCE_MAX_AGE:
+            return None
+        return reading
+
+    def _forget(self):
+        """Une preuve par la barre (cases 9 à 35 non lues) rend la référence caduque : la prochaine série relira."""
+        forget = getattr(self.env, "forget_inventory", None)
+        if callable(forget):
+            forget()
+
     def _read_before(self):
         goal, env = self.goal, self.env
-        self.before = self.read(lambda: env.read_player("full"))
-        self.steps.append({"n": self.actions, "name": "read_before", "source": self.before.source})
+        reference = self._reference()
+        if reference is not None:
+            self.before, self.reference = reference, True
+        else:
+            self.before = self.read(lambda: env.read_player("full"))
+        self.steps.append({"n": self.actions, "name": "read_before", "source": self.before.source,
+                           "reference": self.reference})
         if goal.item is not None:
             self.limit = self._stack_limit(goal.item)
         if not room_for(self.before, goal.item, goal.quantity, self.limit):
@@ -249,8 +280,25 @@ class CollectRun(GoalRun):
             return "full"
         return "hotbar"
 
+    def _read_hint(self):
+        """But non final : la barre rapide se lit sans menu et sans entrée, comme **indice** ; aucune preuve."""
+        reading = None
+        try:
+            reading = self.read(lambda: self.env.read_player("hotbar"))
+        except Uncertain as error:
+            if isinstance(error, Stopped) or getattr(error, "code", "") in ("stopped", "focus_lost"):
+                raise
+        gain = {}
+        if reading is not None:
+            gain = judge(self.before, reading, self.goal).gain
+            self.hint = {**_cells(reading), "gain": dict(gain)}
+        raise _Stop("succeeded", "drops_pending_proof", proof="deferred", produced=(), hint_gain=dict(gain),
+                    detail="Série en cours : le gain est prouvé par l'inventaire au dernier ramassage (final).")
+
     def _read_after(self):
         env = self.env
+        if not self.goal.final:
+            self._read_hint()
         if self.after_source is None:
             self.after_source = self._planned_source()
         source = self.after_source
@@ -270,7 +318,9 @@ class CollectRun(GoalRun):
                         code=getattr(error, "code", "")) from error
         self.steps.append({"n": self.actions, "name": "read_after", "source": self.after.source})
         verdict = self.verdict = judge(self.before, self.after, self.goal)
-        if verdict.status == "succeeded":
+        if self.after.source != "full":
+            self._forget()
+        if verdict.status == "succeeded" and verdict.reason == "drops_collected":
             raise _Stop("succeeded", "drops_collected", produced=verdict.produced(self.goal), drop_fate="collected")
         if source == "hotbar":  # gain incomplet sur la barre : l'inventaire complet tranche, sans attendre
             self.after_source = "full"
@@ -280,8 +330,10 @@ class CollectRun(GoalRun):
             self.phase = "wait"
             return
         missing = () if self.goal.item is None else ({"item": self.goal.item, "count": verdict.missing},)
-        raise _Stop("blocked", verdict.reason, missing=missing, produced=verdict.produced(self.goal),
-                    possible_causes=list(CAUSES) + (["unread_cells"] if verdict.unread_cells else []))
+        causes = list(CAUSES) + (["unread_cells"] if verdict.unread_cells else [])
+        # Gain partiel : ``succeeded`` avec le manque chiffré (décision du joueur, 2026-12-18) ; gain nul : ``blocked``.
+        raise _Stop(verdict.status, verdict.reason, missing=missing, produced=verdict.produced(self.goal),
+                    missing_count=verdict.missing, possible_causes=causes)
 
 
 def _offered(env, name):

@@ -49,7 +49,7 @@ def reading(at=0.0, *, position=POS, yaw=-90.0, pitch=0.0, target=TARGET, block=
 def check(**over):
     args = dict(screen="jeu", reduced_debug=False, position=POS, yaw=-90.0, pitch=0.0, target_block=TARGET,
                 target_id=BLOCK, age=0.1, target=TARGET, block=BLOCK, permissions=perms(), stations=frozenset(),
-                hardness=2.0, drop=True, limits=LIMITS)
+                drop=True, limits=LIMITS)
     args.update(over)
     return check_break(**args)
 
@@ -139,7 +139,6 @@ class CheckTests(unittest.TestCase):
         self.refused("block_denied", permissions=perms(deny=[BLOCK]))
         self.refused("block_not_allowed", permissions=perms(blocks=["minecraft:stone"]))
         self.refused("out_of_reach", position=(-5.0, 64.0, 0.5))
-        self.refused("unbreakable", hardness=-1.0)
         self.refused("no_drop", drop=False)
         self.refused("held_item_unknown", drop=None)
 

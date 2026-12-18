@@ -30,7 +30,8 @@ DEFAULT_PICKUP_DELAY = 1.0  # s : attente avant la première lecture d'après (1
 DEFAULT_PICKUP_TIMEOUT = 2.5  # s : durée d'attente totale depuis l'arrivée
 DEFAULT_MAX_DISTANCE = 12.0  # blocs entre le joueur et ``at`` au départ
 DEFAULT_MAX_DROP_AGE = 240.0  # s : un objet disparaît après 300 s au sol (marge)
-GOAL_KEYS = {"kind", "at", "item", "quantity"}
+GOAL_KEYS = {"kind", "at", "item", "quantity", "final"}
+REFERENCE_MAX_AGE = 600.0  # s : âge maximal de la dernière lecture complète admise comme référence (à qualifier)
 
 
 @dataclass(frozen=True)
@@ -72,11 +73,14 @@ class PlayerInventoryReader(Protocol):
 @dataclass(frozen=True)
 class CollectDropsGoal:
     """But ``collect_drops`` : ``at`` (bloc d'origine des objets), ``item`` (objet attendu, ``None`` : tout gain compte)
-    et ``quantity`` (quantité attendue, ``None`` : au moins 1)."""
+    et ``quantity`` (quantité attendue, ``None`` : au moins 1). ``final`` : dernier ramassage de la série (défaut
+    vrai) : seul lui prouve le gain par l'inventaire du joueur, une seule fois ; faux, le but approche, attend et ne lit
+    que la barre rapide (indice, jamais preuve)."""
 
     at: tuple
     item: str | None = None
     quantity: int | None = None
+    final: bool = True
 
 
 def _item(value):
@@ -104,29 +108,31 @@ def parse_collect_goal(goal, config):
     quantity = goal.get("quantity")
     if quantity is not None and (type(quantity) is not int or not 1 <= quantity <= MAX_QUANTITY):
         raise Uncertain(f"quantity : entier de 1 à {MAX_QUANTITY} attendu.")
+    final = goal.get("final", True)
+    if type(final) is not bool:
+        raise Uncertain("final : booléen attendu.")
     zone = getattr(config, "zone", None)
     if zone is not None and not zone.contains(tuple(value + 0.5 for value in at), WALK_ZONE_MARGIN):
         raise Uncertain("at : ce bloc est hors de la zone autorisée de la session (avec la marge de la marche).")
-    return CollectDropsGoal(at, item, quantity)
+    return CollectDropsGoal(at, item, quantity, final)
 
 
 def request_from_break(result):
-    """Dictionnaire de but ``collect_drops`` d'après la sortie du lot « casser » :
-    ``{"block": [x, y, z], "expected": {"item", "count"}}`` (``expected`` facultatif). ``Uncertain`` si la forme est
-    invalide : rien n'est deviné."""
-    if not isinstance(result, dict) or "block" not in result:
-        raise Uncertain("Sortie de casse : « block » attendu.")
-    goal = {"kind": "collect_drops", "at": list(result["block"]) if isinstance(result["block"], (list, tuple))
-            else result["block"]}
-    expected = result.get("expected")
-    if expected is not None:
-        if not isinstance(expected, dict):
-            raise Uncertain("Sortie de casse : « expected » est un dictionnaire {item, count}.")
-        if expected.get("item") is not None:
-            goal["item"] = expected["item"]
-        if expected.get("count") is not None:
-            goal["quantity"] = expected["count"]
-    return goal
+    """Dictionnaire de but ``collect_drops`` d'après le champ ``break`` que ``break_block`` rend
+    (``BreakResult.to_dict()`` : ``status``, ``position``, ``block``, ``expected_drop``…). Seul un cassage **prouvé**
+    (``status`` ``broken``) donne un but, au bloc ``position``. L'objet obtenu dépend des tables de butin, que le moteur
+    ne lit pas (``expected_drop`` est « probable », par exemple la pierre donne du pavé) : le but n'impose donc pas
+    d'objet, tout gain confirme (note ``item_uncertain``). ``Uncertain`` si le cassage n'est pas prouvé, si aucun objet
+    n'est attendu (``expected_drop`` ``None``) ou si la forme est invalide : rien n'est deviné."""
+    if not isinstance(result, dict) or result.get("status") != "broken":
+        raise Uncertain("Résultat de casse : un cassage prouvé (status « broken ») est requis pour ramasser.")
+    position = result.get("position")
+    if (not isinstance(position, (list, tuple)) or len(position) != 3
+            or any(type(part) is not int for part in position)):
+        raise Uncertain("Résultat de casse : « position » [x, y, z] entière attendue.")
+    if result.get("expected_drop") is None:
+        raise Uncertain("Résultat de casse : aucun objet n'est attendu, rien à ramasser.")
+    return {"kind": "collect_drops", "at": list(position)}
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -223,11 +229,12 @@ def pickup_column(feet):
 
 @dataclass(frozen=True)
 class Verdict:
-    """Jugement d'un gain : ``status`` ``succeeded`` ou ``blocked`` ; ``reason`` ``drops_collected``, ``drops_partial``
-    ou ``drops_missing`` ; ``gain`` : ``{objet: quantité}`` prouvé (cases lues des deux côtés) ; ``other_gains`` : gains
-    d'objets autres que l'objet attendu ; ``notes`` : ``more_than_expected``, ``item_uncertain``, ``other_gains`` ;
-    ``unread_cells`` : cases non comparables (non lues d'un côté au moins) ; ``missing`` : quantité attendue
-    manquante (0 si inconnue)."""
+    """Jugement d'un gain : ``status`` ``succeeded`` (complet ou **partiel**, décision du joueur 2026-12-18) ou
+    ``blocked`` (gain nul) ; ``reason`` ``drops_collected``, ``drops_partial`` ou ``drops_missing`` ; ``gain`` :
+    ``{objet: quantité}`` prouvé (cases lues des deux côtés) ; ``other_gains`` : gains d'objets autres que l'objet
+    attendu ; ``notes`` : ``more_than_expected``, ``item_uncertain``, ``other_gains`` ; ``unread_cells`` : cases non
+    comparables (non lues d'un côté au moins) ; ``missing`` : quantité attendue manquante (pour ``drops_partial``, le
+    manque chiffré, ``succeeded`` quand même)."""
 
     status: str
     reason: str
@@ -278,8 +285,9 @@ def judge(before, after, goal):
         if goal.quantity is not None and got > goal.quantity:
             notes.append("more_than_expected")
         return Verdict("succeeded", "drops_collected", net, other, tuple(notes), unread)
-    return Verdict("blocked", "drops_missing" if got == 0 else "drops_partial", net, other, tuple(notes), unread,
-                   wanted - got)
+    if got == 0:
+        return Verdict("blocked", "drops_missing", net, other, tuple(notes), unread, wanted)
+    return Verdict("succeeded", "drops_partial", net, other, tuple(notes), unread, wanted - got)
 
 
 # ---------------------------------------------------------------------------------------------------

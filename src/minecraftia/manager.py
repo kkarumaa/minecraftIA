@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 from time import monotonic
 
+from .collect_drops import request_from_break
 from .engine import INTERNAL_RULES, MAX_AGE, Observation, counts, same_evidence, verify_observed
 from .goals import NIGHT_PREFERENCES
 from .memory import ABSENT as _ABSENT
@@ -641,7 +642,7 @@ class ManagedSession(SubMissionMixin):
         if (before is None or not isinstance(observation, dict) or type(observation.get("tick")) is not int
                 or observation != {"session_id": before.session_id, "tick": before.tick}):
             raise Uncertain("Une référence à la dernière observation est requise.")
-        return self.perform(request_id, request, before, action)
+        return self.chain_collect(request_id, request, self.perform(request_id, request, before, action))
 
     def request_status(self, request_id, summary=False):
         summary = summary_flag(summary)
@@ -807,6 +808,40 @@ class ManagedSession(SubMissionMixin):
                             journal=records, result=result)
 
     MAX_STEPS = 8  # étapes d'une sous-mission déléguée
+    # Essais de l'agent local par étape quand l'action échoue de façon **prouvée** (``failed`` / ``action_failed`` :
+    # bloc intact après l'appui) : il réessaie ou change d'approche avant que la manageuse n'en entende parler.
+    MAX_LOCAL_ATTEMPTS = 3  # à qualifier
+
+    def chain_collect(self, request_id, request, record):
+        """``break_block`` avec ``collect`` vrai (ajout additif v1, 2026-12-18) : après un cassage **confirmé**,
+        enchaîne le but ``collect_drops`` comme **étape suivante distincte** (sous-mission asynchrone ``<id>+collect``,
+        sa propre observation et sa propre preuve par l'inventaire). Rend ``record`` avec le champ additif ``collect``
+        (``status`` ``in_progress`` et suivi par ``request_status``, ou ``not_started`` et son motif) ; ``record`` tel
+        quel sans ``collect``. Jamais d'entrée ici : seul le but, ensuite, agit. Un rejeu ne rechaîne rien (la réponse
+        est relue)."""
+        result = record.get("result") if isinstance(record, dict) else None
+        action = (result or {}).get("action") or {}
+        if action.get("name") != "break_block" or (action.get("args") or {}).get("collect") is not True:
+            return record
+        mission_id = request.get("mission_id")
+        if result.get("status") != "confirmed":
+            return {**record, "collect": {"status": "not_started", "reason": "break_not_confirmed"}}
+        try:
+            goal = request_from_break(result.get("break"))
+        except Uncertain as error:
+            return {**record, "collect": {"status": "not_started", "reason": str(error)}}
+        if mission_id is None:
+            return {**record, "collect": {"status": "not_started", "reason": "mission_required", "goal": goal}}
+        collect_id = f"{request_id}+collect"
+        try:
+            started = self.delegate_goal(mission_id, collect_id, f"Ramasser les objets du bloc cassé ({request_id}).",
+                                         goal)
+        except Uncertain as error:
+            return {**record, "collect": {"status": "not_started", "reason": str(error),
+                                          "code": getattr(error, "code", None), "goal": goal}}
+        info = {key: started[key] for key in ("status", "request_id", "deadline_seconds", "next_poll_seconds")
+                if key in started}
+        return {**record, "collect": {**info, "goal": goal}}
 
     @staticmethod
     def delegated_choices(criteria):
@@ -856,32 +891,62 @@ class ManagedSession(SubMissionMixin):
         for step_id, request in requests:  # identifiant déjà pris par un autre plan : erreur du client, avant tout
             self.replay(step_id, request)
         results = []
+        chained = None
         for index, ((step_id, request), choices) in enumerate(zip(requests, plans, strict=True), 1):
             payload = {"objective": objective, "step": index, "of": len(plans), "permitted_actions": choices}
+            attempts, current_id = [], step_id
             try:
                 record = self.delegate_one(mission_id, step_id, request, payload, choices)
+                result = record.get("result") or {}
+                # Échec prouvé (bloc intact) : rendu d'abord à l'agent local, qui réessaie ou change d'approche ; la
+                # manageuse ne voit qu'un blocage final. Chaque essai est une requête durable distincte.
+                while (result.get("status") == "failed" and result.get("code") == "action_failed"
+                       and len(attempts) + 1 < self.MAX_LOCAL_ATTEMPTS):
+                    attempts.append({"request_id": current_id, "reason": result.get("reason"),
+                                     "break": result.get("break")})
+                    current_id = f"{step_id}~{len(attempts) + 1}"
+                    retry = {**request, "attempt": len(attempts) + 1}
+                    hint = {**payload, "attempt": len(attempts) + 1, "previous_attempt": attempts[-1]}
+                    record = self.delegate_one(mission_id, current_id, retry, hint, choices)
+                    result = record.get("result") or {}
             except Uncertain as error:  # refus avant toute entrée : rien n'est enregistré pour cette étape
-                refusal = {"request_id": step_id, "status": "refused", "reason": str(error)}
+                refusal = {"request_id": current_id, "status": "refused", "reason": str(error)}
+                if attempts:
+                    refusal["failed_attempts"] = attempts
                 if getattr(error, "code", None) is not None:
                     refusal["code"] = error.code
                     if error.code == "focus_lost":
                         self.note_focus_lost()
                 results.append(refusal)
                 break
-            result = record.get("result") or {}
-            step = {"request_id": step_id, "status": result.get("status", record.get("status")),
+            step = {"request_id": current_id, "status": result.get("status", record.get("status")),
                     "reason": result.get("reason"), "action": result.get("action")}
             for key in ("code", "local_agent", "break"):  # ajouts v1 : présents seulement s'ils existent
                 if result.get(key) is not None:
                     step[key] = result[key]
+            if attempts:
+                step["attempts"] = len(attempts) + 1
+                step["failed_attempts"] = attempts
+            if record.get("collect") is not None:
+                step["collect"] = record["collect"]
             results.append(step)
             if record.get("status") != "finished" or result.get("status") != "confirmed":
                 break
+            if (record.get("collect") or {}).get("status") == "in_progress":  # le ramassage enchaîné agit seul d'abord
+                chained = record["collect"]
+                break
         statuses = [step["status"] for step in results]
-        status = ("confirmed" if len(results) == len(plans) and all(s == "confirmed" for s in statuses)
-                  else "uncertain" if "uncertain" in statuses else "refused")
-        return {"request_id": request_id, "mission_id": mission_id, "status": status,
-                "completed": statuses.count("confirmed"), "total": len(plans), "steps": results}
+        if chained is not None and len(results) <= len(plans) and all(s == "confirmed" for s in statuses):
+            status = "confirmed" if len(results) == len(plans) else "in_progress"
+        else:
+            status = ("confirmed" if len(results) == len(plans) and all(s == "confirmed" for s in statuses)
+                      else "uncertain" if "uncertain" in statuses else "failed" if "failed" in statuses
+                      else "refused")
+        response = {"request_id": request_id, "mission_id": mission_id, "status": status,
+                    "completed": statuses.count("confirmed"), "total": len(plans), "steps": results}
+        if chained is not None:
+            response["collect"] = chained
+        return response
 
     def delegate_one(self, mission_id, request_id, request, payload, choices):
         previous = self.replay(request_id, request)
@@ -915,8 +980,9 @@ class ManagedSession(SubMissionMixin):
         live = self.observe()
         if not same_evidence(before, live):
             raise Uncertain("L’état a changé pendant l’inférence.")
-        return self.perform(request_id, request, live, selected, journal=records,
-                            extra={"local_agent": local_agent})
+        record = self.perform(request_id, request, live, selected, journal=records,
+                              extra={"local_agent": local_agent})
+        return self.chain_collect(request_id, request, record)
 
     def dispatch(self, operation, args):
         if operation == "memory":

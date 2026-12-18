@@ -78,19 +78,39 @@ class GoalParsingTests(unittest.TestCase):
 
 
 class BreakAdapterTests(unittest.TestCase):
-    def test_a_break_result_becomes_a_goal(self):
-        goal = request_from_break({"block": [101, 65, 100], "expected": {"item": COBBLE, "count": 1}})
-        self.assertEqual(goal, {"kind": "collect_drops", "at": [101, 65, 100], "item": COBBLE, "quantity": 1})
+    """``request_from_break`` suit la vraie forme du champ ``break`` (``BreakResult.to_dict()``)."""
+
+    BROKEN = {"status": "broken", "reason": "target_changed", "released": "broken", "position": [101, 65, 100],
+              "block": "minecraft:stone", "expected_drop": "minecraft:stone", "duration": 1.2,
+              "measured_seconds": 1.1, "timing_source": "default", "readings": 9, "unusable": 0, "server": False}
+
+    def test_a_proven_break_becomes_a_goal_without_an_imposed_item(self):
+        goal = request_from_break(self.BROKEN)
+        # l'objet réellement obtenu dépend des tables de butin (la pierre donne du pavé) : tout gain confirme
+        self.assertEqual(goal, {"kind": "collect_drops", "at": [101, 65, 100]})
         parse_collect_goal(goal, CONFIG)
 
-    def test_the_expected_item_is_optional(self):
-        self.assertEqual(request_from_break({"block": (1, 2, 3)}), {"kind": "collect_drops", "at": [1, 2, 3]})
-        self.assertEqual(request_from_break({"block": [1, 2, 3], "expected": {"count": 2}})["quantity"], 2)
+    def test_only_a_proven_break_gives_a_goal(self):
+        for status in ("not_broken", "uncertain"):
+            with self.assertRaises(Uncertain, msg=status):
+                request_from_break({**self.BROKEN, "status": status})
+
+    def test_no_expected_drop_means_nothing_to_collect(self):
+        with self.assertRaises(Uncertain):
+            request_from_break({**self.BROKEN, "expected_drop": None})
 
     def test_a_malformed_result_is_refused(self):
-        for bad in (None, {}, {"block": [1, 2, 3], "expected": "x"}, "block"):
+        for bad in (None, {}, {"block": [1, 2, 3]}, "block", {**BreakAdapterTests.BROKEN, "position": [1, 2]},
+                    {**BreakAdapterTests.BROKEN, "position": [1.5, 2, 3]}, {**BreakAdapterTests.BROKEN, "position": 7}):
             with self.assertRaises(Uncertain, msg=bad):
                 request_from_break(bad)
+
+    def test_the_final_flag_is_a_boolean_defaulting_to_true(self):
+        self.assertTrue(parse_collect_goal({"kind": "collect_drops", "at": [101, 65, 100]}, CONFIG).final)
+        goal = {"kind": "collect_drops", "at": [101, 65, 100], "final": False}
+        self.assertFalse(parse_collect_goal(goal, CONFIG).final)
+        with self.assertRaises(Uncertain):
+            parse_collect_goal({"kind": "collect_drops", "at": [101, 65, 100], "final": 1}, CONFIG)
 
 
 class PredictSlotsTests(unittest.TestCase):
@@ -216,9 +236,9 @@ class JudgeTests(unittest.TestCase):
         verdict = judge(reading(), self.after(s0=(COBBLE, 5)), self.GOAL)
         self.assertEqual((verdict.reason, verdict.notes), ("drops_collected", ("more_than_expected",)))
 
-    def test_a_partial_and_a_zero_gain_are_blocked(self):
+    def test_a_partial_gain_succeeds_with_the_shortfall_and_a_zero_gain_is_blocked(self):
         partial = judge(reading(), self.after(s0=(COBBLE, 2)), self.GOAL)
-        self.assertEqual((partial.status, partial.reason, partial.missing), ("blocked", "drops_partial", 1))
+        self.assertEqual((partial.status, partial.reason, partial.missing), ("succeeded", "drops_partial", 1))
         missing = judge(reading(), reading(), self.GOAL)
         self.assertEqual((missing.status, missing.reason, missing.missing), ("blocked", "drops_missing", 3))
 

@@ -1,4 +1,6 @@
-"""Lot A du cassage : temps de cassage (formule, appris, délai) et mémorisation (docs/monde-casser.md C6).
+"""Lot A du cassage : temps de cassage (appris, délai prudent fixe) et mémorisation (docs/monde-casser.md C6).
+
+Décision du joueur (2026-12-18) : aucune table de duretés ni formule vanilla écrite à la main.
 
 Résultats **en simulation** : aucune entrée, aucune fenêtre ; mémoire dans un fichier temporaire."""
 
@@ -11,66 +13,38 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from minecraftia.break_timing import (
-    HARDNESS,
-    TIER_SPEED,
-    TIERS,
-    BreakTimes,
-    BreakTimingLimits,
-    formula_seconds,
-    vanilla_ticks,
-)
+from minecraftia import break_timing
+from minecraftia.break_timing import BreakTimes, BreakTimingLimits
 from minecraftia.memory import WorldMemory
 from minecraftia.state import Uncertain
 
 KEY = ("1.20.6", "minecraft:stone", "minecraft:wooden_pickaxe")
 
 
-class FormulaTests(unittest.TestCase):
-    def test_known_vanilla_values(self):
-        # terre à main nue : 0,5 s... 0,5 * 1,5 / 1 = 0,75 s = 15 ticks
-        self.assertEqual(vanilla_ticks(0.5, correct_tool_speed=1, can_harvest=True), 15)
-        # pierre, pioche en bois : 1,5 * 1,5 / 2 = 1,125 s -> 23 ticks (arrondi supérieur)
-        self.assertEqual(vanilla_ticks(1.5, correct_tool_speed=2, can_harvest=True), 23)
-        # pierre à main nue : 1,5 * 5 = 7,5 s = 150 ticks
-        self.assertEqual(vanilla_ticks(1.5, correct_tool_speed=1, can_harvest=False), 150)
-        self.assertEqual(vanilla_ticks(0, correct_tool_speed=1, can_harvest=True), 0)
-        self.assertEqual(vanilla_ticks(0.2, correct_tool_speed=12, can_harvest=True), 0)  # instantané
-        self.assertIsNone(vanilla_ticks(-1, correct_tool_speed=1, can_harvest=True))
+class NoHandWrittenTableTests(unittest.TestCase):
+    def test_the_hardness_table_and_the_vanilla_formula_are_gone(self):
+        for name in ("HARDNESS", "TIER_SPEED", "vanilla_ticks", "formula_seconds", "TICKS_PER_SECOND"):
+            self.assertFalse(hasattr(break_timing, name), name)
+        self.assertNotIn("formula_factor", BreakTimingLimits.__dataclass_fields__)
 
-    def test_invalid_values(self):
-        for hardness, speed in ((float("nan"), 1), (float("inf"), 1), ("1", 1), (1, 0), (1, -2), (True, 1), (1, None)):
-            with self.assertRaises(Uncertain):
-                vanilla_ticks(hardness, correct_tool_speed=speed, can_harvest=True)
-
-    def test_tables(self):
-        self.assertEqual(HARDNESS["minecraft:bedrock"], -1.0)
-        self.assertEqual(HARDNESS["minecraft:torch"], 0.0)
-        self.assertEqual(HARDNESS["minecraft:oak_log"], 2.0)
-        self.assertEqual(HARDNESS["minecraft:white_wool"], 0.8)
-        self.assertGreaterEqual(len(HARDNESS), 40)
-        self.assertEqual(TIER_SPEED["golden"], 12.0)
-
-    def test_formula_seconds(self):
-        self.assertAlmostEqual(formula_seconds("minecraft:stone", correct_tool_speed=TIER_SPEED["wooden"]), 23 / 20)
-        self.assertAlmostEqual(formula_seconds("minecraft:stone", can_harvest=False), 7.5)
-        self.assertIsNone(formula_seconds("minecraft:bedrock"))
-        self.assertIsNone(formula_seconds("minecraft:unknown_block"))
-        self.assertAlmostEqual(formula_seconds("minecraft:dirt"), 0.75)
-        self.assertEqual(set(TIER_SPEED), {*TIERS, "golden"})
+    def test_estimate_and_budget_take_no_formula(self):
+        times = BreakTimes()
+        with self.assertRaises(TypeError):
+            times.estimate(*KEY, formula=1.2)
+        with self.assertRaises(TypeError):
+            times.hold_budget(*KEY, formula=1.2)
 
 
 class BreakTimesTests(unittest.TestCase):
     def test_median_and_sources(self):
         times = BreakTimes()
         self.assertEqual(times.estimate(*KEY), (6.0, "default"))
-        self.assertEqual(times.estimate(*KEY, formula=1.2), (1.2, "formula"))
         for seconds in (1.0, 3.0, 2.0):
             times.record(KEY, seconds)
         self.assertEqual(times.learned(KEY), 2.0)
         times.record(KEY, 10.0)
         self.assertEqual(times.learned(KEY), 2.5)
-        self.assertEqual(times.estimate(*KEY, formula=1.2), (2.5, "learned"))
+        self.assertEqual(times.estimate(*KEY), (2.5, "learned"))
         self.assertIsNone(times.learned(("1.20.6", "minecraft:stone", None)))
 
     def test_empty_hand_key_is_normalized(self):
@@ -95,11 +69,12 @@ class BreakTimesTests(unittest.TestCase):
 
     def test_hold_budget(self):
         times = BreakTimes()
-        self.assertEqual(times.hold_budget(*KEY), 6.0)
-        self.assertEqual(times.hold_budget(*KEY, formula=1.0), 2.5)  # 1 x 2 + 0,5
+        self.assertEqual(times.hold_budget(*KEY), 6.0)  # rien d'appris : délai prudent fixe
         times.record(KEY, 2.0)
-        self.assertEqual(times.hold_budget(*KEY, formula=1.0), 3.5)  # max(3, 2) + 0,5
-        self.assertEqual(times.hold_budget(*KEY, formula=100.0), 20.0)  # plafond
+        self.assertEqual(times.hold_budget(*KEY), 3.5)  # appris 2 x 1,5 + 0,5
+        times.record(KEY, 100.0)
+        times.record(KEY, 100.0)
+        self.assertEqual(times.hold_budget(*KEY), 20.0)  # plafond
         custom = BreakTimes(BreakTimingLimits(default_seconds=30.0))
         self.assertEqual(custom.hold_budget(*KEY), 20.0)
 

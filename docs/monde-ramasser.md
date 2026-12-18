@@ -1,6 +1,6 @@
 # Agir sur le monde : ramasser les objets tombés (`collect_drops`)
 
-**Statut au 2026-12-18 : R1 et R2 livrés en simulation** (but `collect_drops` délégable sur le backend écran, lecteur d’inventaire complet). Aucun essai en jeu. Chantier « agir sur le monde », lot 3 sur 4 (barre rapide, casser, **ramasser**, poser), mené en parallèle des autres lots. Suivi : [etat.md](pilotage/etat.md). Les ajouts au protocole, à la configuration et au catalogue sont facultatifs et **à valider par le joueur** (section [Questions](#questions-pour-le-joueur)).
+**Statut au 2026-12-18 : R1 et R2 livrés en simulation, décisions du joueur du jour appliquées (section [Décisions du joueur](#décisions-du-joueur-2026-12-18))** (but `collect_drops` délégable sur le backend écran, lecteur d’inventaire complet). Aucun essai en jeu. Chantier « agir sur le monde », lot 3 sur 4 (barre rapide, casser, **ramasser**, poser), mené en parallèle des autres lots. Suivi : [etat.md](pilotage/etat.md). Les ajouts au protocole, à la configuration et au catalogue sont facultatifs et **validés par le joueur** (section [Questions](#questions-pour-le-joueur)).
 
 ## Objectif
 
@@ -17,7 +17,7 @@ Ramasser les objets au sol près d’une position (bloc que `break_block` vient 
 | Rangement | case choisie, main secondaire, puis piles partielles de 0 à 35 (barre d’abord), puis première case vide de 0 à 35 | `predict_slots` |
 | Inventaire plein | l’objet reste au sol | refus `inventory_full` avant tout pas |
 
-## Décisions (prudentes, à valider)
+## Décisions initiales (R1 à R10, validées le 2026-12-18)
 
 | # | Décision |
 | --- | --- |
@@ -28,9 +28,17 @@ Ramasser les objets au sol près d’une position (bloc que `break_block` vient 
 | R5 | **Zone** : le centre de `at` et chaque arrivée de pas dans la zone de la session avec la marge de la marche (`WALK_ZONE_MARGIN`) ; `at` à au plus `max_distance` (12 blocs par défaut) du joueur ; de nuit, la règle de la marche s’applique (seul un trajet qui rapproche du lit). |
 | R6 | **Déplacement** : colonne de ramassage = colonne de `at` si elle est praticable à la même hauteur (ou une marche d’un bloc), sinon la colonne voisine la plus proche d’où `at` est dans la boîte de ramassage ; itinéraire par la carte du terrain (`route`) comme l’approche des stations ; un objet sous les pieds d’un trou d’un bloc n’est ramassé qu’en y descendant (descente seulement vers un sol connu). |
 | R7 | **Attente bornée sans entrée** à l’arrivée : `pickup_delay`, puis lectures espacées jusqu’à `pickup_timeout` (2,5 s) ; aucune nouvelle marche. |
-| R8 | **Pas de boucle** : un seul passage. Gain nul ou partiel : `blocked` avec `drops_missing` ou `drops_partial`, quantité prouvée, `drop_fate: "unknown"` et causes possibles (trou, eau, disparition, ramassé par un autre joueur, inventaire plein entre-temps). La manageuse décide. |
+| R8 | **Pas de boucle** : un seul passage. Gain nul : `blocked` / `drops_missing` ; gain **partiel** : `succeeded` / `drops_partial` avec le manque chiffré (décision du 2026-12-18, `missing` et `evidence.missing_count`). Quantité prouvée, `drop_fate: "unknown"` et causes possibles (trou, eau, disparition, ramassé par un autre joueur, inventaire plein entre-temps) dans les deux cas. La manageuse décide. |
 | R9 | **Résultat incertain** (`uncertain`) seulement si l’effet n’est pas prouvé : lecture d’après impossible, pas de marche incertain, menu du joueur resté ouvert. Réconciliation : relire l’inventaire, jamais de nouveau pas. |
-| R10 | **Interface avec `break_block`** : `request_from_break(result)` adapte la sortie du lot « casser » (bloc cassé et objet attendu) ; jusqu’à la fusion, forme locale documentée ci-dessous, alignée après `git merge main`. |
+| R10 | **Interface avec `break_block`** : `request_from_break(break)` adapte le **vrai** champ `break` du lot « casser » (`BreakResult.to_dict()` : `status` `broken`, `position`, `expected_drop`) ; voir [Décisions du joueur](#décisions-du-joueur-2026-12-18). |
+
+## Décisions du joueur (2026-12-18)
+
+| # | Décision | Réalisation |
+| --- | --- | --- |
+| R11 | **Preuve par l'inventaire une seule fois, à la fin de la série** de ramassages (la fluidité prime : pas d'ouverture du menu à chaque bloc). | Référence = **inventaire connu au départ** : dernière lecture complète valide (`env.known_inventory()`, source `full`, au plus `REFERENCE_MAX_AGE` = 600 s, à qualifier, et aucune action qui change les quantités depuis : `ScreenControl.execute` l'oublie hors `INVENTORY_NEUTRAL`) ; sinon **une seule** lecture complète au début de la série. Clé `final` du but (défaut vrai) : `final: false` n'ouvre aucun menu, approche, attend et lit la barre rapide comme **indice** seulement (`evidence.hotbar_hint`, `succeeded` / `drops_pending_proof`, jamais une preuve) ; le dernier ramassage (`final` vrai) compare l'inventaire de fin à la référence de la série (le gain de toute la série, `quantity` = total attendu). Une preuve par la barre rend la référence caduque (`env.forget_inventory()`). Un `break_block` avec `collect` lance un ramassage `final` vrai (preuve immédiate) ; pour une série fluide, casser sans `collect` puis un but `collect_drops` par bloc, `final: false` sauf le dernier. |
+| R12 | **Gain partiel = `succeeded` avec le manque chiffré** ; gain nul reste un échec. | `judge` : `succeeded` / `drops_partial`, `missing` (par objet attendu) et `evidence.missing_count`. Le but attend toujours `pickup_timeout` avant de conclure partiel. |
+| R13 | **`collect_drops` reste un but `delegate`** et le cassage peut l'enchaîner (`collect` sur `break_block`). | Voir [monde-casser.md](monde-casser.md#décisions-du-joueur-2026-12-18) (D2). |
 
 ## Interface du but
 
@@ -43,11 +51,11 @@ Entrée (`criteria.goal`) :
 - `at` : bloc d’origine des objets (entiers). `item` : facultatif, identifiant (`minecraft:` ajouté si absent). `quantity` : facultatif, 1 à 64, quantité attendue.
 - Tolérance : sans `quantity`, tout gain ≥ 1 de `item` confirme ; sans `item`, tout gain confirme (`item_uncertain`). Un gain supérieur confirme avec la note `more_than_expected`. Les gains d’autres objets sont rapportés dans `evidence.other_gains`.
 
-Compte rendu (`GoalReport`) : `succeeded` / `drops_collected` (`produced` : gain prouvé), `blocked` / `drops_missing` | `drops_partial` | `inventory_full` | `out_of_zone` | `too_far` | `not_in_position` | `path_blocked`, `uncertain` / `inventory_unproven`. `evidence` : `before` et `after` (source `hotbar` ou `full`, cases lues), `gain`, `pickup_column`, `waited_seconds`, `drop_fate`, `possible_causes`.
+Clé facultative `final` (booléen, défaut vrai) : voir R11. Compte rendu (`GoalReport`) : `succeeded` / `drops_collected` (`produced` : gain prouvé) | `drops_partial` (gain partiel, `missing` chiffré) | `drops_pending_proof` (`final` faux, rien de prouvé), `blocked` / `drops_missing` | `inventory_full` | `out_of_zone` | `too_far` | `not_in_position` | `path_blocked`, `uncertain` / `inventory_unproven`. `evidence` : `before` et `after` (source `hotbar` ou `full`, cases lues), `gain`, `pickup_column`, `waited_seconds`, `drop_fate`, `possible_causes`.
 
-Forme locale attendue de `break_block` (à aligner) : `{"block": [x, y, z], "expected": {"item": "...", "count": n}}` ⇒ `{"kind": "collect_drops", "at": block, "item": item, "quantity": count}`.
+Forme de `break_block` (alignée) : `break` = `{"status": "broken", "position": [x, y, z], "block": "...", "expected_drop": "...", ...}` ⇒ `{"kind": "collect_drops", "at": position}` (aucun objet imposé : l'objet obtenu dépend des tables de butin, non lues ; tout gain confirme, note `item_uncertain`).
 
-## Configuration (ajout facultatif, à valider)
+## Configuration (ajout facultatif, validé)
 
 Clé `collect_drops` de la configuration de session, absente par défaut : `pickup_delay`, `pickup_timeout`, `max_distance`, `max_drop_age`. Valeurs par défaut ci-dessus, toutes **à qualifier**.
 
@@ -56,7 +64,7 @@ Clé `collect_drops` de la configuration de session, absente par défaut : `pick
 | Lot | Contenu | Preuve |
 | --- | --- | --- |
 | R1 | Module pur `collect_drops.py` (validation, place, colonne de ramassage, rangement prévu, jugement du gain) ; but `collect_drops` (machine à états à pas bornés) branché sur `parse_goal` et `delegate` ; port `PlayerInventoryReader` simulé ; tests. | Simulation |
-| R2 | Lecteur d’inventaire complet du backend écran (menu du joueur ouvert et refermé, prouvés) ; barre rapide branchée après fusion de `monde-barre-rapide` ; enchaînement après `break_block` après fusion de `monde-casser`. | Simulation, puis jeu |
+| R2 | Lecteur d’inventaire complet du backend écran (menu du joueur ouvert et refermé, prouvés) ; barre rapide branchée après fusion de `monde-barre-rapide` ; enchaînement après `break_block` (paramètre `collect`, R13). | Simulation, puis jeu |
 | R3 | Qualification en jeu (liste ci-dessous), puis moddé et serveur. | Minecraft |
 
 **R2 : lecteur d’inventaire complet** (`runtime/screen_inventory.py`, `ScreenGoalEnv.read_player`). Séquence bornée, une entrée à la fois, chacune précédée d’une lecture récente de la bonne fenêtre (premier plan, vue de jeu ou menu attendu, aucun effet en attente, arrêt d’urgence) et suivie d’une lecture **distincte** (postérieure à l’entrée) : (1) départ en vue de jeu, sinon refus `not_in_world` sans aucune entrée ; (2) une impulsion du raccourci effectif `key.inventory` du profil (jamais une touche codée en dur), puis preuve du menu `inventory` ; non prouvé : `inventory_not_opened`, aucun renvoi ni Échap ; (3) lecture complète curseur garé : 36 cases du joueur (index du menu 37 à 45 vers 0 à 8, 10 à 36 vers 9 à 35) et main secondaire ; case non identifiée ou masquée : `False`, jamais devinée ; (4) Échap (`plan_close`) puis preuve du retour en vue de jeu. Si le menu a été ouvert et que la lecture échoue, il est refermé (une seule touche) et le résultat est `inventory_unreadable` ; si la fermeture n’est pas prouvée, `inventory_left_open` (le menu peut être resté ouvert ; un but qui démarre le referme comme `LEFTOVER_MENUS`). L’arrêt d’urgence lève `Stopped` sans entrée de plus et suspend l’entretien. `"hotbar"` : lecture neuve **sans entrée** de la barre en vue de jeu par `minecraftia.hotbar` (lot `monde-barre-rapide`, fusionné) ; une case dont l’objet ou la quantité n’est pas lu vaut `False` ; cases 9 à 35 et main secondaire non lues ; vue de jeu ou barre illisible : `hotbar_unavailable` (le but passe à la lecture complète). En vue de jeu, le fond translucide laisse beaucoup d’icônes non identifiées : le chemin « barre » ne servira souvent qu’après qualification. Niveau de preuve : simulation seulement. **À qualifier en jeu** : latence de l’ouverture et de la fermeture (délais de preuve), lecture des 36 cases et de la main secondaire sur vanilla puis moddé, comportement sur serveur (menu du joueur sans pause), raccourci `key.inventory` remappé (AZERTY et autres).
@@ -86,7 +94,9 @@ Vanilla 1.20.6 solo, monde de qualification restauré :
 
 ## Questions pour le joueur
 
-- **QR1** : valider la forme « but de sous-mission » (R1) plutôt qu’une capacité du catalogue public.
-- **QR2** : valider l’ouverture du menu du joueur (`key.inventory`) pour la preuve (R3), y compris en mission sur serveur.
-- **QR3** : valider la clé de configuration facultative `collect_drops` et ses valeurs par défaut.
-- **QR4** : un gain partiel doit-il rester `blocked` (choix prudent actuel) ou devenir `succeeded` avec manque ?
+Toutes closes le 2026-12-18 :
+
+- **QR1** : le ramassage reste un **but de sous-mission** (R1), **et** le cassage peut l'enchaîner par le paramètre `collect` de `break_block` (étape distincte, vérifiée à part).
+- **QR2** : ouverture du menu du joueur (`key.inventory`) pour la preuve : **seulement à la fin des opérations de collecte**, jamais à chaque bloc (R11).
+- **QR3** : clé de configuration facultative `collect_drops` et valeurs par défaut : **validées**.
+- **QR4** : gain partiel : **`succeeded` avec le manque** (R12).

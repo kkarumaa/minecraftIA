@@ -136,7 +136,20 @@ class ScreenGoalEnv:
         """Port ``PlayerInventoryReader`` (docs/monde-ramasser.md R2) : ``"full"`` ouvre le menu du joueur par
         ``key.inventory``, le lit et le referme, prouvés (``runtime.screen_inventory``) ; ``"hotbar"`` lève
         ``Uncertain`` (``hotbar_unavailable``). Rend une ``PlayerReading``."""
-        return read_player(self.control, source)
+        reading = read_player(self.control, source)
+        if reading.source == "full":
+            self.control.last_inventory = reading  # référence d'une série de ramassages (R2 bis)
+        return reading
+
+    def known_inventory(self):
+        """Dernière lecture complète valide de l'inventaire du joueur, ou ``None`` si une action qui change les
+        quantités a eu lieu depuis (``ScreenControl.execute``). Sert de référence à ``collect_drops`` sans rouvrir le
+        menu."""
+        return getattr(self.control, "last_inventory", None)
+
+    def forget_inventory(self):
+        """Oublie la référence : un gain prouvé par la barre rapide la rend caduque."""
+        self.control.last_inventory = None
 
     def learn(self, cells):
         """Borne basse des tailles de pile d'après des cases lues (le coffre lu par le moteur ; les menus d'établi et de
