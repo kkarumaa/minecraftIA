@@ -32,11 +32,19 @@ CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
 })]}
 # Ajout additif v1 (E8.5 lot 2) : ``goal`` délègue un but à l'agent local, sous-mission asynchrone (réponse immédiate
 # ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``).
+# Ajouts additifs v1 (chantier « Casser, outils et récolte », 2026-12-18) : ``collect_drops`` (``at``, ``item``,
+# ``quantity``, ``final``, docs/monde-ramasser.md) et ``harvest`` (``at``, ``block``, ``shape``, ``max_blocks``,
+# ``collect``, ``tool``, docs/monde-recolter.md), déjà acceptés par ``goals.parse_goal`` : la manageuse MCP peut les
+# déléguer comme le serveur JSON. Les contrôles fins restent ceux de ``parse_goal`` (refus motivé, sans entrée).
 GOAL = {"type": "object", "properties": {
-    "kind": {"enum": ["craft", "smelt"]}, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
+    "kind": {"enum": ["craft", "smelt", "collect_drops", "harvest"]},
+    "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,
-                                                                        "maxLength": 118}},
+                                                                        "maxLength": 118},
+    "at": BLOCK, "final": {"type": "boolean"}, "block": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
+    "shape": {"enum": ["column", "connected"]}, "max_blocks": integer(1, 32), "collect": {"type": "boolean"},
+    "tool": {"type": "boolean"}},
     "required": ["kind"], "additionalProperties": False}
 CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 # Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``context``, ``mission_status`` et ``request_status``
