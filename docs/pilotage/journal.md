@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Récolte `connected` : bûche cachée par une autre bûche du tas
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`0218127`), à la demande du joueur.
+- **Objectif de la session** — Récolter un tas relié dont une bûche est cachée par une autre (écart de 10.102, étape 11).
+- **Réalisé** — `HarvestPlan.defer` : en `connected`, le bloc gênant voisin d'une face du candidat devient candidat, et le candidat masqué revient après son cassage (sinon il est clos `obstructed`). `ray_crossed` et `seen_empty` dans `harvest_run` : une case traversée par le regard (rien de visé, ou bloc touché derrière elle) n'est plus un obstacle ni un reste. Le simulateur de récolte lève un obstacle cassé ; quatre tests ajoutés. Spécification `monde-recolter.md` (H4, `closed`) mise à jour.
+- **Vérifications** — ruff propre ; pytest 5641 tests, 0 échec, 2 ignorés ; compileall OK ; pip check OK ; `git diff --check` propre. En jeu (1.20.6 vanilla, solo, FTB, monde restauré avant et après) : tas de 4 bûches, 4 sur 4, 4 appuis, gain 4 ; arbre en colonne sans régression (6 bûches).
+- **Décisions** — Récolte : bloc gênant et case traversée (etat.md).
+- **Non terminé / blocages** — Ramassage final limité à une colonne (une bûche perdue sur 6 dans l'arbre) ; sol sous un bloc cassé encore visé avant refus.
+- **Passation** — Prochain écart utile pour la récolte : ramassage des objets d'une série étalée.
+
 ## 2026-12-18 — Récolte en jeu (10.102, étapes 9 à 11) et lecture de F3 à deux espaces
 
 - **Agent / modèle** — Claude Code (Opus 5.5), opérateur des essais, sur `main` (`45aab0c`), à la demande du joueur après son abandon de l'attente `b0-200835`.

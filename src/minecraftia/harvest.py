@@ -177,7 +177,8 @@ def refusal_code(reason):
 class HarvestPlan:
     """Frontière et bilan d'une série (déterministe). ``frontier`` : candidats à sonder ; ``seen`` : blocs déjà
     candidats (jamais deux fois) ; ``broken`` : blocs cassés prouvés, dans l'ordre ; ``closed`` : candidats clos
-    ``{"block", "reason", ...}`` ; ``probes`` : visées tentées."""
+    ``{"block", "reason", ...}`` ; ``probes`` : visées tentées ; ``waiting`` : bloc gênant -> ``(candidat masqué,
+    détails)`` (``connected`` seulement, voir ``defer``)."""
 
     goal: HarvestGoal
     frontier: list = field(default_factory=list)
@@ -185,6 +186,7 @@ class HarvestPlan:
     broken: list = field(default_factory=list)
     closed: list = field(default_factory=list)
     probes: int = 0
+    waiting: dict = field(default_factory=dict)
     ended: str | None = None  # motif de fin de la série (``max_blocks``, ``probes_exhausted``, ``no_candidate``…)
 
     def __post_init__(self):
@@ -214,13 +216,33 @@ class HarvestPlan:
                        key=lambda i: (round(eye_distance(feet, self.frontier[i]), 6), self.frontier[i][1], i))
         return self.frontier.pop(order[0])
 
+    def defer(self, candidate, hit, **extra):
+        """``connected`` : le regard vers ``candidate`` est arrêté par ``hit``, voisin d'une face du candidat et jamais
+        candidat. Ce bloc gênant peut appartenir au même tas (une bûche cachée par une autre, essai 10.102 du
+        2026-12-18) : il devient candidat, avec les mêmes contrôles (sûreté, permission, portée, puis identifiant
+        vérifié par ``break_block`` avant tout appui). Le candidat masqué attend : il revient dans la frontière si le
+        bloc gênant est cassé, sinon il est clos ``obstructed`` (``extra``). ``False`` (rien changé) hors de ce cas."""
+        candidate, hit = tuple(candidate), tuple(hit)
+        if (self.goal.shape != "connected" or hit in self.seen or hit not in neighbours(candidate, "connected")
+                or any(waiting == candidate for waiting, _ in self.waiting.values())):
+            return False
+        self.add(hit)
+        self.waiting[hit] = (candidate, dict(extra))
+        return True
+
     def close(self, block, reason, **extra):
         self.closed.append({"block": list(block), "reason": reason, **extra})
+        hidden = self.waiting.pop(tuple(block), None)
+        if hidden is not None:  # le bloc gênant n'est pas cassé : le candidat masqué le reste
+            self.closed.append({"block": list(hidden[0]), "reason": "obstructed", **hidden[1]})
 
     def record_broken(self, block):
         self.broken.append(tuple(block))
         for candidate in neighbours(block, self.goal.shape):
             self.add(candidate)
+        hidden = self.waiting.pop(tuple(block), None)
+        if hidden is not None:  # le bloc gênant est cassé : le candidat masqué redevient visable
+            self.frontier.append(hidden[0])
 
     def end(self, reason):
         if self.ended is None:
@@ -231,6 +253,7 @@ class HarvestPlan:
         (hors de portée, masqués, non sûrs, non permis, intacts)."""
         left = [list(block) for block in self.frontier]
         left += [entry["block"] for entry in self.closed if entry["reason"] in UNVERIFIED]
+        left += [list(candidate) for candidate, _ in self.waiting.values()]  # derrière un bloc gênant jamais sondé
         return left
 
     def lowest(self):

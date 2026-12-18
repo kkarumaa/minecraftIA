@@ -18,6 +18,7 @@ Garanties :
 
 from __future__ import annotations
 
+from .block_place import ray_hit
 from .collect_drops import CollectDropsGoal, CollectSettings
 from .collect_run import CollectRun, announce_collect
 from .goals import ACTION_SECONDS, ANNOUNCE_OVERHEAD, DEFAULT_MAX_ACTIONS, GoalRun, _Stop
@@ -31,11 +32,27 @@ from .harvest import (
     series_learning,
 )
 from .navigation import angle_difference
-from .screen_target import aim_angles
+from .screen_target import aim_angles, eye_position
 from .state import Uncertain
 
 BREAK_SECONDS = 12.0  # s : borne prudente d'un cassage (délai prudent de 6 s, référence, stabilisation) ; à qualifier
 AIM_TOLERANCE = 2.0  # degrés : regard sur le centre du candidat (obstacle reconnu après une visée refusée)
+BEHIND_MARGIN = 1e-3  # bloc : écart d'entrée du rayon au-delà duquel le bloc touché est derrière le candidat
+
+
+def ray_crossed(reading, candidate, hit):
+    """Le regard de ``reading`` (sur le centre de ``candidate``) entre dans la case du candidat **avant** d'atteindre
+    le bloc touché ``hit`` : il a traversé la case, qui n'arrête pas le regard (vide pour la visée). Un bloc plein du
+    candidat aurait été touché le premier. ``False`` si l'un des deux n'est pas sur le rayon."""
+    eye = eye_position(reading.position)
+    enters = ray_hit(eye, reading.yaw, reading.pitch, candidate)
+    reaches = ray_hit(eye, reading.yaw, reading.pitch, hit)
+    if enters is None or reaches is None:
+        return False
+
+    def distance(point):
+        return sum((a - b) ** 2 for a, b in zip(point, eye, strict=True)) ** 0.5
+    return distance(reaches[1]) > distance(enters[1]) + BEHIND_MARGIN
 
 
 def announce_harvest(goal, settings=None):
@@ -214,7 +231,10 @@ class HarvestRun(GoalRun):
     def _aim_refused(self, candidate, outcome):
         """Visée refusée (aucun clic) : un bloc qui arrête le regard sur le centre du candidat est un obstacle
         (``obstructed``, bloc gênant rendu) ; sinon le motif du refus. Le candidat est clos ; en colonne, la série
-        aussi."""
+        aussi. En ``connected``, un bloc gênant voisin d'une face du candidat devient d'abord candidat lui-même et le
+        candidat attend son cassage (``HarvestPlan.defer``). Un bloc touché **derrière** le candidat (rayon entré dans
+        sa case d'abord), ou aucun bloc visé avec le regard sur son centre, clôt le candidat ``seen_empty`` : ni bloc
+        restant, ni nouveau candidat."""
         code = refusal_code(outcome.reason)
         reading = self.read(self.env.observe).reading
         hit = None if reading.target is None else tuple(reading.target)
@@ -224,7 +244,14 @@ class HarvestRun(GoalRun):
             on_centre = (abs(angle_difference(yaw, reading.yaw)) <= AIM_TOLERANCE
                          and abs(pitch - reading.pitch) <= AIM_TOLERANCE)
         if code == "target_obstructed" or (hit is not None and hit != candidate and on_centre):
-            self.series.close(candidate, "obstructed", by=None if hit is None else list(hit))
+            if on_centre and hit is None:
+                # regard sur le centre du candidat (à portée) et aucun bloc visé, lu valide : la case est traversée
+                self.series.close(candidate, "seen_empty", by=None)
+            elif hit is not None and hit != candidate and on_centre and ray_crossed(reading, candidate, hit):
+                # bloc touché derrière le candidat (le sol sous une case vide…) : la case n'arrête pas le regard
+                self.series.close(candidate, "seen_empty", by=list(hit))
+            elif hit is None or not self.series.defer(candidate, hit, by=list(hit)):
+                self.series.close(candidate, "obstructed", by=None if hit is None else list(hit))
         elif code == "out_of_reach":
             self.series.close(candidate, "out_of_reach")
         elif code == "not_permitted":

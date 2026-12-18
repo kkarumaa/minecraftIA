@@ -110,7 +110,8 @@ class HarvestEnv(SeriesEnv):
         if eye_distance(self.position, block) > REACH:
             return Outcome("refused", "out_of_reach : bloc hors de portée.", "precondition")
         self.yaw, self.pitch = aim_angles(self.position, block, self.yaw)
-        if block in self.obstructions:
+        # ``None`` : le regard part dans le ciel (rien de visé) ; un obstacle cassé ne gêne plus
+        if block in self.obstructions and (self.obstructions[block] is None or self.obstructions[block] in self.blocks):
             self.target = self.obstructions[block]
             return Outcome("refused", "target_obstructed : Un autre bloc est visé.", "precondition")
         if block not in self.blocks:
@@ -387,6 +388,81 @@ class ConnectedTests(unittest.TestCase):
         # Voisins vides connus par la carte : clos sans entrée.
         self.assertTrue(any(entry["reason"] == "known_empty" for entry in report.evidence["closed"]))
         self.assertLessEqual(report.evidence["probes"], report.evidence["max_probes"])
+
+    # Essai 10.102 (2026-12-18), étape 11 : une bûche du tas cachée par une autre bûche du tas, voisine d'une face,
+    # restait close ``obstructed`` et la bûche qui gênait n'était jamais découverte.
+    START = (104.5, 65.0, 101.9)  # disposition de l'essai : le joueur à côté de la bûche qui gêne
+    BASE, HIDDEN, BLOCKER = (104, 65, 100), (103, 65, 100), (103, 65, 101)
+
+    def test_a_log_hidden_by_another_log_of_the_pile_is_taken_after_it(self):
+        logs = [self.BASE, self.HIDDEN, self.BLOCKER]
+        env = HarvestEnv(blocks={block: LOG for block in logs}, position=self.START,
+                         obstructions={self.HIDDEN: self.BLOCKER})
+        _, report = harvest(env, at=self.BASE, shape="connected", tool=False, collect=False)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        broken = [tuple(block) for block in report.evidence["broken"]]
+        self.assertEqual(set(broken), set(logs))
+        self.assertLess(broken.index(self.BLOCKER), broken.index(self.HIDDEN))
+        self.assertNotIn(list(self.HIDDEN), report.evidence["remaining"])
+        self.assertFalse(any(entry["reason"] == "obstructed" for entry in report.evidence["closed"]))
+        # jamais d'appui sur la bûche masquée tant qu'elle l'était
+        presses = [tuple(args["target"]) for name, args in env.log if name == "break_block"]
+        self.assertEqual(presses.count(self.HIDDEN), 1)
+        self.assertLess(presses.index(self.BLOCKER), presses.index(self.HIDDEN))
+
+    def test_a_log_hidden_by_a_neighbouring_leaf_stays_obstructed_and_the_leaf_is_never_pressed(self):
+        blocks = {self.BASE: LOG, self.HIDDEN: LOG, self.BLOCKER: LEAVES}
+        env = HarvestEnv(blocks=blocks, position=self.START, obstructions={self.HIDDEN: self.BLOCKER})
+        _, report = harvest(env, at=self.BASE, shape="connected", tool=False, collect=False)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(report.evidence["broken"], [list(self.BASE)])
+        closed = {tuple(entry["block"]): entry for entry in report.evidence["closed"]}
+        self.assertEqual(closed[self.BLOCKER]["reason"], "not_same_block")
+        self.assertEqual(closed[self.HIDDEN]["reason"], "obstructed")
+        self.assertEqual(closed[self.HIDDEN]["by"], list(self.BLOCKER))
+        self.assertIn(list(self.HIDDEN), report.evidence["remaining"])
+        self.assertIn(self.BLOCKER, env.blocks)  # la feuille est intacte : refus avant tout appui
+        self.assertEqual(len(env.broken), 1)
+
+    def test_a_block_hit_behind_an_empty_cell_closes_it_as_seen_empty_without_new_candidate(self):
+        # Case vide voisine de la base : le regard vers son centre la traverse et touche le bloc derrière elle (voisin
+        # d'une face). Ce n'est ni un obstacle ni un bloc à récolter (essai 10.102 : sol rendu « obstructed », ajouté
+        # au reste et sondé).
+        ground = (103, 65, 99)  # sur le rayon, au-delà de la face nord de la case vide
+        blocks = {self.BASE: LOG, ground: "minecraft:stone"}
+        env = HarvestEnv(blocks=blocks, position=self.START, obstructions={self.HIDDEN: ground})
+        env.terrain = TerrainMap()  # la case n'est pas connue vide : elle est sondée par la visée
+        for x in range(100, 108):
+            for z in range(97, 104):
+                env.terrain.observe((x, 64, z), "solid", "minecraft:stone", 0.0, "probe")
+        _, report = harvest(env, at=self.BASE, shape="connected", tool=False, collect=False)
+        closed = {tuple(entry["block"]): entry for entry in report.evidence["closed"]}
+        aimed = [tuple(args["target"]) for name, args in env.log if name == "target"]
+        self.assertIn(self.HIDDEN, aimed)
+        self.assertEqual(closed[self.HIDDEN]["reason"], "seen_empty")
+        self.assertEqual(closed[self.HIDDEN]["by"], list(ground))
+        self.assertNotIn(list(self.HIDDEN), report.evidence["remaining"])
+        self.assertNotIn(ground, aimed)
+        self.assertEqual(report.evidence["broken"], [list(self.BASE)])
+
+    def test_nothing_targeted_with_the_view_on_the_centre_closes_it_as_seen_empty(self):
+        above = (104, 66, 100)  # case vide au-dessus de la base : le regard vers son centre part dans le ciel
+        env = HarvestEnv(blocks={self.BASE: LOG}, position=self.START, obstructions={above: None})
+        env.terrain = TerrainMap()
+        _, report = harvest(env, at=self.BASE, shape="connected", tool=False, collect=False)
+        closed = {tuple(entry["block"]): entry for entry in report.evidence["closed"]}
+        self.assertEqual(closed[above], {"block": list(above), "reason": "seen_empty", "by": None})
+        self.assertNotIn(list(above), report.evidence["remaining"])
+
+    def test_a_blocking_block_that_is_not_a_neighbour_still_closes_the_candidate(self):
+        far = (103, 66, 102)  # ni voisin d'une face du candidat, ni candidat
+        blocks = {self.BASE: LOG, self.HIDDEN: LOG, far: LOG}
+        env = HarvestEnv(blocks=blocks, position=self.START, obstructions={self.HIDDEN: far})
+        _, report = harvest(env, at=self.BASE, shape="connected", tool=False, collect=False)
+        closed = {tuple(entry["block"]): entry for entry in report.evidence["closed"]}
+        self.assertEqual(closed[self.HIDDEN]["reason"], "obstructed")
+        self.assertIn(far, env.blocks)
+        self.assertNotIn(far, [tuple(args["target"]) for name, args in env.log if name == "target"])
 
 
 class GoalInterfaceTests(unittest.TestCase):
