@@ -1777,7 +1777,9 @@ class ScreenControl:
                           "max_hold_seconds": times.max_hold, "default_hold_seconds": times.default_seconds,
                           "timing": "temps appris (médiane), sinon délai prudent fixe (aucune table de duretés)",
                           "no_progress": "un appui au délai maximal sans changement n'est jamais relancé à l'identique",
-                          "server": "stabilisation allongée ; un bloc qui réapparaît rend incertain (reverted)"}}
+                          "server": "stabilisation allongée ; un bloc qui réapparaît rend incertain (reverted)",
+                          "solo": "un bloc du même identifiant revu après le cassage (chute de sable ou de gravier) : "
+                                  "cassé, motif refilled, recassable"}}
 
     def attach_break_memory(self, store):
         """Branche les temps de cassage appris sur la mémoire du monde (``BreakTimeStore``) ; sans effet sinon."""

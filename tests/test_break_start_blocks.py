@@ -122,14 +122,15 @@ class TestHoldForBlock(hold.HoldCase):
                 self.assertEqual(result["status"], "confirmed", result)
                 self.assertEqual(self.world.selected, slot)
 
-    def test_without_a_suitable_tool_the_request_is_refused_without_input(self):
+    def test_without_a_suitable_tool_the_request_is_refused_after_reading_the_inventory(self):
+        # barre lue sans outil adapté : l'inventaire principal est lu (ouvert puis refermé) avant le refus
         for block, bar in ((IRON_ORE, [WOOD_PICK]), (DIRT, [TORCH]), (LOG, [WOOD_PICK]), (LEAVES, [TORCH])):
             with self.subTest(block=block):
                 self.build(bar=bar + [None] * (9 - len(bar)), tags=TAGS)
                 result = self.hold(for_block=block)
                 self.assertEqual(result["status"], "refused", result)
                 self.assertIn("no_suitable_tool", result["reason"])
-                self.assertNothingPressed()
+                self.assertEqual(self.presses(), [hold.INVENTORY_KEY, hold.ESCAPE_KEY])
 
     def test_a_learned_empty_hand_drop_does_not_change_hold_item(self):
         """Limite documentée : ``plan_hold`` ne lit que les tags ; l'objet obtenu appris (terre à main nue) ne lui
