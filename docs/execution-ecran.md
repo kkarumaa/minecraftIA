@@ -1677,3 +1677,13 @@ Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE)
 | 2 | Nouvelle bûche, `require_drop: true` | Refus `drop_unknown` sans entrée, avec la raison attendue (premier cassage d’apprentissage avec `require_drop: false`). |
 
 Constats : les corrections 1 à 3 de 10.96 fonctionnent (référence avant l’appui, ramassage enchaîné sans objet attendu, refus distinct) ; le modèle « objet au repos au centre du bloc » est faux : l’objet a roulé d’environ un bloc. Le ramassage doit aller **dans** la colonne du bloc cassé (vide prouvée par le cassage) et, sans gain, chercher plus loin de façon bornée (ou viser une observation de l’objet), avant de conclure `drops_missing`.
+
+### 10.98 Bûche ramassée pendant l’appui : effet jugé incertain
+
+Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), `main` à `7a59613` (colonne du bloc cassé et recherche bornée). Même préparation qu’en 10.96, `require_drop: false`, `collect`.
+
+| Essai | Résultat |
+| --- | --- |
+| 1 | Bloc cassé (`broken`, `target_changed`) en 3,02 s (temps appris), 233 lectures F3, appui relâché. La bûche a roulé **vers** le joueur et a été ramassée pendant l’appui (elle est dans la main, case 1). La réponse globale est pourtant `uncertain` `effect_unverified` : « Champs non validés (unreadable) : empty_hands » — la lecture de confirmation générique exige une main lisible, illisible au moment du ramassage. Ramassage enchaîné non lancé (`break_not_confirmed`), rien appris. `request_reconcile` dans un nouveau processus : effet confirmé, attente levée ; la lecture suivante donne `empty_hands: false`. |
+
+Constat : la confirmation de `break_block` ne doit pas dépendre de `empty_hands` (un ramassage pendant l’appui change la main) ; le champ `break` prouvé suffit. Le ramassage enchaîné et l’apprentissage de l’objet obtenu restent à voir en jeu.

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Ramassage dans la colonne du bloc cassé, essai en jeu 10.98
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; un lot délégué (Sonnet, worktree, deux passes).
+- **Objectif de la session** — Corriger le ramassage après 10.97 puis refaire l’essai (accord du joueur).
+- **Réalisé** — `1a0c0e6` : mode colonne (aller dans la colonne du bloc cassé), recherche bornée des 8 colonnes voisines (8 déplacements, 20 s, clés additives facultatives `search_moves`/`search_seconds` de `collect_drops`), indice par la barre sans menu, une seule preuve complète à la fin. Relecture : le mode colonne ne pouvait pas s’activer en jeu ; `9acc996`/`7a59613` : la carte inscrit la case cassée vide (`TerrainMap.cleared`), sol ou tête inconnus admis (marche accroupie), trou ou obstacle connus exclus, colonne refusée ⇒ suivante.
+- **Vérifications** — Simulation sur `7a59613` : ruff propre, unittest 3086 OK (2 ignorés), compileall et pip check OK. En jeu (1.20.6 vanilla, solo, monde restauré, IDENTIQUE) : [10.98](../execution-ecran.md#1098-bûche-ramassée-pendant-lappui--effet-jugé-incertain).
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — `break_block` confirmé exige à tort `empty_hands` lisible ; ramassage enchaîné et apprentissage de l’objet obtenu pas encore vus en jeu.
+- **Passation** — Corriger la confirmation de `break_block` (accord du joueur), refaire l’essai.
+
 ## 2026-12-18 — Essai en jeu de la bûche après corrections
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
