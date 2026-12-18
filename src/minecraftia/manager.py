@@ -15,6 +15,7 @@ from .objectives import CRITERIA_SCHEMA, DeferredUnavailable, action_spec, evalu
 from .simulation import Simulation, approach, validate_mission
 from .state import FocusLost, Reading, Uncertain
 from .sub_missions import SubMissionMixin
+from .survival import DEFAULT_SURVIVAL, survival_stop
 
 MANAGED_OPERATIONS = {
     "context": (),
@@ -176,7 +177,18 @@ def in_scope(reading, dimension):
     return seen == dimension or seen is None and get("screen") in ("autre", "lit")
 
 
+class SurvivalBlocked(Uncertain):
+    """Étape refusée avant toute entrée par un garde-fou de survie : ``code`` ``low_health`` ou ``low_food``."""
+
+    def __init__(self, stop):
+        super().__init__(f"{stop['reason']} : constantes lues sous les seuils de la session ({stop['vitals']} ; "
+                         f"seuils {stop['limits']}) ; la sous-mission rend la main.")
+        self.code = stop["reason"]
+
+
 class ManagedSession(SubMissionMixin):
+    _survival_steps = False  # vrai pendant les étapes de ``delegate_steps`` (garde-fous de survie, S5)
+
     def __init__(self, engine, memory, world_id, source, agent=None):
         self.engine = engine
         self.memory = memory
@@ -892,6 +904,32 @@ class ManagedSession(SubMissionMixin):
         for step_id, request in requests:  # identifiant déjà pris par un autre plan : erreur du client, avant tout
             self.replay(step_id, request)
         results = []
+        self._survival_steps = True  # garde-fous de survie (S5) avant chaque étape : lus par ``delegate_one``
+        try:
+            chained = self._run_steps(mission_id, objective, requests, plans, results)
+        finally:
+            self._survival_steps = False
+        statuses = [step["status"] for step in results]
+        if chained is not None and len(results) <= len(plans) and all(s == "confirmed" for s in statuses):
+            status = "confirmed" if len(results) == len(plans) else "in_progress"
+        else:
+            status = ("confirmed" if len(results) == len(plans) and all(s == "confirmed" for s in statuses)
+                      else "uncertain" if "uncertain" in statuses else "failed" if "failed" in statuses
+                      else "refused")
+        response = {"request_id": request_id, "mission_id": mission_id, "status": status,
+                    "completed": statuses.count("confirmed"), "total": len(plans), "steps": results}
+        if chained is not None:
+            response["collect"] = chained
+        stopped = results[-1] if results else {}
+        if stopped.get("status") == "uncertain" and isinstance(stopped.get("damage"), dict):
+            response["reason"] = "damage_taken"  # S6 (additif) : dégât pendant l'étape, effet à réconcilier
+        elif stopped.get("code") in ("low_health", "low_food"):
+            response["reason"] = stopped["code"]  # S5 (additif) : garde-fou de survie avant l'étape, aucune entrée
+        return response
+
+    def _run_steps(self, mission_id, objective, requests, plans, results):
+        """Boucle de ``delegate_steps`` : étapes enchaînées jusqu'à la première non confirmée ; ``results`` reçoit
+        chaque étape. Rend le ramassage enchaîné en cours (``collect``) ou ``None``."""
         chained = None
         for index, ((step_id, request), choices) in enumerate(zip(requests, plans, strict=True), 1):
             payload = {"objective": objective, "step": index, "of": len(plans), "permitted_actions": choices}
@@ -931,7 +969,8 @@ class ManagedSession(SubMissionMixin):
                 break
             step = {"request_id": current_id, "status": result.get("status", record.get("status")),
                     "reason": result.get("reason"), "action": result.get("action")}
-            for key in ("code", "local_agent", "break", "place"):  # ajouts v1 : présents seulement s'ils existent
+            # ajouts v1 : présents seulement s'ils existent (``damage``, ``eat``, ``attack`` : survie)
+            for key in ("code", "local_agent", "break", "place", "damage", "eat", "attack"):
                 if result.get(key) is not None:
                     step[key] = result[key]
             if attempts:
@@ -945,18 +984,7 @@ class ManagedSession(SubMissionMixin):
             if (record.get("collect") or {}).get("status") == "in_progress":  # le ramassage enchaîné agit seul d'abord
                 chained = record["collect"]
                 break
-        statuses = [step["status"] for step in results]
-        if chained is not None and len(results) <= len(plans) and all(s == "confirmed" for s in statuses):
-            status = "confirmed" if len(results) == len(plans) else "in_progress"
-        else:
-            status = ("confirmed" if len(results) == len(plans) and all(s == "confirmed" for s in statuses)
-                      else "uncertain" if "uncertain" in statuses else "failed" if "failed" in statuses
-                      else "refused")
-        response = {"request_id": request_id, "mission_id": mission_id, "status": status,
-                    "completed": statuses.count("confirmed"), "total": len(plans), "steps": results}
-        if chained is not None:
-            response["collect"] = chained
-        return response
+        return chained
 
     def hotbar_full_retry(self, result, attempts, objective=""):
         """Refus ``hotbar_full`` de ``hold_item`` (QB2) rendu à l'agent local : ``{"action", "local_agent"}`` de la
@@ -1025,7 +1053,17 @@ class ManagedSession(SubMissionMixin):
         return self.perform(request_id, request, live, held["action"], journal=records, internal=True,
                             extra={"local_agent": held["local_agent"]})
 
+    def survival_guard(self):
+        """Garde-fou de survie (docs/monde-survie.md S5) sur la dernière observation du moteur : ``SurvivalBlocked``
+        (code ``low_health`` ou ``low_food``) avant toute entrée ; valeurs inconnues : rien."""
+        limits = getattr(self.engine, "survival", None) or DEFAULT_SURVIVAL
+        stop = survival_stop(self.engine.latest, limits)
+        if stop is not None:
+            raise SurvivalBlocked(stop)
+
     def delegate_one(self, mission_id, request_id, request, payload, choices):
+        """Une délégation. Pendant les étapes d'une sous-mission (``delegate_steps``) : garde-fou de survie sur la
+        lecture neuve, avant la décision locale et toute entrée."""
         previous = self.replay(request_id, request)
         if previous is not None:
             return previous
@@ -1036,6 +1074,8 @@ class ManagedSession(SubMissionMixin):
         state = self.state()
         if state["suspended"]:
             raise Uncertain("La requête en attente doit être réconciliée.")
+        if getattr(self, "_survival_steps", False):
+            self.survival_guard()
         before = self.engine.latest
         allowed = {choice["name"] for choice in choices}
         capabilities = [cap for cap in self.engine.capabilities() if cap["name"] in allowed]

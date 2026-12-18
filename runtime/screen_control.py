@@ -156,6 +156,19 @@ from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import FocusLost, IdentityConfig, Uncertain
+from minecraftia.survival import (
+    ATTACK_PRESS_SECONDS,
+    ATTACK_SETTLE,
+    EAT_SECONDS,
+    EAT_SETTLE,
+    AttackResult,
+    SurvivalRefused,
+    check_attack,
+    eat_check,
+    prove_attack,
+    prove_eat,
+    vitals_of,
+)
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
@@ -191,9 +204,11 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. ``craft``, ``smelt``, ``collect`` :
 # simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.88).
 # ``select_hotbar`` (docs/monde-barre-rapide.md, lot C) : simulation seulement.
-# ``hold_item`` (lot D) : simulation seulement, de même.
+# ``hold_item`` (lot D) : simulation seulement, de même. ``eat`` et ``attack_entity`` (docs/monde-survie.md, lot B) :
+# simulation seulement ; ``attack_entity`` n'est offert qu'avec une permission ``fighting`` (``ScreenControl
+# .fighting``).
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
-                      "hold_item")
+                      "hold_item", "eat", "attack_entity")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -244,6 +259,10 @@ SESSION_QUALIFICATION = {
     "hold_item": "simulation seulement (lot D) : à qualifier en direct (key.inventory du profil, INVENTORY_SETTLE, "
                  "prise et pose de la pile entière dans l'inventaire du joueur, Échap, HOLD_CLOSE_SETTLE, identité "
                  "des objets de la barre en vue de jeu, tags des jars)",
+    "eat": "simulation seulement (survie, lot B) : à qualifier en direct (key.use du profil maintenu EAT_SECONDS, "
+           "faim lue en hausse et quantité tenue réduite de un, EAT_SETTLE)",
+    "attack_entity": "simulation seulement (survie, lot B) : à qualifier en direct (ligne « Targeted Entity » de F3, "
+                     "un clic court de key.attack, ATTACK_SETTLE, entité visée relue)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -680,6 +699,14 @@ class _Run:
         self.frame_seq, self.frame_age, self.started_at = -1, 0.0, None
 
 
+class EatAbsent(Uncertain):
+    """Repas sans effet prouvé (faim et quantité tenue inchangées) : échec connu, rien en attente (``effect_absent``
+    lu par ``Engine``, comme une pose sans effet)."""
+
+    code = "eat_absent"
+    effect_absent = True
+
+
 class ScreenInputs:
     """Exécute des ``InputPlan`` sur la fenêtre ``target`` par l'adaptateur ``desktop`` (``Windows`` ou une
     simulation de même interface : ``guard``, ``focus``, ``client_box``, ``key_code``, ``button_code``, ``move``,
@@ -981,7 +1008,7 @@ class ScreenControl:
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
                  open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None, instance_dir=None,
                  breaking=None, drop_check=None, break_times=None, tags=None, break_limits=DEFAULT_BREAK_LIMITS,
-                 drop_knowledge=None):
+                 drop_knowledge=None, fighting=None):
         if (not isinstance(inputs, ScreenInputs) or hover_budget is not None
                 and (type(hover_budget) is not int or hover_budget < 0)
                 or not hasattr(observer, "observe") or settle < 0
@@ -1069,6 +1096,13 @@ class ScreenControl:
         # l'accepte que si le bloc donne son objet à main nue d'après les tags et n'est pas incassable.
         self.hold_allow_empty_hand = True
         self.last_place_report = None  # compte rendu additif ``place`` de la dernière pose (posée ou échec prouvé)
+        # Survie (docs/monde-survie.md, lot B) : permission ``fighting`` (``None`` : ``attack_entity`` non offert),
+        # durée du repas (à qualifier), derniers résultats et lecture d'avant le repas (preuve en réconciliation).
+        self.fighting = fighting
+        self.eat_seconds = EAT_SECONDS
+        self.last_eat = None  # ``EatResult`` du dernier repas
+        self.last_attack = None  # ``AttackResult`` du dernier clic d'attaque
+        self._eat_before = None  # ``(objet, constantes, objet tenu)`` lus avant le dernier maintien de key.use
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1131,7 +1165,8 @@ class ScreenControl:
         lecture : menu reconnu, curseur lu). Lues par ``Engine.permits(..., internal=True)``."""
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
-                     and (self._hotbar_offered() if name in ("select_hotbar", "hold_item")
+                     and (self._hotbar_offered() if name in ("select_hotbar", "hold_item", "eat")
+                          else self._attack_offered() if name == "attack_entity"
                           else "walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
 
     def _hotbar_offered(self):
@@ -1294,6 +1329,12 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "step_segment":
             self._step(action, before)
+            return
+        if getattr(action, "label", None) == "eat":
+            self._eat(action, before)
+            return
+        if getattr(action, "label", None) == "attack_entity":
+            self._attack(action, before)
             return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
@@ -1518,6 +1559,9 @@ class ScreenControl:
         if name == "hold_item":
             self._hold_request(action)
             return None, ()
+        if name in ("eat", "attack_entity"):
+            self._survival_request(action)
+            return None, ()
         if name in WALK_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
@@ -1617,6 +1661,12 @@ class ScreenControl:
             return
         if action.label == "hold_item":
             self._hold_proven(after)
+            return
+        if action.label == "eat":
+            self._eat_proven(action, after)
+            return
+        if action.label == "attack_entity":
+            self._attack_proven(action)
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -1975,6 +2025,207 @@ class ScreenControl:
                                       duration=0.0 if result is None else result.duration,
                                       timing_source="default" if result is None else result.timing_source,
                                       drop="unknown" if result is None else result.drop)
+    # -- survie : manger, frapper une entité (docs/monde-survie.md S7, S8, lot B) ------------------------------------
+    # Capacités internes. Primitives du cassage réutilisées sans changement (lecture récente ``_break_read``, maintien
+    # surveillé ``hold_during``, suiveur de F3) ; chaque entrée est suivie d'une lecture complète distincte.
+
+    def eat_report(self):
+        """Compte rendu additif ``eat`` du dernier repas, ou ``None``."""
+        return None if self.last_eat is None else self.last_eat.to_dict()
+
+    def attack_report(self):
+        """Compte rendu additif ``attack`` du dernier clic d'attaque, ou ``None``."""
+        return None if self.last_attack is None else self.last_attack.to_dict()
+
+    def _game_view(self, read):
+        interface = None if read is None else read.observation.interface
+        return interface is not None and interface.ok and interface.value is Interface.WORLD
+
+    def _attack_offered(self):
+        """``attack_entity`` : permission ``fighting`` de la session et vue de jeu prouvée par la dernière lecture."""
+        return self.fighting is not None and self._game_view(self.observer.last_read)
+
+    def _survival_request(self, action):
+        """Refus avant toute entrée qui ne demande aucune lecture : permission absente (``attack_entity``), effet en
+        attente, raccourci effectif inconnu. Rend le code de ``key.use`` (``eat``) ou de ``key.attack``."""
+        if action.label == "attack_entity" and self.fighting is None:
+            raise InputRefused("fighting_not_permitted", "Aucune permission fighting dans la session : aucune entrée.")
+        if self.suspended is not None or self.stack_pending is not None or self.batch_pending is not None:
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        if not isinstance(action.item, str):
+            raise InputRefused("invalid_plan", f"{action.label} sans objet ni entité.")
+        return resolve_binding(self.observer.profile, "key.use" if action.label == "eat" else "key.attack")
+
+    def _reduced_debug(self, read):
+        profile, f3 = self.observer.profile, getattr(read, "f3", None)
+        reduced = getattr(profile, "reduced_debug_info", None)
+        return bool(reduced is not None and reduced.ok and reduced.value is True
+                    or f3 is not None and any(problem.code == "reduced_debug_info" for problem in f3.problems))
+
+    def _vitals_for(self, read, before):
+        """Constantes de la lecture ``read`` : celles de ``before`` (même lecture), sinon celles que l'observation de
+        ``read`` publie pour le moteur ; ``None`` si inconnues (jamais devinées)."""
+        if before is not None and read.observation.seq == getattr(before, "tick", None):
+            return vitals_of(before)
+        to_engine = getattr(read.observation, "to_engine", None)
+        if to_engine is None:
+            return None
+        try:
+            return vitals_of(to_engine(now=self.inputs.clock(), max_age=1.5))
+        except (Uncertain, TypeError, ValueError):
+            return None
+
+    def _eat(self, action, before):
+        """``eat`` : vue de jeu, faim lue sous 20, aliment prudent tenu (sinon ``food_not_held`` : l'appelant enchaîne
+        ``hold_item``) ; maintien de ``key.use`` borné à ``eat_seconds`` par ``hold_during`` (garde de la fenêtre, du
+        focus et de F8 ; relâché si F3 devient illisible plus de ``blind_max`` s ou si le joueur est déplacé), puis
+        lecture distincte et ``prove_eat``. Effet absent prouvé : échec (``effect_absent``), rien en attente ;
+        incertain : en attente. Jamais de second maintien."""
+        self.last_eat = None
+        self._internal_request(action)
+        code = self._survival_request(action)
+        read = self._break_read(before)
+        screen = GAME_VIEW if self._game_view(read) else "autre"
+        held = held_from_hotbar(getattr(read, "hotbar", None))
+        vitals = self._vitals_for(read, before)
+        try:
+            eat_check(screen=screen, vitals=vitals, held=held, item=action.item)
+        except SurvivalRefused as refusal:
+            raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
+        f3 = getattr(read, "f3", None)
+        start = f3.position.value if f3 is not None and f3.position.ok else None
+        limits, clock = self.break_limits, self.inputs.clock
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        self._eat_before = (action.item, vitals, held)
+        state = {"released": "done", "blind_since": None}
+        deadline = clock() + self.eat_seconds
+
+        def step():
+            now = clock()
+            if now >= deadline:
+                return None
+            try:
+                reading = self._tracker.read()
+            except Uncertain:
+                reading = None
+            if reading is None or not reading.usable:
+                state["blind_since"] = state["blind_since"] if state["blind_since"] is not None else now
+                if now - state["blind_since"] > limits.blind_max:
+                    state["released"] = "view_lost"
+                    return None
+            else:
+                state["blind_since"] = None
+                if start is not None and math.dist(reading.position.value, start) > limits.position_tolerance:
+                    state["released"] = "moved"
+                    return None
+            self.inputs.sleep(max(0.0, min(0.05, deadline - clock())))
+            return {code}
+        started = clock()
+        try:
+            report = self.inputs.hold_during((code,), step, max_seconds=self.eat_seconds + 1.0, label="eat")
+        except InputAborted as error:
+            self._journal("aborted", "eat", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = report
+        duration = report.ended_at - started
+        self._journal("input", "eat", state["released"], f"key.use relâchée ({state['released']}) après "
+                      f"{duration:.2f} s.", at=report.ended_at)
+        self._pause(EAT_SETTLE)
+        after, read_after = self._read_after(report.ended_at)
+        held_after = None if read_after is None else held_from_hotbar(getattr(read_after, "hotbar", None))
+        result = prove_eat(vitals, after, item=action.item, held_before=held, held_after=held_after,
+                           released=state["released"], duration=duration)
+        self.last_eat = result
+        self._journal("verification", "eat", result.reason, f"{result.status} : faim {result.food_before} -> "
+                      f"{result.food_after}, quantité {result.count_before} -> {result.count_after}.")
+        if result.status == "failed":
+            raise EatAbsent(f"eat_absent : faim et quantité tenue inchangées ({result.released}) : rien n'a été "
+                            "mangé ; rien n'est en attente.")
+        if result.status != "confirmed":
+            raise Uncertain(f"eat non prouvé ({result.reason}) : relire sans renvoyer.")
+
+    def _read_after(self, ended_at):
+        """Observation du moteur et lecture complète distinctes, postérieures à ``ended_at`` ; ``(None, None)`` si
+        illisibles."""
+        try:
+            observation = self.observer.observe(not_before=ended_at)
+        except Uncertain:
+            return None, None
+        return observation, self.observer.last_read
+
+    def _eat_proven(self, action, after):
+        """Repas prouvé par ``_eat`` ; sinon (maintien interrompu, réconciliation) preuve par relecture seule de la
+        faim et de l'objet tenu de ``after`` contre la lecture d'avant le maintien. Effet absent prouvé : effet connu
+        (rien en attente, compte rendu ``eat`` en échec)."""
+        result = self.last_eat
+        if result is not None and result.item == action.item and result.status in ("confirmed", "failed"):
+            return
+        if self._eat_before is None or self._eat_before[0] != action.item:
+            raise Uncertain("Repas non prouvé : aucune lecture d'avant le maintien ; relire, aucun renvoi.")
+        _, vitals, held = self._eat_before
+        read = self.observer.last_read
+        if read is None or read.observation.seq != after.tick:
+            raise Uncertain("Repas non prouvé : lecture postérieure introuvable ; relire, aucun renvoi.")
+        proof = prove_eat(vitals, after, item=action.item, held_before=held,
+                          held_after=held_from_hotbar(getattr(read, "hotbar", None)),
+                          released=result.released if result is not None else "unknown")
+        if proof.status == "uncertain":
+            raise Uncertain(f"Repas non prouvé ({proof.reason}) : relire, aucun renvoi.")
+        self.last_eat = replace(proof, reason=f"{proof.reason}_reconciled")
+
+    def _attack(self, action, before):
+        """``attack_entity`` : permission ``fighting``, vue de jeu, F3 complet, entité visée lue égale à l'entité
+        demandée et autorisée (``check_attack``) ; un seul appui court de ``key.attack`` par ``hold_during`` (relâché
+        sur tous les chemins), stabilisation, lecture complète distincte et ``prove_attack``. Le résultat (``gone``,
+        ``still_targeted``, ``uncertain``) est un compte rendu : rien n'est en attente, aucune relance."""
+        self.last_attack = None
+        self._internal_request(action)
+        code = self._survival_request(action)
+        read = self._break_read(before)
+        field_ = getattr(getattr(read, "f3", None), "target_entity", None)
+        known = field_ is not None and field_.ok
+        try:
+            check_attack(permissions=self.fighting, screen=GAME_VIEW if self._game_view(read) else "autre",
+                         reduced_debug=self._reduced_debug(read), target_entity=field_.value if known else None,
+                         target_known=known, entity=action.item)
+        except SurvivalRefused as refusal:
+            raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
+        clock = self.inputs.clock
+        deadline = clock() + ATTACK_PRESS_SECONDS
+
+        def step():
+            left = deadline - clock()
+            if left <= 0:
+                return None
+            self.inputs.sleep(min(0.01, left))
+            return {code}
+        started = clock()
+        try:
+            report = self.inputs.hold_during((code,), step, max_seconds=1.0, label="attack_entity")
+        except InputAborted as error:
+            self._journal("aborted", "attack_entity", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = report
+        self._journal("input", "attack_entity", "clicked", "Clic court de key.attack émis.", at=report.ended_at)
+        self._pause(ATTACK_SETTLE)
+        try:
+            final = self.observer.observe_report(not_before=report.ended_at)
+        except Uncertain:
+            final = None
+        seen = None if final is None else getattr(getattr(final, "f3", None), "target_entity", None)
+        self.last_attack = prove_attack(
+            action.item, screen=GAME_VIEW if final is not None and self._game_view(final) else "autre",
+            target_known=seen is not None and seen.ok, target_entity=seen.value if seen is not None and seen.ok
+            else None, duration=report.ended_at - started)
+        self._journal("verification", "attack_entity", self.last_attack.reason, self.last_attack.status)
+
+    def _attack_proven(self, action):
+        """Le clic est un compte rendu, jamais un effet en attente : un clic interrompu sans résultat est rendu
+        ``uncertain`` (réconcilié par relecture seule, aucune relance)."""
+        if self.last_attack is None or self.last_attack.entity != action.item:
+            self.last_attack = AttackResult("uncertain", "reconciled", action.item)
+
     # -- tenir un objet (docs/monde-barre-rapide.md, lot D) -------------------------------------------------
     # Suite bornée, chaque étape prouvée par une lecture distincte avant la suivante : (a) ``plan_hold`` sur la barre
     # lue en vue de jeu ; (b) au besoin, ``key.inventory`` puis lecture garée de l'inventaire ; (c) prise et pose de la
@@ -3666,7 +3917,8 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
                          qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
                          fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                          aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, open_settle=OPEN_SETTLE, internal=(),
-                         recipe_book=None, breaking=None, drop_check=None, break_times=None, **observer_options):
+                         recipe_book=None, breaking=None, drop_check=None, break_times=None, fighting=None,
+                         **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
     - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
@@ -3702,7 +3954,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
                             fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
                             aim_limits=aim_limits, open_settle=open_settle, internal=internal,
                             recipe_book=recipe_book, instance_dir=instance_dir, breaking=breaking,
-                            drop_check=drop_check, break_times=break_times)
+                            drop_check=drop_check, break_times=break_times, fighting=fighting)
     return control.start() if start else control
 
 

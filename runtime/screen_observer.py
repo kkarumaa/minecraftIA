@@ -48,6 +48,7 @@ from minecraftia.screen_policy import ScreenPolicy, policy_from_language
 from minecraftia.screen_reader import ReaderConfig
 from minecraftia.screen_templates import build_silhouettes, build_templates, items_from_model_paths
 from minecraftia.screen_text import font_from_glyph_sheet
+from minecraftia.screen_vitals import build_vitals
 from minecraftia.state import IdentityConfig, ScreenConfig, Uncertain
 
 
@@ -350,7 +351,8 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
     - ``client_jar``, ``resource_sources``, ``identity`` (``IdentitySources`` déjà construit) : identification des
       objets par gabarits calculés depuis les ressources du client (lot ID2), lues en lecture seule. Sans
       ``client_jar`` ni ``resource_sources`` (ni dans ``screen``), le lecteur d'icônes est celui de la calibration,
-      inchangé ; avec ``icons`` explicite, aucun gabarit n'est ajouté ;
+      inchangé ; avec ``icons`` explicite, aucun gabarit n'est ajouté. Les mêmes ressources fournissent les sprites
+      des barres de survie (``load_vitals``, ``ReaderConfig.vitals``) sauf si ``reader_options`` donne ``vitals`` ;
     - chemins du client absents (lot ID5) : ``font_path``, ``client_jar`` et la source de langue qui manquent sont
       détectés en lecture seule depuis ``instance_dir`` et les dossiers du lanceur parents
       (``runtime.client_files.detect_client_paths`` ; jamais la ligne de commande du processus). Une valeur explicite
@@ -452,7 +454,12 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
     if policy is None:
         policy_factory = _policy_factory(lang, lang_loader, tuple(plugin_titles or ()))
         policy, resource_problems = policy_factory(profile)
-    config = ReaderConfig(font=font, icons=icons, policy=policy, **(reader_options or {}))
+    options = dict(reader_options or {})
+    if "vitals" not in options and (client_jar is not None or resource_sources):
+        vitals = load_vitals(client_jar, resource_sources or ())
+        if vitals is not None:
+            options["vitals"] = vitals
+    config = ReaderConfig(font=font, icons=icons, policy=policy, **options)
     names_loader = None
     if lang is not None:
         names_loader = lambda _language: lang  # noqa: E731 - mapping déjà lu, quelle que soit la langue
@@ -468,6 +475,24 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
                           resource_problems=resource_problems, identity=identity, detection_problems=detection_problems,
                           identity_problems=identity_problems, identity_config=identity_config,
                           names_loader=names_loader, mod_names_loader=mod_names_loader, **adapter_options)
+
+
+def load_vitals(client_jar, resource_sources=()):
+    """Sprites des barres de survie (santé, faim, air, armure ; lot A de docs/monde-survie.md) lus dans les ressources
+    du client en lecture seule, comme les jauges du four ; ``None`` s'ils sont indisponibles : la lecture est alors
+    absente et le comportement est celui d'avant. Aucun ``Problem`` n'est ajouté au contexte public."""
+    try:
+        stack, _ = open_resource_stack(client_jar, resource_sources)
+    except (Uncertain, OSError, ValueError):
+        return None
+    if stack is None:
+        return None
+    try:
+        with stack:
+            found = build_vitals(stack.read, decode_png)
+    except (Uncertain, OSError, ValueError):
+        return None
+    return found if len(found) else None
 
 
 def _configured_lang(screen, language):

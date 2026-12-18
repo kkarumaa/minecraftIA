@@ -65,6 +65,7 @@ from .recipes import DEFAULT_COOKING_TIME
 from .route import next_move, visible
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
+from .survival import DEFAULT_SURVIVAL, survival_stop
 
 MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
 MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
@@ -91,7 +92,10 @@ CHOICE_ALLOWANCE = 30.0  # s ajoutées au délai annoncé quand un décideur est
 MAX_CHOICE_OBJECTIVE = 2000
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
 # Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
-NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable", "not_at_origin")
+# Garde-fous de survie (docs/monde-survie.md S5) : en vue de jeu (seule source des constantes vitales), aucun menu à
+# fermer ; le but rend la main aussitôt.
+NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observation_unavailable", "not_at_origin",
+                    "low_health", "low_food")
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 
@@ -861,7 +865,10 @@ class GoalRun:
 
     def act(self, name, args):
         """Un pas qui peut émettre une entrée : proposé au moteur, **jamais renvoyé**. Tout autre résultat que
-        ``confirmed`` arrête le but."""
+        ``confirmed`` arrête le but. Garde-fous de survie (S5, S6) : santé ou faim lues sous les seuils de la session
+        sur la dernière observation ⇒ arrêt ``blocked`` (``low_health``, ``low_food``) avant toute entrée ; pas
+        incertain avec une baisse de santé ⇒ arrêt ``uncertain`` motif ``damage_taken``."""
+        self._survival_guard(name)
         self.actions += 1
         outcome = self.env.propose(name, args)
         self.steps.append({"n": self.actions, "name": name, "args": args, "status": outcome.status,
@@ -870,6 +877,10 @@ class GoalRun:
             return outcome
         batch = outcome.data.get("batch") or {}
         if outcome.status == "uncertain":
+            damage = outcome.data.get("damage") or getattr(self._engine(), "last_damage", None)
+            if isinstance(damage, dict):
+                raise _Stop("uncertain", "damage_taken", step=name, engine_reason=outcome.reason, batch=batch,
+                            code=outcome.code, damage=dict(damage))
             raise _Stop("uncertain", "effect_unverified", step=name, engine_reason=outcome.reason, batch=batch,
                         code=outcome.code)
         code = outcome.code if outcome.code in ("stopped", "focus_lost") else None
@@ -879,6 +890,21 @@ class GoalRun:
     def read(self, what):
         self.reads += 1
         return what()
+
+    def _engine(self):
+        return getattr(self.env, "engine", None)
+
+    def _survival_guard(self, name):
+        """S5 : seuils de la session (``env.survival`` ou ``engine.survival`` ; défauts sinon) appliqués à la dernière
+        observation du moteur. Valeurs inconnues ou absentes : aucun blocage. ``close`` n'est jamais retenu (rendre la
+        vue de jeu reste permis)."""
+        if name == "close":
+            return
+        engine = self._engine()
+        limits = getattr(self.env, "survival", None) or getattr(engine, "survival", None) or DEFAULT_SURVIVAL
+        stop = survival_stop(getattr(engine, "latest", None), limits)
+        if stop is not None:
+            raise _Stop("blocked", stop["reason"], step=name, vitals=stop["vitals"], survival=stop["limits"])
 
     # -- choix : le modèle local tranche les sortes qualifiées (pas borné, sans entrée) ----------------------------
 

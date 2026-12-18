@@ -237,6 +237,17 @@ Aucune entrée n’est renvoyée automatiquement. Un effet absent, ambigu ou une
 
 `blocks` (obligatoire, non vide), `deny` (prioritaire), `area` (`min`/`max`) ou `radius` (au plus l’un des deux), `require_drop` (défaut vrai : refuser un cassage qui ne donnerait rien) ; coffres, établis, fours et lit déclarés ne sont jamais cassables. Le moteur appuie **une fois** sur la touche « Attaquer » effective (lue dans `options.txt`, bouton de souris ou touche réaffectée), surveille le bloc visé par F3, relâche dans tous les cas, puis prouve le résultat par une lecture complète distincte. Le résultat détaillé (`broken`, `not_broken` ou `uncertain`) figure dans le champ additif `break` de la réponse ; le temps de cassage appris est mémorisé par monde. Pour un bloc dont les données du jeu ne disent pas l’objet obtenu (bûche, terre, pierre à main nue), le moteur refuse avec `drop_unknown` tant que rien n’est appris : un premier cassage avec `require_drop: false` et `collect: true` apprend l’objet obtenu d’après la preuve d’inventaire du ramassage (table mémoire `drop_outcomes`, par monde). Avec `collect: true`, l’inventaire est lu en entier **avant** l’appui si aucune lecture valide n’est connue (refus sans attaque si elle échoue). Conception, décisions et mesures à faire en jeu : [docs/monde-casser.md](docs/monde-casser.md).
 
+## Survie : santé, faim, manger, frapper (simulation)
+
+**Simulation seulement : aucune entrée n’a encore été envoyée à Minecraft pour ces capacités.** En vue de jeu, la santé, la faim, l’air et l’armure sont lus en points (2 par cœur ou cuisse) par gabarits des sprites du client, et publiés par ajouts : `metadata.vitals` de l’observation et `context.observation.vitals` (dernière lecture et son âge). Une valeur douteuse reste inconnue (`null`), jamais devinée. Deux clés facultatives, validées au chargement et hors de `asdict(config)` :
+
+```json
+{"survival": {"min_health": 12, "min_food": 6},
+ "fighting": {"entities": ["minecraft:zombie", "minecraft:skeleton"], "deny": []}}
+```
+
+`survival` (défauts ci-dessus si absente) : sous ces seuils, une sous-mission rend la main (`low_health`, `low_food`) ; une baisse de santé pendant une action rend l’effet incertain (champ `damage`, motif `damage_taken`), à réconcilier sans renvoi. `fighting` (défaut : absente, aucun coup possible) : entités qu’`attack_entity` peut frapper d’**un seul clic** quand F3 les affiche visées (« Targeted Entity », absent avec `reducedDebugInfo`) ; joueurs, villageois, golems et animaux apprivoisables ne le sont jamais. `eat` et `attack_entity` sont des capacités internes des sous-missions. Conception, questions et procédure d’essai : [docs/monde-survie.md](docs/monde-survie.md).
+
 ## Abandonner une attente (`abandon`, réservé au joueur)
 
 Une requête restée incertaine (par exemple `open` émis puis processus terminé) bloque toute action du monde de mémoire tant que `request_reconcile` ne prouve pas l’effet dans la même fenêtre. Quand la fenêtre a disparu, le blocage serait définitif : le joueur peut alors **abandonner l’attente** depuis un terminal, jamais la manageuse.

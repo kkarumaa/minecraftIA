@@ -39,6 +39,7 @@ from .screen_phase import MIN_RAISED_PITCH, OVERWORLD, PhaseMemory, raised_sky
 from .screen_policy import capability_mask, observation_context
 from .screen_profile import ClientProfile
 from .screen_reader import Memory, ReaderConfig, ScreenRead, read_screen
+from .screen_vitals import vitals_dict
 from .state import Uncertain
 
 DEFAULT_BURST_GAP = 0.03  # s entre les deux trames d'une rafale (quelques dizaines de ms, Q7)
@@ -93,6 +94,7 @@ class ScreenAdapter:
         self.last_burst: tuple | None = None  # (première, seconde) trame de la dernière lecture
         self.sky_night: SkyRead | None = None  # nuit lue dans le ciel levé, valide ``SKY_VALIDITY`` s (E8.4)
         self._removals = ()
+        self.last_vitals: dict | None = None  # dernières barres de survie lues en vue de jeu (lot A), avec leur date
 
     # -- contrat de backend de ``Engine`` ------------------------------------------------------------
 
@@ -297,6 +299,12 @@ class ScreenAdapter:
                                    for p in observation.problems]
             context["cursor_parking"] = (list(read.parking_point)
                                          if read.needs_parking and read.parking_point is not None else None)
+        if self.last_vitals is not None:
+            # Barres de survie (lot A, additif v1) : dernière lecture en vue de jeu et son âge ; sous un menu, le HUD
+            # est caché et cette valeur n'est jamais actuelle (l'âge le dit).
+            age = max(0.0, self.clock() - self.last_vitals["captured_at"])
+            context["vitals"] = {**self.last_vitals, "states": list(self.last_vitals["states"]),
+                                 "age_seconds": round(age, 3)}
         icons = self.config.icons
         if hasattr(icons, "sources"):  # lecteur composite : l'identification des objets est configurée (ID2)
             context["identity"] = self._identity_context(read, tuple(icons.sources))
@@ -367,6 +375,11 @@ class ScreenAdapter:
                                    self._thumbnails(read))
         observation = read.observation
         world_view = observation.interface.ok and observation.interface.value is Interface.WORLD
+        if (world_view and observation.world.vitals is not None
+                and not any(problem.code in BLOCKING_PROBLEMS for problem in observation.problems)):
+            vitals = vitals_dict(observation.world.vitals)
+            if vitals is not None:
+                self.last_vitals = vitals
         if world_view and self._sky_valid(observation.session_id, "jeu"):
             # Nuit lue dans le ciel levé : seule la phase (et le compteur qui la recoupe) manque à ``sleep``.
             removals = tuple(removal for removal in removals

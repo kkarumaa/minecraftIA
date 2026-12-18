@@ -267,6 +267,34 @@ def load_breaking(path, config):
     return _parse_breaking(data, config.zone, config.crafting_tables, config.furnaces, config.chests, config.bed)
 
 
+def _read_config_data(path):
+    """Dictionnaire JSON d'un fichier de configuration, ou ``None`` si le chemin manque ou n'est pas un fichier."""
+    if path is None or not Path(path).is_file():
+        return None
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise Uncertain("Configuration JSON invalide.")
+    return data
+
+
+def load_survival(path):
+    """Lit uniquement la clé facultative ``survival`` (garde-fous de santé et de faim, docs/monde-survie.md S5) :
+    ``SurvivalLimits`` (valeurs par défaut si le fichier ou la clé manque). Rien n'entre dans ``Config``."""
+    from .survival import DEFAULT_SURVIVAL, parse_survival
+
+    data = _read_config_data(path)
+    return DEFAULT_SURVIVAL if data is None else parse_survival(data)
+
+
+def load_fighting(path):
+    """Lit uniquement la clé facultative ``fighting`` (combat minimal, docs/monde-survie.md S8) : ``FightPermissions``
+    ou ``None`` (fichier ou clé absents : ``attack_entity`` n'est pas offert). Rien n'entre dans ``Config``."""
+    from .survival import parse_fighting
+
+    data = _read_config_data(path)
+    return None if data is None else parse_fighting(data)
+
+
 def _block_list(data, key):
     """Liste facultative de blocs ``[x, y, z]`` d'une clé de configuration (absente : vide)."""
     supplied = data.get(key, [])
@@ -350,6 +378,12 @@ class Config:
         from .collect_drops import parse_collect_drops
 
         parse_collect_drops(data)
+        # Et ``survival`` et ``fighting`` (docs/monde-survie.md S5, S8) : validées ici, lues à part par
+        # ``load_survival`` et ``load_fighting`` (import tardif : ``survival`` importe ce module).
+        from .survival import parse_fighting, parse_survival
+
+        parse_survival(data)
+        parse_fighting(data)
         return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 

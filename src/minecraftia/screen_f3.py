@@ -96,9 +96,13 @@ class F3Format:
     target_types: tuple = (("minecraft:chest", "chest"), ("minecraft:crafting_table", "crafting_table"),
                            ("minecraft:furnace", "furnace"))
     bed_pattern: re.Pattern = re.compile(r"minecraft:[a-z_]+_bed")
+    # Entité visée (docs/monde-survie.md S8, ajout additif) : en-tête « Targeted Entity » (souligné, sans deux-points ni
+    # coordonnées) suivi d'une ligne avec l'identifiant du type d'entité (``target_id``), colonne ``target_side``.
+    # HYPOTHÈSE d'après le code de 1.20.6 (``DebugScreenOverlay.getSystemInformation``), à qualifier en jeu.
+    target_entity: re.Pattern = re.compile(r"Targeted Entity")
 
     def __post_init__(self):
-        for name in ("version", "xyz", "block", "facing", "target", "target_id", "bed_pattern"):
+        for name in ("version", "xyz", "block", "facing", "target", "target_id", "bed_pattern", "target_entity"):
             object.__setattr__(self, name, _compile(getattr(self, name)))
         object.__setattr__(self, "dimension", tuple(_compile(p) for p in self.dimension))
         if (self.position_side not in ("left", "right", "any") or self.target_side not in ("left", "right", "any")
@@ -210,6 +214,9 @@ class F3Reading:
     captured_at: float | None = None
     seq: int | None = None
     lines_read: int = 0  # lignes décodées (pas leur texte : il contient des coordonnées réelles)
+    # Identifiant de l'entité visée (« Targeted Entity », ajout additif S8) : ``None`` valide = aucune entité visée
+    # (absence établie comme pour le bloc visé) ; inconnu si la ligne est illisible, masquée ou F3 réduit.
+    target_entity: Field[str | None] = NOT_READ
 
     def to_world_reading(self, *, stationary=NOT_READ, empty_hands=NOT_READ, phase=NOT_READ,
                          day_tick=NOT_READ, target_chest_partner=NOT_READ):
@@ -471,7 +478,8 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
     if state is F3State.CLOSED:
         gone = Field.unknown(Quality.MASKED, captured_at, "F3 fermé : aucune ligne à l'écran")
         problems.append(Problem("f3_closed", "f3", "aucun texte F3 à l'écran"))
-        return F3Reading(state, gone, gone, gone, gone, gone, gone, gone, gone, tuple(problems), captured_at, seq, 0)
+        return F3Reading(state, gone, gone, gone, gone, gone, gone, gone, gone, tuple(problems), captured_at, seq, 0,
+                         target_entity=gone)
     if not found:
         evidence = "du texte à l'écran mais aucune ligne F3 reconnue (format inconnu ou zone recouverte)"
         state = F3State.UNKNOWN
@@ -529,8 +537,9 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
         dimension = absent("dimension", fmt.position_side)
     # -- bloc visé et type ---------------------------------------------------------------------------
     target_block, target_type = _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks)
+    target_entity = _target_entity(scan, captured_at, fmt, state)
     return F3Reading(state, position, yaw, pitch, dimension, target_block, target_type, version, loader,
-                     tuple(problems), captured_at, seq, scan.lines)
+                     tuple(problems), captured_at, seq, scan.lines, target_entity)
 
 
 def _position(one, absent, fail, captured_at, *, require_block=False):
@@ -665,6 +674,43 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
         return target_block, target_type
     return target_block, Field.valid(fmt.block_type(id_match["id"]), Source.SCREEN, LINE_CONFIDENCE, captured_at,
                                      "identifiant du bloc visé")
+
+
+def _target_entity(scan, captured_at, fmt, state):
+    """Entité visée (S8) : identifiant de la ligne qui suit « Targeted Entity » dans la colonne ``target_side``.
+    Jamais devinée : F3 réduit, ligne en double, identifiant illisible, menu par-dessus ou zone recouverte donnent un
+    champ inconnu ; l'absence de l'en-tête vaut « aucune entité visée » aux mêmes conditions que le bloc visé. Ne
+    modifie ni les problèmes de la lecture ni les autres champs."""
+    def unknown(quality, evidence):
+        return Field.unknown(quality, captured_at, evidence)
+
+    if state is F3State.REDUCED:
+        return unknown(Quality.MASKED, "reduced_debug_info : entité visée absente de F3")
+    sides = ("left", "right") if fmt.target_side == "any" else (fmt.target_side,)
+    headers = [(side, slot) for (side, slot), text in scan.texts.items()
+               if side in sides and fmt.target_entity.fullmatch(text)]
+    if len(headers) > 1:
+        return unknown(Quality.UNREADABLE, "ligne d'entité visée en double")
+    if headers:
+        side, slot = headers[0]
+        following = scan.texts.get((side, slot + 1))
+        match = fmt.target_id.fullmatch(following) if following else None
+        if match:
+            return Field.valid(match["id"], Source.SCREEN, LINE_CONFIDENCE, captured_at,
+                               "identifiant de l'entité visée")
+        if (side, slot + 1) in scan.clipped:
+            return _covered(captured_at)
+        return unknown(Quality.UNREADABLE, "identifiant de l'entité visée absent ou illisible")
+    if scan.unreadable_on(fmt.target_side):
+        return unknown(Quality.UNREADABLE, "ligne absente, une ligne illisible pourrait être celle-ci")
+    if scan.clipped_on(fmt.target_side):
+        return _covered(captured_at)
+    if scan.dimmed:
+        return unknown(Quality.UNREADABLE, "entité visée absente ou masquée par l'interface")
+    hidden = _absence_hidden(scan, fmt)
+    if hidden is not None:
+        return unknown(Quality.UNREADABLE, hidden.replace("« rien n'est visé »", "« aucune entité visée »"))
+    return Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at, "aucune ligne d'entité visée")
 
 
 def _target_reachable(position, yaw, pitch, block, checks):
