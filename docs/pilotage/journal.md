@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Vérification des constructions : décisions QV1 et QV2
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier construction, sans délégation ; branche `claude/construction-qv1-qv2` partie de `main`.
+- **Objectif de la session** — Appliquer les réponses du joueur : QV1 « toute la session », QV2 « oui, preuve faible » ; opérations `blocks`, `blocks_inspect`, `build_plan` validées.
+- **Réalisé** — `a2c815e` : un fait prouve pendant toute sa session sauf invalidation (pose ou cassage incertains : leur cible ; cassage confirmé sous un bloc à gravité connu : la case du dessus) ; preuve faible `walked` (source `terrain`) copiée de la carte du terrain du déplacement, jamais suffisante pour un critère.
+- **Changements d'interface (additifs)** — Faits publiés et `summary` : clé `invalidated` ; évidence des critères : `weak`, `invalidated`, `max_age_seconds` vaut `null` par défaut ; preuve `walked` et source `terrain` ; colonne `invalidated` de `block_facts` (ajoutée à la première écriture, `user_version` inchangée). Point d'accroche sur le déplacement : lecture seule de `backend.terrain.cells` (`state`, `block`, `observed_at`, `contradictions` de `terrain.Cell`), aucun fichier du chantier « Déplacement » modifié ; ce chantier en a été informé.
+- **Vérifications** — Simulation sur `a2c815e` : ruff propre, pytest 3535 réussis (28 ignorés, 1 échec propre à la copie de travail : `test_client_profile`, CRLF), compileall et pip check OK, `git diff --check` propre.
+- **Décisions** — QV1, QV2 (voir etat.md).
+- **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md, étape 6 ajoutée).
+- **Passation** — Jouer la procédure d'essai sur `main` avec l'accord du joueur.
+
 ## 2026-12-18 — Chantier « Poser des blocs » (E6.P, E6.B)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, même copie de travail, fichiers séparés) : plan de poses (`place_blocks`), QP2b (forme réelle des appuis partiels).
