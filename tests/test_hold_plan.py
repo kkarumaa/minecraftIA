@@ -101,8 +101,9 @@ class TestItem(unittest.TestCase):
         self.assertEqual((full.status, full.reason), ("unknown", "hotbar_unreadable"))
 
     def test_everything_read_and_absent_is_item_not_found(self):
+        # barre lue sans l'objet, inventaire principal non lu : il faut l'ouvrir avant de conclure
         plan = plan_hold(HoldIntent(item=TORCH), hotbar([SWORD] + [None] * 8))
-        self.assertEqual((plan.status, plan.reason), ("unavailable", "item_not_found"))
+        self.assertEqual((plan.status, plan.reason), ("unknown", "inventory_needed"))
         bar = [SWORD] + [None] * 8
         with_menu = plan_hold(HoldIntent(item=TORCH), hotbar(bar), inventory=menu({12: SWORD}, bar=bar))
         self.assertEqual((with_menu.status, with_menu.reason), ("unavailable", "item_not_found"))
@@ -178,11 +179,14 @@ class TestTool(unittest.TestCase):
 
     def test_a_tier_too_low_is_not_a_tool(self):
         cells = [WOOD_PICK] + [None] * 8
-        plan = plan_hold(HoldIntent(for_block="minecraft:iron_ore"), hotbar(cells), TAGS)
+        plan = plan_hold(HoldIntent(for_block="minecraft:iron_ore"), hotbar(cells), TAGS, menu({}, cells))
         self.assertEqual((plan.status, plan.reason), ("unavailable", "no_suitable_tool"))
+        unread = plan_hold(HoldIntent(for_block="minecraft:iron_ore"), hotbar(cells), TAGS)
+        self.assertEqual((unread.status, unread.reason), ("unknown", "inventory_needed"))
 
     def test_the_wrong_family_is_not_a_tool(self):
-        plan = plan_hold(HoldIntent(for_block="minecraft:dirt"), hotbar([STONE_PICK] + [None] * 8), TAGS)
+        cells = [STONE_PICK] + [None] * 8
+        plan = plan_hold(HoldIntent(for_block="minecraft:dirt"), hotbar(cells), TAGS, menu({}, cells))
         self.assertEqual((plan.status, plan.reason), ("unavailable", "no_suitable_tool"))
 
     def test_unknown_slots_keep_a_possible_tool_open(self):
@@ -206,7 +210,7 @@ class TestTool(unittest.TestCase):
 
     def test_the_empty_hand_is_refused_when_the_block_needs_a_tool(self):
         intent = HoldIntent(for_block="minecraft:iron_ore", allow_empty_hand=True)
-        plan = plan_hold(intent, hotbar([None] * 9), TAGS)
+        plan = plan_hold(intent, hotbar([None] * 9), TAGS, menu({}, [None] * 9))
         self.assertEqual((plan.status, plan.reason), ("unavailable", "no_suitable_tool"))
 
     def test_the_empty_hand_is_not_assumed_for_an_unknown_selected_slot(self):
@@ -217,7 +221,7 @@ class TestTool(unittest.TestCase):
 
     def test_the_empty_hand_is_never_assumed_when_the_data_do_not_say_the_block_drops(self):
         # terre : mineable à la pelle sans palier lu, ``drops_with`` main vide inconnu : refus par défaut (sans perte)
-        plan = plan_hold(HoldIntent(for_block="minecraft:dirt"), hotbar([None] * 9), HAND_TAGS)
+        plan = plan_hold(HoldIntent(for_block="minecraft:dirt"), hotbar([None] * 9), HAND_TAGS, menu({}, [None] * 9))
         self.assertEqual((plan.status, plan.reason), ("unavailable", "no_suitable_tool"))
 
     def test_an_unbreakable_block_is_never_breakable_by_hand(self):

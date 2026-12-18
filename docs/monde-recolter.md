@@ -1,0 +1,83 @@
+# Récolter une série de blocs (`harvest`) : conception
+
+Chantier « Casser, outils et récolte », lot B. Suivi : [etat.md](pilotage/etat.md). S'appuie sur [casser un bloc](monde-casser.md), [ramasser](monde-ramasser.md) et [la barre rapide](monde-barre-rapide.md).
+
+**Statut : livré en simulation (2026-12-18).** Aucune entrée n'a été envoyée à Minecraft pour ce lot. Les constantes non mesurées sont marquées « à qualifier » ; les mesures à faire en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
+
+## Objectif
+
+Récolter **un tronc d'arbre** puis, plus généralement, **plusieurs blocs voisins du même identifiant** par une **séquence bornée de cassages vérifiés un par un**, sans autre déplacement que celui du ramassage final, et prouver le gain de toute la série par **une seule** lecture d'inventaire.
+
+## Interface du but
+
+Entrée (`criteria.goal` de `delegate`, ajout additif au protocole v1, comme `collect_drops`) :
+
+```json
+{"kind": "harvest", "at": [10, 64, -3], "block": "minecraft:oak_log", "shape": "column",
+ "max_blocks": 8, "collect": true, "tool": true}
+```
+
+| Clé | Valeur |
+| --- | --- |
+| `at` | premier bloc (entiers), centre dans la zone de la session |
+| `block` | identifiant attendu de **chaque** bloc de la série (`minecraft:` ajouté si absent) |
+| `shape` | `column` (défaut) : `at`, puis le bloc au-dessus, tant que c'est le même identifiant ; `connected` : voisins à 6 faces du même identifiant, du plus proche de l'œil au plus loin (à égalité, le plus bas, puis l'ordre de découverte) |
+| `max_blocks` | 1 à **32** (borne dure), défaut 8 |
+| `collect` | défaut vrai : ramassage final et preuve unique par l'inventaire |
+| `tool` | défaut vrai : `hold_item {for_block}` avant le premier cassage et après un outil cassé |
+
+Analyse : `minecraftia.harvest.parse_harvest_goal` (via `goals.parse_goal`) ; clé inconnue ou champ invalide : `invalid_goal`, sans ligne ni entrée. Sans la clé de session `breaking`, `delegate` refuse aussitôt (`breaking_not_permitted`, sans ligne ni entrée) ; `run_goal` rend `blocked` / `breaking_not_permitted` sans entrée. Un `block` non permis par `breaking` (liste, tags, `deny`) ou un `at` hors de la permission : `blocked` / `not_permitted` (code de `block_break.permits` dans `evidence.code`), sans entrée.
+
+Réponse immédiate de `delegate` : la même que pour les autres buts (`in_progress`, `deadline_seconds`, `next_poll_seconds`, `actions_bound`, `cook_seconds` à 0), calculée par `harvest_run.announce_harvest` sans lecture du jeu.
+
+## Décisions (H1–H10)
+
+| # | Décision |
+| --- | --- |
+| H1 | **But de sous-mission** (`HarvestRun`, sous-classe de `GoalRun`) : un pas borné par `advance()` (une capacité, une lecture), suivi asynchrone, budgets, `abort`, `progress` comme les autres buts. Chaque entrée passe par `env.propose` (`Engine.propose(..., internal=True)`, ou `ManagedSession.goal_performer` : requête durable `<sous-mission>#<n>`) : même circuit de validation que la manageuse et l'agent local. Le code décide tout ce qui est déterministe (ordre, sûreté, portée, bornes, apprentissage) ; aucun jugement n'est délégué au modèle local dans ce lot. |
+| H2 | **Un candidat se découvre en le visant puis en le cassant.** `target` (étendue, H3) puis `break_block {target, block, collect}` ; `break_block` exige l'identifiant attendu et refuse **sans entrée** si F3 lit autre chose (`block_mismatch` -> candidat clos `not_same_block`). Une visée ou un cassage refusés sans entrée **closent le candidat**, pas le but. Jamais de second appui sur un même bloc dans une même action ; un bloc prouvé intact (`failed`) est clos `not_broken` et n'est pas réessayé dans la série. |
+| H3 | **Visée d'un bloc cassable** : la capacité `target` (catalogue v1) est étendue **par ajout**. Avec la clé `breaking`, un bloc **non déclaré**, permis par la partie spatiale des permissions (zone, `area` ou `radius`, jamais une station : `harvest.place_permitted`) et dont le centre est à au plus la portée du cassage de l'œil (`break_limits.reach`, 4,5 par défaut, à qualifier), devient visable (`Action.kind` = `breakable`). Le **type n'est pas vérifié** à la visée (`break_block` vérifie l'identifiant ensuite) : la preuve est le bloc visé relu par F3 aux bonnes coordonnées, position inchangée. Refus sans entrée : `not_permitted : …`, `out_of_reach : …`. Pour ce cas seulement, le motif stable du refus de visée est placé en tête du message (`target_obstructed : …`). Sans clé `breaking` : comportement strictement inchangé (stations, lit, catalogue). |
+| H4 | **Contrôles sans entrée avant chaque sonde** (`harvest.screen_candidate`) : case connue vide sur la carte (`known_empty`) ou bloc connu d'un autre identifiant (`not_same_block`, source `terrain`) ; sûreté (H5) ; permission (`not_permitted`, code de `permits`) ; portée (`out_of_reach`). En colonne, un candidat clos termine la série. |
+| H5 | **Sûreté** (`harvest.unsafe`) : jamais un bloc qui porte le joueur (`unsafe_support` : sous la boîte de 0,6 bloc, appui partiel et demi-dalle compris), jamais un bloc de ses colonnes à hauteur du corps ou au-dessus (`unsafe_overhead` : sable ou gravier qui tomberait sur la tête). Arrêt surveillé : `env.check_stop` (F8, fichier d'arrêt) avant chaque visée, prise d'outil et cassage ; la perte du focus arrête comme ailleurs (`focus_lost`). |
+| H6 | **Outil** (`tool` vrai) : `hold_item {for_block}` avant le premier cassage, puis après un cassage dont le champ `break` signale `tool_broken` (champ additif d'un autre lot, lu par `.get`, sans en dépendre) ; au plus `MAX_HOLDS` = 4 prises par série. Un refus de `hold_item` (aucun outil adapté) **n'arrête pas** le but : on casse avec l'objet tenu si `break_block` l'accepte (`no_drop`, `drop_unknown`, `held_item_unknown` restent les refus du moteur). |
+| H7 | **Refus qui valent pour toute la série** (même bloc, même objet tenu : `drop_unknown`, `no_drop`, `held_item_unknown`, `no_progress_known`, `reference_unavailable`, `not_qualified`…) : le candidat est clos et la série s'arrête (`series_ended` = le code), sans sonder les autres. Refus propres au candidat (`block_mismatch`, `target_mismatch`, `out_of_reach`, `outside_area`, `station_protected`, `reverted_known`, lecture du bloc visé perdue) : seul le candidat est clos. Effet incertain (`uncertain`) : arrêt `uncertain` / `effect_unverified`, jamais de renvoi. |
+| H8 | **Référence d'inventaire de la série** : chaque `break_block` de la série (avec `collect` vrai) est proposé avec `collect: true` au niveau de l'action interne. `ScreenControl._break_reference` lit alors l'inventaire complet **avant le premier appui** s'il ne connaît pas de lecture valide, puis la conserve : les appuis suivants la trouvent valide et ne rouvrent pas le menu, et `_break` ne l'oublie pas (`collect`). Les capacités de la série (`target`, `hold_item`, `break_block`, puis `walk_segment`, `step_segment` du ramassage) sont `INVENTORY_NEUTRAL` : la référence survit à toute la série. Le pas interne d'un but ne passe pas par `ManagedSession.chain_collect` : **aucun ramassage asynchrone** n'est enchaîné par cassage. Aucune modification de `_break` ni de `_break_reference` n'a été nécessaire. |
+| H9 | **Ramassage final** (`collect` vrai, au moins un bloc cassé) : le but `collect_drops` est réutilisé tel quel (`CollectRun`, `final` vrai, aucun objet imposé, recherche bornée comprise) au **bloc cassé le plus bas** (où tombent les objets d'un tronc), pas à pas dans la même sous-mission. Il compare l'inventaire de fin à la référence d'avant le premier appui : le gain de toute la série, objets ramassés pendant les appuis compris. |
+| H10 | **Apprentissage de l'objet obtenu** (`harvest.series_learning`) : le ramassage final appelle `learn_drop` sur un environnement de série qui le retient ; la série décide. Un seul bloc cassé : la règle du ramassage seul (gain prouvé, ou « rien » jugé sans ambiguïté). Plusieurs blocs : **jamais « rien »** ; un gain seulement si tous les blocs cassés partagent la même clé (version, bloc, objet tenu : `ScreenGoalEnv.break_key`, d'après `ScreenControl.break_contexts`) **et** si chaque quantité se divise exactement par leur nombre ; le gain par bloc est appris au bloc le plus bas. Sinon rien n'est appris ; le motif est toujours rendu (`evidence.learning` : `divided`, `single`, `keys_differ`, `keys_unknown`, `gain_not_divisible`, `series_nothing`, `no_proof`…). |
+
+## Compte rendu (`GoalReport`)
+
+- `succeeded` / `harvested` : au moins un bloc cassé et, avec `collect`, un gain prouvé (`produced`, `evidence.collect_reason` : `drops_collected` ou `drops_partial`).
+- `blocked` / `nothing_broken` (`evidence.first_refusal`), `breaking_not_permitted`, `not_permitted`, `inventory_reader_unavailable`, `stopped`, `focus_lost`, `unexpected_screen`, `actions_budget_exhausted`… ; avec `collect`, un ramassage sans gain rend son motif (`drops_missing`, `inventory_full`, `path_blocked`…).
+- `uncertain` / `effect_unverified` (visée, prise d'outil ou cassage non prouvés ; champ `break` joint) ou `inventory_unproven` (preuve finale illisible).
+
+`evidence` : `broken` (positions, dans l'ordre), `broken_count`, `closed` (`[{block, reason, …}]` : `not_same_block`, `out_of_reach`, `obstructed` avec `by` = le bloc qui gêne, `unsafe_support`, `unsafe_overhead`, `not_permitted` avec `code`, `known_empty`, `not_broken`, `aim_refused`, `target_lost`, ou le code d'un refus qui vaut pour la série), `remaining` (blocs connus non cassés : candidats jamais sondés et candidats clos sans vérification de leur type), `probes` / `max_probes`, `series_ended` (`max_blocks`, `probes_exhausted`, `no_candidate`, ou le motif qui a clos la colonne), `tool` (`holds`, `tool_broken`), `breaks` (résumé des champs `break`), `collect` (compte rendu du ramassage final), `learning`, et les pas comme les autres buts.
+
+## Bornes et délai annoncé
+
+- `max_blocks` cassages (32 au plus), `3 × max_blocks` sondes (visées tentées ; un candidat clos sans entrée ne compte pas), `MAX_HOLDS` = 4 prises d'outil.
+- `announce_harvest` : `actions_bound` = 2 × sondes + prises d'outil + borne du ramassage (`announce_collect`) ; délai = marge + `ACTION_SECONDS` (6 s) par visée et prise d'outil + `BREAK_SECONDS` (12 s, **à qualifier** : délai prudent de 6 s, référence, stabilisation) par cassage + délai du ramassage. `max_actions` du but = au moins cette borne ; `max_seconds` = `goal_budget(délai)`.
+
+## Interfaces
+
+- `src/minecraftia/harvest.py` (pur) : `HarvestGoal`, `parse_harvest_goal`, `HarvestPlan` (frontière, ordre, bilan), `neighbours`, `unsafe`, `player_columns`, `place_permitted`, `screen_candidate`, `series_learning`, `refusal_code`, `BLOCK_KIND`.
+- `src/minecraftia/harvest_run.py` : `HarvestRun`, `announce_harvest`.
+- `goals.parse_goal` / `goals.run_goal` : `kind` `harvest` ajouté. `sub_missions.delegate_goal` : branche `HarvestGoal` (réglages `collect_drops` de la session pour le ramassage final) ; `goal_performer` rend en plus le champ `break` du résultat quand il existe (ajout).
+- `engine.py` : `plan_target_breakable` ; `plan_observed(..., reach=None)` (paramètre facultatif ajouté) ; `verify_observed` ne vérifie pas le type pour `kind` `breakable` ; `Engine.permits("target")` vrai aussi avec la clé `breaking` ; descriptions de `target` complétées (ajout de texte).
+- `runtime/screen_control.py` : `_aim_block` seulement (copie de l'observation portant le type `breakable` pour `aim_at_block`, motif du refus en tête du message pour ce cas).
+- `runtime/screen_goals.py` (`ScreenGoalEnv`) : champ `break` recopié dans `Outcome.data`, propriétés `breaking`, `block_tags`, `break_reach`, méthode `break_key`.
+- Protocole : ajouts seulement (but `harvest`, code de refus `breaking_not_permitted` pour `delegate`). Configuration et mémoire : inchangées (le ramassage et l'apprentissage réutilisent `collect_drops` et `drop_outcomes`).
+- Limite : le schéma MCP de `criteria.goal` (`mcp.py`, `GOAL`) n'énumère toujours que `craft` et `smelt` (comme pour `collect_drops`) ; hors du périmètre de ce lot.
+
+## Mesures à faire en jeu
+
+Sur `main`, vanilla 1.20.6 solo, monde de qualification restauré, avec l'accord du joueur (un arbre ou un tas de bûches à prévoir dans la copie de référence) :
+
+1. Visée d'une bûche non déclarée : convergence et preuve par F3 ; tronc vu de près (tangage fort) ; feuille devant une bûche (`target_obstructed`, bloc gênant rendu).
+2. Tronc de 5 à 6 bûches : portée réelle de la plus haute (`reach`), ordre et temps de la série ; durée réelle par cassage pour régler `BREAK_SECONDS`.
+3. Ramassage pendant l'appui depuis une position proche du tronc : la référence prise avant le premier appui compte bien ces objets ; une seule ouverture du menu avant, une seule après.
+4. Chute des objets d'un tronc cassé de bas en haut : où ils s'arrêtent par rapport au bloc le plus bas (portée de la recherche bornée du ramassage).
+5. Outil : hache prise par `hold_item {for_block}`, usure, outil cassé pendant la série (champ `tool_broken` du lot parallèle), série continuée à main nue.
+6. `connected` sur un tas de bûches : ordre des cassages, bloc d'appui et bloc au-dessus de la tête jamais visés.
+7. Apprentissage : série de même clé (gain divisible) et série mixte (rien d'appris).
+8. Variantes : Forge 1.20.1 (bûches de mod), serveur (latence, bloc rétabli : `reverted_known`).

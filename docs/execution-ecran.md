@@ -1739,3 +1739,28 @@ Référence : Minecraft Java 1.20.6 vanilla, solo, instance FTB ; noter le commi
 | 18 | Mesures | Durée réelle d’un regard (`LOOK_SECONDS` estimé 0,8 s), fiabilité de la lecture réduite après chaque regard |
 
 Puis, si le joueur l’accorde : la même série sur Forge 1.20.1 et sur un serveur (latence, autres joueurs, `reducedDebugInfo` : aucune marche).
+
+### 10.102 Procédure à jouer sur `main` : outils, blocs de début de partie et récolte d’un arbre
+
+**À jouer** (aucun résultat encore) après la fusion du chantier « Casser, outils et récolte » (2026-12-18). Niveau de preuve actuel : simulation seulement. Conception : [casser](monde-casser.md), [récolter](monde-recolter.md), [barre rapide](monde-barre-rapide.md), [ramasser](monde-ramasser.md).
+
+**Cadre.** Minecraft Java 1.20.6 vanilla, solo, instance FTB vanilla, monde `MinecraftIA-Qualification` restauré avant et après chaque série (comparaison IDENTIQUE), F3 affiché, fichier d’arrêt surveillé, F8 à portée. Avec l’accord du joueur pour la mission : préparation par commandes d’opérateur, comme en 10.96 (inventaire vidé, jour, blocs posés à 2 ou 3 blocs du point de départ ; le monde étant plat, l’arbre des étapes 10 et 11 est construit par commandes : tronc de bûches et quelques feuilles). Configuration de test, clé `breaking` : `blocks` = `#minecraft:logs`, `#minecraft:leaves`, `minecraft:dirt`, `minecraft:grass_block`, `minecraft:sand`, `minecraft:gravel`, `minecraft:stone`, `minecraft:coal_ore`, `minecraft:iron_ore` ; `radius` 6 ; `require_drop` selon l’étape. Relever pour chaque étape : réponse complète (champ `break`, `collect`, compte rendu du but), durée, journal de session, et l’état de la mémoire (`break_times`, `drop_outcomes`).
+
+**Dépendance.** L’objet tenu doit être lu en vue de jeu (`hotbar.main_hand`) : identification par le dessin de l’icône livrée par le chantier « Pose » (10.100). Si la main reste illisible (`held_item_unknown`), noter le cas et passer par `require_drop: false` ; ce n’est pas un défaut du cassage.
+
+| Étape | Situation | Attendu (simulation) | Mesures liées |
+| --- | --- | --- | --- |
+| 1 | Pioche en bois dans l’inventaire principal (pas dans la barre), pierre visée ; `hold_item {for_block: minecraft:stone}` | Menu d’inventaire ouvert, lu, pioche posée dans la barre, menu refermé, case choisie ; puis `break_block` accepté sans rien d’appris (tags : bonne famille) | Ouverture et fermeture prouvées |
+| 2 | `break_block` pierre avec `collect`, pioche en bois en main | `broken`, temps appris pour (1.20.6, stone, wooden_pickaxe), ramassage enchaîné, gain `cobblestone` **appris** ; `expected_drop` = `minecraft:cobblestone` au cassage suivant | Casser 2 ; durée réelle |
+| 3 | Minerai de fer, pioche en bois, puis pioche en pierre | Bois : refus `no_drop` sans entrée ; pierre : cassé, `raw_iron` appris | Casser 2 |
+| 4 | Charbon (pioche), terre et herbe à main nue (`require_drop: false` au premier cassage), sable et gravier à main nue puis à la pelle | Objet appris par observation (charbon, terre, sable, gravier ou silex) ; temps distincts main nue / pelle ; avec `require_drop` ensuite accepté | Casser 2, 10 |
+| 5 | Sable posé sur sable (colonne de 2), casser celui du bas | `broken` motif `refilled` (le sable du dessus tombe), bloc recassable ; noter si la lecture de preuve arrive pendant la chute (`target_changed`, case inscrite vide à tort) | Casser 8 ; `settle` |
+| 6 | Feuilles à main nue (`require_drop` vrai puis faux) | Rien d’appris tant qu’aucun gain ; « rien » après 2 observations concordantes, refus `no_drop` avec `require_drop` | Casser 10 |
+| 7 | Hache en bois presque usée (durabilité 1, préparée par commande) sur une bûche | `tool_broken: true`, `held_after: empty`, temps appris pour la hache | Casser 9 |
+| 8 | `execute` direct (hors mission) `break_block` bûche avec `collect` | Ramassage enchaîné lancé (`<requête>+collect`), plus de refus `mission_required` | — |
+| 9 | Ramassage d’un objet roulé à un bloc (bûche cassée en hauteur) | Recherche bornée dans les colonnes voisines, gain prouvé à la fin | Ramasser (constantes) |
+| 10 | Arbre de 5 à 6 bûches à 1,5 bloc du joueur ; `delegate` d’un but `harvest {at: base, block: minecraft:oak_log, shape: column}` par la manageuse MCP | `hold_item {for_block}` (hache), visées et cassages un par un, plus haute bûche close `out_of_reach` si hors portée, feuille gênante rendue `obstructed` avec le bloc, une seule lecture d’inventaire avant et une après, gain divisé appris si même clé | Récolter 1 à 5, 7 |
+| 11 | Tas de 4 bûches posées côte à côte, `shape: connected`, joueur debout à côté | Ordre du plus proche au plus loin, bloc d’appui et colonne du joueur jamais visés | Récolter 6 |
+| 12 | Pendant un appui long (pierre à main nue), ouvrir l’inventaire à la main | Appui relâché (lecture F3 illisible au-delà de `blind_max`), effet `uncertain` ou `not_broken`, aucun second appui | Casser 1 (menu pendant l’appui) |
+
+Après la série : comparer les constantes à qualifier (`default_seconds`, `learned_factor`, `settle`, `reach`, `pickup_delay`, `pickup_timeout`, `BREAK_SECONDS` de la récolte) aux mesures et proposer leurs valeurs. Variantes à faire ensuite, séparément : Forge 1.20.1 (bûches et outils de mod, tags lus dans les jars), serveur (latence, `reverted`).

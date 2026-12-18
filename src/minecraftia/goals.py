@@ -79,6 +79,7 @@ from .explore import (
     scan_plan,
     scan_seconds,
 )
+from .harvest import HarvestGoal, parse_harvest_goal
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
 from .route import next_move, visible
@@ -259,14 +260,16 @@ def _only(declared, key, label):
 
 
 def parse_goal(goal, config):
-    """``CraftGoal``, ``SmeltGoal``, ``CollectDropsGoal`` ou ``FindGoal`` d'après un dictionnaire de but et la
-    configuration de la session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un bloc non
-    déclaré. Rien n'est jamais ouvert hors de la configuration."""
-    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt", "collect_drops", "find"):
-        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops ou find.")
+    """``CraftGoal``, ``SmeltGoal``, ``CollectDropsGoal``, ``HarvestGoal`` ou ``FindGoal`` d'après un dictionnaire de
+    but et la configuration de la session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un
+    bloc non déclaré. Rien n'est jamais ouvert hors de la configuration."""
+    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt", "collect_drops", "harvest", "find"):
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest ou find.")
     kind = goal["kind"]
     if kind == "collect_drops":
         return parse_collect_goal(goal, config)
+    if kind == "harvest":  # récolte d'une série de blocs (docs/monde-recolter.md)
+        return parse_harvest_goal(goal, config)
     if kind == "find":  # recherche d'une ressource (lot B du déplacement, ``explore``)
         return parse_find_goal(goal, config)
     resuming = kind == "smelt" and "resume" in goal
@@ -1841,6 +1844,10 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
             from .collect_run import CollectRun
 
             run = CollectRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        elif isinstance(parsed, HarvestGoal):  # récolte (docs/monde-recolter.md) : import tardif, sans cycle
+            from .harvest_run import HarvestRun
+
+            run = HarvestRun(parsed, env, max_seconds=max_seconds, poll=poll)
         elif isinstance(parsed, FindGoal):
             run = FindRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         else:
