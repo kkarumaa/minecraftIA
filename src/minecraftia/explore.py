@@ -52,7 +52,7 @@ MOVE_SECONDS = 6.0  # s : borne prudente d'un tronçon (``goals.ACTION_SECONDS``
 
 # -- but ---------------------------------------------------------------------------------------------------------
 DEFAULT_FIND_RADIUS = 16
-MAX_FIND_RADIUS = 32  # colonnes : rayon de recherche de l'itinéraire (``route.ROUTE_RADIUS``)
+MAX_FIND_RADIUS = 64  # colonnes : rayon de recherche de l'itinéraire (``route.ROUTE_RADIUS``) et de la zone
 DEFAULT_FIND_SECONDS = 180
 MIN_FIND_SECONDS, MAX_FIND_SECONDS = 60, 600
 MAX_FIND_MOVES = 24  # pas d'exploration au plus (``walk_segment`` ou ``step_segment``)

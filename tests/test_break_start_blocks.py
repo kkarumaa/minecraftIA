@@ -197,8 +197,8 @@ class TestStartBlocks(StartCase):
         self.assertEqual(self.control.drop_knowledge.obtained(self.key(STONE, WOOD_PICK)), {"minecraft:cobblestone": 1})
         self.again(STONE)
         self.assertEqual(self.go(STONE)["break"]["expected_drop"], "minecraft:cobblestone")
-        self.again(STONE, held=None)  # main nue : les tags ne savent pas, rien d'appris pour cette clé
-        self.refused_without_input(self.go(STONE), "drop_unknown")
+        self.again(STONE, held=None)  # main nue : les tags ne savent pas, rien d'appris : cassé quand même (fluidité)
+        self.assertEqual(self.go(STONE)["break"]["drop"], "unknown")
 
     def test_coal_ore_with_a_wooden_pickaxe(self):
         self.start(COAL_ORE, "wooden_pickaxe")
@@ -209,9 +209,7 @@ class TestStartBlocks(StartCase):
     def test_dirt_and_grass_at_bare_hand_are_unknown_then_learned(self):
         for block, gain in ((DIRT, {DIRT: 1}), (GRASS, {DIRT: 1})):  # l'herbe donne de la terre
             with self.subTest(block=block):
-                self.start(block, None)
-                self.refused_without_input(self.go(block), "drop_unknown")
-                self.start(block, None, require_drop=False)  # premier cassage d'apprentissage
+                self.start(block, None)  # require_drop vrai : accepté quand même (fluidité), apprentissage
                 first = self.go(block, collect=False)
                 self.assertEqual((first["status"], first["break"]["drop"]), ("confirmed", "unknown"), first)
                 self.assertEqual(self.control.learn_drop(bb.TARGET, gain), "obtained")
@@ -241,10 +239,10 @@ class TestStartBlocks(StartCase):
     def test_logs_with_an_axe_and_at_bare_hand(self):
         self.start(LOG, "wooden_axe")
         self.assertEqual(self.go(LOG)["break"]["drop"], "expected")  # bonne famille, sans palier
-        self.again(LOG, held=None)
-        self.refused_without_input(self.go(LOG), "drop_unknown")
+        self.again(LOG, held=None)  # main nue, objet inconnu : cassé quand même (fluidité du cassage)
+        self.assertEqual(self.go(LOG)["break"]["drop"], "unknown")
 
-    def test_leaves_that_give_nothing_are_refused_once_confirmed(self):
+    def test_leaves_that_give_nothing_are_learned_but_never_refused(self):
         self.start(LEAVES, None, require_drop=False)
         for count in range(NOTHING_CONFIRMATIONS):
             if count:
@@ -261,7 +259,8 @@ class TestStartBlocks(StartCase):
         knowledge = self.control.drop_knowledge
         self.start(LEAVES, None)  # require_drop vrai
         self.control.drop_knowledge = knowledge
-        self.refused_without_input(self.go(LEAVES), "no_drop")
+        result = self.go(LEAVES)  # « rien » appris : jamais bloquant, même avec require_drop
+        self.assertEqual((result["status"], result["break"]["drop"]), ("confirmed", "none"))
 
     def test_times_are_learned_per_block_and_held_item(self):
         self.start(DIRT, None, require_drop=False, break_after=0.3)

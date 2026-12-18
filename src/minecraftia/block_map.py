@@ -10,8 +10,16 @@ contradiction est comptée. Exceptions : un bloc plein d'identifiant inconnu ne 
 connu, et un simple bloc visé (``targeted``) ne remplace pas un fait plus fort qu'il confirme : la confirmation est
 comptée sans rafraîchir le fait (limite documentée : la revérification passe par ``inspect_block``).
 
-Fraîcheur (B5) : un fait ne **prouve** quelque chose pour un critère que s'il vient de la session courante et a au plus
-``max_age_seconds``. Sinon il est **remémoré** : utile pour planifier, jamais pour conclure.
+Fraîcheur (B5, décision du joueur QV1 du 2026-12-18) : un fait **prouve** quelque chose pour un critère s'il vient de
+la session courante, **pendant toute la session**, sauf s'il a été **invalidé** par une action qui a pu changer la case
+(pose ou cassage à l'effet incertain, bloc à gravité au-dessus d'une case cassée) ; ``max_age_seconds``, facultatif,
+borne encore l'âge s'il est donné. Un fait d'une autre session est **remémoré** : utile pour planifier, jamais pour
+conclure.
+
+Preuve faible (QV2) : ``walked``, case vue pendant la marche (carte du terrain du déplacement, copiée en lecture
+seule) : utile pour planifier, **jamais** suffisante pour qu'un critère conclue. Elle ne remplace pas un fait plus fort
+qu'elle confirme ; un vide traversé contre un bloc plein plus fort l'invalide seulement (un rayon passe à travers un
+bloc non plein).
 
 Module pur : aucune capture, aucune entrée, aucune base de données.
 """
@@ -24,15 +32,16 @@ from .state import Uncertain
 
 SOLID, EMPTY = "solid", "empty"
 STATES = (SOLID, EMPTY)
-PROOFS = ("placed", "broken", "inspected", "targeted")
-SOURCES = ("place_block", "break_block", "observation", "inspect_block")
+PROOFS = ("placed", "broken", "inspected", "targeted", "walked")
+WEAK_PROOFS = frozenset({"walked"})  # QV2 : planifier seulement, jamais conclure
+SOURCES = ("place_block", "break_block", "observation", "inspect_block", "terrain")
 AIR = "air"
 MAX_COORD = 30_000_000
 MAX_CRITERION_CELLS = 4096
 MAX_OPENINGS = 8
 MAX_STRUCTURE_BLOCKS = 512
 MAX_STRUCTURE_OFFSET = 32
-DEFAULT_MAX_AGE = 600  # s, à qualifier (QV1)
+DEFAULT_MAX_AGE = None  # QV1 (2026-12-18) : toute la session ; ``max_age_seconds`` reste accepté
 MAX_MAX_AGE = 3600
 MAX_CONTRARY = 32
 MAX_UNPROVEN = 64
@@ -67,6 +76,7 @@ class BlockFact:
     request_id: str | None = None
     confirmations: int = 1
     contradictions: int = 0
+    invalidated: bool = False  # QV1 : une action a pu changer la case depuis ce fait
 
     def __post_init__(self):
         if (self.state not in STATES or self.proof not in PROOFS or self.source not in SOURCES
@@ -75,23 +85,26 @@ class BlockFact:
                 or self.request_id is not None and (not isinstance(self.request_id, str) or not self.request_id)
                 or type(self.observed_unix) not in (int, float) or not math.isfinite(self.observed_unix)
                 or type(self.confirmations) is not int or self.confirmations < 1
-                or type(self.contradictions) is not int or self.contradictions < 0):
+                or type(self.contradictions) is not int or self.contradictions < 0
+                or type(self.invalidated) is not bool):
             raise Uncertain("Fait de bloc invalide.")
 
     def public(self, cell, *, proven=None):
         row = {"at": list(cell), "state": self.state, "block": self.block, "proof": self.proof,
                "source": self.source, "session_id": self.session_id, "request_id": self.request_id,
                "observed_unix": self.observed_unix, "confirmations": self.confirmations,
-               "contradictions": self.contradictions}
+               "contradictions": self.contradictions, "invalidated": self.invalidated}
         if proven is not None:
             row["proven"] = proven
         return row
 
 
 def is_proven(fact, *, session_id, now, max_age=DEFAULT_MAX_AGE):
-    """Le fait prouve-t-il quelque chose maintenant : même session et âge borné (B5) ?"""
+    """Le fait prouve-t-il quelque chose maintenant : même session, non invalidé, preuve non faible, et âge borné
+    seulement si ``max_age`` est donné (QV1, QV2) ?"""
     return (fact is not None and session_id is not None and fact.session_id == session_id
-            and now - fact.observed_unix <= max_age)
+            and not fact.invalidated and fact.proof not in WEAK_PROOFS
+            and (max_age is None or now - fact.observed_unix <= max_age))
 
 
 class BlockMap:
@@ -122,8 +135,22 @@ class BlockMap:
         cell = cell_key(cell)
         new = BlockFact(state, block, proof, source, session_id, at, request_id)
         old = self.facts.get(cell)
+        weak = proof in WEAK_PROOFS
         if old is None:
             outcome, fact = "new", new
+        elif weak and old.proof not in WEAK_PROOFS:
+            # QV2 : une case vue en marchant ne rafraîchit ni ne remplace un fait plus fort qui concorde ; un vide
+            # traversé contre un bloc plein l'invalide seulement ; un autre bloc plein le remplace (preuve faible).
+            if old.state == state and (state == EMPTY or block in (None, old.block)):
+                outcome, fact = "confirmed", replace(old, confirmations=old.confirmations + 1)
+            elif state == EMPTY:
+                outcome, fact = "invalidated", replace(old, invalidated=True, contradictions=old.contradictions + 1)
+            else:
+                outcome, fact = "replaced", replace(new, contradictions=old.contradictions + 1)
+        elif old.invalidated and not weak:
+            # QV1 : une observation neuve remplace un fait invalidé (le fait d'avant ne prouve plus rien).
+            outcome, fact = "replaced", replace(new, confirmations=old.confirmations + 1,
+                                                contradictions=old.contradictions)
         elif old.state == state and (state == SOLID and block is None and old.block is not None
                                      or proof == "targeted" and old.proof != "targeted"
                                      and (state == EMPTY or block in (None, old.block))):
@@ -139,15 +166,27 @@ class BlockMap:
         self._changed.add(cell)
         return outcome
 
+    def invalidate(self, cell):
+        """QV1 : une action a pu changer la case : le fait connu ne prouve plus rien (il reste pour planifier) ; rend
+        ``True`` si un fait a été invalidé."""
+        cell = cell_key(cell)
+        old = self.facts.get(cell)
+        if old is None or old.invalidated:
+            return False
+        self.facts[cell] = replace(old, invalidated=True)
+        self._changed.add(cell)
+        return True
+
     def summary(self):
         """Comptes, étendue et dates (sans coordonnées individuelles)."""
         counts = {state: 0 for state in STATES}
         proofs = {proof: 0 for proof in PROOFS}
-        contradicted = 0
+        contradicted = invalidated = 0
         for fact in self.facts.values():
             counts[fact.state] += 1
             proofs[fact.proof] += 1
             contradicted += fact.contradictions > 0
+            invalidated += fact.invalidated
         bounds = oldest = newest = None
         if self.facts:
             keys = list(self.facts)
@@ -155,7 +194,7 @@ class BlockMap:
             times = [fact.observed_unix for fact in self.facts.values()]
             oldest, newest = min(times), max(times)
         return {"cells": len(self.facts), **counts, "proofs": proofs, "contradicted": contradicted,
-                "bounds": bounds, "oldest_unix": oldest, "newest_unix": newest}
+                "invalidated": invalidated, "bounds": bounds, "oldest_unix": oldest, "newest_unix": newest}
 
     def facts_in(self, box):
         """``{case: fait}`` des cases de la boîte ``(min, max)`` (bornes comprises), triées."""
@@ -221,6 +260,70 @@ def facts_from_result(result, *, session_id=None, request_id=None, at=None):
     return entries
 
 
+MUTATING_ACTIONS = ("place_block", "break_block")
+MAX_TERRAIN_SYNC = 4096
+
+
+def cells_to_invalidate(action, result, known=None):
+    """QV1 : cases dont la preuve tombe après ``action`` (``{"name", "args"}``) et son ``result``. Une pose ou un
+    cassage à l'effet **incertain** (``uncertain`` : l'entrée a pu agir) invalident leur cible ; un cassage confirmé
+    invalide la case du dessus si on y connaît un bloc à gravité (il a pu tomber). Un refus (aucune entrée) ou un échec
+    prouvé (rien n'a changé) n'invalide rien. ``known`` : ``cell -> BlockFact | None``."""
+    if not isinstance(action, dict) or action.get("name") not in MUTATING_ACTIONS or not isinstance(result, dict):
+        return []
+    try:
+        target = cell_key((action.get("args") or {}).get("target"))
+    except Uncertain:
+        return []
+    status = result.get("status")
+    if status == "uncertain":
+        return [target]
+    if status == "confirmed" and action["name"] == "break_block" and known is not None:
+        from .block_place import is_gravity_block
+
+        above = (target[0], target[1] + 1, target[2])
+        fact = known(above)
+        if fact is not None and fact.state == SOLID and fact.block and is_gravity_block(fact.block):
+            return [above]
+    return []
+
+
+def facts_from_terrain(cells, since=None, *, limit=MAX_TERRAIN_SYNC):
+    """QV2 : cases de la carte du terrain (``{(x, y, z): terrain.Cell}``, lue sans la modifier) observées après
+    ``since`` (heure murale), en preuve faible : ``[(case, état, bloc, heure)]``, les plus récentes d'abord, au plus
+    ``limit``. Une case douteuse (``contradictions``) est ignorée."""
+    out = []
+    for cell, known in cells.items():
+        try:
+            at = float(known.observed_at)
+            if since is not None and at <= since or known.contradictions or not math.isfinite(at):
+                continue
+            state = known.state if known.state in STATES else None
+            block = known.block if state == SOLID and block_id(known.block) else None
+            if state is not None:
+                out.append((cell_key(cell), state, block, at))
+        except (AttributeError, TypeError, ValueError, Uncertain):
+            continue
+    out.sort(key=lambda entry: (-entry[3], entry[0]))
+    return out[:limit]
+
+
+def newly_doubtful(cells, seen):
+    """QV2 : cases de la carte du terrain devenues douteuses depuis la dernière copie. Une observation douteuse (vide
+    traversé contre un bloc connu) incrémente ``contradictions`` **sans** changer ``observed_at`` : le repère de
+    ``facts_from_terrain`` ne la voit pas. ``seen`` : ``{case: contradictions déjà vues}``. Rend ``{case: compte}``
+    pour les cases dont le compte a augmenté."""
+    out = {}
+    for cell, known in cells.items():
+        count = getattr(known, "contradictions", 0)
+        if type(count) is int and count > seen.get(cell, 0):
+            try:
+                out[cell_key(cell)] = count
+            except Uncertain:
+                continue
+    return out
+
+
 def facts_from_observation(observation, at=None):
     """Fait du bloc visé d'une observation complète en vue de jeu (``targeted``) : plein, identifiant des stations
     seulement (``target_type``). Accepte une ``Observation`` ou sa forme publiée ; ``[]`` sans bloc visé."""
@@ -246,7 +349,9 @@ def facts_from_observation(observation, at=None):
 # -- critères (B6) ---------------------------------------------------------------------------------------------------
 
 def _max_age(criterion):
-    value = criterion.get("max_age_seconds", DEFAULT_MAX_AGE)
+    if "max_age_seconds" not in criterion:
+        return DEFAULT_MAX_AGE
+    value = criterion["max_age_seconds"]
     if type(value) not in (int, float) or isinstance(value, bool) or not 1 <= value <= MAX_MAX_AGE:
         raise Uncertain(f"max_age_seconds doit être compris entre 1 et {MAX_MAX_AGE} : {criterion['id']}.")
     return value
@@ -373,7 +478,7 @@ def evaluate_block_criterion(criterion, block_map, *, session_id, now, near=None
     identifiant précis."""
     cells = criterion_cells(criterion)
     max_age = _max_age(criterion)
-    proven, contrary, unproven, remembered = 0, [], [], 0
+    proven, contrary, unproven, remembered, weak, invalid = 0, [], [], 0, 0, 0
     for cell, expected in cells:
         if expected is None:
             continue
@@ -381,6 +486,8 @@ def evaluate_block_criterion(criterion, block_map, *, session_id, now, near=None
         if not is_proven(fact, session_id=session_id, now=now, max_age=max_age):
             unproven.append(cell)
             remembered += fact is not None
+            weak += fact is not None and fact.proof in WEAK_PROOFS
+            invalid += fact is not None and fact.invalidated
             continue
         state, block = expected
         if fact.state != state:
@@ -395,7 +502,8 @@ def evaluate_block_criterion(criterion, block_map, *, session_id, now, near=None
     evidence = {"evidence": "block_map", "cells": counted, "proven": proven,
                 "contrary": [list(c) for c in contrary[:MAX_CONTRARY]], "contrary_count": len(contrary),
                 "unproven": [list(c) for c in unproven[:MAX_UNPROVEN]], "unproven_count": len(unproven),
-                "remembered": remembered, "recheck": recheck_candidates(unproven, near=near),
+                "remembered": remembered, "weak": weak, "invalidated": invalid,
+                "recheck": recheck_candidates(unproven, near=near),
                 "max_age_seconds": max_age, "session_id": session_id}
     row = {"id": criterion["id"], "evidence": evidence}
     if contrary:
@@ -403,7 +511,7 @@ def evaluate_block_criterion(criterion, block_map, *, session_id, now, near=None
     elif unproven:
         row["status"] = "unavailable"
         row["reason"] = (f"{len(unproven)} case(s) non prouvée(s) dans cette session (inconnues ou seulement "
-                         "remémorées) : les revérifier par blocks_inspect.")
+                         "remémorées, invalidées ou vues seulement en marchant) : les revérifier par blocks_inspect.")
     else:
         row["status"] = "confirmed"
     return row

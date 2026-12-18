@@ -1146,6 +1146,7 @@ class ScreenControl:
         # bloc cassé -> {"key", "block"} : relie le gain prouvé d'un ramassage à (bloc, objet tenu)
         self.break_contexts = {}
         self._drop_check = drop_check  # ``(bloc, objet tenu) -> bool | None`` ; défaut : tags des jars du client
+        self._drop_learned = False  # dernière conclusion de ``_drop`` tirée de l'appris (jamais bloquante)
         self._tags_value = None
         self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
         # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
@@ -1893,6 +1894,7 @@ class ScreenControl:
                     known = None
         if known is None:
             known = self.drop_knowledge.drop(break_key(version, block, held))
+            self._drop_learned = known is not None
         return known
 
     def attach_drop_memory(self, store):
@@ -2023,13 +2025,15 @@ class ScreenControl:
         target_id = (value(start.target_id) if start.usable and start.target_block.ok and seen is not None
                      and tuple(start.target_block.value) == tuple(seen) else None)
         version = self._client_version() or "unknown"
+        self._drop_learned = False  # posé par ``_drop`` : la conclusion vient de l'appris, pas des données du jeu
         drop = self._drop(block, held, version) if held_known else None
         try:
             check_break(screen=screen, reduced_debug=reduced_debug, position=value(f3.position), yaw=value(f3.yaw),
                         pitch=value(f3.pitch), target_block=seen, target_id=target_id,
                         age=self.inputs.clock() - observation.captured_at, target=target, block=block,
                         permissions=self.breaking, drop=drop,
-                        limits=self.break_limits, block_tags=self.block_tags, held_known=held_known)
+                        limits=self.break_limits, block_tags=self.block_tags, held_known=held_known,
+                        drop_learned=self._drop_learned)
         except BreakRefused as refusal:
             raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
         if not start.usable:

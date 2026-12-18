@@ -23,10 +23,52 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier « Survie » ; deux lots délégués (Opus, même copie de travail, fichiers disjoints), branche `claude/survie-combat` partie de `main` (`741ee9d`).
 - **Objectif de la session** — Appliquer les réponses du joueur aux QS1–QS7 : combat enchaîné, réconciliation après un recul, interrupteur QS2, procédure pour le monde naturel Facile.
 - **Réalisé** — Lot C : `combat.py` (arme, réacquisition, machine du combat), `fight_entity` interne (`ScreenControl`, `Engine`), tolérance de recul (`RECOIL_MAX`) pour `attack_entity`/`fight_entity` et pour la réconciliation d'une action en attente après un dégât, `damage` aussi sur une réponse `uncertain`. Lot D : `require_vitals`, `difficulty`, `vitals_max_age` dans `survival`, motif `vitals_unknown` (buts et `delegate_steps`), procédure d'essai réécrite pour le monde naturel Facile commun (repères à relever), QS1–QS7 tranchées dans monde-survie.md. README (section Survie).
-- **Vérifications** — Simulation seulement : ruff propre, pytest 3589 réussis (23 ignorés, 1 échec propre au worktree : `test_client_profile`), compileall et pip check OK, `git diff --check` propre.
+- **Vérifications** — Simulation seulement : sur `5bf5602`, pytest 3589 réussis ; après fusion de `main` (`100a7b2`), ruff propre, pytest 3604 réussis (23 ignorés, 1 échec propre au worktree : `test_client_profile`), compileall et pip check OK, `git diff --check` propre.
 - **Décisions** — Réponses du joueur QS1–QS7 (etat.md) ; tolérance de recul de 3 blocs (choix technique).
 - **Non terminé / blocages** — Monde naturel Facile à préparer par le joueur (nom et graine) puis procédure 10.101 du déplacement à aligner ; `fight_entity` pas encore proposé à l'agent local par les buts ; `hostile_targeted`.
 - **Passation** — Jouer la procédure de monde-survie.md sur `main` une fois le monde prêt.
+
+## 2026-12-18 — Vérification des constructions : case devenue douteuse sur la carte du terrain
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier construction ; branche `claude/construction-terrain-doute`.
+- **Objectif de la session** — Prendre en compte la précision du chantier « Déplacement » : une observation douteuse incrémente `contradictions` sans changer `observed_at`.
+- **Réalisé** — `afa4116` : `block_map.newly_doubtful`, `ManagedSession.sync_walked_blocks` invalide le fait d'une case devenue douteuse. Interface inchangée (lecture seule de `backend.terrain.cells`), confirmée par le chantier « Déplacement ».
+- **Vérifications** — Simulation sur `afa4116` : ruff propre, pytest 3539 réussis (28 ignorés, 1 échec propre à la copie de travail : `test_client_profile`, CRLF), compileall et pip check OK, `git diff --check` propre.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md).
+- **Passation** — Inchangée.
+
+## 2026-12-18 — Fluidité du cassage (E10)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier « Casser, outils et récolte », sans délégation.
+- **Objectif de la session** — Appliquer la fluidité du cassage acceptée par le joueur, en simulation.
+- **Réalisé** — `bf71d3c` sur la branche `claude/cassage-fluidite` (partie de `main` à `741ee9d`) : objet obtenu inconnu cassé quand même (plus de refus `drop_unknown`), « rien » dès une observation nette (`NOTHING_CONFIRMATIONS` = 1), « rien » appris jamais bloquant (`check_break(..., drop_learned)`, `drop: none` sans ramassage enchaîné) ; `no_drop` réservé aux données du jeu (tags). Tests adaptés (`test_drop_learning.py`, `test_break_start_blocks.py`, `test_block_break_engine.py`), `monde-casser.md` (section « Fluidité du cassage »), procédure 10.102 (étapes 4 et 6), README, `monde-recolter.md`.
+- **Vérifications** — Simulation seulement, sur `ca09972` (après fusion de `main`) : ruff propre, pytest 3540 réussis (28 ignorés), 1 échec propre aux worktrees (`test_client_profile`), compileall, pip check, `git diff --check` propres.
+- **Décisions** — Fluidité du cassage (décision du joueur, etat.md). Interprétation : seules les conclusions **apprises** ne bloquent plus ; un refus fondé sur les tags (fer à la pioche en bois) et l'objet tenu non lu restent des refus.
+- **Non terminé / blocages** — « rien » appris sur une seule observation n'est corrigé que par un ramassage explicite (dette).
+- **Passation** — Jouer la procédure 10.102 sur `main`.
+
+## 2026-12-18 — Vérification des constructions : décisions QV1 et QV2
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier construction, sans délégation ; branche `claude/construction-qv1-qv2` partie de `main`.
+- **Objectif de la session** — Appliquer les réponses du joueur : QV1 « toute la session », QV2 « oui, preuve faible » ; opérations `blocks`, `blocks_inspect`, `build_plan` validées.
+- **Réalisé** — `a2c815e` : un fait prouve pendant toute sa session sauf invalidation (pose ou cassage incertains : leur cible ; cassage confirmé sous un bloc à gravité connu : la case du dessus) ; preuve faible `walked` (source `terrain`) copiée de la carte du terrain du déplacement, jamais suffisante pour un critère.
+- **Changements d'interface (additifs)** — Faits publiés et `summary` : clé `invalidated` ; évidence des critères : `weak`, `invalidated`, `max_age_seconds` vaut `null` par défaut ; preuve `walked` et source `terrain` ; colonne `invalidated` de `block_facts` (ajoutée à la première écriture, `user_version` inchangée). Point d'accroche sur le déplacement : lecture seule de `backend.terrain.cells` (`state`, `block`, `observed_at`, `contradictions` de `terrain.Cell`), aucun fichier du chantier « Déplacement » modifié ; ce chantier en a été informé.
+- **Vérifications** — Simulation sur `a2c815e` : ruff propre, pytest 3535 réussis (28 ignorés, 1 échec propre à la copie de travail : `test_client_profile`, CRLF), compileall et pip check OK, `git diff --check` propre.
+- **Décisions** — QV1, QV2 (voir etat.md).
+- **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md, étape 6 ajoutée).
+- **Passation** — Jouer la procédure d'essai sur `main` avec l'accord du joueur.
+
+## 2026-12-18 — Déplacement : rayon de zone 64 et chute de 3 blocs (décisions du joueur)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier déplacement, sans délégation ; branche `claude/deplacement-rayon-chute` partie de `main`.
+- **Objectif de la session** — Appliquer les réponses du joueur aux questions du chantier déplacement.
+- **Réalisé** — `state.MAX_ZONE_RADIUS` = 64 (rayon de zone accepté par `Config.load`, 20 auparavant ; toute configuration valide le reste) ; `explore.MAX_FIND_RADIUS` = 64 ; `terrain.MAX_DROP` = 3 (descente de 1 à 3 blocs, `drop_too_high` au-delà) ; textes du catalogue interne de `step_segment` ; tests `test_relief.py` (chute de 3 admise et planifiée, 4 refusée), `test_dp7_start.py` (rayon 64 accepté, 65 refusé), `test_explore.py` et `test_find_goal.py` (bornes du rayon de `find`). Procédure [10.101](../execution-ecran.md#10101-procédure-dessai-en-jeu-du-déplacement-sur-terrain-naturel-à-jouer-sur-main) réécrite pour le monde naturel en Facile (sites à repérer, coordonnées à relever à la préparation, essais de jour, essai `find` au rayon 64). Questions tranchées retirées d’etat.md, décision consignée.
+- **Changements d'interface (ajouts seulement)** — Configuration : rayon de zone admis jusqu’à 64. Capacité interne `step_segment` : descente de 3 blocs admise. But `find` : `radius` borné par `min(64, rayon de la zone)`. Le critère `position` des objectifs garde son rayon de tolérance ≤ 20 (autre notion, inchangée).
+- **Vérifications** — Voir etat.md (dernière vérification).
+- **Décisions** — Du joueur : monde naturel Facile préparé par lui, rayon 64, chute 3, `start_anywhere` et autres ajouts validés. QV2 (blocs vus pendant la marche inscrits sur la carte des blocs) confiée au chantier construction.
+- **Non terminé / blocages** — Essais en jeu après la préparation du monde.
+- **Passation** — Préparer le monde naturel Facile, relever les sites de 10.101, jouer la procédure sur `main`.
 
 ## 2026-12-18 — Chantier « Poser des blocs » (E6.P, E6.B)
 
