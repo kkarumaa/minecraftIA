@@ -206,6 +206,12 @@ def plan_sleep(profile, *, limits=DEFAULT_LIMITS):
     return replace(plan_keytap(profile, "key.use", limits=limits), label="sleep")
 
 
+def plan_place_block(profile, *, limits=DEFAULT_LIMITS):
+    """Pose d'un bloc (docs/monde-poser.md) : une impulsion du raccourci « utiliser » (``key.use``) du profil, jamais le
+    bouton gauche ; la face visée est préparée et prouvée par ``block_place.place_block`` avant cette impulsion."""
+    return replace(plan_keytap(profile, "key.use", limits=limits), label="place_block")
+
+
 def plan_close(profile=None, fixed=DEFAULT_FIXED_KEYS, *, via="escape", limits=DEFAULT_LIMITS):
     """Fermeture d'une interface : Échap (par défaut, sans dépendance au clavier) ou ``key.inventory`` du profil."""
     if via == "escape":
@@ -213,6 +219,12 @@ def plan_close(profile=None, fixed=DEFAULT_FIXED_KEYS, *, via="escape", limits=D
     if via == "inventory":
         return replace(plan_keytap(profile, "key.inventory", limits=limits), label="close")
     raise InputRefused("invalid_plan", "Fermeture : « escape » ou « inventory » attendu.")
+
+
+def plan_open_inventory(profile, *, limits=DEFAULT_LIMITS):
+    """Impulsion du raccourci d'inventaire (``key.inventory``) du profil : ouverture du menu d'inventaire du joueur par
+    la capacité interne ``hold_item`` (jamais une touche supposée)."""
+    return replace(plan_keytap(profile, "key.inventory", limits=limits), label="open_inventory")
 
 
 def plan_pickup_stack(permission, *, limits=DEFAULT_LIMITS):
@@ -242,6 +254,8 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
         return plan_open(profile, limits=limits)
     if name == "sleep":
         return plan_sleep(profile, limits=limits)
+    if name == "place_block":
+        return plan_place_block(profile, limits=limits)
     if name == "close":
         return plan_close(profile, fixed, via=params.get("via", "escape"), limits=limits)
     if name == "pickup_stack":
@@ -252,6 +266,8 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
         return plan_transfer(params.get("permission"), fixed, limits=limits)
     if name == "select_hotbar":
         return plan_hotbar_select(profile, params.get("slot"), limits=limits)
+    if name == "open_inventory":
+        return plan_open_inventory(profile, limits=limits)
     raise InputRefused("unknown_action", f"Action hors du premier lot : {name}.")
 
 
@@ -267,10 +283,12 @@ def make_planner(profile, *, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, cl
         if name == "look":
             dx, dy = action.delta
             return plan_for("look", profile=current, fixed=fixed, limits=limits, dx=dx, dy=dy)
-        if name in ("open", "close", "sleep"):
+        if name in ("open", "close", "sleep", "place_block"):
             return plan_for(name, profile=current, fixed=fixed, limits=limits, via=close_via)
         if name == "select_hotbar":
             return plan_for(name, profile=current, fixed=fixed, limits=limits, slot=action.quantity)
+        if name == "open_inventory":
+            return plan_for(name, profile=current, fixed=fixed, limits=limits)
         raise InputRefused("unknown_action", f"Aucun plan d'entrées du planificateur pour {name}.")
     return planner
 
@@ -1296,6 +1314,27 @@ SHEETS = {sheet.name: sheet for sheet in (
            parameters=dict(INTERNAL_RULES["select_hotbar"][1]),
            limits={"numeric_keys": "seulement en vue de jeu ; refusées dans tout menu (Q8)",
                    "wheel": "jamais la molette"}),
+    _sheet("hold_item", "internal", 10,
+           ("Vue de jeu prouvée, aucun menu ; lecture récente, case choisie de la barre lue ; exactement un de item et "
+            "for_block.",
+            "Objet ou outil (classé par block_tools d'après les tags des jars) trouvé dans la barre, ou dans "
+            "l'inventaire principal si le menu d'inventaire est ouvert et lu.",
+            "Pour une pile de l'inventaire : key.inventory du profil résolu, curseur prouvé vide, case vide dans la "
+            "barre ; sinon refus (hotbar_full, item_not_found, no_suitable_tool, tool_unknown, hotbar_unreadable, "
+            "inventory_unreadable)."),
+           "Au plus : key.inventory (ouverture), prise puis pose de la pile entière par clics gauches gardés "
+           "(menu d'inventaire), Échap (fermeture), key.hotbar.N (choix de la case) ; chaque étape prouvée par une "
+           "lecture distincte avant la suivante.",
+           ("une seule tentative par étape", "aucun Maj + clic", "aucune touche numérique sous un menu (Q8)",
+            "jamais la molette"),
+           "L'objet voulu (ou le meilleur outil pour le bloc) est en main principale, l'inventaire est refermé.",
+           "Lecture distincte postérieure : case choisie = case prévue, objet tenu concordant s'il est identifiable "
+           "(sinon la lecture du menu juste avant la fermeture) ; vue de jeu retrouvée.",
+           "Case attendue = fait ; toute entrée émise sans preuve = incertain, suspension, aucun renvoi ; une pile "
+           "portée n'est jamais lâchée (laissée au joueur).",
+           parameters=dict(INTERNAL_RULES["hold_item"][1]),
+           limits={"numeric_keys": "seulement en vue de jeu ; refusées dans tout menu (Q8)",
+                   "wheel": "jamais la molette", "shift_click": "jamais (équiperait une armure ou un bouclier)"}),
 )}
 
 

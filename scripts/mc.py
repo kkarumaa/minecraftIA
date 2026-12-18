@@ -178,6 +178,15 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
                     **({"breaking": breaking} if breaking is not None else {}))
     if trace_dir is not None:
         control.trace_dir = trace_dir
+    # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session ; absente, ``place_block`` n'est pas
+    # offert. Les stations déclarées ne sont jamais posables.
+    from minecraftia.block_place import load_placing
+
+    stations = (*config.chests, *([config.bed] if config.bed is not None else []), *config.crafting_tables,
+                *config.furnaces)
+    placing = load_placing(args.config, config.zone, stations)
+    if placing is not None:  # absente : ``ScreenControl.placing`` reste ``None`` (capacité non offerte)
+        control.placing = placing
     # E8.5 lot 1 : capacités internes de sous-mission (craft, smelt, collect) et livre de recettes de la session, lu
     # à la première utilisation (même source que la commande ``craft`` de ``screen-session``). Jamais au catalogue de la
     # manageuse : ``Engine.propose`` ne les accepte qu'avec ``internal=True``, que le protocole ne passe pas.
@@ -305,6 +314,15 @@ class JournalRequests:
         return line
 
 
+def with_collect_settings(session, config_path):
+    """Réglages facultatifs de ``collect_drops`` (clé ``collect_drops`` de la configuration, docs/monde-ramasser.md)
+    portés par la session ; absents : valeurs par défaut."""
+    from minecraftia.collect_drops import load_collect_drops
+
+    session.collect_settings = load_collect_drops(config_path)
+    return session
+
+
 def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=None, source=None, destination=None):
     """``json``/``mcp --screen`` (E6.6) : le même ``Engine.propose`` que les autres origines, sur ``ScreenControl``.
 
@@ -339,7 +357,8 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
         try:
             serve_backend(args, config, control, streams=(journal.requests(source), journal),
                           engine_factory=LearningEngine,  # identification par survol en mission (ID4, 10.54)
-                          session_factory=lambda *parts: journal.attach(screen_managed_session(*parts, control)))
+                          session_factory=lambda *parts: journal.attach(with_collect_settings(
+                              screen_managed_session(*parts, control), args.config)))
         except BaseException as error:
             journal.status, journal.reason = "error", type(error).__name__
             raise

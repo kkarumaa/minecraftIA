@@ -26,7 +26,40 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Vérifications** — Simulation seulement : ruff propre, pytest 2713 réussis, 28 ignorés, 1 échec préexistant du worktree (`test_client_profile`, fins de ligne), compileall et pip check OK. Aucun lancement de Minecraft.
 - **Décisions** — Options prudentes, à valider par le joueur (etat.md, questions).
 - **Non terminé / blocages** — Un premier lot d'intégration perdu au redémarrage de l'application, relancé. Mesures en jeu 1 à 7 à faire sur `main`.
+- **Fusion** — `main` fusionné (barre rapide lot D, poser, ramasser) : conflits de `state.py`, `engine.py`, `screen_control.py` résolus en gardant les deux côtés ; un `return` perdu dans `effect_proven` rétabli. pytest 2928 réussis après fusion.
 - **Passation** — Qualifier en jeu avec l'accord du joueur (monde de qualification avec blocs cassables) ; brancher `hold_item {for_block}` avant `break_block` dans les sous-missions ; `collect_drops` lit `break.position`/`expected_drop`.
+
+## 2026-12-18 — Agir sur le monde : barre rapide et objet tenu (worktree `pillow-png-c8d56a`, branche `claude/monde-barre-rapide-dbe666`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du lot ; quatre lots délégués (Sonnet).
+- **Objectif de la session** — Lire la barre rapide, choisir une case, tenir un objet ou l’outil adapté à un bloc ; interface publiée tôt pour les lots casser, poser et ramasser.
+- **Réalisé** — Interface ([monde-barre-rapide.md](../monde-barre-rapide.md)) fusionnée dans `main` dès `d35c7b3`, puis lots A à C (`08280c2`, `496cc37`). Lot A : `block_tools` (pur) et `runtime/tag_files` (tags `mineable`, `needs_*`, `incorrect_for_*`, outils). Lot B : `hotbar.read_hotbar`, publié dans `ScreenRead.hotbar`/`WorldReading.hotbar`. Lot C : `plan_hotbar_select`, capacité interne `select_hotbar`. Lot D (`b965a3e`) : `plan_hold`, capacité interne `hold_item` (barre, ou menu d’inventaire puis `split_slots`, fermeture, sélection). Le lot D a été relancé après une interruption de l’application.
+- **Vérifications** — Simulation seulement, sur `81e2ffd` (fusion de `main`) : ruff propre, pytest 2853 réussis (28 ignorés), 1 échec propre au worktree (`test_client_profile`, déjà constaté), compileall, pip check et `git diff --check` propres. Aucun essai en jeu.
+- **Décisions** — etat.md (2026-12-18, barre rapide) ; questions QB1–QB3.
+- **Non terminé / blocages** — Identification des icônes de la barre en vue de jeu ; échange quand la barre est pleine ; qualification en jeu (liste dans la doc).
+- **Passation** — Mesures en jeu de [monde-barre-rapide.md](../monde-barre-rapide.md#mesures-en-jeu-à-faire-plus-tard-sur-main), sur `main`, avec l’accord du joueur.
+
+## 2026-12-18 — Agir sur le monde : poser un bloc (worktree `monde-poser-6147db`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du lot 4 ; développement délégué à Sonnet (P1 ; P2 interrompu par un redémarrage de l'application et terminé par le chef de projet).
+- **Objectif de la session** — Capacité bornée `place_block` : poser l'objet tenu dans une case autorisée par la session, en simulation.
+- **Réalisé** — Conception [monde-poser.md](../monde-poser.md) (P1–P10, `2ce5415`). `src/minecraftia/block_place.py` et `tests/test_block_place.py` (`fb206b3`) : permission `placing` (défaut : rien), géométrie (face calculée par le rayon : F3 ne donne pas la face en 1.20.6), choix de l'appui (plein, non interactif, face visible de l'œil, carte du terrain), contrôles (objet tenu, joueur dans la case, portée, gravité, fluide connu), une impulsion `key.use`, preuve par lecture réduite de F3 (bloc et identifiant) et baisse de la quantité tenue ; `place_absent`/`place_unproven` sans seconde pose. Intégration (`5f79649`) : `RULES["place_block"]` (catalogue v1, ajout), `permits` selon la permission du backend, `plan_observed`/`verify_observed`/`confirm`, `Config.load` valide `placing` hors de `Config`, `ScreenControl` (refus avant entrée, visée par `look_by`, plan `plan_place_block` dans `screen_actions`, preuve en réconciliation), `prepare_screen_control` charge la permission ; tests `test_block_place_engine.py`, deux tests de catalogue complétés par ajout. README et etat.md (`509530f`).
+- **Vérifications** — Simulation seulement, sur `509530f` : ruff propre, pytest 2618 réussis, 28 ignorés, 1 échec préexistant (`test_client_profile::test_required_action_absent_or_unrecognized`, identique sur `0408cd5`), compileall OK, pip check OK, `git diff --check` propre, fichier d'arrêt non créé. Aucun essai en jeu.
+- **Décisions** — Techniques du lot (etat.md, 2026-12-18) ; questions QP1–QP4 au joueur.
+- **Fusion** — `main` fusionné deux fois : barre rapide (`1c6ee2f`, conflits de `screen_control.py` résolus en gardant `select_hotbar` et `place_block`), puis ramasser (conflits de `state.py`, etat.md et journal résolus en gardant les deux lots). `held_item` branché sur la barre (`block_place.held_from_hotbar`, main principale de `ScreenRead.hotbar` de la même lecture), tests ajoutés.
+- **Non terminé / blocages** — En vue de jeu, une icône non identifiée de la barre (fond translucide) fait refuser la pose (`held_unknown`) ; `hold_item` (ramener l'objet en main) n'est pas livré : l'objet doit déjà être en main.
+- **Passation** — Mesures en jeu de monde-poser.md (avec l'accord du joueur, sur `main`) ; questions QP1–QP4.
+
+## 2026-12-18 — Agir sur le monde : ramasser les objets tombés (worktree `monde-ramasser`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux chantiers délégués (Sonnet).
+- **Objectif de la session** — Lot « ramasser » du chantier « agir sur le monde » (décision du joueur du 2026-12-18), en simulation seulement.
+- **Réalisé** — Conception [monde-ramasser.md](../monde-ramasser.md) (`d704b6d`). R1 : `collect_drops.py` (validation, place, rangement prévu vanilla, boîte de ramassage, jugement du gain, réglages), `collect_run.py` (`CollectRun`, but `collect_drops` délégable par `delegate`), `parse_goal`, `run_goal`, `delegate_goal`, `route.next_move(arrive=…)`, validation de la clé `collect_drops` dans `Config.load` (hors `asdict`), réglages transmis par `mc.py`. R2 : `runtime/screen_inventory.py` et `ScreenGoalEnv.read_player` (menu du joueur ouvert par `key.inventory`, lu, refermé par Échap, chaque étape prouvée). Tests `test_collect_drops`, `test_collect_run`, `test_screen_inventory`. Agent R1 interrompu par un redémarrage, relancé et terminé.
+- **Vérifications** — Simulation sur `d704b6d` + ce travail : ruff propre, pytest 2658 réussis (28 ignorés), 1 échec propre au worktree (`test_client_profile`, réussi dans l’arbre principal), compileall et pip check OK. Aucun essai en jeu.
+- **Décisions** — Prudentes, à valider par le joueur (QR1–QR4 dans etat.md).
+- **Fusion** — `main` fusionné (`5daf02c`, barre rapide lots A–C, sans conflit) ; `read_player("hotbar")` branché sur `minecraftia.hotbar` (sans entrée), tests adaptés. Après fusion : pytest 2738 réussis (même échec propre au worktree).
+- **Non terminé / blocages** — `break_block` à aligner après fusion de `monde-casser` ; qualification en jeu R3.
+- **Passation** — Après fusion de `monde-barre-rapide` et `monde-casser` : adaptateur de la barre (`PlayerReading` source `hotbar`, main secondaire lue) et alignement de `request_from_break` ; puis mesures R3.
 
 ## 2026-12-18 — Décodage et encodage PNG par Pillow (worktree `pillow-png-c8d56a`)
 

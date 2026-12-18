@@ -87,8 +87,8 @@ def refused(test, code, call, *args, **kwargs):
 class TestSheets(unittest.TestCase):
     def test_first_batch_is_complete_and_ordered(self):
         self.assertEqual(list(SHEETS), ["pause_exit", "f3_open", "park", "look", "close", "open", "pickup_stack",
-                                        "place_stack", "transfer_exact", "select_hotbar"])
-        self.assertEqual([sheet.order for sheet in SHEETS.values()], [1, 2, 3, 4, 5, 6, 7, 7, 8, 9])
+                                        "place_stack", "transfer_exact", "select_hotbar", "hold_item"])
+        self.assertEqual([sheet.order for sheet in SHEETS.values()], [1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10])
 
     def test_maintenance_actions_are_internal_and_outside_the_catalogue(self):
         for name, sheet in SHEETS.items():

@@ -29,6 +29,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from .collect_drops import CollectDropsGoal, CollectSettings
+from .collect_run import CollectRun, announce_collect
 from .crafting_plan import PlanTooLarge, bill_of_materials
 from .engine import ITEM, Stopped
 from .goals import (
@@ -88,6 +90,8 @@ class SubMissionMixin:
 
     goal_env_factory = None
     recipe_book = None
+    # Réglages de ``collect_drops`` (``collect_drops.load_collect_drops``) ; ``None`` : valeurs par défaut.
+    collect_settings = None
     # Remplace le décideur de choix tiré de l'agent local de la session (tests) : appelable sans argument.
     choice_decider_factory = None
 
@@ -185,6 +189,13 @@ class SubMissionMixin:
             raise GoalRefused(str(error)) from error
         if self.memory.pending(*self.scope) is not None:
             raise Uncertain("La requête en attente doit être réconciliée.")
+        if isinstance(parsed, CollectDropsGoal):  # ni livre de recettes, ni choix, ni lecture de l'heure
+            settings = self.collect_settings or CollectSettings()
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_collect(parsed, settings)
+            run = CollectRun(parsed, env, settings=settings, max_actions=DEFAULT_MAX_ACTIONS,
+                             max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         snapshot = remaining_cook = None
         if isinstance(parsed, SmeltGoal) and parsed.resume is not None:
             snapshot = self.resume_snapshot(parsed.resume)
@@ -204,6 +215,10 @@ class SubMissionMixin:
         run = GoalRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=goal_budget(
             announce["deadline_seconds"]), poll=ASYNC_POLL, resume=snapshot, chooser=chooser,
             objective=objective if isinstance(objective, str) else "", night=night)
+        return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+
+    def start_goal(self, mission_id, request_id, request, goal, run, env, announce):
+        """Enregistre la ligne ``in_progress`` d'un but validé et rend la réponse immédiate de ``delegate``."""
         latest = self.engine.latest
         active = ActiveSubMission(request_id, mission_id, goal, run, env, announce, env.now(),
                                   self.memory.wall_clock())
