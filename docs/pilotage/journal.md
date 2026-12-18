@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Agir sur le monde : ramasser les objets tombés (worktree `monde-ramasser`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux chantiers délégués (Sonnet).
+- **Objectif de la session** — Lot « ramasser » du chantier « agir sur le monde » (décision du joueur du 2026-12-18), en simulation seulement.
+- **Réalisé** — Conception [monde-ramasser.md](../monde-ramasser.md) (`d704b6d`). R1 : `collect_drops.py` (validation, place, rangement prévu vanilla, boîte de ramassage, jugement du gain, réglages), `collect_run.py` (`CollectRun`, but `collect_drops` délégable par `delegate`), `parse_goal`, `run_goal`, `delegate_goal`, `route.next_move(arrive=…)`, validation de la clé `collect_drops` dans `Config.load` (hors `asdict`), réglages transmis par `mc.py`. R2 : `runtime/screen_inventory.py` et `ScreenGoalEnv.read_player` (menu du joueur ouvert par `key.inventory`, lu, refermé par Échap, chaque étape prouvée). Tests `test_collect_drops`, `test_collect_run`, `test_screen_inventory`. Agent R1 interrompu par un redémarrage, relancé et terminé.
+- **Vérifications** — Simulation sur `d704b6d` + ce travail : ruff propre, pytest 2658 réussis (28 ignorés), 1 échec propre au worktree (`test_client_profile`, réussi dans l’arbre principal), compileall et pip check OK. Aucun essai en jeu.
+- **Décisions** — Prudentes, à valider par le joueur (QR1–QR4 dans etat.md).
+- **Non terminé / blocages** — Barre rapide et `break_block` à brancher après fusion des lots sœurs ; qualification en jeu R3.
+- **Passation** — Après fusion de `monde-barre-rapide` et `monde-casser` : adaptateur de la barre (`PlayerReading` source `hotbar`, main secondaire lue) et alignement de `request_from_break` ; puis mesures R3.
+
 ## 2026-12-18 — Décodage et encodage PNG par Pillow (worktree `pillow-png-c8d56a`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), session déléguée par le chef de projet.

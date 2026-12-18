@@ -317,6 +317,10 @@ class Config:
         parse_screen_config(data.get("screen"))
         # Même principe pour ``pause_stops_time`` (heure estimée, E8.4) : validée ici, lue à part.
         parse_pause_stops_time(data)
+        # Et ``collect_drops`` (ramassage des objets tombés) : validée ici, lue à part (import tardif : le module
+        # importe ``state``).
+        from .collect_drops import parse_collect_drops
+        parse_collect_drops(data)
         return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 

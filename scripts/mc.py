@@ -303,6 +303,15 @@ class JournalRequests:
         return line
 
 
+def with_collect_settings(session, config_path):
+    """Réglages facultatifs de ``collect_drops`` (clé ``collect_drops`` de la configuration, docs/monde-ramasser.md)
+    portés par la session ; absents : valeurs par défaut."""
+    from minecraftia.collect_drops import load_collect_drops
+
+    session.collect_settings = load_collect_drops(config_path)
+    return session
+
+
 def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=None, source=None, destination=None):
     """``json``/``mcp --screen`` (E6.6) : le même ``Engine.propose`` que les autres origines, sur ``ScreenControl``.
 
@@ -337,7 +346,8 @@ def serve_screen(args, *, desktop=None, build=None, make_layout=None, reports=No
         try:
             serve_backend(args, config, control, streams=(journal.requests(source), journal),
                           engine_factory=LearningEngine,  # identification par survol en mission (ID4, 10.54)
-                          session_factory=lambda *parts: journal.attach(screen_managed_session(*parts, control)))
+                          session_factory=lambda *parts: journal.attach(with_collect_settings(
+                              screen_managed_session(*parts, control), args.config)))
         except BaseException as error:
             journal.status, journal.reason = "error", type(error).__name__
             raise
