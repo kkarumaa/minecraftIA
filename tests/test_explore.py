@@ -115,7 +115,8 @@ class GoalTests(unittest.TestCase):
         config = SimpleNamespace(zone=ZONE)
         goal = parse_find_goal({"kind": "find", "resource": "tree"}, config)
         self.assertEqual((goal.radius, goal.radius_clamped), (DEFAULT_FIND_RADIUS, False))
-        self.assertEqual(parse_find_goal({"kind": "find", "resource": "tree", "radius": 999}, config).radius, 20)
+        self.assertEqual(parse_find_goal({"kind": "find", "resource": "tree", "radius": 999}, config).radius,
+                         min(64, int(config.zone.radius)))
         wide = SimpleNamespace(zone=replace(ZONE, radius=500))
         self.assertEqual(parse_find_goal({"kind": "find", "resource": "tree", "radius": 999}, wide).radius,
                          MAX_FIND_RADIUS)

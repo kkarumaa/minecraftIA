@@ -47,9 +47,9 @@ FLOOR_TOLERANCE = 0.05
 
 
 # Chute bornée d'une marche (``step_segment``) : au plus ``MAX_DROP`` blocs, vers une colonne connue praticable dont
-# les cases de chute sont connues vides. Vanilla : dégâts de chute au-delà de 3 blocs (``ceil(chute - 3)``) ; 2 est la
-# valeur prudente retenue (marge pour une arrivée sur un bloc partiel ou une hauteur mal lue). **À qualifier en jeu.**
-MAX_DROP = 2
+# les cases de chute sont connues vides. Vanilla : dégâts de chute au-delà de 3 blocs (``ceil(chute - 3)``) ; 3, la
+# plus haute chute sans dégâts, est retenu par décision du joueur (2026-12-18). **À qualifier en jeu.**
+MAX_DROP = 3
 
 # Blocs partiels : chemin de l'identifiant (sans espace de noms) -> (hauteur minimale, hauteur maximale) possibles de la
 # surface sur laquelle le joueur se tient. Clés commençant par « _ » : suffixes ; sinon nom exact.

@@ -55,6 +55,24 @@ class ConfigTests(unittest.TestCase):
             allow_start_anywhere(load(), "yes")
 
 
+class ZoneRadiusTests(unittest.TestCase):
+    """Rayon de zone relevé à 64 (décision du joueur du 2026-12-18), boîte élargie en conséquence."""
+
+    def wide(self, radius):
+        x, y, z = BASE["origin"]
+        return load(radius=radius, base_min=[x - 70, y - 10, z - 70], base_max=[x + 70, y + 10, z + 70])
+
+    def test_up_to_64_is_accepted(self):
+        for radius in (20, 21, 40, 64):
+            with self.subTest(radius=radius):
+                self.assertEqual(self.wide(radius).zone.radius, radius)
+
+    def test_beyond_64_is_refused(self):
+        for radius in (64.5, 65, 1000):
+            with self.subTest(radius=radius), self.assertRaisesRegex(Uncertain, "Rayon ≤ 64"):
+                self.wide(radius)
+
+
 class StartTests(unittest.TestCase):
     OFF = (106.5, 65.0, 96.5)  # dans la zone, à plus de 0,02 bloc de l'origine
 
