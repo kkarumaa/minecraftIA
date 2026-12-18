@@ -1,0 +1,92 @@
+# Agir sur le monde : ramasser les objets tombés (`collect_drops`)
+
+**Statut au 2026-12-18 : R1 et R2 livrés en simulation** (but `collect_drops` délégable sur le backend écran, lecteur d’inventaire complet). Aucun essai en jeu. Chantier « agir sur le monde », lot 3 sur 4 (barre rapide, casser, **ramasser**, poser), mené en parallèle des autres lots. Suivi : [etat.md](pilotage/etat.md). Les ajouts au protocole, à la configuration et au catalogue sont facultatifs et **à valider par le joueur** (section [Questions](#questions-pour-le-joueur)).
+
+## Objectif
+
+Ramasser les objets au sol près d’une position (bloc que `break_block` vient de casser, ou position donnée par la manageuse), dans la zone autorisée par la session, et **prouver le gain par l’inventaire**. Sans mod : F3 ne liste pas les objets au sol, aucun indice visuel ni sonore n’est exigé.
+
+## Ce que fait le jeu (vanilla, à qualifier)
+
+| Fait | Valeur vanilla (code du jeu, non mesurée ici) | Constante |
+| --- | --- | --- |
+| Ramassage | boîte du joueur (0,6 × 1,8) élargie de 1 bloc horizontalement et 0,5 verticalement | `PICKUP_REACH_H` = 1,3, `PICKUP_REACH_V` = 0,5 |
+| Délai avant ramassage | 10 ticks (0,5 s) pour un bloc cassé ; 40 ticks (2 s) pour un objet jeté | `pickup_delay` = 1,0 s |
+| Dispersion | apparition au centre du bloc ± 0,25, petite vitesse aléatoire, chute jusqu’au sol | `DROP_SPREAD` = 0,75 bloc |
+| Disparition | 6000 ticks (5 min) au sol | `max_drop_age` = 240 s |
+| Rangement | case choisie, main secondaire, puis piles partielles de 0 à 35 (barre d’abord), puis première case vide de 0 à 35 | `predict_slots` |
+| Inventaire plein | l’objet reste au sol | refus `inventory_full` avant tout pas |
+
+## Décisions (prudentes, à valider)
+
+| # | Décision |
+| --- | --- |
+| R1 | **Forme : but de sous-mission** `{"kind": "collect_drops", "at": [x, y, z], "item"?, "quantity"?}` passé par `delegate` (`criteria.goal`), comme `craft` et `smelt`. Le but enchaîne des pas bornés déjà validés par `Engine.propose(internal=True)` (`walk_segment`, `step_segment`), des attentes sans entrée et des lectures : même circuit pour la manageuse, l’agent local et le mode assisté. Aucune opération nouvelle ; la manageuse ne pilote pas les touches. |
+| R2 | **Preuve = inventaire du joueur**, lu avant et après par une **lecture distincte**. Le gain se calcule sur les cases lues des deux côtés ; une case non lue ou non identifiée n’est jamais comptée. Le gain attendu est confirmé s’il est entièrement visible ; sinon le résultat dit ce qui est prouvé. |
+| R3 | **Deux lectures possibles** (port `PlayerInventoryReader`) : la **barre rapide** en vue de jeu (9 cases, lot de la session `monde-barre-rapide`) ou l’**inventaire complet** par le menu du joueur (36 cases, ouverture par `key.inventory`, fermeture par Échap). Avant : complet si aucune lecture complète récente n’existe. Après : la barre suffit si la règle de rangement prévoit que tout l’attendu y va **et** qu’elle montre le gain entier ; sinon lecture complète. |
+| R4 | **Place prévue avant de partir** : cases vides et piles partielles de l’objet attendu (taille de pile connue par `stack_sizes`, sinon une case par objet, comme E8.2). Objet attendu inconnu : au moins une case vide. Sinon `blocked` / `inventory_full`, aucune entrée. |
+| R5 | **Zone** : le centre de `at` et chaque arrivée de pas dans la zone de la session avec la marge de la marche (`WALK_ZONE_MARGIN`) ; `at` à au plus `max_distance` (12 blocs par défaut) du joueur ; de nuit, la règle de la marche s’applique (seul un trajet qui rapproche du lit). |
+| R6 | **Déplacement** : colonne de ramassage = colonne de `at` si elle est praticable à la même hauteur (ou une marche d’un bloc), sinon la colonne voisine la plus proche d’où `at` est dans la boîte de ramassage ; itinéraire par la carte du terrain (`route`) comme l’approche des stations ; un objet sous les pieds d’un trou d’un bloc n’est ramassé qu’en y descendant (descente seulement vers un sol connu). |
+| R7 | **Attente bornée sans entrée** à l’arrivée : `pickup_delay`, puis lectures espacées jusqu’à `pickup_timeout` (2,5 s) ; aucune nouvelle marche. |
+| R8 | **Pas de boucle** : un seul passage. Gain nul ou partiel : `blocked` avec `drops_missing` ou `drops_partial`, quantité prouvée, `drop_fate: "unknown"` et causes possibles (trou, eau, disparition, ramassé par un autre joueur, inventaire plein entre-temps). La manageuse décide. |
+| R9 | **Résultat incertain** (`uncertain`) seulement si l’effet n’est pas prouvé : lecture d’après impossible, pas de marche incertain, menu du joueur resté ouvert. Réconciliation : relire l’inventaire, jamais de nouveau pas. |
+| R10 | **Interface avec `break_block`** : `request_from_break(result)` adapte la sortie du lot « casser » (bloc cassé et objet attendu) ; jusqu’à la fusion, forme locale documentée ci-dessous, alignée après `git merge main`. |
+
+## Interface du but
+
+Entrée (`criteria.goal`) :
+
+```json
+{"kind": "collect_drops", "at": [10, 64, -3], "item": "minecraft:cobblestone", "quantity": 1}
+```
+
+- `at` : bloc d’origine des objets (entiers). `item` : facultatif, identifiant (`minecraft:` ajouté si absent). `quantity` : facultatif, 1 à 64, quantité attendue.
+- Tolérance : sans `quantity`, tout gain ≥ 1 de `item` confirme ; sans `item`, tout gain confirme (`item_uncertain`). Un gain supérieur confirme avec la note `more_than_expected`. Les gains d’autres objets sont rapportés dans `evidence.other_gains`.
+
+Compte rendu (`GoalReport`) : `succeeded` / `drops_collected` (`produced` : gain prouvé), `blocked` / `drops_missing` | `drops_partial` | `inventory_full` | `out_of_zone` | `too_far` | `not_in_position` | `path_blocked`, `uncertain` / `inventory_unproven`. `evidence` : `before` et `after` (source `hotbar` ou `full`, cases lues), `gain`, `pickup_column`, `waited_seconds`, `drop_fate`, `possible_causes`.
+
+Forme locale attendue de `break_block` (à aligner) : `{"block": [x, y, z], "expected": {"item": "...", "count": n}}` ⇒ `{"kind": "collect_drops", "at": block, "item": item, "quantity": count}`.
+
+## Configuration (ajout facultatif, à valider)
+
+Clé `collect_drops` de la configuration de session, absente par défaut : `pickup_delay`, `pickup_timeout`, `max_distance`, `max_drop_age`. Valeurs par défaut ci-dessus, toutes **à qualifier**.
+
+## Lots
+
+| Lot | Contenu | Preuve |
+| --- | --- | --- |
+| R1 | Module pur `collect_drops.py` (validation, place, colonne de ramassage, rangement prévu, jugement du gain) ; but `collect_drops` (machine à états à pas bornés) branché sur `parse_goal` et `delegate` ; port `PlayerInventoryReader` simulé ; tests. | Simulation |
+| R2 | Lecteur d’inventaire complet du backend écran (menu du joueur ouvert et refermé, prouvés) ; barre rapide branchée après fusion de `monde-barre-rapide` ; enchaînement après `break_block` après fusion de `monde-casser`. | Simulation, puis jeu |
+| R3 | Qualification en jeu (liste ci-dessous), puis moddé et serveur. | Minecraft |
+
+**R2 : lecteur d’inventaire complet** (`runtime/screen_inventory.py`, `ScreenGoalEnv.read_player`). Séquence bornée, une entrée à la fois, chacune précédée d’une lecture récente de la bonne fenêtre (premier plan, vue de jeu ou menu attendu, aucun effet en attente, arrêt d’urgence) et suivie d’une lecture **distincte** (postérieure à l’entrée) : (1) départ en vue de jeu, sinon refus `not_in_world` sans aucune entrée ; (2) une impulsion du raccourci effectif `key.inventory` du profil (jamais une touche codée en dur), puis preuve du menu `inventory` ; non prouvé : `inventory_not_opened`, aucun renvoi ni Échap ; (3) lecture complète curseur garé : 36 cases du joueur (index du menu 37 à 45 vers 0 à 8, 10 à 36 vers 9 à 35) et main secondaire ; case non identifiée ou masquée : `False`, jamais devinée ; (4) Échap (`plan_close`) puis preuve du retour en vue de jeu. Si le menu a été ouvert et que la lecture échoue, il est refermé (une seule touche) et le résultat est `inventory_unreadable` ; si la fermeture n’est pas prouvée, `inventory_left_open` (le menu peut être resté ouvert ; un but qui démarre le referme comme `LEFTOVER_MENUS`). L’arrêt d’urgence lève `Stopped` sans entrée de plus et suspend l’entretien. `"hotbar"` : lecture neuve **sans entrée** de la barre en vue de jeu par `minecraftia.hotbar` (lot `monde-barre-rapide`, fusionné) ; une case dont l’objet ou la quantité n’est pas lu vaut `False` ; cases 9 à 35 et main secondaire non lues ; vue de jeu ou barre illisible : `hotbar_unavailable` (le but passe à la lecture complète). En vue de jeu, le fond translucide laisse beaucoup d’icônes non identifiées : le chemin « barre » ne servira souvent qu’après qualification. Niveau de preuve : simulation seulement. **À qualifier en jeu** : latence de l’ouverture et de la fermeture (délais de preuve), lecture des 36 cases et de la main secondaire sur vanilla puis moddé, comportement sur serveur (menu du joueur sans pause), raccourci `key.inventory` remappé (AZERTY et autres).
+
+**R1 : état livré** (`collect_drops.py`, `collect_run.py`). `CollectRun` hérite de `GoalRun` (pas, budgets, `abort`, suivi) ; phases `start`, `read_before`, `approach`, `wait`, `read_after`. `route.next_move` accepte un critère d’arrivée facultatif (`arrive`, rétrocompatible) : la boîte de ramassage. Lectures d’après : `pickup_delay`, puis tranches de 0,5 s jusqu’à `pickup_timeout`, 6 au plus ; un gain incomplet par la barre déclenche une lecture complète. La prédiction du rangement exige une lecture d’avant complète et la main secondaire lue ; sinon, lecture complète après. Un gain nul avec des cases non lues reste `drops_missing` (cause `unread_cells`). Sans lecteur d’inventaire : `blocked` / `inventory_reader_unavailable`, aucune entrée. Les réglages de la clé `collect_drops` passent par `mc.py` (`json`/`mcp --screen`) ; `goals.run_goal` accepte aussi ce but. `max_drop_age` est validé mais inutilisé tant que `break_block` ne donne pas d’âge.
+
+## Mesures en jeu à faire (R3, sur `main`, accord du joueur)
+
+Vanilla 1.20.6 solo, monde de qualification restauré :
+
+1. Délai réel entre la casse d’un bloc et le ramassage possible (debout sur la case) ; idem objet jeté.
+2. Dispersion : position d’arrêt des objets d’un bloc cassé à hauteur des pieds, de la tête, sous les pieds (trou), contre un mur.
+3. Portée effective de ramassage horizontale et verticale (approche pas à pas).
+4. Ramassage pendant la marche surveillée (tronçon qui traverse la case sans s’arrêter).
+5. Rangement : barre vide, barre pleine avec pile partielle dans l’inventaire, main secondaire occupée par le même objet.
+6. Durée de l’ouverture, de la lecture et de la fermeture du menu du joueur ; lecture de la barre en vue de jeu juste après un ramassage (animation de la case qui grossit).
+7. Inventaire plein : objet resté au sol, aucun gain.
+8. Objet dans l’eau ou tombé dans un trou de deux blocs : `drops_missing` sans boucle.
+9. Variantes : Forge 1.20.1 (objets de mod), serveur (latence, autre joueur qui ramasse).
+
+## Risques
+
+- Un objet ramassé pendant la marche par une autre source (objet voisin) peut fausser un gain sans `item` : d’où `item_uncertain`.
+- La barre rapide anime la case qui reçoit un objet (la pile « saute ») : la lecture d’après peut être refusée un instant ; l’attente bornée la reprend.
+- Sur serveur, un autre joueur peut ramasser l’objet : jamais distingué d’une disparition, cause listée.
+- Sans lecture complète récente, une pile partielle cachée dans l’inventaire peut recevoir l’objet : la règle R3 exige alors la lecture complète.
+
+## Questions pour le joueur
+
+- **QR1** : valider la forme « but de sous-mission » (R1) plutôt qu’une capacité du catalogue public.
+- **QR2** : valider l’ouverture du menu du joueur (`key.inventory`) pour la preuve (R3), y compris en mission sur serveur.
+- **QR3** : valider la clé de configuration facultative `collect_drops` et ses valeurs par défaut.
+- **QR4** : un gain partiel doit-il rester `blocked` (choix prudent actuel) ou devenir `succeeded` avec manque ?

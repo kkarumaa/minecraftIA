@@ -323,6 +323,11 @@ class Config:
         from .block_place import parse_placing
 
         parse_placing(data, zone, (*chests, *([bed] if bed is not None else []), *crafting_tables, *furnaces))
+        # Et ``collect_drops`` (ramassage des objets tombés) : validée ici, lue à part (import tardif : le module
+        # importe ``state``).
+        from .collect_drops import parse_collect_drops
+
+        parse_collect_drops(data)
         return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 

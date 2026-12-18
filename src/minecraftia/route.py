@@ -62,7 +62,7 @@ def _solid(terrain, key):
 
 
 def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, max_length=SEGMENT_MAX,
-              radius=ROUTE_RADIUS, max_nodes=ROUTE_MAX_NODES, steps=True):
+              radius=ROUTE_RADIUS, max_nodes=ROUTE_MAX_NODES, steps=True, arrive=None):
     """Prochain pas vers une colonne d'où ``block`` est à portée : ``("walk_segment", [x, z])`` (ligne droite à la même
     hauteur, le point dégagé le plus lointain) ou ``("step_segment", [x, y, z])`` (colonne voisine de côté, un bloc plus
     haut ou plus bas ; ``steps`` les permet).
@@ -71,7 +71,11 @@ def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, 
     au-dessus de la tête au départ n'est pas connue pleine. Descente : la colonne d'arrivée est connue praticable un
     bloc plus bas (jamais une chute dans l'inconnu). ``terrain`` : ``TerrainMap`` ; ``contains`` : ``(x, y, z) ->
     bool``, arrivées permises (zone de la session). ``Uncertain`` : départ hors d'une hauteur entière, aucun itinéraire
-    sur la carte (``no_route``), ou aucun tronçon dégagé vers le premier point."""
+    sur la carte (``no_route``), ou aucun tronçon dégagé vers le premier point.
+
+    ``arrive`` (facultatif) : ``(x, y, z) -> bool`` sur le centre d'une colonne d'arrivée (``y`` : hauteur des pieds) ;
+    remplace le critère « ``block`` à portée et visible » et permet de se tenir dans la colonne de ``block`` (objets
+    tombés d'un bloc cassé). Absent : comportement inchangé."""
     x, y, z = position
     feet = floor_level(y)
     if not same_floor(y, feet):
@@ -88,7 +92,9 @@ def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, 
         return states[node]
 
     def allowed(node):
-        if abs(node[0] - origin[0]) > radius or abs(node[2] - origin[2]) > radius or (node[0], node[2]) == station:
+        if abs(node[0] - origin[0]) > radius or abs(node[2] - origin[2]) > radius:
+            return False
+        if arrive is None and (node[0], node[2]) == station:
             return False
         return contains is None or contains(_centre(node))
 
@@ -117,6 +123,8 @@ def next_move(terrain, position, block, *, contains=None, reach=APPROACH_REACH, 
                 yield down, STEP_COST
 
     def goal(node):
+        if arrive is not None:
+            return bool(arrive(_centre(node)))
         horizontal = math.dist((node[0] + 0.5, node[2] + 0.5), (block[0] + 0.5, block[2] + 0.5))
         return ((node[0], node[2]) != station and horizontal <= reach and near(_At(_centre(node)), block)
                 and visible(terrain, _centre(node), block))

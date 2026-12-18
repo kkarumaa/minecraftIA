@@ -46,6 +46,7 @@ from collections import Counter, namedtuple
 from dataclasses import dataclass, field
 
 from .approach import approach_column
+from .collect_drops import CollectDropsGoal, parse_collect_goal
 from .crafting_plan import (
     FUEL_TICKS,
     PlanTooLarge,
@@ -228,12 +229,14 @@ def _only(declared, key, label):
 
 
 def parse_goal(goal, config):
-    """``CraftGoal`` ou ``SmeltGoal`` d'après un dictionnaire de but et la configuration de la session ; ``Uncertain``
-    (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est jamais ouvert hors de la
-    configuration."""
-    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt"):
-        raise Uncertain("But : « kind » vaut craft ou smelt.")
+    """``CraftGoal``, ``SmeltGoal`` ou ``CollectDropsGoal`` d'après un dictionnaire de but et la configuration de la
+    session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est
+    jamais ouvert hors de la configuration."""
+    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt", "collect_drops"):
+        raise Uncertain("But : « kind » vaut craft, smelt ou collect_drops.")
     kind = goal["kind"]
+    if kind == "collect_drops":
+        return parse_collect_goal(goal, config)
     resuming = kind == "smelt" and "resume" in goal
     allowed = ({"kind", "item", "quantity", "source", "table"} if kind == "craft"
                else {"kind", "resume", "destination", "furnace"} if resuming
@@ -1495,8 +1498,13 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
     invalide, ou des paramètres invalides, donnent un compte rendu ``blocked`` ``invalid_goal`` sans aucune lecture."""
     try:
         parsed = parse_goal(goal, env.config)
-        run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
-                      objective=objective, night=night)
+        if isinstance(parsed, CollectDropsGoal):  # ramassage (docs/monde-ramasser.md) : import tardif, sans cycle
+            from .collect_run import CollectRun
+
+            run = CollectRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        else:
+            run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
+                          objective=objective, night=night)
     except Uncertain as error:
         return GoalReport("blocked", "invalid_goal", evidence={"detail": str(error)})
     return run.run()

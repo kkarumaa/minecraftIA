@@ -12,6 +12,7 @@ import time
 
 from runtime.minecraft_control import ControlError
 from runtime.screen_batch import Batch
+from runtime.screen_inventory import read_player
 
 from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
@@ -130,6 +131,12 @@ class ScreenGoalEnv:
         mine = set(player_slots(view.kind, size))
         return Inventory(view.kind.value, tuple(_cell(view.contents[i]) for i in range(size) if i not in mine),
                          tuple(_cell(view.contents[i]) for i in sorted(mine)))
+
+    def read_player(self, source):
+        """Port ``PlayerInventoryReader`` (docs/monde-ramasser.md R2) : ``"full"`` ouvre le menu du joueur par
+        ``key.inventory``, le lit et le referme, prouvés (``runtime.screen_inventory``) ; ``"hotbar"`` lève
+        ``Uncertain`` (``hotbar_unavailable``). Rend une ``PlayerReading``."""
+        return read_player(self.control, source)
 
     def learn(self, cells):
         """Borne basse des tailles de pile d'après des cases lues (le coffre lu par le moteur ; les menus d'établi et de
