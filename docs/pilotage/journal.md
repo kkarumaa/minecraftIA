@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Premier essai en jeu : casser une bûche puis ramasser
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
+- **Objectif de la session** — Qualifier en jeu sur `main` (`1aadaf9`) `break_block` avec `collect`, accord du joueur.
+- **Réalisé** — Scripts d’opérateur ignorés `prep_casser.py`, `casser_essai.py`, `ramasser_essai.py` et configuration de test `config-casser.json` (`captures/`). Essai consigné en [10.96](../execution-ecran.md#1096-casser-une-bûche-à-main-nue-puis-ramasser-premier-essai-en-jeu-de-break_block-et-collect_drops).
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE) : refus sans entrée (F3 masqué, puis `held_item_unknown`), cassage confirmé en 3,0 s avec `require_drop: false`, ramassage délégué `drops_missing` (bûche déjà ramassée). Fichier d’arrêt non créé.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — QB3b devient bloquant ; à corriger : ramassage enchaîné si l’objet attendu est inconnu, référence d’inventaire prise avant le cassage.
+- **Passation** — Faire trancher QB3b par le joueur, corriger les deux constats, refaire l’essai.
+
 ## 2026-12-18 — Décisions du joueur sur casser, ramasser, barre rapide et pose
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux lots délégués en parallèle (Sonnet, worktrees).

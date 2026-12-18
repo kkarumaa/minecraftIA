@@ -1653,3 +1653,16 @@ Minecraft 1.20.6 vanilla en solo (FTB), monde `MinecraftIA-Qualification` restau
 | 2 | `/time set 12300` ≈ 26 s avant, plus de 2 min après l’essai 1 | `continue` | `synced`, tick 12868 ±10, nuit | `continue`, `by: mission_preference`, 0 s | `succeeded`, 9 actions, 13,1 s |
 
 Constat : la pause, la lecture de `level.dat` et la reprise se font avant toute ouverture de menu, et la partie reprend sans pause restée ouverte. Dans l’essai 2, la base enregistrée par l’essai 1 avait expiré (reprise bornée à environ 2 min) : l’heure a été relue et vaut bien celle posée par la commande. La préférence de mission règle la nuit sans question. Non mesurés : `night` à `ask` et `sleep` en jeu, serveur, moddé, `pause_left_open` réel.
+
+### 10.96 Casser une bûche à main nue puis ramasser (premier essai en jeu de `break_block` et `collect_drops`)
+
+Minecraft Java 1.20.6 vanilla, solo, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE), `main` à `1aadaf9`. Préparation par commandes d’opérateur : inventaire vidé, jour, bûche de chêne posée à 2 blocs au nord du point de départ, F3 affiché. Configuration de test : clé `breaking` (`#minecraft:logs`, rayon 6). Touche Attaquer effective : clic gauche (lue dans `options.txt`).
+
+| Essai | Situation | Résultat |
+| --- | --- | --- |
+| 1 | `mission_execute` `break_block` avec `collect`, F3 masqué | Refus `masked` avant toute entrée. |
+| 2 | Idem, F3 affiché, `require_drop` vrai, main vide | Refus `held_item_unknown`, aucune entrée : les tags ne disent pas qu’une bûche se récupère à main nue (`requires_tool` inconnu, voir QB3b). |
+| 3 | `require_drop: false` (configuration de test) | Bloc cassé (`broken`, `target_changed`) en **3,0 s mesurées** (temps vanilla à main nue), 197 lectures de F3, appui relâché, délai par défaut (`timing_source: default`). Ramassage enchaîné **non lancé** : `expected_drop` vide, donc « aucun objet attendu ». |
+| 4 | But `collect_drops` délégué seul à la position du bloc | `blocked` `drops_missing` après 14 s : la bûche était **déjà dans l’inventaire** avant le but (ramassée automatiquement, le bloc étant à portée de ramassage), donc aucun gain mesuré. Le joueur s’est approché (marche bornée), inventaire lu en entier avant et après (36 cases). |
+
+Constats : (a) l’objet obtenu à main nue n’est pas déductible des tags pour les blocs sans palier (bûche, terre, pierre) : à apprendre par observation ou à trancher (QB3b) ; (b) un objet attendu inconnu ne doit pas empêcher le ramassage enchaîné ; (c) la référence d’inventaire d’un ramassage enchaîné doit être prise **avant** le cassage : un objet ramassé pendant l’appui est sinon invisible pour la preuve ; (d) la mesure de 3,0 s est la première durée apprise réelle.
