@@ -176,6 +176,15 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
                     require_day=config.require_day, pause_stops_time=load_pause_stops_time(args.config))
     if trace_dir is not None:
         control.trace_dir = trace_dir
+    # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session ; absente, ``place_block`` n'est pas
+    # offert. Les stations déclarées ne sont jamais posables.
+    from minecraftia.block_place import load_placing
+
+    stations = (*config.chests, *([config.bed] if config.bed is not None else []), *config.crafting_tables,
+                *config.furnaces)
+    placing = load_placing(args.config, config.zone, stations)
+    if placing is not None:  # absente : ``ScreenControl.placing`` reste ``None`` (capacité non offerte)
+        control.placing = placing
     # E8.5 lot 1 : capacités internes de sous-mission (craft, smelt, collect) et livre de recettes de la session, lu
     # à la première utilisation (même source que la commande ``craft`` de ``screen-session``). Jamais au catalogue de la
     # manageuse : ``Engine.propose`` ne les accepte qu'avec ``internal=True``, que le protocole ne passe pas.

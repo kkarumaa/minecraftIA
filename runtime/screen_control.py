@@ -49,6 +49,7 @@ from runtime.screen_source import DesktopApi
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 
+from minecraftia.block_place import PlaceRefused, PlaceSettings, place_block
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
@@ -160,8 +161,9 @@ CONFIRM_REASONS = {ConfirmStatus.MISMATCH: "tooltip_mismatch", ConfirmStatus.TOO
                    ConfirmStatus.NAME_AMBIGUOUS: "tooltip_name_ambiguous"}
 F8_VK = 0x77
 # Actions du moteur que la session exécute (essai opérateur). ``target`` (E8.5 lot 3) : visée d'un bloc déclaré par le
-# regard déjà qualifié ; simulation seulement.
-SESSION_QUALIFIED = ("open", "close", "transfer_exact", "target")
+# regard déjà qualifié ; simulation seulement. ``place_block`` (docs/monde-poser.md) : simulation seulement, offert
+# seulement quand la session porte une permission ``placing`` (``ScreenControl.placing``).
+SESSION_QUALIFIED = ("open", "close", "transfer_exact", "target", "place_block")
 # Session d'opérateur seulement (E8.4) : ``sleep`` s'y ajoute ; ``json`` et ``mcp --screen`` gardent SESSION_QUALIFIED.
 OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # Capacités internes de sous-mission (E8.5 lot 1) : exécutées par ``ScreenControl`` à la demande du moteur
@@ -206,6 +208,8 @@ SESSION_QUALIFICATION = {
     "smelt": "simulation seulement (lot E8.3) : à qualifier en direct (chargement du four, flèche et flamme)",
     "smelt_status": "simulation seulement (lot E8.3) : lecture, aucune entrée",
     "collect": "simulation seulement (lot E8.3) : à qualifier en direct (Maj + clic sur la sortie du four)",
+    "place_block": "simulation seulement (docs/monde-poser.md) : à qualifier en direct (visée de la face d'un appui, "
+                   "une impulsion « utiliser », preuve par le bloc visé et la quantité tenue)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -230,6 +234,11 @@ EXECUTION_QUALIFICATION = {
                        "tolérées seulement si elles ne peuvent pas être l'objet demandé, sinon refus item_unidentified "
                        "avant toute entrée ; simulation seulement, à qualifier en direct."),
 }
+EXECUTION_QUALIFICATION["place_block"] = (
+    "simulation", "docs/monde-poser.md",
+    "Pose de l'objet tenu contre la face d'un appui plein, par Engine.propose ; simulation seulement. Exige la "
+    "permission placing de la session et la lecture de l'objet tenu (barre rapide, non branchée : refus held_unknown "
+    "sans entrée tant qu'elle manque).")
 NOT_EXECUTABLE = "Non exécutable par ce backend : aucune entrée qualifiée pour cette capacité du catalogue."
 STOP_PREFIX = "Stopped"  # message de ``Windows.check_stop`` : « Stopped: F8 or stop file. »
 
@@ -983,6 +992,11 @@ class ScreenControl:
         self.walk_calibration = DEFAULT_CALIBRATION
         self._tracker = None
         self.last_walk, self.last_sweep = None, None
+        # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
+        # constantes « à qualifier » et dernier résultat prouvé.
+        self.placing = None
+        self.place_settings = PlaceSettings()
+        self.last_place = None
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1040,6 +1054,15 @@ class ScreenControl:
                                "seulement")
         limits["executable"] = name in self.qualified
         limits.update(action_limits(name))
+        if name == "place_block":
+            permission = self.placing
+            limits["placing"] = None if permission is None else {
+                "blocks": sorted(permission.blocks), "area": permission.area, "radius": permission.radius,
+                "supports": sorted(permission.supports)}
+            limits["place_limits"] = (
+                "Appui plein et non interactif voisin de la cible, face prouvée par le regard ; une seule impulsion "
+                "« utiliser » ; orientation non choisie ; fluide et entités non détectés (effet absent ou fluide "
+                "remplacé) ; bloc à gravité seulement sur la face du dessus ; aucune seconde pose sans relecture.")
         return limits
 
     def observe(self):
@@ -1135,6 +1158,9 @@ class ScreenControl:
         if getattr(action, "label", None) == "target":
             self._target_request(action, before)
             return
+        if getattr(action, "label", None) == "place_block":
+            self._place_request(action, before)
+            return
         if getattr(action, "label", None) == "transfer_exact":
             self._transfer_source(action, before)
             return
@@ -1157,6 +1183,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "target":
             self._aim_block(action, before)
+            return
+        if getattr(action, "label", None) == "place_block":
+            self._place_block(action, before)
             return
         if getattr(action, "label", None) == "transfer_exact":
             result = self._stack("transfer_exact", self._transfer_source(action, before), catalogue=(action, before))
@@ -1221,6 +1250,83 @@ class ScreenControl:
 
         self._journal("verification", "target", "aimed",
                       f"Bloc visé relu par F3 après {aimed.impulses} mouvements et {aimed.adjustments} ajustements.")
+
+    # -- poser un bloc (docs/monde-poser.md) -------------------------------------------------------------------
+
+    def held_item(self, observation):
+        """Objet tenu (``block_place.Held``) lu sur ``observation``, ou ``None`` (inconnu). Interface locale P7 : la
+        lecture de la barre rapide (session « barre rapide ») n'est pas encore branchée, d'où ``None`` : la pose est
+        refusée sans entrée (``held_unknown``) tant qu'elle manque."""
+        return None
+
+    def _place_request(self, action, before):
+        """Refus avant toute entrée de ``place_block`` : capacité non qualifiée, effet en attente, permission absente,
+        préconditions statiques (``block_place.check_place``), réglages de souris inconnus."""
+        from minecraftia.block_place import check_place
+
+        if "place_block" not in self.qualified:
+            raise InputRefused("not_qualified", "Aucune exécution qualifiée pour place_block (ScreenControl).")
+        if (self.suspended is not None or self.batch_pending is not None or self.stack_pending is not None):
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        if self.placing is None:
+            raise PlaceRefused("placing_not_permitted", "La session n'autorise aucune pose (clé placing absente).")
+        check_place(action.target, action.item, before, self.placing, held=self.held_item(before),
+                    terrain=self.terrain, settings=self.place_settings)
+        self.calibration()
+
+    def _place_track(self):
+        """Lecture réduite de F3 après une rotation (lignes repérées de nouveau) ; une lecture impossible devient un
+        refus ``unreadable`` (avant la pose) ou une preuve manquante (après)."""
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        self._tracker.layout = None
+        try:
+            return self._tracker.read()
+        except Uncertain as error:
+            raise PlaceRefused("unreadable", f"Lecture réduite impossible : {error}") from error
+
+    def _place_block(self, action, before):
+        """Choix de l'appui, visée de sa face par ``look_by`` (même circuit que ``target``), **une** impulsion de
+        ``key.use`` (raccourci effectif du profil, jamais le bouton gauche), preuve par lectures distinctes
+        (``block_place.place_block``). ``PlaceRefused`` : aucune pose émise (seule la vue a pu tourner) ;
+        ``PlaceUncertain`` : pose émise, effet non prouvé (aucune nouvelle pose)."""
+        self._place_request(action, before)
+        self.last_place = None
+
+        def press_use():
+            self.last_input = self.inputs.run(self._plan(action, before))
+
+        def journal(code, detail):
+            self._journal("decision", "place_block", code, detail)
+
+        result = place_block((action.target, action.item), before, observe=self.observe, track=self._place_track,
+                             look_to=lambda yaw, pitch: self.look_by(to=(yaw, pitch)), press_use=press_use,
+                             held=self.held_item, terrain=self.terrain, settings=self.place_settings,
+                             permission=self.placing, journal=journal,
+                             sleep=getattr(self.observer, "sleep", time.sleep))
+        self.last_place = (tuple(action.target), action.item, result)
+        self._journal("verification", "place_block", "placed",
+                      f"Bloc posé contre la face {result.face} de l'appui, prouvé en {result.reads} lectures.")
+
+    def _place_proven(self, action, before, after):
+        """Preuve de ``place_block`` pour ``Engine.confirm`` : la dernière pose prouvée par ``place_block``, ou, en
+        réconciliation, une lecture réduite neuve (bloc visé = cible, identifiant = objet) et l'objet tenu lu."""
+        proven = self.last_place
+        if proven is not None and proven[0] == tuple(action.target) and proven[1] == action.item and proven[2].placed:
+            return
+        try:
+            reading = self._place_track()
+        except PlaceRefused as error:
+            raise Uncertain(f"Pose non prouvée : {error}") from error
+        earlier, held = self.held_item(before), self.held_item(after)
+        consumed = (earlier is not None and held is not None and earlier.item == action.item
+                    and earlier.count is not None and (held.count == earlier.count - 1 and held.item == action.item
+                                                       or earlier.count == 1 and held.item is None))
+        if not (consumed and reading.target_block.ok and reading.target_block.value is not None
+                and tuple(reading.target_block.value) == tuple(action.target)
+                and reading.target_id.ok and reading.target_id.value == action.item):
+            raise Uncertain("Pose non prouvée : bloc visé, identifiant ou objet tenu non confirmés ; aucune nouvelle "
+                            "pose.")
 
     def _learn_obstruction(self, reading):
         """Visée refusée ``target_obstructed`` : le bloc que F3 désigne sur le rayon vers la station est plein (il
@@ -1299,6 +1405,9 @@ class ScreenControl:
     def effect_proven(self, action, before, after):
         """Preuve de l'effet d'une capacité interne, lue dans le dernier lot : ``Uncertain`` sinon. Appelée par
         ``Engine.confirm`` après la vérification de l'observation distincte (même menu, même fenêtre)."""
+        if action.label == "place_block":
+            self._place_proven(action, before, after)
+            return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
             if walk is None or walk.status not in ("proven", "stopped"):
