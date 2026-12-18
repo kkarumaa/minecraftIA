@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Vérification des constructions (E12), simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier, lancé par la session principale ; trois lots délégués dans la même copie de travail, fichiers disjoints : A carte, mémoire, critères, opérations (Opus), B plan de construction (Sonnet), C capacité `inspect_block` (Sonnet).
+- **Objectif de la session** — Livrer sans Minecraft la connaissance des blocs posés et observés et des critères vérifiables pour une construction (abri fermé, lit, coffres, établi, four).
+- **Réalisé** — `792ff8e` : conception [monde-construire.md](../monde-construire.md) (B1–B10). `b363ab7` : `block_map.py`, table `block_facts`, critères `block_at`/`volume`/`enclosure`/`structure`, opérations `blocks`, `blocks_inspect`, `build_plan` (JSON v1 et MCP), capacité interne `inspect_block`, `mc.py memory --blocks`/`--clear-blocks`, docs/manager.md.
+- **Changements d'interface (tous additifs)** — Protocole v1 : opérations `blocks`, `blocks_inspect`, `build_plan`, quatre genres de critères dans `criteria_schema`, clé `block_map_error` d'un résultat (absente sans erreur). `engine.py` : `INTERNAL_RULES["inspect_block"]`, champ `inspect` du résultat, `inspect_block` ajouté à la liste des capacités internes de `permits`. `ScreenControl` : branche `inspect_block` et `inspect_report()`. Mémoire : table `block_facts`. `ManagedSession.finish`/`remember` lisent les champs `place` (`status: placed`, `target`, `item`), `break` (`status: broken`, `position`) et `inspect` : ne pas en changer la forme sans prévenir. Aucune logique de `place_block`, `break_block` ni de `terrain.py` modifiée.
+- **Vérifications** — Simulation sur `b363ab7` : ruff propre, pytest 3177 réussis (28 ignorés, 1 échec propre à la copie de travail : `test_client_profile`, CRLF), compileall et pip check OK, `git diff --check` propre. Aucun essai en jeu.
+- **Décisions** — Carte des blocs distincte de la carte du terrain (propriété du chantier Déplacement) ; table sans changement de `user_version` ; fait prouvé = même session et âge ≤ 600 s, sinon remémoré (jamais `confirmed` ni `unmet`) ; fait `targeted` concordant sans rafraîchissement d'un fait plus fort ; issue non prouvée d'`inspect_block` = refus après rotation, rien en attente.
+- **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md) ; mise en main de l'objet avant les sous-missions de `build_plan` ; QV1, QV2.
+- **Passation** — Jouer la procédure d'essai sur `main` avec l'accord du joueur.
+
 ## 2026-12-18 — Essai de pose 10.100, deux lots en parallèle (en cours)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux lots délégués (Sonnet, worktrees) : l'agent local choisit la case à libérer sur `hotbar_full` (QB2), et l'identification de l'objet tenu en vue de jeu par le dessin de l'icône (solution B).
