@@ -16,6 +16,11 @@ VERSION = 1
 MAX_AGE = 1.5
 HANDS_RETRIES = 4  # relectures de la main après un cassage (objet ramassé pendant l'appui)
 HANDS_RETRY_DELAY = 0.25
+# Essai 10.102 (2026-12-18) : une bulle (recette débloquée au premier ramassage, succès) recouvre quelques secondes la
+# ligne du bloc visé ; la lecture de confirmation de la cible est relue sans entrée, jusqu'à ~10 s (une bulle : 5 s).
+TARGET_FIELDS = frozenset({"target_block", "target_type"})
+TARGET_RETRIES = 20
+TARGET_RETRY_DELAY = 0.5
 ITEM = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 BLOCK = {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3}
 
@@ -1107,21 +1112,26 @@ class Engine:
         """Lecture de confirmation. Après ``break_block`` seulement (essai en jeu 10.98) : l'objet ramassé pendant
         l'appui change la main, dont la case peut être illisible un instant. Une lecture refusée **pour ce seul
         champ** (``empty_hands`` illisible ou masqué) est relue, au plus ``HANDS_RETRIES`` fois espacées de
-        ``HANDS_RETRY_DELAY`` s, sans aucune entrée ; tout autre refus, ou le même après la dernière relecture, est
-        rendu inchangé (``effect_unverified``)."""
-        for attempt in range(HANDS_RETRIES + 1):
+        ``HANDS_RETRY_DELAY`` s, sans aucune entrée. Après toute action (essai 10.102), un refus portant **seulement**
+        sur les champs du bloc visé (``TARGET_FIELDS`` illisibles ou masqués : une bulle recouvre la ligne) est relu de
+        même, au plus ``TARGET_RETRIES`` fois espacées de ``TARGET_RETRY_DELAY`` s. Tout autre refus, ou le même
+        après la dernière relecture, est rendu inchangé (``effect_unverified``)."""
+        allowed = TARGET_FIELDS | ({"empty_hands"} if action.label == "break_block" else set())
+        attempt = 0
+        while True:
             try:
                 return self.observe()
             except Uncertain as error:
-                hands_only = (getattr(error, "names", None) == ("empty_hands",)
-                              and getattr(error, "code", None) in ("unreadable", "masked"))
-                if action.label != "break_block" or not hands_only or attempt == HANDS_RETRIES:
+                names = set(getattr(error, "names", None) or ())
+                retry = names and names <= allowed and getattr(error, "code", None) in ("unreadable", "masked")
+                limit = TARGET_RETRIES if names & TARGET_FIELDS else HANDS_RETRIES
+                if not retry or attempt >= limit:
                     raise
                 guard = getattr(self.backend, "guard", None)
                 if guard is not None:
                     guard()  # arrêt d'urgence ou perte du premier plan : jamais de relecture
-                time.sleep(HANDS_RETRY_DELAY)
-        raise AssertionError("inatteignable")
+                time.sleep(TARGET_RETRY_DELAY if names & TARGET_FIELDS else HANDS_RETRY_DELAY)
+                attempt += 1
 
     def _track_opened(self, action):
         """Suit l'établi ou le four ouvert par le moteur : ``open`` confirmé, ``close`` confirmé."""

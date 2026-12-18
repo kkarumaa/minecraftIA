@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Récolte : ramassage de toutes les colonnes de chute ; cible masquée par une bulle
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`79ad1a2`), à la demande du joueur.
+- **Objectif de la session** — Le ramassage final d'une récolte ne visitait que la colonne du bloc cassé le plus bas.
+- **Réalisé** — `HarvestRun._collect` : un `collect_drops` non final (sans menu ni preuve) par autre colonne de chute, tournée du plus proche en plus proche, au plus 3, écourtée par l'indice de la barre rapide ; puis le ramassage final, seule preuve. `drop_columns` dans le compte rendu ; délai annoncé compté. `Engine._observe_after` : la lecture de confirmation refusée **seulement** sur `target_block` / `target_type` (bulle de recette ou de succès) est relue sans entrée, au plus 20 fois toutes les 0,5 s, après toute action. Tests : six pour les colonnes, quatre pour la cible ; le principal échoue sans la correction.
+- **Vérifications** — Simulation : ruff propre, pytest 5651 tests (0 échec, 2 ignorés), compileall OK, pip check OK. **Minecraft 1.20.6 vanilla, solo** : rangée de 5 bûches en `connected` ; 2 bûches cassées, puis la première bûche ramassée pendant la série a affiché la bulle de recette sur la ligne du bloc visé : visée `uncertain`, arrêt correct. Réconciliation depuis une autre session refusée (case visée vide). Monde restauré (IDENTIQUE), Minecraft fermé.
+- **Décisions** — Relecture de la cible masquée alignée sur celle de la main (décision technique courante, aucune entrée de plus).
+- **Non terminé / blocages** — Attente `pb-220814#7` à abandonner par le joueur (`mc.py abandon`) avant de rejouer l'essai en jeu (tas étalé, arbre).
+- **Passation** — Après l'abandon, rejouer la rangée de 5 bûches et l'arbre de 6 bûches avec ramassage.
+
 ## 2026-12-18 — Récolte `connected` : bûche cachée par une autre bûche du tas
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`0218127`), à la demande du joueur.

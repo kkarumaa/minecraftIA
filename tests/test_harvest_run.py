@@ -75,6 +75,7 @@ class HarvestEnv(SeriesEnv):
         self.yaw, self.pitch, self.target = 0.0, 0.0, None
         self.contexts, self.learned, self.broken = {}, [], []
         self.reference_reads = 0
+        self.drop_field = "expected"  # champ ``drop`` du résultat de cassage (le moteur le rend)
 
     # -- lectures ------------------------------------------------------------------------------------------------
     def observe(self):
@@ -134,7 +135,8 @@ class HarvestEnv(SeriesEnv):
                 self.reference_reads += 1
         else:
             self.known = None
-        found = {"status": "broken", "position": list(block), "block": args["block"], "released": "broken"}
+        found = {"status": "broken", "position": list(block), "block": args["block"], "released": "broken",
+                 "drop": self.drop_field}
         if block in self.uncertain_at:
             return Outcome("uncertain", "Cassage non prouvé.", "effect_unverified",
                            {"break": {**found, "status": "uncertain", "reason": "unreadable"}})
@@ -463,6 +465,76 @@ class ConnectedTests(unittest.TestCase):
         self.assertEqual(closed[self.HIDDEN]["reason"], "obstructed")
         self.assertIn(far, env.blocks)
         self.assertNotIn(far, [tuple(args["target"]) for name, args in env.log if name == "target"])
+
+
+class DropColumnTests(unittest.TestCase):
+    """Essai 10.102 (2026-12-18) : le ramassage final ne visitait que la colonne du bloc cassé le plus bas ; les objets
+    d'un tas étalé sur d'autres colonnes restaient au sol. Une visite non finale (sans menu, sans preuve) par autre
+    colonne de chute, puis la preuve finale une seule fois."""
+
+    PILE = [(103, 65, z) for z in (100, 101, 102, 103)]  # tas relié sur quatre colonnes
+    START = (100.5, 65.0, 101.5)  # à portée de cassage, hors des boîtes de ramassage
+
+    def run_pile(self, **kwargs):
+        env = HarvestEnv(blocks={block: LOG for block in self.PILE}, position=self.START, **kwargs)
+        _, report = harvest(env, at=self.PILE[1], shape="connected", tool=False)
+        return env, report
+
+    def test_every_drop_column_is_visited_and_the_whole_gain_is_proven_once(self):
+        env, report = self.run_pile()
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        evidence = report.evidence
+        self.assertEqual(evidence["broken_count"], 4)
+        self.assertEqual(evidence["collect"]["evidence"]["gain"], {LOG: 4})
+        visited = evidence["drop_columns"]["visited"]
+        self.assertTrue(visited)
+        self.assertTrue(all(entry["reason"] == "drops_pending_proof" for entry in visited))
+        # une lecture complète de référence (avant le premier appui) et une seule de preuve, à la fin
+        self.assertEqual(env.reads.count("full"), 2)
+        self.assertEqual(env.learned, [(self.PILE[1], {LOG: 1}, False)])  # gain divisé : une bûche par bloc
+
+    def test_the_tour_stops_early_when_the_hotbar_hint_already_shows_one_item_per_block(self):
+        _, report = self.run_pile()
+        drop = report.evidence["drop_columns"]
+        # 1re visite : 2 bûches dans la barre ; 2e : 4 (une par bloc) : la dernière colonne n'est pas visitée
+        self.assertEqual([entry["hint_gain"] for entry in drop["visited"]], [{LOG: 2}, {LOG: 4}])
+        self.assertEqual(drop["skipped"], [[103, 103]])
+        self.assertEqual(report.evidence["collect"]["evidence"]["gain"], {LOG: 4})  # la preuve reste finale
+
+    def test_without_an_expected_drop_the_hint_never_shortens_the_tour(self):
+        env = HarvestEnv(blocks={block: LOG for block in self.PILE}, position=self.START)
+        env.drop_field = "unknown"
+        _, report = harvest(env, at=self.PILE[1], shape="connected", tool=False)
+        drop = report.evidence["drop_columns"]
+        self.assertEqual(len(drop["visited"]) + 1, 4)  # toutes les autres colonnes, puis la finale
+        self.assertEqual(drop["skipped"], [])
+
+    def test_a_single_column_trunk_makes_no_extra_visit(self):
+        env = HarvestEnv(position=(102.5, 65.0, 100.5))
+        _, report = harvest(env, tool=False)
+        self.assertNotIn("drop_columns", report.evidence)
+        self.assertEqual(env.reads.count("full"), 2)
+
+    def test_columns_beyond_the_bound_are_reported_skipped(self):
+        import minecraftia.harvest_run as module
+
+        previous = module.MAX_DROP_COLUMNS
+        module.MAX_DROP_COLUMNS = 2
+        try:
+            env = HarvestEnv(blocks={block: LOG for block in self.PILE}, position=self.START)
+            env.drop_field = "unknown"
+            _, report = harvest(env, at=self.PILE[1], shape="connected", tool=False)
+        finally:
+            module.MAX_DROP_COLUMNS = previous
+        drop = report.evidence["drop_columns"]
+        self.assertEqual(len(drop["visited"]), 1)
+        self.assertEqual(len(drop["skipped"]), 2)
+
+    def test_the_announce_counts_the_extra_visits_for_a_connected_series(self):
+        column = announce_harvest(HarvestGoal(at=TRUNK[0], block=LOG))
+        connected = announce_harvest(HarvestGoal(at=TRUNK[0], block=LOG, shape="connected"))
+        self.assertGreater(connected["actions_bound"], column["actions_bound"])
+        self.assertGreater(connected["deadline_seconds"], column["deadline_seconds"])
 
 
 class GoalInterfaceTests(unittest.TestCase):

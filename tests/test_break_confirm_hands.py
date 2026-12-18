@@ -55,7 +55,7 @@ class BreakConfirmHandsTests(unittest.TestCase):
             Engine._observe_after(target, action("break_block"))
         self.assertEqual(len(calls), engine.HANDS_RETRIES + 1)
 
-    def test_another_action_is_never_read_again(self):
+    def test_another_action_never_reads_the_hand_again(self):
         target, calls = fake([HANDS, "lecture"])
         with self.assertRaises(ScreenUncertain):
             Engine._observe_after(target, action("place_block"))
@@ -82,3 +82,48 @@ class BreakConfirmHandsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TARGET = ScreenUncertain("unreadable", "Champs non validés (unreadable) : target_block, target_type.",
+                         ["target_block", "target_type"])
+
+
+class TargetConfirmTests(unittest.TestCase):
+    """Essai 10.102 : une bulle (recette débloquée au premier ramassage) recouvre la ligne du bloc visé ; la lecture de
+    confirmation est relue sans entrée, bornée, après toute action."""
+
+    def setUp(self):
+        patcher = mock.patch.object(engine.time, "sleep")
+        self.sleep = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_target_hidden_by_a_toast_is_read_again_after_any_action(self):
+        for label in ("target", "place_block", "break_block"):
+            target, calls = fake([TARGET] * 8 + ["lecture"])
+            self.assertEqual(Engine._observe_after(target, action(label)), "lecture")
+            self.assertEqual(len(calls), 9)
+
+    def test_the_target_retries_are_bounded_and_spaced(self):
+        target, calls = fake([TARGET] * (engine.TARGET_RETRIES + 1))
+        with self.assertRaises(ScreenUncertain):
+            Engine._observe_after(target, action("target"))
+        self.assertEqual(len(calls), engine.TARGET_RETRIES + 1)
+        self.sleep.assert_called_with(engine.TARGET_RETRY_DELAY)
+
+    def test_hand_and_target_together_are_read_again_only_after_a_break(self):
+        both = ScreenUncertain("unreadable", "x", ["empty_hands", "target_block"])
+        target, calls = fake([both, "lecture"])
+        self.assertEqual(Engine._observe_after(target, action("break_block")), "lecture")
+        target, calls = fake([both, "lecture"])
+        with self.assertRaises(ScreenUncertain):
+            Engine._observe_after(target, action("target"))
+        self.assertEqual(len(calls), 1)
+
+    def test_a_target_mixed_with_another_field_or_code_is_never_read_again(self):
+        for error in (ScreenUncertain("unreadable", "x", ["target_block", "position"]),
+                      ScreenUncertain("inconsistent", "x", ["target_block"]),
+                      ScreenUncertain("stale", "x", ["target_type"])):
+            target, calls = fake([error, "lecture"])
+            with self.assertRaises(Uncertain):
+                Engine._observe_after(target, action("target"))
+            self.assertEqual(len(calls), 1)

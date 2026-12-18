@@ -18,6 +18,8 @@ Garanties :
 
 from __future__ import annotations
 
+import math
+
 from .block_place import ray_hit
 from .collect_drops import CollectDropsGoal, CollectSettings
 from .collect_run import CollectRun, announce_collect
@@ -35,6 +37,9 @@ from .navigation import angle_difference
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
 
+# Colonnes de chute visitées au plus par le ramassage d'une série, finale comprise (essai 10.102 : un tas étalé
+# laissait les objets des colonnes autres que celle du bloc cassé le plus bas).
+MAX_DROP_COLUMNS = 4
 BREAK_SECONDS = 12.0  # s : borne prudente d'un cassage (délai prudent de 6 s, référence, stabilisation) ; à qualifier
 AIM_TOLERANCE = 2.0  # degrés : regard sur le centre du candidat (obstacle reconnu après une visée refusée)
 BEHIND_MARGIN = 1e-3  # bloc : écart d'entrée du rayon au-delà duquel le bloc touché est derrière le candidat
@@ -64,9 +69,15 @@ def announce_harvest(goal, settings=None):
     actions = 2 * probes + holds
     seconds = ACTION_SECONDS * (probes + holds) + BREAK_SECONDS * probes
     if goal.collect:
-        collect = announce_collect(CollectDropsGoal(goal.at), settings or CollectSettings())
+        settings = settings or CollectSettings()
+        collect = announce_collect(CollectDropsGoal(goal.at), settings)
         actions += collect["actions_bound"]
         seconds += collect["deadline_seconds"] - ANNOUNCE_OVERHEAD
+        if goal.shape != "column":  # colonnes de chute en plus, sans preuve (ramassages non finaux)
+            visits = min(MAX_DROP_COLUMNS, goal.max_blocks) - 1
+            extra = announce_collect(CollectDropsGoal(goal.at, final=False), settings)
+            actions += visits * extra["actions_bound"]
+            seconds += visits * (extra["deadline_seconds"] - ANNOUNCE_OVERHEAD)
     deadline = round(ANNOUNCE_OVERHEAD + seconds, 1)
     return {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
             "actions_bound": actions, "cook_seconds": 0.0}
@@ -101,7 +112,10 @@ class HarvestRun(GoalRun):
         self.tool_broken = 0
         self.candidate = None  # candidat visé, à casser
         self.after_hold = "probe"
-        self.collector = None  # ``CollectRun`` du ramassage final
+        self.collector = None  # ``CollectRun`` en cours (colonne de chute non finale, puis ramassage final)
+        self.drop_visits = None  # blocs d'origine des ramassages non finaux restants, dans l'ordre de visite
+        self.visits = []  # issues des ramassages non finaux : {"column", "status", "reason", "hint_gain"?}
+        self.skipped_columns = []  # colonnes de chute au-delà de ``MAX_DROP_COLUMNS``
         self.series_actions = 0
         self.learned = []  # appels ``learn_drop`` retenus du ramassage final
         self.learning = None
@@ -119,6 +133,9 @@ class HarvestRun(GoalRun):
                     "tool": {"requested": self.goal.tool, "holds": list(self.holds),
                              "tool_broken": self.tool_broken},
                     "breaks": list(self.breaks)}
+        if self.visits or self.skipped_columns:
+            evidence["drop_columns"] = {"visited": [dict(entry) for entry in self.visits],
+                                        "skipped": [list(column) for column in self.skipped_columns]}
         if self.collect_report is not None:
             evidence["collect"] = self.collect_report.to_dict()
         if self.learning is not None:
@@ -295,9 +312,40 @@ class HarvestRun(GoalRun):
         if goal.shape == "column":
             series.end(series.closed[-1]["reason"])
 
+    def _drop_columns(self, feet):
+        """Blocs d'origine des ramassages **non finaux** : le bloc cassé le plus bas de chaque colonne (x, z) autre
+        que celle du bloc cassé le plus bas de la série (ramassage final, la preuve), dans l'ordre d'une tournée du
+        plus proche en plus proche depuis ``feet`` ; au plus ``MAX_DROP_COLUMNS - 1``, les autres sont rendues
+        (``skipped``). Une colonne seule (tronc) : aucune visite en plus."""
+        final = self.series.lowest()
+        lowest = {}
+        for block in self.series.broken:
+            key = (block[0], block[2])
+            if key not in lowest or block[1] < lowest[key][1]:
+                lowest[key] = block
+        others = [block for key, block in lowest.items() if key != (final[0], final[2])]
+        route, x, z = [], feet[0], feet[2]
+        while others:
+            block = min(others, key=lambda b: (round(math.hypot(x - (b[0] + 0.5), z - (b[2] + 0.5)), 6), b))
+            others.remove(block)
+            route.append(block)
+            x, z = block[0] + 0.5, block[2] + 0.5
+        keep = MAX_DROP_COLUMNS - 1
+        return route[:keep], [[block[0], block[2]] for block in route[keep:]]
+
+    def _hint_complete(self, gain):
+        """Indice de la barre rapide d'un ramassage non final : au moins un objet gagné par bloc cassé, chaque cassage
+        devant en rendre un (``drop`` ``expected``). Sert seulement à écourter la tournée ; la preuve reste finale."""
+        proven = [entry for entry in self.breaks if entry.get("status") == "broken"]
+        if not gain or len(proven) != len(self.series.broken) or any(e.get("drop") != "expected" for e in proven):
+            return False
+        return sum(gain.values()) >= len(self.series.broken)
+
     def _collect(self):
-        """Fin de la série : rien de cassé, ou pas de ramassage, conclut ; sinon le ramassage final, un pas par
-        ``advance`` (``CollectRun`` au bloc cassé le plus bas, recherche bornée comprise)."""
+        """Fin de la série : rien de cassé, ou pas de ramassage, conclut ; sinon le ramassage, un pas par ``advance``.
+        D'abord un ramassage **non final** (approche, attente, indice par la barre, aucun menu, aucune preuve) par
+        colonne de chute autre que celle du bloc cassé le plus bas (``_drop_columns``) ; puis le ramassage final à ce
+        bloc (``CollectRun``, recherche bornée comprise), qui prouve le gain de toute la série par l'inventaire."""
         series, goal = self.series, self.goal
         if not series.broken:
             first = series.closed[0] if series.closed else {}
@@ -305,16 +353,33 @@ class HarvestRun(GoalRun):
                         detail="Aucun bloc de la série n'a été cassé.")
         if not goal.collect:
             raise _Stop("succeeded", "harvested")
+        if self.drop_visits is None:
+            self.drop_visits, self.skipped_columns = self._drop_columns(self._feet().position)
         if self.collector is None:
             left = max(1, self.max_actions - self.actions)
             seconds = max(1.0, self.max_seconds - (self.env.now() - self.started))
-            self.collector = CollectRun(CollectDropsGoal(series.lowest()), _SeriesEnv(self.env, self.learned),
+            at, final = (self.drop_visits[0], False) if self.drop_visits else (series.lowest(), True)
+            self.collector = CollectRun(CollectDropsGoal(at, final=final), _SeriesEnv(self.env, self.learned),
                                         settings=self.settings, max_actions=left, max_seconds=seconds,
                                         poll=self.poll)
         report = self.collector.step()
         self.actions = self.series_actions + self.collector.actions
         if report is None:
             return
+        if not self.collector.goal.final:
+            at = self.drop_visits.pop(0)
+            entry = {"column": [at[0], at[2]], "status": report.status, "reason": report.reason}
+            if "hint_gain" in report.evidence:
+                entry["hint_gain"] = dict(report.evidence["hint_gain"])
+            self.visits.append(entry)
+            self.collector, self.series_actions = None, self.actions
+            if report.status == "uncertain" or report.reason in ("stopped", "focus_lost"):
+                raise _Stop(report.status, report.reason, step="collect_drops", column=entry["column"])
+            if self.drop_visits and self._hint_complete(entry.get("hint_gain")):
+                # indice (jamais preuve) : au moins un objet par bloc cassé déjà dans la barre : la finale tranche
+                self.skipped_columns += [[block[0], block[2]] for block in self.drop_visits]
+                self.drop_visits = []
+            return  # une colonne non atteinte (refus, trop loin…) n'arrête pas la série : la suivante, puis la finale
         self.collect_report = report
         self._learn(report)
         if report.status == "succeeded":
