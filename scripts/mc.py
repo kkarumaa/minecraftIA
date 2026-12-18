@@ -392,6 +392,10 @@ def memory_query(args):
         return {"terrain_cleared": world.clear_terrain(world_id, args.dimension)}
     if args.terrain:
         return {"terrain": world.terrain_summary(world_id, args.dimension)}
+    if getattr(args, "clear_blocks", False):
+        return {"blocks_cleared": world.clear_block_map(world_id, args.dimension)}
+    if getattr(args, "blocks", False):
+        return {"blocks": world.block_map_summary(world_id, args.dimension)}
     return {"facts": world.query(
         world_id, args.dimension, kind=args.kind, session_id=args.session_id,
         max_age=args.max_age, limit=args.limit, history=args.history,
@@ -547,6 +551,9 @@ def main():
     terrain = memory.add_mutually_exclusive_group()
     terrain.add_argument("--terrain", action="store_true", help="Résumé de la carte du terrain enregistrée.")
     terrain.add_argument("--clear-terrain", action="store_true", help="Effacer la carte du terrain de ce monde.")
+    terrain.add_argument("--blocks", action="store_true", help="Résumé de la carte des blocs prouvés enregistrée.")
+    terrain.add_argument("--clear-blocks", action="store_true",
+                         help="Effacer la carte des blocs prouvés de ce monde et de cette dimension.")
     abandon = commands.add_parser(
         "abandon", help="Abandonner une attente laissée par un processus terminé (opérateur ; effet noté inconnu).")
     abandon.add_argument("--memory", type=Path, default=ROOT / "reports" / "worlds.sqlite3")

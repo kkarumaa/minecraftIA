@@ -136,6 +136,54 @@ Quand les ressources du client sont configurées (`screen.client_jar`, `resource
 
 Une sous-mission locale comporte une action attendue ou `{"any_of":[...]}` avec plusieurs actions candidates. Chaque option porte `name` et `args`. Le moteur recueille les observations nécessaires à la validation, fournit au modèle des lieux mémorisés avec leur provenance, puis confirme ou refuse l’action sélectionnée. L’abstention et une précondition manquante figurent dans les résultats. Utilisez le budget du profil local pour calibrer les décisions. [Profil du modèle](local-model.md)
 
+### Constructions : carte des blocs prouvés (ajout additif v1, E12)
+
+Conception : [vérifier une construction](monde-construire.md) (B1–B10). **Simulation seulement** à ce jour.
+
+Le moteur tient, par monde et dimension, une **carte des blocs prouvés** (table `block_facts` de la mémoire, créée à la première écriture, `user_version` inchangée) : un fait par case (`state` `solid`/`empty`, `block` identifiant ou `null`, `proof`, `source`, `session_id`, `request_id`, `observed_unix`). Elle est alimentée par les résultats **confirmés** : pose (`place.status: placed` → `proof: placed`), cassage (`break.status: broken` → `broken`), revérification (`inspect` → `inspected`), et par le bloc visé de chaque observation en vue de jeu (`targeted`, identifiant connu seulement pour un coffre, un établi ou un four déclarés). Une pose incertaine ou un échec prouvé n'inscrit rien ; une erreur d'écriture de la carte ne change jamais le statut de l'action (clé additive `block_map_error` du résultat).
+
+**Fraîcheur.** Un fait ne prouve que s'il vient de la session d'observation courante et a au plus `max_age_seconds` (défaut 600 s, de 1 à 3600, à qualifier) ; sinon il est seulement **remémoré** (planification) et la case est « non prouvée ».
+
+| Type | Champs en plus de `id` et `kind` | Preuve |
+| --- | --- | --- |
+| `block_at` | `at`, `block` (identifiant, ou `"air"` pour une case prouvée vide) | Fait prouvé de la case. |
+| `volume` | `min`, `max`, `fill` (`solid` ou `empty`), `block` facultatif (avec `solid` ; `null` = tout bloc plein) | Toutes les cases de la boîte. |
+| `enclosure` | `min`, `max` (intérieur), `openings` facultatif (0 à 8 cases de la coque, tout état admis), `interior` facultatif (`any` ou `empty`) | Coque : chaque case voisine par une face de l'intérieur (murs, sol, toit) pleine ; coins et arêtes non exigés. |
+| `structure` | `origin`, `blocks` (1 à 512 `{"at": [dx,dy,dz], "block"}`, décalages ≤ 32, distincts) | Chaque bloc du gabarit. |
+
+Tous acceptent `max_age_seconds` ; au plus 4 096 cases par critère. Résultat : `confirmed` (toutes les cases prouvées conformes), `unmet` (au moins une case **prouvée** contraire), sinon `unavailable` (avec `reason`). Un bloc plein d'identifiant inconnu satisfait « plein » mais ne prouve ni ne contredit un identifiant précis. L'évidence :
+
+```json
+{"id": "abri", "status": "unavailable", "reason": "1 case(s) non prouvée(s) dans cette session …",
+ "evidence": {"evidence": "block_map", "cells": 11, "proven": 10, "contrary": [], "contrary_count": 0,
+              "unproven": [[101, 65, 99]], "unproven_count": 1, "remembered": 1, "recheck": [[101, 65, 99]],
+              "max_age_seconds": 600, "session_id": "…"}}
+```
+
+`contrary` (≤ 32 positions), `unproven` (≤ 64, inconnues ou seulement remémorées ; `remembered` compte celles qui ont un fait seulement remémoré), `recheck` (≤ 16, les plus proches de la position lue) : cases à passer à `blocks_inspect`.
+
+Opérations de session :
+
+- `blocks` `{"box": {"min": [x,y,z], "max": [x,y,z]}}` (≤ 4 096 cases) : lecture de la carte, **sans observation ni entrée** ; rend `{"facts": [{"at", "state", "block", "proof", "source", "session_id", "request_id", "observed_unix", "confirmations", "contradictions", "proven"}], "summary", "session_id"}`. Servie aussi pendant une sous-mission.
+- `blocks_inspect` `{"request_id", "cells": [[x,y,z], …]}` (1 à 16 cases distinctes) : pour chaque case, une requête durable `<request_id>#<n>` de la capacité interne `inspect_block` (regard seulement, aucune modification du monde) sur une lecture neuve ; arrêt au premier résultat non confirmé ; rejeu sans renvoi. Rend `{"request_id", "status", "completed", "total", "steps": [{"request_id", "status", "reason", "target", "inspect"}], "facts": [...]}`. Refusée pendant une sous-mission (`sub_mission_active`).
+
+- `build_plan` `{"template": {"origin": [x,y,z], "blocks": [{"at": [dx,dy,dz], "block"}, …]}}` (1 à 512 blocs, décalages ≤ 32) : plan calculé par le code, **sans observation ni entrée** (servi aussi pendant une sous-mission). Rend `done` (cases déjà prouvées conformes dans cette session), `conflicts` (`[{"at", "found"}]` : autre bloc prouvé, à casser d'abord, jamais planifié), `order` (`[{"at", "block", "support", "face"}]` : couche montante puis distance à l'origine ; appui connu plein ou posé plus tôt ; bloc à gravité seulement sur un appui dessous ; `support`/`face` indicatifs, `place_block` rechoisit son appui), `unsupported` (sans appui possible : échafaudage à décider), `materials` (`needed`, `have`, `missing` ; `have`/`missing` valent `null` si l'inventaire du joueur n'est pas dans la dernière lecture, `inventory_source` dit d'où il vient), `sub_missions` (tranches d'au plus 8 poses d'un même objet : `{"objective", "item", "cells", "criteria": {"steps": [...]}}`, à envoyer telles quelles par `delegate` ; l'objet doit déjà être en main : `place_block` ne change pas de case, voir [monde-poser.md](monde-poser.md) P7) et `criterion` (critère `structure` prêt pour `mission_define`).
+
+Exemple :
+
+```json
+{"version": 1, "op": "build_plan", "template": {"origin": [101, 64, 98], "blocks": [
+  {"at": [0, 0, 0], "block": "minecraft:oak_planks"}, {"at": [0, 1, 0], "block": "minecraft:oak_planks"}]}}
+{"version": 1, "op": "mission_define", "mission_id": "base", "revision": 1, "criteria": [
+  {"id": "abri", "kind": "enclosure", "min": [101, 64, 98], "max": [101, 65, 98],
+   "openings": [[102, 64, 98]], "interior": "empty"},
+  {"id": "etabli", "kind": "block_at", "at": [100, 64, 99], "block": "minecraft:crafting_table"}]}
+{"version": 1, "op": "blocks_inspect", "request_id": "verif-1", "cells": [[101, 66, 98], [100, 64, 98]]}
+{"version": 1, "op": "mission_verify", "mission_id": "base", "revision": 1}
+```
+
+Consultation hors jeu : `scripts/mc.py memory --world … --backend … --blocks` (résumé) ou `--clear-blocks` (effacement de la carte du monde et de la dimension). Limites (B10) : un bloc modifié par un tiers n'est vu qu'à la revérification ; portes, lits et dalles sont `solid` ; l'orientation n'est pas lue ; un vide `inspected` ne se distingue pas d'un fluide ; en jeu, « rien visé dans la portée » n'est pas distinguable d'une ligne illisible : `inspect_block` refuse alors (`target_unreadable`) au lieu de rendre `empty` ; sur serveur avec `reducedDebugInfo`, aucune preuve par F3.
+
 ### Coffre refermé : preuve différée (ajout additif v1, 2026-12-15)
 
 Un critère `inventory` avec `owner: "chest"` se vérifie sur le coffre **ouvert** et identifié (lecture courante, évidence inchangée). Quand le coffre est refermé, `mission_verify` s'appuie sur la **dernière lecture confirmée de ce coffre** : le résultat confirmé le plus récent, dans le même monde, la même dimension et la **même session d'observation**, dont l'observation montrait ce coffre (mêmes coordonnées) ouvert avec un contenu lisible (typiquement l'`open` ou le `transfer_exact` d'une étape). Aucune entrée n'est jamais émise pour vérifier.

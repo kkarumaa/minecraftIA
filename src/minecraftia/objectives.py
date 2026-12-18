@@ -3,6 +3,8 @@
 import math
 from time import monotonic
 
+from .block_map import CRITERIA_KINDS as BLOCK_CRITERIA_KINDS
+from .block_map import evaluate_block_criterion, validate_block_criterion
 from .engine import BLOCK, ITEM, RULES, counts, parameters
 from .state import Uncertain, vector
 
@@ -80,6 +82,35 @@ CRITERIA_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 64, "items": {"on
 ]}}
 
 
+def optional_schema(properties, optional):
+    """``schema_object`` dont les clés de ``optional`` sont facultatives."""
+    schema = schema_object(properties)
+    schema["required"] = [key for key in properties if key not in optional]
+    return schema
+
+
+# Ajouts additifs v1 (E12, docs/monde-construire.md B6) : critères de construction jugés sur la carte des blocs
+# prouvés. ``block`` : identifiant ``espace:nom`` ou ``air`` (case prouvée vide).
+BLOCK_ID = {"type": "string", "pattern": f"^{ITEM.pattern}$"}
+BLOCK_OR_AIR = {"anyOf": [BLOCK_ID, {"const": "air"}]}
+MAX_AGE_SECONDS = {"type": "number", "minimum": 1, "maximum": 3600}
+CRITERIA_SCHEMA["items"]["oneOf"] += [
+    optional_schema({"id": IDENTIFIER, "kind": {"const": "block_at"}, "at": BLOCK, "block": BLOCK_OR_AIR,
+                     "max_age_seconds": MAX_AGE_SECONDS}, ("max_age_seconds",)),
+    optional_schema({"id": IDENTIFIER, "kind": {"const": "volume"}, "min": BLOCK, "max": BLOCK,
+                     "fill": {"enum": ["solid", "empty"]}, "block": {"anyOf": [BLOCK_ID, {"type": "null"}]},
+                     "max_age_seconds": MAX_AGE_SECONDS}, ("block", "max_age_seconds")),
+    optional_schema({"id": IDENTIFIER, "kind": {"const": "enclosure"}, "min": BLOCK, "max": BLOCK,
+                     "openings": {"type": "array", "items": BLOCK, "maxItems": 8},
+                     "interior": {"enum": ["any", "empty"]}, "max_age_seconds": MAX_AGE_SECONDS},
+                    ("openings", "interior", "max_age_seconds")),
+    optional_schema({"id": IDENTIFIER, "kind": {"const": "structure"}, "origin": BLOCK,
+                     "blocks": {"type": "array", "minItems": 1, "maxItems": 512, "items": schema_object({
+                         "at": BLOCK, "block": BLOCK_OR_AIR})},
+                     "max_age_seconds": MAX_AGE_SECONDS}, ("max_age_seconds",)),
+]
+
+
 def validate_criteria(criteria):
     if not isinstance(criteria, list) or not 1 <= len(criteria) <= 64:
         raise Uncertain("La mission doit avoir entre 1 et 64 critères.")
@@ -92,6 +123,9 @@ def validate_criteria(criteria):
             raise Uncertain("Les identifiants de critères doivent être distincts.")
         seen.add(criterion["id"])
         kind = criterion.get("kind")
+        if kind in BLOCK_CRITERIA_KINDS:
+            validate_block_criterion(criterion)
+            continue
         if kind == "action_effect" and criterion.keys() == common | {"request_id", "action"}:
             if identifier(criterion["request_id"]):
                 action_spec(criterion["action"])
@@ -116,12 +150,22 @@ def validate_criteria(criteria):
     return criteria
 
 
-def evaluate(criterion, observation, journal, observation_error, chest_reading=None, player_reading=None):
-    """``chest_reading`` (facultatif) : ``chest -> lecture`` ou ``Uncertain`` ; preuve différée d'un coffre refermé.
+def evaluate(criterion, observation, journal, observation_error, chest_reading=None, player_reading=None, *,
+             block_map=None, session_id=None, now=None):
+    """Critères de construction (``block_at``, ``volume``, ``enclosure``, ``structure``, ajout additif v1, E12) :
+    jugés sur ``block_map`` (carte des blocs prouvés) pour la session ``session_id`` à l'heure murale ``now`` ;
+    sans carte, ``unavailable``.
+``chest_reading`` (facultatif) : ``chest -> lecture`` ou ``Uncertain`` ; preuve différée d'un coffre refermé.
     ``player_reading`` (facultatif) : ``() -> lecture`` ou ``Uncertain`` ; preuve différée de l'inventaire du joueur
     quand il est illisible en vue de jeu. Une lecture plus vieille que ``DEFERRED_PROOF_MAX_AGE`` n'est jamais
     affirmée : le critère reste ``unavailable`` et porte ``last_known``."""
     kind = criterion["kind"]
+    if kind in BLOCK_CRITERIA_KINDS:
+        if block_map is None or now is None:
+            return {"id": criterion["id"], "status": "unavailable",
+                    "reason": "Carte des blocs indisponible pour ce critère."}
+        near = observation.reading.position if observation is not None else None
+        return evaluate_block_criterion(criterion, block_map, session_id=session_id, now=now, near=near)
     try:
         if kind == "action_effect":
             record = journal.get(criterion["request_id"])
