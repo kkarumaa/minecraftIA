@@ -4,6 +4,19 @@ import json
 from dataclasses import asdict
 from time import monotonic
 
+from .block_map import CRITERIA_KINDS as BLOCK_CRITERIA_KINDS
+from .block_map import DEFAULT_MAX_AGE as BLOCK_MAX_AGE
+from .block_map import (
+    MAX_CRITERION_CELLS,
+    box_bounds,
+    box_volume,
+    cell_key,
+    criterion_cells,
+    facts_from_observation,
+    facts_from_result,
+    is_proven,
+)
+from .build_plan import plan_build, validate_template
 from .collect_drops import request_from_break
 from .engine import INTERNAL_RULES, MAX_AGE, Observation, counts, same_evidence, verify_observed
 from .goals import NIGHT_PREFERENCES
@@ -33,7 +46,14 @@ MANAGED_OPERATIONS = {
     # Ajouts additifs v1, E8.5 lot 2 : annulation d'une sous-mission asynchrone et recette en lecture seule.
     "request_cancel": ("request_id",),
     "recipe": ("item",),
+    # Ajouts additifs v1 (E12, docs/monde-construire.md B7, B9) : lecture de la carte des blocs prouvés (sans
+    # observation ni entrée) et revérification bornée des cases (regard seulement, une requête durable par case).
+    "blocks": ("box",),
+    "blocks_inspect": ("request_id", "cells"),
+    # Ajout additif v1 (E12, B8) : plan de construction calculé par le code, sans observation ni entrée.
+    "build_plan": ("template",),
 }
+MAX_INSPECT_CELLS = 16
 # Ajout additif v1, 2026-12-15 : arguments facultatifs (absents = valeur par défaut, réponse inchangée).
 # Ajout additif v1, 2026-12-17 : ``night`` (préférence de nuit de la mission) ; ``mission_plan`` accepte ``transfer``
 # et/ou ``night`` (au moins un des deux), ``transfer`` seul reste l'appel d'avant.
@@ -205,7 +225,61 @@ class ManagedSession(SubMissionMixin):
     def remember(self):
         observation = self.engine.latest
         self.memory.remember(self.world, observation, self.source, dimension=self.dimension)
+        self.note_targeted_block(observation)
         return observation
+
+    # -- carte des blocs prouvés (E12, B3) ---------------------------------------------------------------------------
+
+    def record_block_facts(self, entries, *, session_id, request_id=None, at=None):
+        """Inscrit des faits ``(case, état, bloc, preuve, source)`` dans la carte du monde et de la dimension de la
+        session (fusion par ``BlockMap.record``, puis enregistrement des cases changées)."""
+        if not entries:
+            return 0
+        at = self.memory.wall_clock() if at is None else at
+        cells = [entry[0] for entry in entries]
+        box = ([min(c[a] for c in cells) for a in range(3)], [max(c[a] for c in cells) for a in range(3)])
+        known = self.memory.load_block_map(*self.scope, box=box)
+        for cell, state, block, proof, source in entries:
+            known.record(cell, state, block, proof=proof, source=source, session_id=session_id, at=at,
+                         request_id=request_id)
+        return self.memory.save_block_facts(*self.scope, known.take_changes())
+
+    def note_targeted_block(self, observation):
+        """Bloc visé d'une observation complète en vue de jeu (``targeted``), une fois par observation. Jamais
+        bloquant : une erreur d'inscription de la carte est ignorée (une case non inscrite reste non prouvée)."""
+        try:
+            if observation is None or not in_scope(observation.reading, self.dimension):
+                return
+            key = (observation.session_id, observation.tick)
+            if getattr(self, "_targeted_seen", None) == key:
+                return
+            self._targeted_seen = key
+            entries = facts_from_observation(observation)
+            if entries:
+                epoch = getattr(self.memory, "capture_epoch", None)
+                at = epoch + observation.captured_at if isinstance(epoch, (int, float)) else None
+                self.record_block_facts(entries, session_id=observation.session_id, at=at)
+        except Exception:  # noqa: BLE001 - la carte des blocs ne bloque jamais une lecture
+            return
+
+    def block_facts_of(self, result, request_id):
+        """Point d'accroche B3 : inscrit les faits d'un résultat **confirmé** (``place``, ``break``, ``inspect``).
+        Rend ``None``, ou le texte de l'erreur d'inscription (jamais levée : le statut de l'action ne change pas)."""
+        try:
+            entries = facts_from_result(result)
+            if not entries:
+                return None
+            seen = result.get("observation")
+            session_id = seen.get("session_id") if isinstance(seen, dict) else None
+            if not isinstance(session_id, str) or not session_id:
+                latest = self.engine.latest
+                session_id = latest.session_id if latest is not None else None
+            if not isinstance(session_id, str) or not session_id:
+                return "Session d'observation inconnue : faits de blocs non inscrits."
+            self.record_block_facts(entries, session_id=session_id, request_id=request_id)
+        except Exception as error:  # noqa: BLE001 - une erreur de la carte ne change jamais le statut
+            return f"{type(error).__name__}: {error}"
+        return None
 
     def observe(self):
         self.engine.observe()
@@ -464,9 +538,16 @@ class ManagedSession(SubMissionMixin):
                     observation = None
                     observation_error = str(exc)
             journal = {row["request_id"]: row for row in self.memory.list_requests(*self.scope, mission_id)}
+            # Critères de construction (E12) : session courante = celle de l'observation, sinon de la dernière
+            # lecture du moteur ; sans aucune, tout fait n'est que remémoré.
+            latest = observation if observation is not None else self.engine.latest
+            session_id = latest.session_id if latest is not None else None
+            now = self.memory.wall_clock()
             checks = [evaluate(criterion, observation, journal, observation_error,
                                lambda chest: self.last_chest_reading(observation, chest),
-                               lambda: self.last_player_reading(observation))
+                               lambda: self.last_player_reading(observation),
+                               **({"block_map": self.criterion_block_map(criterion), "session_id": session_id,
+                                   "now": now} if criterion["kind"] in BLOCK_CRITERIA_KINDS else {}))
                       for criterion in plan["criteria"]]
             remaining = [row["id"] for row in checks if row["status"] != "confirmed"]
             verification = {
@@ -476,6 +557,139 @@ class ManagedSession(SubMissionMixin):
                 "checked_through": next(reversed(journal), None),
             }
             return self.memory.verify_criteria(*self.scope, mission_id, revision, verification)
+
+    def criterion_block_map(self, criterion):
+        """Carte des blocs limitée à la boîte englobante des cases du critère ; ``None`` si la mémoire est illisible
+        (le critère est alors ``unavailable``)."""
+        cells = [cell for cell, _ in criterion_cells(criterion)]
+        box = ([min(c[a] for c in cells) for a in range(3)], [max(c[a] for c in cells) for a in range(3)])
+        try:
+            return self.memory.load_block_map(*self.scope, box=box)
+        except Uncertain:
+            return None
+
+    def current_session_id(self):
+        latest = self.engine.latest
+        return latest.session_id if latest is not None else None
+
+    def blocks(self, box):
+        """Faits de la carte des blocs dans une boîte (au plus 4 096 cases), sans observation ni entrée. ``proven`` :
+        fait de la session de la dernière lecture du moteur et d'âge au plus 600 s (défaut des critères)."""
+        low, high = box_bounds(box)
+        if box_volume((low, high)) > MAX_CRITERION_CELLS:
+            raise Uncertain(f"blocks : au plus {MAX_CRITERION_CELLS} cases par boîte.")
+        known = self.memory.load_block_map(*self.scope, box=(low, high))
+        session_id, now = self.current_session_id(), self.memory.wall_clock()
+        facts = [fact.public(cell, proven=is_proven(fact, session_id=session_id, now=now, max_age=BLOCK_MAX_AGE))
+                 for cell, fact in known.facts_in((low, high)).items()]
+        return {"facts": facts, "summary": known.summary(), "session_id": session_id}
+
+    def blocks_inspect(self, request_id, cells):
+        """Revérification bornée (B7) : pour chaque case (1 à 16), une requête durable ``<request_id>#<n>`` de la
+        capacité interne ``inspect_block`` sur une lecture neuve (regard seulement, aucune modification du monde).
+        Arrêt au premier résultat non confirmé ; un rejeu relit les cases enregistrées sans rien renvoyer. Les faits
+        appris sont inscrits par le point d'accroche de ``finish``."""
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= 124:
+            raise Uncertain("Identifiant de revérification invalide (124 caractères au plus).")
+        if not isinstance(cells, list) or not 1 <= len(cells) <= MAX_INSPECT_CELLS:
+            raise Uncertain(f"blocks_inspect : entre 1 et {MAX_INSPECT_CELLS} cases.")
+        targets = [cell_key(cell) for cell in cells]
+        if len(set(targets)) != len(targets):
+            raise Uncertain("blocks_inspect : cases distinctes attendues.")
+        if self.active is not None:
+            raise self.refusal("blocks_inspect")
+        plan = [list(cell) for cell in targets]
+        requests = [(f"{request_id}#{index}", {"op": "blocks_inspect", "request_id": request_id, "step": index,
+                                                "cells": plan, "target": list(cell)})
+                    for index, cell in enumerate(targets, 1)]
+        for step_id, request in requests:  # identifiant déjà pris par un autre plan : erreur du client, avant tout
+            self.replay(step_id, request)
+        steps, learned = [], []
+        for (step_id, request), cell in zip(requests, targets, strict=True):
+            action = {"name": "inspect_block", "args": {"target": list(cell)}}
+            try:
+                record = self.replay(step_id, request)
+                if record is None:
+                    if self.state()["suspended"]:
+                        raise Uncertain("La requête en attente doit être réconciliée.")
+                    live = self.observe()
+                    record = self.perform(step_id, request, live, action, internal=True)
+            except Uncertain as error:  # refus avant toute entrée : rien n'est enregistré pour cette case
+                refusal = {"request_id": step_id, "status": "refused", "reason": str(error)}
+                if getattr(error, "code", None) is not None:
+                    refusal["code"] = error.code
+                    if error.code == "focus_lost":
+                        self.note_focus_lost()
+                steps.append(refusal)
+                break
+            result = record.get("result") or {}
+            step = {"request_id": step_id, "status": result.get("status", record.get("status")),
+                    "reason": result.get("reason"), "target": list(cell)}
+            for key in ("code", "inspect", "block_map_error"):
+                if result.get(key) is not None:
+                    step[key] = result[key]
+            steps.append(step)
+            if record.get("status") != "finished" or result.get("status") != "confirmed":
+                break
+            try:
+                learned += [entry[0] for entry in facts_from_result(result)]
+            except Uncertain:
+                pass
+        statuses = [step["status"] for step in steps]
+        status = ("confirmed" if len(steps) == len(targets) and all(s == "confirmed" for s in statuses)
+                  else "uncertain" if "uncertain" in statuses else "failed" if "failed" in statuses else "refused")
+        facts = []
+        if learned:
+            try:
+                box = ([min(c[a] for c in learned) for a in range(3)], [max(c[a] for c in learned) for a in range(3)])
+                known = self.memory.load_block_map(*self.scope, box=box)
+                session_id, now = self.current_session_id(), self.memory.wall_clock()
+                for cell in dict.fromkeys(learned):
+                    fact = known.get(cell)
+                    if fact is not None:
+                        facts.append(fact.public(cell, proven=is_proven(fact, session_id=session_id, now=now)))
+            except Uncertain:
+                facts = []
+        return {"request_id": request_id, "status": status, "completed": statuses.count("confirmed"),
+                "total": len(targets), "steps": steps, "facts": facts}
+
+    def build_plan(self, template):
+        """Plan de construction (B8) d'un gabarit ``{origin, blocks: [{at, block}]}`` : cases faites, conflits, ordre
+        de pose et appuis, matériaux comparés à l'inventaire du joueur de la dernière lecture (``None`` s'il n'y est
+        pas lu), sous-missions prêtes pour ``delegate`` et critère ``structure`` pour ``mission_define``. Calcul pur
+        sur la carte des blocs et la dernière lecture : aucune observation ni entrée."""
+        normalized = validate_template(template)
+        origin = normalized["origin"]
+        cells = [[origin[a] + block["at"][a] for a in range(3)] for block in normalized["blocks"]]
+        # Appuis possibles : une case autour du gabarit.
+        box = ([min(c[a] for c in cells) - 1 for a in range(3)], [max(c[a] for c in cells) + 1 for a in range(3)])
+        known_map = self.memory.load_block_map(*self.scope, box=box)
+        session_id, now = self.current_session_id(), self.memory.wall_clock()
+
+        def known(cell):
+            fact = known_map.get(tuple(cell))
+            if fact is None:
+                return None
+            return fact.state, fact.block, is_proven(fact, session_id=session_id, now=now)
+
+        latest = self.engine.latest
+        inventory = None
+        if latest is not None and latest.player_slots is not None:
+            try:
+                inventory = counts(latest.player_slots)
+            except Uncertain:
+                inventory = None
+        plan = plan_build(normalized, known, inventory=inventory)
+        plan["inventory_source"] = None if inventory is None else {
+            "evidence": "current_reading", "session_id": latest.session_id, "tick": latest.tick}
+        return plan
+
+    def guard_operation(self, operation):
+        """``blocks`` (lecture de la mémoire, sans observation ni entrée) reste servie pendant une sous-mission et un
+        arrêt d'urgence, comme ``memory`` ; toute autre opération suit la règle des sous-missions."""
+        if operation in ("blocks", "build_plan"):
+            return
+        super().guard_operation(operation)
 
     # Actions qui ne peuvent pas modifier le contenu d'un coffre (ajout v1, 2026-12-15) : elles ne remettent pas en
     # cause une lecture antérieure ; tout autre nom d'action, une attente ou un effet inconnu la rendent inutilisable.
@@ -622,6 +836,10 @@ class ManagedSession(SubMissionMixin):
                           "reason": f"Observation non enregistrée après l'entrée, effet non prouvé "
                                     f"({type(error).__name__}: {error}). Relire l'état sans rien renvoyer."}
                 status = "uncertain"
+        if result.get("status") == "confirmed":
+            failure = self.block_facts_of(result, request_id)
+            if failure is not None:  # clé additive, absente sans erreur : la réponse reste celle d'avant
+                result = {**result, "block_map_error": failure}
         return self.memory.finish(*self.scope, request_id, result, status=status, reconcile=reconcile)
 
     def execute(self, request_id, action, observation):

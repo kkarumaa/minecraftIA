@@ -44,6 +44,7 @@ CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 SUMMARY = {"type": "boolean"}
 REQUEST = {"request_id": TEXT}
 TRACKED = {"mission_id": TEXT, **REQUEST}
+BOX = object_schema({"min": BLOCK, "max": BLOCK})
 
 
 def tools_for(engine, agent, managed=None):
@@ -116,6 +117,20 @@ def tools_for(engine, agent, managed=None):
                        "sans livre de recettes (backend sans écran).", {"item": TEXT, "quantity": {
                            "type": "integer", "minimum": 1, "maximum": 2304}}),
             "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
+            # Ajouts additifs v1 (E12, docs/monde-construire.md B7, B9) : carte des blocs prouvés.
+            "blocks": ("Lire la carte des blocs prouvés dans une boîte (min, max ; au plus 4 096 cases), sans "
+                       "observation ni entrée : état, identifiant, preuve (placed, broken, inspected, targeted), "
+                       "session et proven (fait de la session courante, 600 s au plus).", {"box": BOX}),
+            "blocks_inspect": ("Revérifier de 1 à 16 cases par le regard seulement (aucune modification du monde) : "
+                               "une requête durable <request_id>#<n> par case, arrêt au premier résultat non "
+                               "confirmé ; les faits appris (inspected) entrent dans la carte. Refusé pendant une "
+                               "sous-mission.", {**REQUEST, "cells": {"type": "array", "items": BLOCK, "minItems": 1,
+                                                                       "maxItems": 16}}),
+            "build_plan": ("Calculer sans observation ni entrée le plan d'un gabarit {origin, blocks: [{at: "
+                           "[dx, dy, dz], block}]} (1 à 512 blocs, décalages de 32 au plus) : cases déjà faites, "
+                           "conflits, ordre de pose et appuis, cases sans appui, matériaux nécessaires et manquants "
+                           "(inventaire de la dernière lecture), sous-missions prêtes pour delegate (criteria.steps) "
+                           "et critère structure pour mission_define.", {"template": {"type": "object"}}),
         })
     elif capabilities:
         tools["reconcile"] = ("Vérifier l’effet d’une action suspendue.", {})
