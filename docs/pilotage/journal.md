@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Agir sur le monde : poser un bloc (worktree `monde-poser-6147db`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du lot 4 ; développement délégué à Sonnet (P1 ; P2 interrompu par un redémarrage de l'application et terminé par le chef de projet).
+- **Objectif de la session** — Capacité bornée `place_block` : poser l'objet tenu dans une case autorisée par la session, en simulation.
+- **Réalisé** — Conception [monde-poser.md](../monde-poser.md) (P1–P10, `2ce5415`). `src/minecraftia/block_place.py` et `tests/test_block_place.py` (`fb206b3`) : permission `placing` (défaut : rien), géométrie (face calculée par le rayon : F3 ne donne pas la face en 1.20.6), choix de l'appui (plein, non interactif, face visible de l'œil, carte du terrain), contrôles (objet tenu, joueur dans la case, portée, gravité, fluide connu), une impulsion `key.use`, preuve par lecture réduite de F3 (bloc et identifiant) et baisse de la quantité tenue ; `place_absent`/`place_unproven` sans seconde pose. Intégration (`5f79649`) : `RULES["place_block"]` (catalogue v1, ajout), `permits` selon la permission du backend, `plan_observed`/`verify_observed`/`confirm`, `Config.load` valide `placing` hors de `Config`, `ScreenControl` (refus avant entrée, visée par `look_by`, plan `plan_place_block` dans `screen_actions`, preuve en réconciliation), `prepare_screen_control` charge la permission ; tests `test_block_place_engine.py`, deux tests de catalogue complétés par ajout. README et etat.md (`509530f`).
+- **Vérifications** — Simulation seulement, sur `509530f` : ruff propre, pytest 2618 réussis, 28 ignorés, 1 échec préexistant (`test_client_profile::test_required_action_absent_or_unrecognized`, identique sur `0408cd5`), compileall OK, pip check OK, `git diff --check` propre, fichier d'arrêt non créé. Aucun essai en jeu.
+- **Décisions** — Techniques du lot (etat.md, 2026-12-18) ; questions QP1–QP4 au joueur.
+- **Non terminé / blocages** — Objet tenu non lu (`held_item` rend inconnu) : la pose est refusée sans entrée tant que la barre rapide n'est pas fusionnée et branchée.
+- **Passation** — Après la fusion de la barre rapide : brancher `ScreenControl.held_item` sur son interface, puis mesures en jeu de monde-poser.md (avec l'accord du joueur).
+
 ## 2026-12-18 — Décodage et encodage PNG par Pillow (worktree `pillow-png-c8d56a`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), session déléguée par le chef de projet.
