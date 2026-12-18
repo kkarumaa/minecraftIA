@@ -20,6 +20,7 @@ Règles :
   inconnue (masquée).
 """
 
+import dataclasses
 import re
 from dataclasses import dataclass
 
@@ -29,7 +30,7 @@ from .screen_contracts import Rect, frame_ok
 from .screen_layout import pixels_of
 from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
 from .screen_menus import DIGITS, _read_count
-from .screen_observation import Field, Interface, Problem, Quality, Source
+from .screen_observation import ANIMATED_PREFIX, Field, Interface, Problem, Quality, Source
 from .screen_reader import DERIVED_CONFIDENCE, HudStyle, _main_hand, _selected_slots
 from .screen_text import TemplateGlyphReader
 from .state import Uncertain
@@ -126,10 +127,22 @@ def _identify(frame, rect, icons, captured_at):
     if icons is None:
         return Field.unknown(Quality.UNREADABLE, captured_at, "aucun lecteur d'icônes")
     item = icons.identify(frame, rect, captured_at=captured_at)
+    drawn = getattr(icons, "identify_drawing", None)
+    if (not item.ok and drawn is not None
+            and not item.evidence.startswith((ANIMATED_PREFIX, "identity_conflict"))):
+        # Fond translucide : l'empreinte du menu ne correspond pas ; le dessin appris de l'objet seul (fond ignoré).
+        item = _by_drawing(item, drawn(frame, rect, captured_at=captured_at))
     if item.ok and item.value is None:
         # Case occupée selon le fond, vide selon l'icône : conflit, jamais tranché au profit du vide.
         return Field.unknown(Quality.UNREADABLE, captured_at, "case occupée selon le fond, vide selon l'icône")
     return item
+
+
+def _by_drawing(item, drawn):
+    """Identification par dessin si elle est valide ; sinon la lecture d'origine, motif du dessin ajouté."""
+    if drawn.ok and drawn.value is not None:
+        return drawn
+    return dataclasses.replace(item, evidence=f"{item.evidence} ; dessin : {drawn.evidence}".strip(" ;"))
 
 
 # ---------------------------------------------------------------------------------------------------

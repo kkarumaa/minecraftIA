@@ -28,10 +28,13 @@ Le survol lui-même change l'icône (surbrillance de la case) : l'empreinte de r
 avant et après (même case, curseur ailleurs), jamais sur la trame de l'infobulle.
 """
 
+import base64
+import dataclasses
 import hashlib
 import re
+import zlib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
 from types import MappingProxyType
@@ -45,6 +48,12 @@ from .state import Uncertain
 
 ALGORITHM = "icon-exact-1"
 CALIBRATION_FORMAT = 1
+# Dessins d'objet (lecture de la barre en vue de jeu, docs/observation-ecran.md « Dessin de l'objet »).
+DRAWING_MIN_FRACTION = 0.25  # part minimale des pixels conservés de l'icône qui doivent être des pixels d'objet
+DRAWING_MIN_COLORS = 3  # couleurs distinctes minimales parmi les pixels d'objet (un cube rendu en a au moins trois)
+DRAWINGS_PER_ITEM = 4  # dessins distincts gardés pour un même objet (au-delà : les suivants sont refusés)
+MAX_DRAWINGS = 20_000
+MAX_DRAWING_BLOB = 64 << 10  # octets du dessin compressé, avant décodage
 ICON_CONFIDENCE = 0.95  # correspondance exacte non recoupée ; 1.0 est réservé au recoupement (Field)
 EMPTY_CONFIDENCE = 0.9
 MAX_ENTRIES = 200_000
@@ -175,6 +184,119 @@ def fingerprint_icon(frame: FrameLike, rect: Rect, geometry: IconGeometry) -> Ic
 
 
 # ---------------------------------------------------------------------------------------------------
+# Dessin de l'objet (lecture sur un fond inconnu : barre rapide en vue de jeu)
+# ---------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, eq=False)
+class IconDrawing:
+    """Pixels de l'objet d'une icône : ceux de la région qui diffèrent du fond uni connu du menu, hors zones
+    neutralisées (quantité, durabilité). ``index`` : positions (ligne par ligne, ``size`` x ``size``), ``rgb`` : leurs
+    couleurs exactes. ``digest`` identifie le dessin ; ``encoded`` est sa forme persistée (zlib puis base64)."""
+
+    size: int
+    index: np.ndarray
+    rgb: np.ndarray
+    digest: str
+    encoded: str
+
+    def __eq__(self, other):
+        return isinstance(other, IconDrawing) and self.digest == other.digest
+
+    def __hash__(self):
+        return hash(self.digest)
+
+
+def _make_drawing(size, index, rgb):
+    mask = np.zeros(size * size, dtype=bool)
+    mask[index] = True
+    digest = hashlib.sha256(size.to_bytes(2, "big") + index.astype("<i4").tobytes() + rgb.tobytes()).hexdigest()[:32]
+    raw = size.to_bytes(2, "big") + np.packbits(mask).tobytes() + rgb.tobytes()
+    return IconDrawing(size, index, rgb, digest, base64.b64encode(zlib.compress(raw, 9)).decode("ascii"))
+
+
+def draw_icon(frame: FrameLike, rect: Rect, geometry: IconGeometry) -> IconDrawing | None:
+    """Dessin de l'objet de la région ``rect`` d'une icône lue **dans un menu** (fond uni ``empty_colors``), ou
+    ``None`` s'il est inutilisable : trame ou région invalide, moins de ``DRAWING_MIN_FRACTION`` des pixels conservés
+    en pixels d'objet, ou moins de ``DRAWING_MIN_COLORS`` couleurs (une case de fond seul n'est jamais un objet).
+    Pure et déterministe ; le contrôle que la case est bien identifiée (et stable) appartient à l'appelant."""
+    if not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height):
+        return None
+    size = geometry.icon_px
+    if rect.width != size or rect.height != size:
+        return None
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+    region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right].reshape(-1, 3)
+    keep = _mask(geometry).reshape(-1)
+    background = np.zeros(region.shape[0], dtype=bool)
+    for color in geometry.empty_colors:
+        background |= (region == np.array(color, dtype=np.uint8)).all(axis=1)
+    index = np.flatnonzero(keep & ~background)
+    if index.size < DRAWING_MIN_FRACTION * int(keep.sum()):
+        return None
+    rgb = np.ascontiguousarray(region[index])
+    packed = (rgb[:, 0].astype(np.uint32) << 16) | (rgb[:, 1].astype(np.uint32) << 8) | rgb[:, 2]
+    if np.unique(packed).size < DRAWING_MIN_COLORS:
+        return None
+    return _make_drawing(size, index, rgb)
+
+
+@lru_cache(maxsize=4096)
+def _decode_cached(blob):
+    if not isinstance(blob, str) or len(blob) > MAX_DRAWING_BLOB * 2:
+        raise Uncertain("Dessin d'icône illisible.")
+    try:
+        raw = zlib.decompress(base64.b64decode(blob.encode("ascii"), validate=True), bufsize=1 << 16)
+    except (ValueError, zlib.error) as error:
+        raise Uncertain("Dessin d'icône illisible.") from error
+    if len(raw) < 2 or len(raw) > 2 + (1 << 21):
+        raise Uncertain("Dessin d'icône illisible.")
+    size = int.from_bytes(raw[:2], "big")
+    if not 1 <= size <= 1024:
+        raise Uncertain("Dessin d'icône illisible.")
+    nbytes = -(-size * size // 8)
+    mask = np.unpackbits(np.frombuffer(raw, dtype=np.uint8, count=nbytes, offset=2))[:size * size].astype(bool)
+    index = np.flatnonzero(mask)
+    if len(raw) != 2 + nbytes + 3 * index.size or not index.size:
+        raise Uncertain("Dessin d'icône illisible.")
+    rgb = np.frombuffer(raw, dtype=np.uint8, offset=2 + nbytes).reshape(-1, 3).copy()
+    drawing = _make_drawing(size, index, rgb)
+    return drawing
+
+
+def _decode(blob):
+    return _decode_cached(blob)
+
+
+def _blob_ok(blob):
+    try:
+        _decode_cached(blob)
+    except Uncertain:
+        return False
+    return True
+
+
+def _drawing_matches(drawing, region):
+    """Vrai si tous les pixels d'objet du dessin sont égaux à ceux de ``region`` (``size*size`` x 3)."""
+    if region.shape[0] != drawing.size * drawing.size:
+        return False
+    head = drawing.index[::max(1, drawing.index.size // 16)]  # rejet rapide sur un échantillon
+    if not (region[head] == drawing.rgb[::max(1, drawing.index.size // 16)]).all():
+        return False
+    return bool((region[drawing.index] == drawing.rgb).all())
+
+
+def _nested(first, second):
+    """Vrai si les pixels d'objet de l'un des deux dessins sont inclus dans ceux de l'autre avec les mêmes couleurs
+    (le plus petit se retrouverait dans tout rendu du plus grand : il ne distingue plus l'objet)."""
+    if first.size != second.size:
+        return False
+    small, big = (first, second) if first.index.size <= second.index.size else (second, first)
+    position = np.searchsorted(big.index, small.index)
+    position[position >= big.index.size] = big.index.size - 1
+    return bool((big.index[position] == small.index).all() and (big.rgb[position] == small.rgb).all())
+
+
+# ---------------------------------------------------------------------------------------------------
 # Calibration
 # ---------------------------------------------------------------------------------------------------
 
@@ -210,6 +332,10 @@ class IconCalibration:
     geometry_key: str
     items: Mapping[str, str]
     collisions: frozenset[str] = frozenset()
+    # Ajout additif : dessins appris dans un menu (``empreinte du dessin -> (objet, dessin encodé)``) et dessins en
+    # collision (même dessin pour deux objets, ou dessin contenu dans celui d'un autre objet) : jamais utilisables.
+    drawings: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    drawing_collisions: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if (not isinstance(self.profile, str) or not re.fullmatch(r"[0-9a-f]{16}", self.profile)
@@ -223,8 +349,19 @@ class IconCalibration:
                 or any(not isinstance(k, str) or not PRINT.fullmatch(k) for k in collisions)
                 or collisions & items.keys()):
             raise Uncertain("Calibration d'icônes invalide : entrées.")
+        drawings = {k: (v[0], v[1]) for k, v in dict(self.drawings).items()}
+        poisoned = dict(self.drawing_collisions)
+        if (len(drawings) + len(poisoned) > MAX_DRAWINGS
+                or any(not isinstance(k, str) or not PRINT.fullmatch(k) or not isinstance(v, tuple) or len(v) != 2
+                       or not isinstance(v[0], str) or not ITEM_ID.fullmatch(v[0]) or not _blob_ok(v[1])
+                       for k, v in drawings.items())
+                or any(not isinstance(k, str) or not PRINT.fullmatch(k) or not _blob_ok(v) for k, v in poisoned.items())
+                or drawings.keys() & poisoned.keys()):
+            raise Uncertain("Calibration d'icônes invalide : dessins.")
         object.__setattr__(self, "items", MappingProxyType(items))
         object.__setattr__(self, "collisions", collisions)
+        object.__setattr__(self, "drawings", MappingProxyType(drawings))
+        object.__setattr__(self, "drawing_collisions", MappingProxyType(poisoned))
 
     @classmethod
     def empty(cls, profile, geometry):
@@ -255,26 +392,90 @@ class IconCalibration:
             return self
         if known is not None:
             items = {k: v for k, v in self.items.items() if k != exact}
-            return IconCalibration(self.profile, self.scale, self.geometry_key, items, self.collisions | {exact})
-        return IconCalibration(self.profile, self.scale, self.geometry_key, {**self.items, exact: item},
-                               self.collisions)
+            return dataclasses.replace(self, items=items, collisions=self.collisions | {exact})
+        return dataclasses.replace(self, items={**self.items, exact: item})
+
+    def with_drawing(self, item, drawing):
+        """Nouvelle calibration qui mémorise le dessin ``drawing`` (``IconDrawing``) de ``item`` ; ``self`` s'il est
+        déjà connu, refusé (``item`` hors format, dessin trop pauvre) ou si l'objet a déjà ``DRAWINGS_PER_ITEM``
+        dessins distincts. Deux dessins différents d'un même objet sont gardés tous les deux (chacun se compare
+        exactement). Un même dessin pour deux objets, ou un dessin dont les pixels d'objet sont inclus, à couleurs
+        égales, dans ceux d'un autre objet (ou l'inverse), est une collision : les deux dessins deviennent
+        inutilisables pour toujours."""
+        if not isinstance(drawing, IconDrawing) or not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+            return self
+        digest = drawing.digest
+        if digest in self.drawing_collisions:
+            return self
+        known = self.drawings.get(digest)
+        if known is not None:
+            if known[0] == item:
+                return self
+            return self._poison({digest: known[1]})
+        if sum(1 for owner, _ in self.drawings.values() if owner == item) >= DRAWINGS_PER_ITEM:
+            return self
+        nested = {key: blob for key, (owner, blob) in self.drawings.items()
+                  if owner != item and _nested(drawing, _decode(blob))}
+        calibration = dataclasses.replace(self, drawings={**self.drawings, digest: (item, drawing.encoded)})
+        if nested:
+            calibration = calibration._poison({digest: drawing.encoded, **nested})
+        return calibration
+
+    def _poison(self, entries):
+        drawings = {k: v for k, v in self.drawings.items() if k not in entries}
+        return dataclasses.replace(self, drawings=drawings, drawing_collisions={**self.drawing_collisions, **entries})
+
+    def identify_drawing(self, frame, rect, geometry):
+        """``(objet, motif)`` d'une case lue **sans connaître son fond** : seuls les pixels d'objet des dessins appris
+        sont comparés (exactement), le reste de la case est ignoré. ``(None, motif)`` sauf si exactement un objet
+        a un dessin appris dont tous les pixels sont égaux à ceux de la case, hors zones neutralisées. Jamais deviné :
+        aucun dessin, plusieurs objets, ou un dessin en collision qui correspond aussi => ``None``."""
+        if not frame_ok(frame) or not isinstance(rect, Rect) or not rect.within(frame.width, frame.height):
+            return None, "trame ou région invalide"
+        if rect.width != geometry.icon_px or rect.height != geometry.icon_px:
+            return None, "la région n'a pas la taille de l'icône à cette échelle"
+        if not self.drawings and not self.drawing_collisions:
+            return None, "aucun dessin d'objet appris"
+        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+        region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right].reshape(-1, 3)
+        items = set()
+        for item, blob in self.drawings.values():
+            if _drawing_matches(_decode(blob), region):
+                items.add(item)
+        if any(_drawing_matches(_decode(blob), region) for blob in self.drawing_collisions.values()):
+            return None, "dessin en collision : objet indécidable"
+        if not items:
+            return None, "dessin jamais appris"
+        if len(items) > 1:
+            return None, "dessins de plusieurs objets compatibles : objet indécidable"
+        return next(iter(items)), "dessin exact de l'objet (calibration)"
 
     def to_dict(self):
-        return {"format": CALIBRATION_FORMAT, "algorithm": ALGORITHM, "profile": self.profile, "scale": self.scale,
+        data = {"format": CALIBRATION_FORMAT, "algorithm": ALGORITHM, "profile": self.profile, "scale": self.scale,
                 "geometry": self.geometry_key, "items": dict(sorted(self.items.items())),
                 "collisions": sorted(self.collisions)}
+        if self.drawings or self.drawing_collisions:  # clés additives : absentes d'une calibration sans dessins
+            data["drawings"] = {k: [v[0], v[1]] for k, v in sorted(self.drawings.items())}
+            data["drawing_collisions"] = dict(sorted(self.drawing_collisions.items()))
+        return data
 
     @classmethod
     def from_dict(cls, data):
         """Lecture stricte : format, algorithme, clés et valeurs exacts, sinon ``Uncertain`` (jamais réparé)."""
         keys = {"format", "algorithm", "profile", "scale", "geometry", "items", "collisions"}
-        if not isinstance(data, dict) or set(data) != keys:
+        extra = {"drawings", "drawing_collisions"}
+        if not isinstance(data, dict) or not keys <= set(data) <= keys | extra:
             raise Uncertain("Calibration d'icônes : structure inattendue.")
         if type(data["format"]) is not int or data["format"] != CALIBRATION_FORMAT or data["algorithm"] != ALGORITHM:
             raise Uncertain("Calibration d'icônes : format ou algorithme non pris en charge.")
         if not isinstance(data["items"], dict) or not isinstance(data["collisions"], list):
             raise Uncertain("Calibration d'icônes : entrées de type inattendu.")
-        return cls(data["profile"], data["scale"], data["geometry"], data["items"], frozenset(data["collisions"]))
+        drawings, poisoned = data.get("drawings", {}), data.get("drawing_collisions", {})
+        if (not isinstance(drawings, dict) or not isinstance(poisoned, dict)
+                or any(not isinstance(v, list) or len(v) != 2 for v in drawings.values())):
+            raise Uncertain("Calibration d'icônes : dessins de type inattendu.")
+        return cls(data["profile"], data["scale"], data["geometry"], data["items"], frozenset(data["collisions"]),
+                   {k: (v[0], v[1]) for k, v in drawings.items()}, poisoned)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -309,6 +510,23 @@ class FingerprintIconReader:
         except Uncertain as error:
             return Field.unknown(Quality.UNREADABLE, captured_at, str(error))
         return self.identify_print(icon, captured_at)
+
+    def identify_drawing(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
+        """Objet d'une case lue sur un fond **inconnu** (barre rapide en vue de jeu) par son seul dessin appris
+        dans un menu (``IconCalibration.identify_drawing``). Jamais vide : une case de fond seul n'est pas décidée
+        ici. Inconnu (``UNREADABLE``, motif explicite) sauf si exactement un objet correspond."""
+        item, why = self.calibration.identify_drawing(frame, rect, self.geometry)
+        if item is None:
+            return Field.unknown(Quality.UNREADABLE, captured_at, why)
+        return Field.valid(item, Source.SCREEN, ICON_CONFIDENCE, captured_at, why)
+
+    def with_drawings(self, drawings):
+        """Calibration enrichie des dessins ``(objet, IconDrawing)`` lus dans un menu, ``None`` si rien ne change :
+        l'appelant l'adopte (``with_calibration``) et la persiste."""
+        enriched = self.calibration
+        for item, drawing in drawings:
+            enriched = enriched.with_drawing(item, drawing)
+        return None if enriched is self.calibration else enriched
 
     def identify_print(self, icon, captured_at):
         if icon.empty:
