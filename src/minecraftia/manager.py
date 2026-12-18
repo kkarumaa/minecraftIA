@@ -17,6 +17,7 @@ from .block_map import (
     facts_from_result,
     facts_from_terrain,
     is_proven,
+    newly_doubtful,
 )
 from .build_plan import plan_build, validate_template
 from .collect_drops import request_from_break
@@ -289,17 +290,25 @@ class ManagedSession(SubMissionMixin):
             if not isinstance(cells, dict) or not cells or latest is None:
                 return 0
             if getattr(self, "_walked_source", None) is not terrain:  # nouvelle carte : tout est nouveau
-                self._walked_source, self._walked_mark = terrain, None
+                self._walked_source, self._walked_mark, self._walked_doubts = terrain, None, {}
             entries = facts_from_terrain(cells, self._walked_mark)
-            if not entries:
+            # Case devenue douteuse sur la carte du terrain (``observed_at`` inchangé) : la preuve de la carte des
+            # blocs tombe (même règle qu'un vide traversé contre un bloc plein, QV1).
+            doubts = newly_doubtful(cells, self._walked_doubts)
+            if not entries and not doubts:
                 return 0
-            box = ([min(e[0][a] for e in entries) for a in range(3)], [max(e[0][a] for e in entries) for a in range(3)])
+            touched = [entry[0] for entry in entries] + list(doubts)
+            box = ([min(c[a] for c in touched) for a in range(3)], [max(c[a] for c in touched) for a in range(3)])
             known = self.memory.load_block_map(*self.scope, box=box)
             for cell, state, block, at in sorted(entries, key=lambda entry: entry[3]):
                 known.record(cell, state, block, proof="walked", source="terrain", session_id=latest.session_id,
                              at=at)
+            for cell in doubts:
+                known.invalidate(cell)
             self.memory.save_block_facts(*self.scope, known.take_changes())
-            self._walked_mark = max(entry[3] for entry in entries)
+            if entries:
+                self._walked_mark = max(entry[3] for entry in entries)
+            self._walked_doubts.update(doubts)
             return len(entries)
         except Exception:  # noqa: BLE001 - la carte des blocs ne bloque jamais une lecture ni une action
             return 0

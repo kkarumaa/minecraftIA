@@ -308,6 +308,22 @@ def facts_from_terrain(cells, since=None, *, limit=MAX_TERRAIN_SYNC):
     return out[:limit]
 
 
+def newly_doubtful(cells, seen):
+    """QV2 : cases de la carte du terrain devenues douteuses depuis la dernière copie. Une observation douteuse (vide
+    traversé contre un bloc connu) incrémente ``contradictions`` **sans** changer ``observed_at`` : le repère de
+    ``facts_from_terrain`` ne la voit pas. ``seen`` : ``{case: contradictions déjà vues}``. Rend ``{case: compte}``
+    pour les cases dont le compte a augmenté."""
+    out = {}
+    for cell, known in cells.items():
+        count = getattr(known, "contradictions", 0)
+        if type(count) is int and count > seen.get(cell, 0):
+            try:
+                out[cell_key(cell)] = count
+            except Uncertain:
+                continue
+    return out
+
+
 def facts_from_observation(observation, at=None):
     """Fait du bloc visé d'une observation complète en vue de jeu (``targeted``) : plein, identifiant des stations
     seulement (``target_type``). Accepte une ``Observation`` ou sa forme publiée ; ``[]`` sans bloc visé."""

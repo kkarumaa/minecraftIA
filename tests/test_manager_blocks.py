@@ -251,6 +251,13 @@ class ManagedBlocksTests(ManagerCase):
             fact = self.fact(session)
             self.assertEqual((fact["proof"], fact["source"], fact["proven"]), ("walked", "terrain", False))
             self.assertEqual(len(terrain.take_changes()), 1)  # la carte du terrain n'a pas été vidée
+            # Case devenue douteuse (``observed_at`` inchangé) : la preuve de la carte des blocs tombe.
+            self.place(session, "p1")
+            self.assertTrue(self.fact(session)["proven"])
+            terrain.observe(tuple(CELL), "empty", None, 0.0, "probe")  # vide traversé contre le bloc connu
+            session.sync_walked_blocks()
+            fact = self.fact(session)
+            self.assertEqual((fact["invalidated"], fact["proven"]), (True, False))
         finally:
             del self.engine.backend.terrain
 
