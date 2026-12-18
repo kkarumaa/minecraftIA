@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Déplacement sur relief et recherche de ressources (E6.D), simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier, lancé par la session principale ; deux lots délégués (Opus, worktrees séparés, fichiers disjoints) : A relief, eau et obstacles ; B exploration et but `find`.
+- **Objectif de la session** — Rendre le déplacement prêt pour un monde naturel sans Minecraft, et permettre à la manageuse de demander de trouver une ressource.
+- **Réalisé** — `d6d5d87` (lot A) : chute bornée `MAX_DROP` = 2 (`step_segment` descend de 1 à 2 blocs, refus `drop_too_high`, `drop_unproven`), blocs partiels (`PARTIAL_HEIGHTS` : tapis, lit franchis ; dalle et neige `unknown`, accroupi), blocs dangereux (`HAZARD_BLOCKS`, issue `hazard`, refus `hazard_on_path`), issue `kept` de `TerrainMap.observe`, repli borné de l'approche (`MAX_APPROACH_SETBACKS`, `MAX_APPROACH_MOVES`), itinéraires jusqu'à 64 colonnes, clé facultative `start_anywhere` (DP7). `b80a7ea` (lot B) : `explore.py`, capacité interne `scan_area`, but `find` (`parse_goal`, `FindRun`, `delegate`, schéma MCP), fluide visé lu en ajout (`F3Reading.target_fluid`). Intégration : textes du catalogue interne, docs ([deplacement.md](../deplacement.md), [manager.md](../manager.md), README `start_anywhere`), procédure d'essai [10.101](../execution-ecran.md#10101-procédure-dessai-en-jeu-du-déplacement-sur-terrain-naturel-à-jouer-sur-main), fusion de `main` (conflits additifs avec `inspect_block` résolus en gardant les deux).
+- **Changements d'interface (ajouts seulement)** — Protocole v1 : but `{"kind":"find","resource","radius"?,"seconds"?}` de `delegate`, rapport `found` / `not_found` (`evidence.found`, `coverage`, `matched_by`). Configuration : clé facultative `start_anywhere` (hors `asdict(config)`). Capacités internes : `scan_area` ; `step_segment` admet une descente de 2 blocs. Carte du terrain : issues `hazard` (`classify`) et `kept` (`observe`), aucun changement de schéma de la mémoire (version 4 inchangée). Lecture F3 : champ facultatif `target_fluid`.
+- **Vérifications** — Simulation seulement, après fusion de `main` : ruff propre, pytest vert sauf l'échec connu propre aux copies de travail (`test_client_profile`, fins de ligne CRLF), compileall et pip check OK, `git diff --check` propre. Aucun essai en jeu (consigne du chantier).
+- **Décisions** — Techniques courantes du chef de chantier (constantes prudentes, clé DP7 facultative) ; questions au joueur dans etat.md.
+- **Non terminé / blocages** — Tout reste à qualifier en jeu ; il faut un monde de qualification avec relief (question au joueur).
+- **Passation** — Répondre aux questions « Déplacement sur terrain naturel » d'etat.md, préparer le monde avec relief, puis jouer la procédure 10.101 sur `main`.
+
 ## 2026-12-18 — Vérification des constructions (E12), simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier, lancé par la session principale ; trois lots délégués dans la même copie de travail, fichiers disjoints : A carte, mémoire, critères, opérations (Opus), B plan de construction (Sonnet), C capacité `inspect_block` (Sonnet).

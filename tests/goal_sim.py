@@ -324,7 +324,7 @@ class SimGoalEnv(ScreenGoalEnv):
         return Inventory(sim.station[0], (), tuple(sim.player))
 
 
-def test_config():
+def find_config():
     config = Config.load(ROOT / "config.example.json")
     return dataclasses.replace(config, crafting_tables=(TABLE,), furnaces=(FURNACE,))
 
@@ -334,7 +334,7 @@ class Rig:
     sur les mêmes ``sim`` et ``database`` représente un redémarrage du serveur (le jeu, lui, continue)."""
 
     def __init__(self, database, clock, sim=None, *, config=None, **world):
-        self.config = config or test_config()
+        self.config = config or find_config()
         self.clock = clock
         self.sim = sim if sim is not None else StationSimulation(self.config, clock, **world)
         self.engine = Engine(self.config, self.sim)

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from explore_fixtures import OAK, STONE, TAGS, VoxelWorld, scan_duration, scan_into, tags_of
-from goal_sim import FindSimulation, test_config
+from goal_sim import FindSimulation, find_config
 from minecraftia.engine import Stopped
 from minecraftia.explore import DEFAULT_YAW_STEP, MAX_FIND_MOVES, parse_find_goal
 from minecraftia.goals import FindRun, Outcome, parse_goal, run_goal
@@ -295,7 +295,7 @@ class DelegateFindTests(Fixture, unittest.TestCase):
     KIND = "json"
 
     def rig_with(self, voxels):
-        config = test_config()
+        config = find_config()
         return self.rig(sim=FindSimulation(config, self.clock, voxels=voxels, tags=TAGS), config=config)
 
     def test_a_find_goal_is_accepted_and_reports_the_block_found(self):
