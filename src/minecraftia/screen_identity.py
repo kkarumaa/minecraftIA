@@ -122,6 +122,19 @@ class CompositeIconReader:
     def fingerprint(self, frame, rect):
         return fingerprint_icon(frame, rect, self.geometry)
 
+    def identify_drawing(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
+        """Objet d'une case sur fond inconnu (barre rapide en vue de jeu) d'après son dessin appris dans un menu, sinon
+        inconnu. Ne sert qu'à cette lecture : ``identify`` (menus) reste inchangé."""
+        if self.learned is None or not hasattr(self.learned, "identify_drawing"):
+            return Field.unknown(Quality.UNREADABLE, captured_at, "aucun dessin d'objet appris")
+        return self.learned.identify_drawing(frame, rect, captured_at=captured_at)
+
+    def with_drawings(self, drawings):
+        """Calibration enrichie des dessins lus dans un menu, ``None`` si rien ne change ou sans empreintes."""
+        if self.learned is None or not hasattr(self.learned, "with_drawings"):
+            return None
+        return self.learned.with_drawings(drawings)
+
     def held(self):
         """Lecteur de la pile portée par le curseur (fond inconnu : seuls les texels opaques comptent) ; sans
         gabarits, ce lecteur lui-même."""

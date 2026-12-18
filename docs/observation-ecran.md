@@ -469,6 +469,16 @@ Refus **sans entrée** (`code: precondition`), sans nouvelle tentative automatiq
 
 Remarque de conception : quelle que soit l'option, la **validation de format et le recoupement** (sections 1.5 et 2.2) restent en code déterministe. Une lecture B ne contourne jamais ces contrôles.
 
+### Dessin de l'objet (lecture de la barre rapide en vue de jeu)
+
+Le fond de la barre est translucide : l'empreinte exacte (A3), prise sur le gris uni des menus, ne correspond jamais à un bloc rendu en 3D vu sur le monde. La calibration mémorise donc aussi, **en ajout** (clés `drawings` et `drawing_collisions`, absentes d'une calibration sans dessins ; les anciennes se chargent, même clé de profil, d'échelle et de géométrie), le **dessin** de chaque objet : les pixels de la région d'icône qui diffèrent du fond uni connu du menu (`IconGeometry.empty_colors`), hors zones neutralisées, avec leurs couleurs exactes (zlib puis base64).
+
+- **Apprentissage** : `read_screen` expose (`ScreenRead.drawings`) le dessin de chaque case d'un menu dont l'objet est identifié valablement (gabarit, empreinte apprise ; l'apprentissage par survol y conduit à la lecture suivante), curseur vide, cadre vérifié, lecture cohérente. `ScreenObserver` l'enregistre (écriture atomique, seulement si un dessin est nouveau ; un échec d'écriture n'affecte pas la lecture). Un reflet d'enchantement n'est jamais identifié dans un menu, donc jamais appris. Le chemin des menus (gabarits et empreintes) est inchangé.
+- **Seuils** : un dessin n'est utilisé que s'il couvre au moins `DRAWING_MIN_FRACTION` (25 %) des pixels conservés de l'icône et compte au moins `DRAWING_MIN_COLORS` (3) couleurs ; une case de fond seul n'est jamais un objet.
+- **Identification** (`identify_drawing`, barre seulement) : tous les pixels d'objet d'un dessin appris doivent être égaux ; **exactement un objet** doit correspondre, sinon `unreadable` avec motif (dessin jamais appris, plusieurs objets, collision). Un même objet garde jusqu'à `DRAWINGS_PER_ITEM` (4) dessins distincts (chacun se compare exactement) ; les suivants sont refusés.
+- **Collisions** : un même dessin pour deux objets est inutilisable pour toujours ; il en va de même de deux dessins d'objets différents dont les pixels d'un dessin sont inclus, à couleurs égales, dans ceux de l'autre (ils se confondraient). Un dessin en collision qui correspond rend la case illisible.
+- **Limite** : un objet jamais appris dans un menu n'est pas couvert ; un autre objet jamais vu dont le rendu contiendrait exactement tous les pixels d'un dessin appris serait pris pour lui (le seuil de 25 % et de 3 couleurs rend ce cas improbable pour un bloc rendu, non exclu). Les objets plats ne sont pas identifiés par gabarit en vue de jeu. **À qualifier en jeu.**
+
 ## 7. Plan de tests
 
 Toutes les trames sont **générées par du code** (`tests/screen_fixtures.py`, sans fichier binaire) avec une **police et un thème fictifs** : aucun actif Minecraft n'entre dans le dépôt. Coordonnées et noms de monde fictifs. Chaque cas suit le style `unittest` existant (`test_forge_observation.py`).
