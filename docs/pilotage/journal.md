@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Chantier « Poser des blocs » (E6.P, E6.B)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, même copie de travail, fichiers séparés) : plan de poses (`place_blocks`), QP2b (forme réelle des appuis partiels).
+- **Objectif de la session** — Rendre `place_block` prêt pour la qualification en jeu, sans Minecraft.
+- **Réalisé** — Solution B (dessin des icônes, `7b63015`, lot de la session de reprise) fusionnée puis branchée sur `place_block` (`tests/test_place_held_drawing.py`). `323cc5f` : la réconciliation d'une pose garde l'objet tenu lu avant l'impulsion et exige la même case. `d662fa4` : but `place_blocks` (`src/minecraftia/place_plan.py`, `goals`, `sub_missions`, schéma MCP) et champ additif `detail_code` des refus du moteur. `e00e6e9` : QP2b, `src/minecraftia/block_shapes.py`, propriétés du bloc visé lues dans F3 (`target_state`, interne), géométrie sur boîtes réelles, suivi propre à la pose. Procédure d'essai [10.103](../execution-ecran.md#10103-procédure-à-jouer-sur-main--refaire-la-pose-10100-avec-le-dessin-des-icônes). Fusion de `main` (`49fcc27`) : conflits résolus en gardant les deux côtés (buts `harvest`/`find`/`place_blocks`, champs `target_fluid` puis `target_state` de `F3Reading`, schéma MCP), procédure renumérotée 10.103.
+- **Résultat de `place_block` pour le chantier « Vérification des constructions »** (ajouts seulement) : réponse refusée avec `detail_code` ; compte rendu du but `place_blocks` : `evidence.placed` (`index`, `target`, `item`, `support`, `face`, `sneaked`), `evidence.failed_at`, `evidence.remaining`, `evidence.total`, `skipped` ; le champ `place` existant est inchangé.
+- **Vérifications** — Simulation seulement, sur `49fcc27` : ruff propre, pytest 3436 réussis (28 ignorés), 1 échec propre aux worktrees (`test_client_profile`, déjà constaté), compileall OK, pip check OK, `git diff --check` propre. Aucune entrée envoyée à Minecraft.
+- **Décisions** — Techniques, voir etat.md (`detail_code`, `place_blocks`, QP2b appliquée avec refus `support_shape_unknown`).
+- **Non terminé / blocages** — Procédure 10.103 à jouer sur `main` ; formes partielles et couleur de `true` à mesurer ; écart constaté : le schéma MCP ne listait pas `collect_drops` (corrigé par le chantier cassage dans `main`).
+- **Passation** — Jouer 10.103 avec l'accord du joueur, en commençant par l'apprentissage du dessin de la bûche (une ouverture de l'inventaire).
+
 ## 2026-12-18 — Chantier « Casser, outils et récolte » (E10)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, worktrees) : A (outil cassé, sable et gravier, blocs de début de partie), B (but `harvest`).
