@@ -58,9 +58,9 @@ def vector(values, size):
     raise Uncertain(f"Il faut {size} nombres finis.")
 
 
-# Rayon maximal de la zone d'une session (blocs) : 20 jusqu'au 2026-12-18, relevé à 64 par décision du joueur (déplacement
-# sur terrain naturel, itinéraires et recherche de ressources jusqu'à ``route.ROUTE_RADIUS``). Toute configuration valide
-# auparavant le reste.
+# Rayon maximal de la zone d'une session (blocs) : 20 jusqu'au 2026-12-18, relevé à 64 par décision du joueur
+# (déplacement sur terrain naturel, itinéraires et recherche de ressources jusqu'à ``route.ROUTE_RADIUS``). Toute
+# configuration valide auparavant le reste.
 MAX_ZONE_RADIUS = 64
 
 
