@@ -1046,6 +1046,7 @@ class ScreenControl:
         self.place_settings = PlaceSettings()
         self.last_place = None
         self._held_seen = {}  # objet tenu lu par numéro de lecture (preuve de la pose en réconciliation)
+        self._place_held_before = None  # (cible, objet, Held) de la dernière pose émise (réconciliation)
         self.last_hotbar = None  # ``{"slot", "previous", "ended_at"}`` du dernier choix de case (lot C)
         self.hotbar_settle = HOTBAR_SETTLE
         self.breaking = breaking  # ``BreakPermissions`` ou ``None`` (lu par ``Engine.permits``)
@@ -1421,6 +1422,9 @@ class ScreenControl:
         self._place_request(action, before)
         self.last_place = None
         self.last_place_report = None
+        # Objet tenu avant la pose, gardé pour la réconciliation d'un effet incertain : la mémoire par numéro de
+        # lecture (``_held_seen``) est bornée et ne survit pas à d'autres lectures ; celle-ci suit l'attente.
+        self._place_held_before = (tuple(action.target), action.item, self.held_item(before))
 
         def press_use(sneak=False):
             # Appui interactif : Sneak (``key.sneak`` du profil) maintenue pendant l'impulsion ; le plan est un seul
@@ -1475,7 +1479,11 @@ class ScreenControl:
         except PlaceRefused as error:
             raise Uncertain(f"Pose non prouvée : {error}") from error
         earlier, held = self.held_item(before), self.held_item(after)
+        kept = getattr(self, "_place_held_before", None)
+        if earlier is None and kept is not None and kept[:2] == (tuple(action.target), action.item):
+            earlier = kept[2]  # objet tenu lu juste avant l'impulsion, gardé avec l'attente
         consumed = (earlier is not None and held is not None and earlier.item == action.item
+                    and (earlier.slot is None or held.slot is None or earlier.slot == held.slot)
                     and earlier.count is not None and (held.count == earlier.count - 1 and held.item == action.item
                                                        or earlier.count == 1 and held.item is None))
         if not (consumed and reading.target_block.ok and reading.target_block.value is not None
