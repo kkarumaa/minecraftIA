@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Confirmation du cassage, essai en jeu 10.99
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet, sans délégation.
+- **Objectif de la session** — Ne plus rendre incertain un cassage dont la bûche est ramassée pendant l’appui, puis refaire l’essai (accord du joueur).
+- **Réalisé** — `b4afd33` : `Engine._observe_after` relit, après `break_block` seulement, une observation refusée pour le seul champ `empty_hands` illisible ou masqué (au plus 4 relectures espacées de 0,25 s, sans entrée, arrêt surveillé) ; tout autre refus inchangé. `tests/test_break_confirm_hands.py`.
+- **Vérifications** — Simulation sur `b4afd33` : ruff propre, unittest 3091 tests OK (2 ignorés), compileall et pip check OK, `git diff --check` propre. En jeu (1.20.6 vanilla, solo, monde restauré, IDENTIQUE, fichier d’arrêt non créé) : [10.99](../execution-ecran.md#1099-bûche-cassée-ramassée-et-apprise).
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Recherche dans les colonnes voisines pas encore vue en jeu.
+- **Passation** — Voir les prochaines étapes d’etat.md.
+
 ## 2026-12-18 — Ramassage dans la colonne du bloc cassé, essai en jeu 10.98
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; un lot délégué (Sonnet, worktree, deux passes).

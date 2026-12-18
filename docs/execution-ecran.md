@@ -1687,3 +1687,14 @@ Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE)
 | 1 | Bloc cassé (`broken`, `target_changed`) en 3,02 s (temps appris), 233 lectures F3, appui relâché. La bûche a roulé **vers** le joueur et a été ramassée pendant l’appui (elle est dans la main, case 1). La réponse globale est pourtant `uncertain` `effect_unverified` : « Champs non validés (unreadable) : empty_hands » — la lecture de confirmation générique exige une main lisible, illisible au moment du ramassage. Ramassage enchaîné non lancé (`break_not_confirmed`), rien appris. `request_reconcile` dans un nouveau processus : effet confirmé, attente levée ; la lecture suivante donne `empty_hands: false`. |
 
 Constat : la confirmation de `break_block` ne doit pas dépendre de `empty_hands` (un ramassage pendant l’appui change la main) ; le champ `break` prouvé suffit. Le ramassage enchaîné et l’apprentissage de l’objet obtenu restent à voir en jeu.
+
+### 10.99 Bûche cassée, ramassée et apprise
+
+Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), `main` à `b4afd33` (relecture bornée de la main illisible à la confirmation du cassage). Même préparation qu’en 10.96, `collect`.
+
+| Essai | Résultat |
+| --- | --- |
+| 1 (`require_drop: false`) | Bloc cassé en 3,03 s (temps appris), 209 lectures F3, appui relâché ; effet **confirmé** (`drop: unknown`). Ramassage enchaîné lancé : référence complète vide lue avant l’appui, mode colonne (un déplacement vers la colonne du bloc), une attente de 1 s, preuve complète finale : gain 1 `oak_log`, `succeeded` `drops_collected`, 14 s de bout en bout. |
+| 2 (`require_drop: true`) | Cassage accepté sans refus : `drop: expected`, `expected_drop: minecraft:oak_log` (appris à l’essai 1). Cassé en 3,33 s, effet confirmé, ramassage enchaîné `succeeded` `drops_collected`, gain 1 `oak_log`. |
+
+Constat : le cycle casser → ramasser → apprendre est vérifié en jeu sur la bûche à main nue. Non observé ici : le nombre de relectures de la main (non journalisé), la recherche dans les colonnes voisines (l’objet était dans la colonne du bloc).
