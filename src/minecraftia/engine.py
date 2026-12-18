@@ -27,7 +27,8 @@ RULES = {
     "walk": ("Avancer brièvement dans la vue de jeu.", {"ms": integer(50, 120)}),
     "look": ("Ajuster brièvement la caméra.", {"dx": integer(-12, 12), "dy": integer(-12, 12)}),
     "navigate": ("Faire un pas vers un bloc connu sur le trajet dégagé du backend.", {"target": BLOCK}),
-    "target": ("Viser un bloc connu et à portée.", {"target": BLOCK}),
+    "target": ("Viser un bloc connu et à portée. Avec la clé de session breaking, aussi un bloc cassable autorisé "
+               "(son identifiant est vérifié ensuite par break_block).", {"target": BLOCK}),
     "open": ("Ouvrir le coffre (de jour), l'établi ou le four autorisé effectivement visé.", {}),
     "close": ("Quitter le coffre, l'établi ou le four avec le curseur vide.", {}),
     "sleep": ("Utiliser de nuit le lit autorisé et effectivement visé.", {}),
@@ -58,8 +59,11 @@ ACTION_EVIDENCE = {
              "Position stable, variation des angles dans le sens demandé."),
     "navigate": ("Bloc autorisé (coffre, lit, établi, four), trajet dégagé et marge du pas. Un coffre exige le jour.",
                  "Un pas horizontal d’au plus un bloc dans la direction du bloc, dans la zone."),
-    "target": ("Bloc autorisé (coffre, lit, établi, four) à portée en vue de jeu. Un coffre exige le jour.",
-               "Position stable, coordonnées et type du bloc visé confirmés."),
+    "target": ("Bloc autorisé (coffre, lit, établi, four) à portée en vue de jeu. Un coffre exige le jour. Avec la "
+               "clé breaking (docs/monde-recolter.md) : aussi un bloc permis par la zone et la permission de cassage "
+               "(jamais une station), œil à au plus la portée du cassage du centre du bloc.",
+               "Position stable, coordonnées et type du bloc visé confirmés. Bloc cassable : coordonnées seules (le "
+               "type n'est pas une station ; break_block vérifie l'identifiant lu par F3)."),
     "open": ("Vue de jeu, mains vides et bloc autorisé effectivement visé à portée, relu par F3 (coffre, de jour ; "
              "établi ou four déclarés).",
              "Position et caméra stables, menu du même coffre, ou menu d'établi ou de four reconnu."),
@@ -473,11 +477,29 @@ def plan_break_block(state, args, breaking, block_tags):
     return Action("break_block", target=target, item=args["block"], seconds=0.0, collect=args.get("collect") is True)
 
 
-def plan_observed(config, state, name, args, opened=None, *, breaking=None, block_tags=None):
+def plan_target_breakable(reading, target, breaking, reach=None):
+    """Visée d'un bloc **cassable** (ajout, docs/monde-recolter.md) : bloc non déclaré, permis par la partie spatiale
+    des permissions de cassage (zone, ``area`` ou ``radius``, jamais une station), œil à au plus ``reach`` (portée du
+    cassage) du centre. Le type n'est pas vérifié à la visée : ``break_block`` vérifie l'identifiant lu ensuite."""
+    from .harvest import BLOCK_KIND, DEFAULT_REACH, eye_distance, place_permitted
+
+    if reading.screen != "jeu" or reading.position is None:
+        raise Uncertain("Ce bloc ne peut pas être approché ou visé dans ce contexte.")
+    allowed, code = place_permitted(breaking, target)
+    if not allowed:
+        raise Uncertain(f"not_permitted : bloc non cassable dans cette session ({code}).")
+    reach = DEFAULT_REACH if reach is None else reach
+    distance = eye_distance(reading.position, target)
+    if distance > reach:
+        raise Uncertain(f"out_of_reach : bloc hors de portée ({distance:.2f} > {reach}).")
+    return Action("target", target=target, kind=BLOCK_KIND)
+
+
+def plan_observed(config, state, name, args, opened=None, *, breaking=None, block_tags=None, reach=None):
     """Action planifiée pour ``name`` d'après ``state``. ``opened`` : ``(type, bloc)`` de l'établi ou du four ouvert
     **par le moteur** (``Engine.opened``), exigé par les capacités internes ``craft``, ``smelt`` et ``collect``.
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
-    ``break_block``."""
+    ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
     check_state(config, reading)
     if (state.metadata or {}).get("focused") is False:
@@ -512,6 +534,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     if name in {"navigate", "target"}:
         target = tuple(args["target"])
         kind = "bed" if target == config.bed else station_kind(config, target)
+        if name == "target" and kind is None and breaking is not None:
+            return plan_target_breakable(reading, target, breaking, reach)
         if (reading.screen != "jeu" or kind is None
                 or config.require_day and reading.phase != "jour" and kind == "chest"):
             raise Uncertain("Ce bloc ne peut pas être approché ou visé dans ce contexte.")
@@ -620,7 +644,8 @@ def verify_observed(config, before, after, action):
             raise Uncertain("Le pas observé ne correspond pas au trajet prévu.")
     elif action.label == "target":
         expected = "bed" if action.target == config.bed else station_kind(config, action.target)
-        if (new.screen != "jeu" or new.target != action.target or after.target_type != expected
+        typed = action.kind != "breakable"  # bloc cassable : coordonnées seules, break_block vérifie l'identifiant
+        if (new.screen != "jeu" or new.target != action.target or typed and after.target_type != expected
                 or math.dist(old.position, new.position) > POSITION_ERROR):
             raise Uncertain("La cible attendue n’est pas confirmée.")
     elif action.label == "place_block":
@@ -741,8 +766,10 @@ class Engine:
         if name == "place_block":
             return getattr(self.backend, "placing", None) is not None
         if name in {"target", "navigate"}:
-            return (self.config.bed is not None or bool(self.config.chests or self.config.crafting_tables
-                                                        or self.config.furnaces))
+            declared = (self.config.bed is not None or bool(self.config.chests or self.config.crafting_tables
+                                                            or self.config.furnaces))
+            # ``target`` vise aussi un bloc cassable quand la session autorise le cassage (docs/monde-recolter.md).
+            return declared or name == "target" and getattr(self.backend, "breaking", None) is not None
         return True
 
     def internal_capabilities(self):
@@ -929,7 +956,8 @@ class Engine:
                 raise Uncertain("L’état a changé depuis la proposition.")
             action = plan_observed(self.config, before, name, parameters(name, args), self.opened,
                                    breaking=getattr(self.backend, "breaking", None),
-                                   block_tags=getattr(self.backend, "block_tags", None))
+                                   block_tags=getattr(self.backend, "block_tags", None),
+                                   reach=getattr(getattr(self.backend, "break_limits", None), "reach", None))
             validate = getattr(self.backend, "validate", None)
             if validate is not None:
                 validate(action, before)

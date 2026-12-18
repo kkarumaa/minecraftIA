@@ -156,6 +156,30 @@ class ScreenGoalEnv:
         learn = getattr(self.control, "learn_drop", None)
         return learn(at, gain, nothing=nothing) if callable(learn) else None
 
+    # -- récolte (docs/monde-recolter.md) ------------------------------------------------------------------
+
+    @property
+    def breaking(self):
+        """Permissions de cassage de la session (``BreakPermissions``), ou ``None`` : aucun cassage permis."""
+        return getattr(self.control, "breaking", None)
+
+    @property
+    def block_tags(self):
+        """``(bloc, tag) -> bool | None`` des tags du client (permissions par tag), ou ``None``."""
+        return getattr(self.control, "block_tags", None)
+
+    @property
+    def break_reach(self):
+        """Portée du cassage (œil -> centre du bloc) du backend, ou ``None``."""
+        limits = getattr(self.control, "break_limits", None)
+        return getattr(limits, "reach", None)
+
+    def break_key(self, at):
+        """Clé (version, bloc, objet tenu) du cassage confirmé en ``at`` (``ScreenControl.break_contexts``), ou
+        ``None`` : sert à n'apprendre l'objet obtenu d'une série que si tous ses blocs partagent la même clé."""
+        context = getattr(self.control, "break_contexts", {}).get(tuple(at))
+        return None if context is None else context.get("key")
+
     def learn(self, cells):
         """Borne basse des tailles de pile d'après des cases lues (le coffre lu par le moteur ; les menus d'établi et de
         four sont appris par ``Batch.read_parked``)."""
@@ -199,6 +223,8 @@ class ScreenGoalEnv:
         batch = self.control.last_batch if internal else None
         if batch is not None:
             data["batch"] = batch.to_dict()
+        if isinstance(result.get("break"), dict):  # champ additif ``break`` de ``break_block`` (but ``harvest``)
+            data["break"] = result["break"]
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 

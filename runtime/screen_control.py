@@ -1346,6 +1346,10 @@ class ScreenControl:
         prouve ensuite l'effet par une observation distincte (``verify_observed``)."""
         self._target_request(action, before)
         limits = self.aim_limits
+        # Bloc cassable (docs/monde-recolter.md) : aucun type de station à vérifier ; ``break_block`` vérifiera
+        # l'identifiant lu par F3. La copie rendue à ``aim_at_block`` porte le type attendu, l'observation du moteur
+        # n'est pas modifiée.
+        breakable = action.kind == "breakable"
 
         def look_to(yaw, pitch):
             return self.look_by(to=(yaw, pitch))
@@ -1356,13 +1360,15 @@ class ScreenControl:
 
         def observe():
             seen.append(self.observe())
-            return seen[-1]
+            return replace(seen[-1], target_type=action.kind) if breakable else seen[-1]
         try:
             aimed = aim_at_block(action.target, action.kind, before, observe=observe, look_to=look_to,
                                  tolerance=limits.tolerance, journal=journal)
         except TargetRefused as refusal:
             if refusal.code == "target_obstructed" and seen:
                 self._learn_obstruction(seen[-1].reading)
+            if breakable:  # le motif stable en tête du message : le but ``harvest`` le lit dans la réponse du moteur
+                raise TargetRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
             raise
 
         self._journal("verification", "target", "aimed",
