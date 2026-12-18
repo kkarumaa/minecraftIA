@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Fluidité du cassage (E10)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier « Casser, outils et récolte », sans délégation.
+- **Objectif de la session** — Appliquer la fluidité du cassage acceptée par le joueur, en simulation.
+- **Réalisé** — `bf71d3c` sur la branche `claude/cassage-fluidite` (partie de `main` à `741ee9d`) : objet obtenu inconnu cassé quand même (plus de refus `drop_unknown`), « rien » dès une observation nette (`NOTHING_CONFIRMATIONS` = 1), « rien » appris jamais bloquant (`check_break(..., drop_learned)`, `drop: none` sans ramassage enchaîné) ; `no_drop` réservé aux données du jeu (tags). Tests adaptés (`test_drop_learning.py`, `test_break_start_blocks.py`, `test_block_break_engine.py`), `monde-casser.md` (section « Fluidité du cassage »), procédure 10.102 (étapes 4 et 6), README, `monde-recolter.md`.
+- **Vérifications** — Simulation seulement, sur `59efffc` (après fusion de `main`) : ruff propre, pytest 3530 réussis (28 ignorés), 1 échec propre aux worktrees (`test_client_profile`), compileall, pip check, `git diff --check` propres.
+- **Décisions** — Fluidité du cassage (décision du joueur, etat.md). Interprétation : seules les conclusions **apprises** ne bloquent plus ; un refus fondé sur les tags (fer à la pioche en bois) et l'objet tenu non lu restent des refus.
+- **Non terminé / blocages** — « rien » appris sur une seule observation n'est corrigé que par un ramassage explicite (dette).
+- **Passation** — Jouer la procédure 10.102 sur `main`.
+
 ## 2026-12-18 — Déplacement : rayon de zone 64 et chute de 3 blocs (décisions du joueur)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier déplacement, sans délégation ; branche `claude/deplacement-rayon-chute` partie de `main`.
