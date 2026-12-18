@@ -28,6 +28,7 @@ import screen_fixtures as fx
 from minecraftia.block_tools import BlockTags
 from minecraftia.engine import INTERNAL_RULES, RULES, Engine
 from minecraftia.hotbar import HOTBAR_MENU_OFFSET
+from minecraftia.menu_roles import slot_indices
 from minecraftia.navigation import Action
 from minecraftia.screen_actions import SHEETS, make_planner
 from minecraftia.screen_input import DEFAULT_FIXED_KEYS, InputRefused
@@ -42,6 +43,7 @@ QWERTY = fx.options_profile("options_default_qwerty.txt")
 AZERTY = fx.options_profile("options_azerty_remapped.txt")
 TRUNCATED = fx.options_profile("options_truncated.txt")
 NUMBER_ROW = {slot: 2 + slot for slot in range(9)}
+MAIN = slot_indices(Interface.INVENTORY, "player_main")
 INVENTORY_KEY = dict(QWERTY.key_codes.value)["key.inventory"]
 ESCAPE_KEY = DEFAULT_FIXED_KEYS.code("escape")
 TORCH, SWORD = "minecraft:torch", "minecraft:iron_sword"
@@ -124,6 +126,10 @@ class HoldControl(ScreenControl):
         if self.split_result is not None:
             return self.split_result
         world = self.observer
+        if source >= HOTBAR_MENU_OFFSET:  # rangement d'une case de la barre dans l'inventaire principal
+            slot = source - HOTBAR_MENU_OFFSET
+            world.main[destinations[0]], world.bar[slot] = world.bar[slot], None
+            return SimpleNamespace(status="done", reason="split_done", detail="", clicks=2)
         item, target = world.main.pop(source), destinations[0] - HOTBAR_MENU_OFFSET
         world.bar[target] = item
         return SimpleNamespace(status="done", reason="split_done", detail="", clicks=2)
@@ -186,7 +192,7 @@ class TestDeclaration(HoldCase):
         self.assertNotIn("hold_item", RULES)
         entry, = (e for e in self.engine.internal_capabilities() if e["name"] == "hold_item")
         self.assertEqual(entry["parameters"]["required"], [])
-        self.assertEqual(sorted(entry["parameters"]["properties"]), ["for_block", "item"])
+        self.assertEqual(sorted(entry["parameters"]["properties"]), ["for_block", "free_slot", "item"])
         refused_call = self.engine.propose("hold_item", {"item": TORCH}, self.engine.observe())
         self.assertEqual(refused_call["status"], "refused")
         self.assertNothingPressed()
@@ -395,6 +401,103 @@ class TestThroughTheInventory(HoldCase):
         result = self.hold(item=TORCH)
         self.assertEqual((result["status"], result["code"]), ("uncertain", "effect_unverified"))
         self.assertEqual(self.presses(), [INVENTORY_KEY, ESCAPE_KEY, NUMBER_ROW[1]])
+
+
+class TestFullHotbar(HoldCase):
+    """QB2 : barre pleine. Le moteur refuse ``hotbar_full`` en donnant le contenu des cases ; l'agent local désigne
+    la case à libérer (``free_slot``) et la relance : sa pile est rangée dans l'inventaire principal, vérifiée par
+    lecture."""
+
+    def test_a_full_hotbar_refusal_tells_the_local_agent_the_slots_and_the_way_out(self):
+        self.build(bar=[SWORD] * 9, hidden=range(9), main={14: TORCH})
+        result = self.hold(item=TORCH)
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("hotbar_full", result["reason"])
+        self.assertIn("free_slot", result["reason"])
+        self.assertIn(f"0 {SWORD} ; 1 {SWORD}", result["reason"])
+
+    def test_the_chosen_slot_is_freed_then_the_item_is_selected(self):
+        self.build(bar=[SWORD, "minecraft:dirt"] + [SWORD] * 7, hidden=range(9), main={14: TORCH}, selected=0)
+        result = self.hold(item=TORCH, free_slot=1)
+        self.assertEqual(result["status"], "confirmed", result)
+        first_empty = min(i for i in MAIN if i != 14)
+        self.assertEqual(self.control.splits, [(HOTBAR_MENU_OFFSET + 1, 3, (first_empty,)),
+                                               (14, 3, (HOTBAR_MENU_OFFSET + 1,))])
+        self.assertEqual((self.world.bar[1], self.world.main[first_empty]), (TORCH, "minecraft:dirt"))
+        self.assertEqual((self.world.selected, self.world.view), (1, Interface.WORLD))
+        self.assertEqual(self.presses(), [INVENTORY_KEY, ESCAPE_KEY, NUMBER_ROW[1]])
+        self.assertClean()
+        self.assertIsNone(self.engine.pending)
+
+    def test_the_chosen_slot_is_validated_by_the_engine(self):
+        self.build(bar=[SWORD] * 9, hidden=range(9), main={14: TORCH})
+        for bad in (9, -1, "1", True):
+            with self.subTest(slot=bad):
+                self.assertEqual(self.hold(item=TORCH, free_slot=bad)["status"], "refused")
+        self.assertNothingPressed()
+
+    def test_an_inventory_without_room_refuses_after_closing(self):
+        main = {i: SWORD for i in MAIN}
+        main[14] = TORCH
+        self.build(bar=[SWORD] * 9, hidden=range(9), main=main)
+        result = self.hold(item=TORCH, free_slot=0)
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("inventory_full", result["reason"])
+        self.assertEqual(self.presses(), [INVENTORY_KEY, ESCAPE_KEY])
+        self.assertEqual(self.world.view, Interface.WORLD)
+        self.assertFalse(hasattr(self.control, "splits"))
+        self.assertClean()
+
+    def test_an_unproven_eviction_is_uncertain_and_never_resent(self):
+        self.build(bar=[SWORD] * 9, hidden=range(9), main={14: TORCH})
+        self.control.split_result = SimpleNamespace(status="unresolved", reason="no_proof", detail="", clicks=2)
+        result = self.hold(item=TORCH, free_slot=3)
+        self.assertEqual((result["status"], result["code"]), ("uncertain", "effect_unverified"))
+        self.assertEqual(len(self.control.splits), 1)  # la pile voulue n'est pas déplacée sur un état non prouvé
+        self.assertEqual(self.presses(), [INVENTORY_KEY])
+        self.assertEqual(self.hold(item=TORCH, free_slot=3)["status"], "refused")
+        self.assertEqual(len(self.control.splits), 1)
+        self.assertClean()
+
+    def test_a_carried_stack_is_never_dropped_to_make_room(self):
+        self.build(bar=[SWORD] * 9, hidden=range(9), main={14: TORCH}, carried=True)
+        result = self.hold(item=TORCH, free_slot=0)
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("carried_stack", result["reason"])
+        self.assertFalse(hasattr(self.control, "splits"))
+        self.assertEqual(self.presses(), [INVENTORY_KEY])
+
+
+class TestEmptyHand(HoldCase):
+    """QB3 : main vide active par défaut, jamais pour un bloc incassable ni sans preuve que le bloc donne son objet."""
+
+    HAND = BlockTags(blocks={**TAGS.blocks,
+                             "minecraft:impermeable": frozenset({"minecraft:glass", "minecraft:bedrock"}),
+                             "minecraft:wither_immune": frozenset({"minecraft:bedrock"})}, items={})
+
+    def test_the_default_accepts_the_empty_hand_for_a_block_that_drops_without_a_tool(self):
+        self.build(bar=[SWORD, None] + [SWORD] * 7, tags=self.HAND, selected=0)
+        self.assertTrue(self.control.hold_allow_empty_hand)
+        result = self.hold(for_block="minecraft:glass")
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(self.presses(), [NUMBER_ROW[1]])
+        self.assertEqual(self.world.selected, 1)
+
+    def test_bedrock_is_never_a_hand_block(self):
+        self.build(bar=[SWORD, None] + [SWORD] * 7, tags=self.HAND, selected=0)
+        result = self.hold(for_block="minecraft:bedrock")
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("no_suitable_tool", result["reason"])
+        self.assertNothingPressed()
+
+    def test_a_full_hotbar_with_a_chosen_slot_makes_room_for_the_empty_hand(self):
+        self.build(bar=[SWORD] * 9, hidden=range(9), tags=self.HAND, selected=0)
+        result = self.hold(for_block="minecraft:glass", free_slot=2)
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(self.control.splits[0][0], HOTBAR_MENU_OFFSET + 2)
+        self.assertIsNone(self.world.bar[2])
+        self.assertEqual(self.world.selected, 2)
+        self.assertClean()
 
 
 class TestRealInventoryBench(unittest.TestCase):

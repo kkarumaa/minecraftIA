@@ -29,6 +29,7 @@ from pathlib import Path
 from .navigation import POSITION_ERROR
 from .screen_input import InputRefused
 from .screen_target import EYE_HEIGHT, PITCH_LIMIT
+from .screen_walk import SNEAK_EYE
 from .state import Uncertain, vector
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -215,6 +216,35 @@ def support_admissible(block_id, permission=None):
     return block_id.startswith("minecraft:") and not _non_support_family(block_id)
 
 
+# Appuis **interactifs** (QP2, décision du joueur du 2026-12-18) : un clic droit sur eux ouvre une interface ou agit au
+# lieu de poser ; ils ne servent d'appui qu'accroupi (touche ``key.sneak`` effective maintenue pendant l'impulsion
+# « utiliser »). Seuls les blocs dont la forme est (presque) le cube plein y figurent : la face est calculée contre le
+# cube unité ; coffres (14/16) admis, marge ``face_margin`` ; portes, trappes, portillons, boutons, leviers, panneaux,
+# lits, établis de forge à forme partielle (enclume, meule, tailleur de pierre, table d'enchantement) restent refusés.
+INTERACTIVE_SUPPORT_EXACT = frozenset({
+    "minecraft:chest", "minecraft:trapped_chest", "minecraft:ender_chest", "minecraft:barrel",
+    "minecraft:crafting_table", "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker",
+    "minecraft:dispenser", "minecraft:dropper", "minecraft:note_block", "minecraft:jukebox", "minecraft:loom",
+    "minecraft:fletching_table", "minecraft:smithing_table", "minecraft:cartography_table", "minecraft:crafter",
+    "minecraft:beacon", "minecraft:respawn_anchor", "minecraft:chiseled_bookshelf", "minecraft:shulker_box"})
+INTERACTIVE_SUPPORT_SUFFIXES = ("_shulker_box",)
+
+
+def interactive_support(block_id):
+    """Vrai pour un appui interactif admis accroupi (``INTERACTIVE_SUPPORT_EXACT`` et boîtes de Shulker colorées)."""
+    return isinstance(block_id, str) and (
+        block_id in INTERACTIVE_SUPPORT_EXACT
+        or block_id.startswith("minecraft:") and _path(block_id).endswith(INTERACTIVE_SUPPORT_SUFFIXES))
+
+
+def support_use(block_id, permission=None):
+    """Comment s'appuyer sur ``block_id`` : ``"plain"`` (appui plein non interactif), ``"sneak"`` (appui interactif :
+    accroupi) ou ``None`` (inadmissible)."""
+    if interactive_support(block_id):
+        return "sneak"
+    return "plain" if support_admissible(block_id, permission) else None
+
+
 def is_gravity_block(block_id):
     """Vrai pour un bloc qui tombe (sable, gravier, poudre de béton, enclumes, œuf de dragon, stalactite…)."""
     return isinstance(block_id, str) and (block_id in GRAVITY_EXACT or _path(block_id).endswith(GRAVITY_SUFFIXES))
@@ -240,7 +270,7 @@ def item_block_refusal(item):
 # Autorisation de session (clé ``placing``)
 # --------------------------------------------------------------------------------------------------------------------
 
-ID_PATTERN = re.compile(r"^[a-z0-9_.-]+:[a-z0-9_./-]+$")
+ID_PATTERN = re.compile(r"^#?[a-z0-9_.-]+:[a-z0-9_./-]+$")  # identifiant de bloc ou tag « #espace:chemin » (QP4)
 PLACING_KEYS = ("blocks", "area", "radius", "supports")
 MAX_BLOCKS = 256
 
@@ -289,17 +319,24 @@ class PlacePermission:
         """Vrai si la case est dans ``area`` ou ``radius`` et dans la zone, et n'est pas une station."""
         return self.refusal(target) is None
 
-    def permits_item(self, item):
-        return item in self.blocks
+    def permits_item(self, item, block_tags=None):
+        """``item`` (identifiant du bloc posé) est dans ``blocks`` : identifiant exact, ou membre d'un tag listé
+        (``#espace:chemin``). ``block_tags(bloc, tag) -> bool | None`` (``tag`` sans ``#``, comme pour ``breaking``) :
+        une appartenance inconnue (tags illisibles, tag absent des jars) n'autorise pas."""
+        if item in self.blocks:
+            return True
+        return block_tags is not None and any(
+            entry.startswith("#") and block_tags(item, entry[1:]) is True for entry in self.blocks)
 
 
-def _identifier_list(data, key, required):
+def _identifier_list(data, key, required, tags=False):
     supplied = data.get(key, None if required else [])
     if (not isinstance(supplied, list) or required and not supplied or len(supplied) > MAX_BLOCKS
-            or any(not isinstance(item, str) or not ID_PATTERN.match(item) for item in supplied)):
+            or any(not isinstance(item, str) or not ID_PATTERN.match(item) or item.startswith("#") and not tags
+                   for item in supplied)):
         raise Uncertain(f"placing.{key} doit être une liste "
                         f"{'non vide ' if required else ''}d'au plus {MAX_BLOCKS} identifiants `espace:chemin` "
-                        "(pas de tags dans ce lot).")
+                        "(ou tags « #espace:chemin », résolus par les tags des jars, pour blocks seulement).")
     return frozenset(supplied)
 
 
@@ -322,7 +359,7 @@ def parse_placing(data, zone, stations=()):
     placing = data["placing"]
     if not isinstance(placing, dict) or set(placing) - set(PLACING_KEYS):
         raise Uncertain("placing : objet aux clés admises " + ", ".join(PLACING_KEYS) + ".")
-    blocks = _identifier_list(placing, "blocks", True)
+    blocks = _identifier_list(placing, "blocks", True, tags=True)
     supports = _identifier_list(placing, "supports", False)
     if "area" in placing and "radius" in placing:
         raise Uncertain("placing : indiquer area ou radius, pas les deux.")
@@ -381,6 +418,7 @@ class PlaceSettings:
     proof_interval: float = 0.1  # s entre deux lectures de preuve ; à qualifier
     max_candidates: int = 4  # appuis essayés au plus
     eye_height: float = EYE_HEIGHT  # m, à mesurer en jeu
+    sneak_eye_height: float = SNEAK_EYE  # m, hauteur des yeux accroupi (appui interactif) ; à mesurer en jeu
 
 
 @dataclass(frozen=True)
@@ -427,6 +465,15 @@ class PlaceUncertain(Uncertain):
         self.face = face
 
 
+class PlaceAbsent(PlaceUncertain):
+    """Pose **prouvée sans effet** (QP3) : bloc cible toujours vide **et** quantité tenue inchangée, sur une lecture
+    distincte. Ce n'est plus une incertitude : le moteur rend l'échec à l'agent local (code ``place_absent``), sans rien
+    laisser en attente, pour qu'il puisse réessayer (nouvelle proposition, nouvelle lecture). ``effect_absent`` le
+    dit au moteur ; un effet incertain (``PlaceUncertain`` seul) reste en attente d'observation, aucune seconde pose."""
+
+    effect_absent = True
+
+
 @dataclass(frozen=True)
 class PlaceResult:
     placed: bool
@@ -438,6 +485,7 @@ class PlaceResult:
     held_before: Held | None
     held_after: Held | None
     use_impulses: int = 1
+    sneaked: bool = False  # l'appui était interactif : la pose s'est faite accroupi
     elapsed: float = 0.0
     attempts: tuple = field(default=(), compare=False)
 
@@ -446,7 +494,8 @@ class PlaceResult:
             return None if value is None else {"item": value.item, "count": value.count, "slot": value.slot}
         return {"placed": self.placed, "support": list(self.support), "face": self.face,
                 "candidates_tried": self.candidates_tried, "impulses": self.impulses,
-                "use_impulses": self.use_impulses, "reads": self.reads, "held_before": held(self.held_before),
+                "use_impulses": self.use_impulses, "sneaked": self.sneaked, "reads": self.reads,
+                "held_before": held(self.held_before),
                 "held_after": held(self.held_after), "elapsed": round(self.elapsed, 3),
                 "attempts": [list(a) for a in self.attempts]}
 
@@ -516,7 +565,7 @@ def _player_in_cell(position, cell):
 
 
 def check_place(target, item, before, permission, *, held, terrain=None, settings=PlaceSettings(),
-                reduced_debug_info=None, journal=None):
+                reduced_debug_info=None, journal=None, block_tags=None):
     """Contrôles statiques P3 : lève ``PlaceRefused`` (aucune entrée) ou rend la liste des candidats
     ``[(support, face)]`` (au plus ``max_candidates``, déjà filtrés sur la portée approchée).
 
@@ -538,8 +587,9 @@ def check_place(target, item, before, permission, *, held, terrain=None, setting
     if code is not None:
         raise _refuse(code, "La case cible est une station déclarée." if code == "target_station"
                       else "La case cible est hors de la zone de pose autorisée.", journal)
-    if not isinstance(item, str) or not permission.permits_item(item):
-        raise _refuse("item_not_permitted", "Cet objet n'est pas dans placing.blocks.", journal)
+    if not isinstance(item, str) or not permission.permits_item(item, block_tags):
+        raise _refuse("item_not_permitted", "Cet objet n'est ni dans placing.blocks ni membre d'un de ses tags.",
+                      journal)
     why = item_block_refusal(item)
     if why is not None:
         raise _refuse("item_block_mismatch", f"Objet refusé : {why}.", journal)
@@ -565,9 +615,13 @@ def check_place(target, item, before, permission, *, held, terrain=None, setting
     return in_reach[:settings.max_candidates]
 
 
-def _eye(position, settings):
+def _eye(position, settings, sneaking=False, between=False):
+    """Position de l'œil. ``sneaking`` : accroupi ; ``between`` : à mi-hauteur entre debout et accroupi (visée d'un
+    appui interactif : le même regard sert debout, pour la preuve de la face, et accroupi, pour la pose)."""
     x, y, z = position
-    return x, y + settings.eye_height, z
+    height = ((settings.eye_height + settings.sneak_eye_height) / 2 if between
+              else settings.sneak_eye_height if sneaking else settings.eye_height)
+    return x, y + height, z
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -625,7 +679,8 @@ def _classify(read, target, item, support, support_id, held_before, held_now, st
 
 
 def place_block(request, before, *, observe, track, look_to, press_use, held, terrain=None, settings=PlaceSettings(),
-                journal=None, sleep=time.sleep, clock=time.monotonic, permission=None, reduced_debug_info=None):
+                journal=None, sleep=time.sleep, clock=time.monotonic, permission=None, reduced_debug_info=None,
+                block_tags=None, sneak_available=True):
     """Pose ``item`` en ``target`` (``request = (target, item)``) depuis l'observation ``before`` ; rend ``PlaceResult``
     si la pose est prouvée, sinon lève ``PlaceRefused`` (rien n'a été émis pour poser) ou ``PlaceUncertain``.
 
@@ -634,12 +689,16 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
     ``refused``, ``unverified``), ``reason`` et ``impulses`` ; ``press_use()`` émet **l'unique** impulsion
     d'utilisation (toute erreur remonte telle quelle, ``InputAborted`` comprise) ; ``held(observation)`` rend ``Held``
     ou ``None`` (inconnu). ``permission`` : ``PlacePermission`` de la session (``None`` : refus
-    ``placing_not_permitted``). Une exception de ``look_to`` remonte telle quelle."""
+    ``placing_not_permitted``). Une exception de ``look_to`` remonte telle quelle. ``block_tags(bloc, tag)`` : tags des
+    jars pour ``placing.blocks`` (QP4). Appui interactif (coffre, établi…) : ``press_use(sneak=True)`` (accroupi, la
+    touche Sneak effective tenue pendant l'impulsion, relâchée même après échec par la garde des entrées) ; sans
+    ``sneak_available`` (touche non liée), un tel appui est écarté (``sneak_unavailable``). ``press_use()`` sans
+    argument pour un appui plein."""
     started = clock()
     target, item = request
     held_before = held(before)
     candidates = check_place(target, item, before, permission, held=held_before, terrain=terrain, settings=settings,
-                             reduced_debug_info=reduced_debug_info, journal=journal)
+                             reduced_debug_info=reduced_debug_info, journal=journal, block_tags=block_tags)
     target = _cell(target)
     start = tuple(before.reading.position)
     impulses, tried, last_code, chosen, attempts = 0, 0, "no_support", None, []
@@ -649,9 +708,11 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         tried += 1
         code = "support_obstructed"
         aimed = None
+        known = _known(terrain, support)  # identifiant parfois connu de la carte : viser accroupi d'emblée
+        sneak_aim = support_use(getattr(known, "block", None), permission) == "sneak"
         for attempt in range(settings.adjustments + 1):
             position = last_read.position if last_read is not None else start
-            eye = _eye(position, settings)
+            eye = _eye(position, settings, between=sneak_aim)
             wanted = face_aim_point(support, face, settings.aim_inset)
             yaw, pitch = angles_to(eye, wanted, cur_yaw)
             if abs(pitch) > PITCH_LIMIT:
@@ -689,11 +750,21 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
                 if journal is not None:
                     journal(code, f"appui {support} : bloc visé {last_read.block}")
                 break
-            if not support_admissible(last_read.block_id, permission):
+            use = support_use(last_read.block_id, permission)
+            if use is None:
                 code = "support_unsupported"
                 if journal is not None:
                     journal(code, f"appui {support} : {last_read.block_id} n'est pas un appui admissible")
                 break
+            if use == "sneak" and not sneak_available:
+                code = "sneak_unavailable"
+                if journal is not None:
+                    journal(code, f"appui {support} : {last_read.block_id} est interactif et la touche Sneak n'est pas "
+                                  "liée dans le profil")
+                break
+            if use == "sneak" and not sneak_aim and more:
+                sneak_aim = True  # appui interactif découvert à la lecture : viser de nouveau, entre les deux hauteurs
+                continue
             entry = ray_entry(_eye(last_read.position, settings), last_read.yaw, last_read.pitch, support)
             if entry is None or entry[0] != face or entry[2] < settings.face_margin:
                 if more:
@@ -706,7 +777,17 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
             reach = math.dist(_eye(last_read.position, settings), entry[1])
             if reach > settings.reach - settings.reach_margin:
                 raise _refuse("out_of_reach", f"Point visé à {reach:.2f} blocs (portée {settings.reach}).", journal)
-            aimed = (support, face, last_read.block_id)
+            if use == "sneak":
+                # Accroupi, les yeux descendent : le même regard doit toujours entrer par la même face de l'appui.
+                low = ray_entry(_eye(last_read.position, settings, sneaking=True), last_read.yaw, last_read.pitch,
+                                support)
+                if low is None or low[0] != face or low[2] < settings.face_margin:
+                    code = "face_ambiguous"
+                    if journal is not None:
+                        journal(code, f"appui {support} : accroupi, l'entrée "
+                                      f"{None if low is None else low[0]} diffère ou passe trop près d'une arête")
+                    break
+            aimed = (support, face, last_read.block_id, use == "sneak")
             break
         attempts.append((support, face, "aimed" if aimed else code))
         if aimed is not None:
@@ -715,7 +796,7 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         last_code = code
     if chosen is None:
         raise _refuse(last_code, f"Aucun appui utilisable ({tried} essayés, dernier motif {last_code}).", journal)
-    support, face, support_id = chosen
+    support, face, support_id, sneak = chosen
     # Revérification de l'objet tenu sur l'observation lue après la rotation, juste avant l'impulsion.
     now = held(last_obs)
     if now is None or now.count is None:
@@ -723,8 +804,11 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
     if now.item != item or now.count != held_before.count:
         raise _refuse("held_mismatch", "L'objet tenu a changé avant la pose.", journal)
     if journal is not None:
-        journal("use", f"impulsion d'utilisation : appui {support}, face {face}")
-    press_use()
+        journal("use", f"impulsion d'utilisation : appui {support}, face {face}" + (", accroupi" if sneak else ""))
+    if sneak:
+        press_use(sneak=True)
+    else:
+        press_use()
     sleep(settings.settle)
     state, reads, latest_held = "unproven", 0, now
     for index in range(max(1, settings.proof_reads)):
@@ -738,16 +822,18 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         if journal is not None:
             journal("proof", f"lecture {reads} : {state}")
         if state == "placed":
-            return PlaceResult(True, support, face, tried, impulses, reads, held_before, latest_held, 1,
+            return PlaceResult(True, support, face, tried, impulses, reads, held_before, latest_held, 1, sneak,
                                clock() - started, tuple(attempts))
     if state == "absent":
-        raise PlaceUncertain("place_absent", "Impulsion émise, mais le bloc n'est pas apparu et la quantité est "
-                             "inchangée (entité, protection ou refus du jeu) : aucune nouvelle pose.", support, face)
+        raise PlaceAbsent("place_absent", "Impulsion émise, mais le bloc n'est pas apparu et la quantité est "
+                          "inchangée (entité, protection ou refus du jeu) : échec prouvé, rien n'est en attente ; "
+                          "relire puis réessayer.", support, face)
     raise PlaceUncertain("place_unproven", "Impulsion émise, effet non prouvé : relire sans reposer.", support, face)
 
 
 __all__ = ["FACES", "FLUIDS", "ITEM_BLOCK_MISMATCH", "OPPOSITE", "Held", "PlacePermission", "PlaceRefused",
-           "PlaceResult", "PlaceSettings", "PlaceUncertain", "angles_to", "check_place", "direction",
-           "face_aim_point", "face_toward", "held_from_hotbar", "is_gravity_block", "item_block_refusal",
+           "PlaceResult", "PlaceSettings", "PlaceUncertain", "PlaceAbsent", "angles_to", "check_place", "direction",
+           "face_aim_point", "face_toward", "held_from_hotbar", "interactive_support", "is_gravity_block",
+           "item_block_refusal", "support_use",
            "load_placing", "neighbor",
            "parse_placing", "place_block", "ray_entry", "support_admissible", "support_candidates"]

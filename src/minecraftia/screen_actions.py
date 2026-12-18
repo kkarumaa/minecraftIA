@@ -48,6 +48,7 @@ from .screen_input import (
     plan_move_to,
     plan_pulse_look,
     plan_shift_click,
+    plan_use_sneaking,
 )
 from .screen_layout import pixels_of
 from .screen_menus import carried_zone, region_thumbnail, same_stack_rendering
@@ -206,9 +207,12 @@ def plan_sleep(profile, *, limits=DEFAULT_LIMITS):
     return replace(plan_keytap(profile, "key.use", limits=limits), label="sleep")
 
 
-def plan_place_block(profile, *, limits=DEFAULT_LIMITS):
+def plan_place_block(profile, *, sneak=False, limits=DEFAULT_LIMITS):
     """Pose d'un bloc (docs/monde-poser.md) : une impulsion du raccourci « utiliser » (``key.use``) du profil, jamais le
-    bouton gauche ; la face visée est préparée et prouvée par ``block_place.place_block`` avant cette impulsion."""
+    bouton gauche ; la face visée est préparée et prouvée par ``block_place.place_block`` avant cette impulsion.
+    ``sneak`` (appui interactif, QP2) : la touche ``key.sneak`` du profil est maintenue pendant l'impulsion."""
+    if sneak:
+        return plan_use_sneaking(profile, label="place_block", limits=limits)
     return replace(plan_keytap(profile, "key.use", limits=limits), label="place_block")
 
 
@@ -255,7 +259,7 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
     if name == "sleep":
         return plan_sleep(profile, limits=limits)
     if name == "place_block":
-        return plan_place_block(profile, limits=limits)
+        return plan_place_block(profile, sneak=params.get("sneak", False), limits=limits)
     if name == "close":
         return plan_close(profile, fixed, via=params.get("via", "escape"), limits=limits)
     if name == "pickup_stack":
@@ -283,7 +287,9 @@ def make_planner(profile, *, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, cl
         if name == "look":
             dx, dy = action.delta
             return plan_for("look", profile=current, fixed=fixed, limits=limits, dx=dx, dy=dy)
-        if name in ("open", "close", "sleep", "place_block"):
+        if name == "place_block":  # ``keys`` : touches à maintenir pendant l'impulsion (Sneak : appui interactif)
+            return plan_for(name, profile=current, fixed=fixed, limits=limits, sneak="key.sneak" in action.keys)
+        if name in ("open", "close", "sleep"):
             return plan_for(name, profile=current, fixed=fixed, limits=limits, via=close_via)
         if name == "select_hotbar":
             return plan_for(name, profile=current, fixed=fixed, limits=limits, slot=action.quantity)
@@ -1320,7 +1326,10 @@ SHEETS = {sheet.name: sheet for sheet in (
             "Objet ou outil (classé par block_tools d'après les tags des jars) trouvé dans la barre, ou dans "
             "l'inventaire principal si le menu d'inventaire est ouvert et lu.",
             "Pour une pile de l'inventaire : key.inventory du profil résolu, curseur prouvé vide, case vide dans la "
-            "barre ; sinon refus (hotbar_full, item_not_found, no_suitable_tool, tool_unknown, hotbar_unreadable, "
+            "barre ; sinon refus (hotbar_full : le refus donne le contenu des cases et l'agent local relance avec "
+            "free_slot = la case à libérer, rangée dans l'inventaire principal ; item_not_found, no_suitable_tool "
+            "(main vide : seulement si le bloc donne son objet à main nue d'après les tags et n'est pas incassable), "
+            "tool_unknown, hotbar_unreadable, inventory_full, "
             "inventory_unreadable)."),
            "Au plus : key.inventory (ouverture), prise puis pose de la pile entière par clics gauches gardés "
            "(menu d'inventaire), Échap (fermeture), key.hotbar.N (choix de la case) ; chaque étape prouvée par une "

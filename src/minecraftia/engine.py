@@ -45,7 +45,8 @@ RULES = {
     }),
     # Poser un bloc (docs/monde-poser.md) : offerte seulement si la session porte une permission ``placing``.
     "place_block": ("Poser l'objet tenu (bloc autorisé par la session) dans une case libre autorisée, contre un appui "
-                    "plein.", {"target": BLOCK, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
+                    "plein ou, accroupi, contre un bloc interactif (coffre, établi, four…).",
+                    {"target": BLOCK, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
 }
 
 ACTION_EVIDENCE = {
@@ -76,9 +77,11 @@ ACTION_EVIDENCE = {
                     "« collect »)."),
     "place_block": ("Vue de jeu, case cible dans la zone et la permission de la session (jamais une station), objet "
                     "tenu lu et égal à l'objet demandé, appui plein voisin à portée dont la face est prouvée par le "
-                    "regard.",
+                    "regard (appui interactif : touche Sneak du profil liée).",
                     "Position stable ; bloc visé relu égal à la cible avec l'identifiant de l'objet, et quantité tenue "
-                    "réduite de un par des lectures distinctes."),
+                    "réduite de un par des lectures distinctes. Bloc toujours absent et quantité inchangée : échec "
+                    "prouvé (status failed, code action_failed, champ « place »), rien en attente, l'agent local "
+                    "peut réessayer."),
 }
 
 
@@ -117,7 +120,9 @@ INTERNAL_RULES = {
     # au besoin, pile déplacée dans la barre, fermeture, choix de la case). Exactement l'un des deux paramètres.
     "hold_item": ("Tenir en main principale un objet, ou le meilleur outil pour un bloc.", {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True},
-        "for_block": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True}}),
+        "for_block": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True},
+        # Barre pleine (QB2) : case que l'agent local choisit de libérer (sa pile va dans l'inventaire principal).
+        "free_slot": {**integer(0, 8), "optional": True}}),
 }
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
@@ -144,7 +149,11 @@ INTERNAL_EVIDENCE = {
                       "aucune entrée, effet déjà présent)."),
     "hold_item": ("Vue de jeu prouvée, lecture récente, case choisie lue, exactement un de item et for_block ; objet "
                   "ou outil trouvé dans la barre, ou dans l'inventaire (key.inventory du profil résolu, curseur "
-                  "prouvé vide, place libre dans la barre) ; jamais de touche numérique sous un menu.",
+                  "prouvé vide, place libre dans la barre, ou, barre pleine, free_slot = la case que l'agent local "
+                  "choisit de libérer : sa pile va dans une case vide de l'inventaire principal) ; main vide seulement "
+                  "si le "
+                  "bloc donne son objet à main nue d'après les tags et n'est pas incassable ; jamais de touche "
+                  "numérique sous un menu.",
                   "Lecture distincte postérieure : case choisie = case prévue et, si l'objet y est identifiable, objet "
                   "tenu concordant (sinon la lecture du menu juste avant sa fermeture) ; menu refermé."),
     "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
@@ -485,7 +494,9 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         if reading.screen != "jeu":
             raise Uncertain("Tenir un objet exige la vue de jeu prouvée (aucun menu).")
         # ``kind`` porte ici le bloc pour lequel on veut le meilleur outil (champ générique de ``Action``).
-        return Action("hold_item", item=args.get("item"), kind=args.get("for_block"), seconds=0.0)
+        # ``quantity`` porte ici la case à libérer (``free_slot``) quand la barre est pleine.
+        return Action("hold_item", item=args.get("item"), kind=args.get("for_block"), quantity=args.get("free_slot"),
+                      seconds=0.0)
     if name in INTERNAL_RULES:
         menu = INTERNAL_MENU[name]
         kind = {"crafting": "crafting_table", "furnace": "furnace"}[menu]
@@ -929,7 +940,9 @@ class Engine:
             try:
                 self.backend.execute(action, before)
             except Exception as error:
-                if refused_before_input(error):  # rien n'a été émis : ni incertitude ni état en attente
+                # Rien n'a été émis, ou l'absence d'effet est prouvée (``effect_absent``, QP3 : pose sans effet) : ni
+                # incertitude ni état en attente ; l'échec est rendu à l'agent local, qui peut réessayer.
+                if refused_before_input(error) or getattr(error, "effect_absent", False):
                     self.pending = None
                     refusals.append(error)
                 raise
@@ -940,6 +953,9 @@ class Engine:
             report = getattr(self.backend, "break_report", None)
             if ran and ran[0].label == "break_block" and report is not None and (found := report()) is not None:
                 result = with_break(result, found)
+            placed = getattr(self.backend, "place_report", None)
+            if ran and ran[0].label == "place_block" and placed is not None and (found := placed()) is not None:
+                result = {**result, "place": found}  # champ additif : compte rendu de la pose (posée ou échec prouvé)
             return result
 
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
@@ -954,6 +970,10 @@ class Engine:
         # possiblement produit reste ``effect_unverified`` (jamais requalifié en simple refus).
         focus_lost = getattr(outcome.error, "code", None) == "focus_lost"
         if outcome.status == "uncertain" and any(outcome.error is error for error in refusals):
+            if getattr(outcome.error, "effect_absent", False):
+                # Absence d'effet prouvée (pose sans effet, QP3) : même échec que le bloc intact, rendu d'abord à
+                # l'agent local (``ManagedSession.delegate_steps``) ; rien n'est en attente.
+                return finish({"status": "failed", "code": "action_failed", "reason": str(outcome.error)})
             return {"status": "refused", "reason": str(outcome.error),
                     "code": "stopped" if isinstance(outcome.error, Stopped) else
                     "focus_lost" if focus_lost else "precondition"}

@@ -903,7 +903,7 @@ class ManagedSession(SubMissionMixin):
                 while (result.get("status") == "failed" and result.get("code") == "action_failed"
                        and len(attempts) + 1 < self.MAX_LOCAL_ATTEMPTS):
                     attempts.append({"request_id": current_id, "reason": result.get("reason"),
-                                     "break": result.get("break")})
+                                     "break": result.get("break"), "place": result.get("place")})
                     current_id = f"{step_id}~{len(attempts) + 1}"
                     retry = {**request, "attempt": len(attempts) + 1}
                     hint = {**payload, "attempt": len(attempts) + 1, "previous_attempt": attempts[-1]}
@@ -921,7 +921,7 @@ class ManagedSession(SubMissionMixin):
                 break
             step = {"request_id": current_id, "status": result.get("status", record.get("status")),
                     "reason": result.get("reason"), "action": result.get("action")}
-            for key in ("code", "local_agent", "break"):  # ajouts v1 : présents seulement s'ils existent
+            for key in ("code", "local_agent", "break", "place"):  # ajouts v1 : présents seulement s'ils existent
                 if result.get(key) is not None:
                     step[key] = result[key]
             if attempts:
