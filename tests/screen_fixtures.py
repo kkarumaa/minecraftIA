@@ -1394,3 +1394,34 @@ def screen_inputs(desktop, source, *, clock=None, tripped=None, target=None, **o
         options.setdefault("sleep", clock.advance)
     options.setdefault("trip_stop", (lambda: None) if tripped is None else (lambda: tripped.append(True)))
     return ScreenInputs(desktop, TARGET if target is None else target, source, **options)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Lot B (lecture de la barre rapide) : objet à texels transparents
+# ---------------------------------------------------------------------------------------------------
+
+def with_transparent_corner(fixture, slot, *, world=BACKGROUND, cells=4):
+    """Copie de ``fixture`` (``measured_hud_frame``) dont l'icône de la case ``slot`` a un coin supérieur gauche de
+    ``cells`` x ``cells`` px d'interface TRANSPARENT : on y voit le fond translucide de la case sur ``world``, comme
+    pour un objet réel dont certains texels sont transparents. L'empreinte exacte de l'icône dépend alors du monde."""
+    scale = fixture.scale
+    origin = fixture.rects[f"hotbar_{slot}"]
+    canvas = Canvas(fixture.frame.width, fixture.frame.height)
+    canvas.pixels = bytearray(fixture.frame.rgb)
+    blended = bytes(table[world[channel]] for channel, table in enumerate(_BLEND_TABLES))
+    canvas.rect(origin.x, origin.y, cells * scale, cells * scale, blended)
+    return replace(fixture, frame=canvas.freeze())
+
+
+def hotbar_frame(scale=2, width=1280, height=720, hotbar=None, selected=0, offhand=None, name="hotbar",
+                 world=BACKGROUND):
+    """Comme ``measured_hud_frame``, mais les objets sont redessinés APRÈS le repère de sélection, dans l'ordre du jeu
+    (fond, repère, puis objets et quantités par-dessus) : la quantité de la case choisie reste entière."""
+    fixture = measured_hud_frame(scale, width, height, hotbar, selected, offhand, name, world)
+    canvas = Canvas(width, height)
+    canvas.pixels = bytearray(fixture.frame.rgb)
+    for index, stack in enumerate(hotbar or []):
+        if stack is not None:
+            rect = fixture.rects[f"hotbar_{index}"]
+            draw_stack(canvas, rect.x - scale, rect.y - scale, scale, *stack)
+    return replace(fixture, frame=canvas.freeze())

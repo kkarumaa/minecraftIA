@@ -8,10 +8,14 @@ import math
 import re
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from .engine import ITEM, MAX_AGE, Observation, Unidentified, UnidentifiedStack
 from .screen_contracts import WindowIdentity
 from .state import Reading, Uncertain, vector
+
+if TYPE_CHECKING:
+    from .hotbar import HotbarReading
 
 DIMENSION = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 DAY_LENGTH = 24000
@@ -175,6 +179,9 @@ class WorldReading:
     phase: Field[str]  # "jour" | "nuit" ; inconnue = qualité non OK
     day_tick: Field[int | None] = NOT_READ  # DERIVED, jamais lu à l'écran
     target_chest_partner: Field[tuple[int, int, int] | None] = NOT_READ  # ajout au document (2.3)
+    # Lecture de la barre rapide (lot B de docs/monde-barre-rapide.md) ; None hors vue de jeu. Interne : exclue de
+    # ``jsonable`` et de ``to_engine`` tant que le protocole ne l'expose pas.
+    hotbar: "HotbarReading | None" = None
 
 
 @dataclass(frozen=True)
@@ -550,7 +557,8 @@ def jsonable(value):
     if is_dataclass(value) and not isinstance(value, type):
         # ``Field.candidates`` (lot ID3) n'apparaît que renseigné : la forme des lectures existantes ne change pas.
         return {f.name: jsonable(getattr(value, f.name)) for f in fields(value)
-                if not (f.name == "candidates" and isinstance(value, Field) and value.candidates is None)}
+                if not (f.name == "candidates" and isinstance(value, Field) and value.candidates is None)
+                and not (f.name == "hotbar" and isinstance(value, WorldReading))}
     if isinstance(value, dict):
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
