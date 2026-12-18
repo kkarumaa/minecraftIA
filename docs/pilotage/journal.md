@@ -18,15 +18,27 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-## 2026-12-18 — Essai de pose 10.100, deux lots en parallèle (en cours)
+## 2026-12-18 — Vérification des constructions (E12), simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier, lancé par la session principale ; trois lots délégués dans la même copie de travail, fichiers disjoints : A carte, mémoire, critères, opérations (Opus), B plan de construction (Sonnet), C capacité `inspect_block` (Sonnet).
+- **Objectif de la session** — Livrer sans Minecraft la connaissance des blocs posés et observés et des critères vérifiables pour une construction (abri fermé, lit, coffres, établi, four).
+- **Réalisé** — `792ff8e` : conception [monde-construire.md](../monde-construire.md) (B1–B10). `b363ab7` : `block_map.py`, table `block_facts`, critères `block_at`/`volume`/`enclosure`/`structure`, opérations `blocks`, `blocks_inspect`, `build_plan` (JSON v1 et MCP), capacité interne `inspect_block`, `mc.py memory --blocks`/`--clear-blocks`, docs/manager.md.
+- **Changements d'interface (tous additifs)** — Protocole v1 : opérations `blocks`, `blocks_inspect`, `build_plan`, quatre genres de critères dans `criteria_schema`, clé `block_map_error` d'un résultat (absente sans erreur). `engine.py` : `INTERNAL_RULES["inspect_block"]`, champ `inspect` du résultat, `inspect_block` ajouté à la liste des capacités internes de `permits`. `ScreenControl` : branche `inspect_block` et `inspect_report()`. Mémoire : table `block_facts`. `ManagedSession.finish`/`remember` lisent les champs `place` (`status: placed`, `target`, `item`), `break` (`status: broken`, `position`) et `inspect` : ne pas en changer la forme sans prévenir. Aucune logique de `place_block`, `break_block` ni de `terrain.py` modifiée.
+- **Vérifications** — Simulation sur `b363ab7` : ruff propre, pytest 3177 réussis (28 ignorés, 1 échec propre à la copie de travail : `test_client_profile`, CRLF), compileall et pip check OK, `git diff --check` propre. Aucun essai en jeu.
+- **Décisions** — Carte des blocs distincte de la carte du terrain (propriété du chantier Déplacement) ; table sans changement de `user_version` ; fait prouvé = même session et âge ≤ 600 s, sinon remémoré (jamais `confirmed` ni `unmet`) ; fait `targeted` concordant sans rafraîchissement d'un fait plus fort ; issue non prouvée d'`inspect_block` = refus après rotation, rien en attente.
+- **Non terminé / blocages** — Essais en jeu (procédure de monde-construire.md) ; mise en main de l'objet avant les sous-missions de `build_plan` ; QV1, QV2.
+- **Passation** — Jouer la procédure d'essai sur `main` avec l'accord du joueur.
+
+## 2026-12-18 — Essai de pose 10.100, lots « barre pleine » et « dessin de l'icône » fusionnés
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; deux lots délégués (Sonnet, worktrees) : l'agent local choisit la case à libérer sur `hotbar_full` (QB2), et l'identification de l'objet tenu en vue de jeu par le dessin de l'icône (solution B).
 - **Objectif de la session** — Premier essai en jeu de `place_block` (accord du joueur), développement en parallèle.
 - **Réalisé** — Essai [10.100](../execution-ecran.md#10100-poser-une-bûche--objet-tenu-illisible-en-vue-de-jeu) : pose refusée sans entrée `held_unknown` (icône de bloc illisible sur le fond translucide de la barre). Décision du joueur : solution B (voir etat.md).
-- **Vérifications** — En jeu : 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), fichier d'arrêt non créé. Simulation des lots : à l'intégration.
-- **Décisions** — Solution B pour l'objet tenu en vue de jeu.
-- **Non terminé / blocages** — Deux lots en cours dans leurs worktrees ; essai de pose à refaire après intégration de B.
-- **Passation** — Intégrer et vérifier les deux lots, refaire l'essai de pose (pose au sol puis accroupie contre un établi).
+- **Fusions** — `e04f16e` (barre pleine, QB2 : refus `hotbar_full` structuré, champ additif v1 `hotbar` dans la réponse refusée de `hold_item`, relance par `goal_performer` avec `free_slot` choisi par l'agent local ou par règle, bornée par `MAX_LOCAL_ATTEMPTS`) ; `ee97236` (solution B : dessin de l'icône appris à chaque lecture de menu, ajout additif `drawings` à la calibration des icônes, identification de la barre en vue de jeu par correspondance unique ; non rétroactif : ouvrir une fois un menu où l'objet est identifié).
+- **Vérifications** — En jeu : 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE), fichier d'arrêt non créé. Simulation sur `ee97236` : ruff propre, unittest 3128 tests OK (2 ignorés), compileall, pip check, `git diff --check` propres.
+- **Décisions** — Solution B ; réponses du joueur sur QP2b, `collect` hors mission et le seuil « rien » (voir etat.md).
+- **Non terminé / blocages** — Proposition de fluidité du cassage en attente d'accord ; retrait de `mission_required` ; essai de pose à refaire avec la solution B (chantier « pose de blocs »). Session arrêtée à la demande du joueur pour laisser `main` aux cinq chantiers.
+- **Passation** — Le chantier « pose de blocs » branche la solution B sur `place_block` et refait l'essai (ouvrir l'inventaire une fois pour apprendre le dessin de la bûche).
 
 ## 2026-12-18 — Confirmation du cassage, essai en jeu 10.99
 

@@ -45,6 +45,7 @@ from uuid import uuid4
 
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
+from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 from runtime.screen_tracker import ScreenTracker
@@ -195,8 +196,9 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # ``select_hotbar`` (docs/monde-barre-rapide.md, lot C) : simulation seulement.
 # ``hold_item`` (lot D) : simulation seulement, de même.
 # ``scan_area`` (lot B du déplacement, balayage du regard sur place) : simulation seulement.
+# ``inspect_block`` (docs/monde-construire.md, B7) : simulation seulement, regard et lecture réduite.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
-                      "hold_item", "scan_area")
+                      "hold_item", "scan_area", "inspect_block")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -208,7 +210,8 @@ SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
 SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
-                               "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area"})
+                               "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
+                               "inspect_block"})
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -252,6 +255,10 @@ SESSION_QUALIFICATION = {
     "hold_item": "simulation seulement (lot D) : à qualifier en direct (key.inventory du profil, INVENTORY_SETTLE, "
                  "prise et pose de la pile entière dans l'inventaire du joueur, Échap, HOLD_CLOSE_SETTLE, identité "
                  "des objets de la barre en vue de jeu, tags des jars)",
+    "inspect_block": "simulation seulement (B7) : à qualifier en direct (rotation vers le centre de la case, lecture "
+                     "réduite distincte, portée de F3, reducedDebugInfo)",
+    "scan_area": "simulation seulement (lot B du déplacement) : à qualifier en direct (regards par look_by, lecture "
+                 "réduite après chaque regard, fluide visé, durée d'un regard)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -1145,8 +1152,8 @@ class ScreenControl:
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item")
-                          else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
-                          else "close" in offered))
+                         else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
+                         else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -1272,6 +1279,9 @@ class ScreenControl:
         if getattr(action, "label", None) == "break_block":
             self._break_request(action)  # refus avant toute entrée ; les lectures et contrôles suivent à l'appui
             return
+        if getattr(action, "label", None) == "inspect_block":
+            self._inspect_request(action, before)
+            return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._internal_request(action)  # refus avant toute entrée ; la lecture complète du lot refuse le reste
             return
@@ -1305,6 +1315,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "hold_item":
             self._hold_item(action, before)
+            return
+        if getattr(action, "label", None) == "inspect_block":
+            self._inspect_block(action, before)
             return
         if getattr(action, "label", None) == "step_segment":
             self._step(action, before)
@@ -1418,6 +1431,31 @@ class ScreenControl:
         check_place(action.target, action.item, before, self.placing, held=self.held_item(before),
                     terrain=self.terrain, settings=self.place_settings, block_tags=self.block_tags)
         self.calibration()
+
+    def _inspect_request(self, action, before):
+        """Refus avant toute entrée de ``inspect_block`` : non qualifiée, effet en attente, ``reducedDebugInfo``,
+        réglages de souris inconnus (``screen_inspect.check_inspect``)."""
+        if "inspect_block" not in self.internal:
+            raise InputRefused("not_qualified", "Aucune exécution qualifiée pour inspect_block (ScreenControl).")
+        if (self.suspended is not None or self.batch_pending is not None or self.stack_pending is not None):
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        profile = self.observer.profile
+        reduced = bool(profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True)
+        check_inspect(before, reduced_debug=reduced)
+        self.calibration()
+
+    def _inspect_block(self, action, before):
+        """Une rotation gardée vers le centre de la case (``look_by``) et une lecture réduite distincte ; le résultat
+        est gardé pour le champ additif ``inspect`` (``inspect_report``)."""
+        self._inspect_request(action, before)
+        self.last_inspect_report = None
+        self.last_inspect_report = inspect_block(
+            action.target, before, look_to=lambda yaw, pitch: self.look_by(to=(yaw, pitch)), track=self._place_track,
+            journal=lambda code, detail: self._journal("decision", "inspect_block", code, detail))
+
+    def inspect_report(self):
+        """Issue de la dernière revérification (champ additif ``inspect`` de la réponse), ou ``None``."""
+        return getattr(self, "last_inspect_report", None)
 
     def _place_track(self):
         """Lecture réduite de F3 après une rotation (lignes repérées de nouveau) ; une lecture impossible devient un
