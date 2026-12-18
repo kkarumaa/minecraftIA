@@ -152,13 +152,14 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     Les dépendances de plateforme se remplacent pour les tests."""
     from runtime.screen_control import INTERNAL_QUALIFIED, OPERATOR_QUALIFIED, SESSION_QUALIFIED, build_screen_control
 
-    from minecraftia.state import load_pause_stops_time, load_screen_config
+    from minecraftia.state import load_breaking, load_pause_stops_time, load_screen_config
 
     screen = load_screen_config(args.config)
     if screen is None or screen.instance_dir is None:
         raise ValueError("La configuration (--config) doit porter la clé « screen » avec au moins instance_dir "
                          "(voir le README).")
     config = Config.load(args.config)
+    breaking = load_breaking(args.config, config)  # clé facultative ``breaking`` : absente, rien ne casse
     desktop = Windows() if desktop is None else desktop
     build = build_screen_control if build is None else build
     make_layout = default_keyboard_layout if make_layout is None else make_layout
@@ -173,7 +174,8 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     control = build(hwnd, desktop=desktop, target=target, screen=screen, layout=make_layout(hwnd),
                     calibration_dir=reports / "screen", aim_path=reports / "screen" / "aim.json",
                     qualified=OPERATOR_QUALIFIED if operator else SESSION_QUALIFIED, start=False,
-                    require_day=config.require_day, pause_stops_time=load_pause_stops_time(args.config))
+                    require_day=config.require_day, pause_stops_time=load_pause_stops_time(args.config),
+                    **({"breaking": breaking} if breaking is not None else {}))
     if trace_dir is not None:
         control.trace_dir = trace_dir
     # E8.5 lot 1 : capacités internes de sous-mission (craft, smelt, collect) et livre de recettes de la session, lu

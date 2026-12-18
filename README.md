@@ -222,6 +222,17 @@ Aucune entrée n’est renvoyée automatiquement. Un effet absent, ambigu ou une
 - **Premier plan.** Une manageuse hébergée dans une application de bureau qui reprend le premier plan fait mettre Minecraft en pause (réglage du client) et le moteur refuse alors sans entrée, avec le code stable `focus_lost`. `context.foreground` indique l’état connu ; préférez une manageuse sans fenêtre ou sur un autre écran, ou rendez le premier plan au jeu avant de relancer.
 - **Ce qui est qualifié.** `open`, `close` et `transfer_exact` sont qualifiés en direct (Minecraft 1.20.6 vanilla en solo et Forge 1.20.1 en solo, monde de qualification isolé ; aucun serveur multijoueur n’est qualifié), y compris par le chemin du catalogue et les deux transports `json`/`mcp --screen` : dépôt puis reprise d’une pile entière d’un objet plat identifié par gabarit (`client_jar`), à l’échelle 4. Restent en simulation : `request_reconcile` après un clic réel sans preuve, les échelles 2 et 3 et les objets non plats. Niveau par capacité : `context.observation.execution`. Une pile non identifiée voisine (objet inconnu, quantité lue) ne bloque plus le transfert d’un objet identifié tant qu’elle ne peut pas être cet objet ; sinon `execute` répond `refused` avec une raison `item_unidentified`, sans entrée (simulation seulement : à qualifier en direct). Dénombrement : `context.observation.identity`. [Bilan](docs/execution-ecran.md#1020-dépôt-puis-reprise-par-json---screen-et-mcp---screen)
 
+## Casser un bloc (simulation)
+
+**Simulation seulement : aucune entrée n’a encore été envoyée à Minecraft pour cette capacité.** `break_block {target, block}` n’existe que si la configuration porte la clé facultative **`breaking`** (défaut : absente, donc aucun cassage possible, catalogue et contexte inchangés). Elle est validée au chargement, n’entre pas dans `asdict(config)` et peut être lue à part par `json --screen`, `mcp --screen` et `screen-session`. Exemple fictif :
+
+```json
+{"breaking": {"blocks": ["minecraft:oak_log", "#minecraft:logs"], "deny": ["minecraft:bedrock"],
+              "radius": 8, "require_drop": true}}
+```
+
+`blocks` (obligatoire, non vide), `deny` (prioritaire), `area` (`min`/`max`) ou `radius` (au plus l’un des deux), `require_drop` (défaut vrai : refuser un cassage qui ne donnerait rien) ; coffres, établis, fours et lit déclarés ne sont jamais cassables. Le moteur appuie **une fois** sur la touche « Attaquer » effective (lue dans `options.txt`, bouton de souris ou touche réaffectée), surveille le bloc visé par F3, relâche dans tous les cas, puis prouve le résultat par une lecture complète distincte. Le résultat détaillé (`broken`, `not_broken` ou `uncertain`) figure dans le champ additif `break` de la réponse ; le temps de cassage appris est mémorisé par monde. Conception, décisions et mesures à faire en jeu : [docs/monde-casser.md](docs/monde-casser.md).
+
 ## Abandonner une attente (`abandon`, réservé au joueur)
 
 Une requête restée incertaine (par exemple `open` émis puis processus terminé) bloque toute action du monde de mémoire tant que `request_reconcile` ne prouve pas l’effet dans la même fenêtre. Quand la fenêtre a disparu, le blocage serait définitif : le joueur peut alors **abandonner l’attente** depuis un terminal, jamais la manageuse.

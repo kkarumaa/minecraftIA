@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import screen_fixtures as fx
-from minecraftia.engine import RULES
+from minecraftia.engine import DEFAULT_NAMES as RULES  # catalogue par défaut : break_block est une option de session
 from minecraftia.screen_contracts import CursorState
 from minecraftia.screen_observation import (
     NOT_READ,

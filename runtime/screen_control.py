@@ -31,6 +31,7 @@ est consommée et la preuve ne vaut que pour des trames postérieures à cette f
 """
 
 import json
+import math
 import multiprocessing as MP
 import os
 import sys
@@ -49,6 +50,18 @@ from runtime.screen_source import DesktopApi
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 
+from minecraftia.block_break import (
+    DEFAULT_BREAK_LIMITS,
+    GAME_VIEW,
+    BreakMonitor,
+    BreakRefused,
+    BreakResult,
+    FinalReading,
+    check_break,
+    prove_break,
+)
+from minecraftia.block_tools import drops_with, tool_for_block, tool_kind, tool_tier
+from minecraftia.break_timing import HARDNESS, TIER_SPEED, BreakTimes, break_key, formula_seconds
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
@@ -123,10 +136,12 @@ from minecraftia.screen_input import (
     StepKind,
     release_steps,
     require_fresh,
+    resolve_binding,
     validate_plan,
 )
 from minecraftia.screen_observation import TICKS_PER_SECOND, Interface, jsonable
 from minecraftia.screen_phase import RAISED_PITCH
+from minecraftia.screen_profile import is_mouse_code
 from minecraftia.screen_target import (
     PITCH_LIMIT,
     TargetRefused,
@@ -210,6 +225,8 @@ SESSION_QUALIFICATION = {
     "collect": "simulation seulement (lot E8.3) : à qualifier en direct (Maj + clic sur la sortie du four)",
     "select_hotbar": "simulation seulement (lot C) : à qualifier en direct (key.hotbar.N du profil, délai "
                      "HOTBAR_SETTLE, repère de sélection relu, rangée des chiffres AZERTY)",
+    "break_block": "simulation seulement (lot C du cassage) : à qualifier en direct (appui maintenu de key.attack, "
+                   "bloc visé relu par F3, temps appris, délai de stabilisation, serveur)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -744,7 +761,9 @@ class ScreenInputs:
         raise self._abort(failure, errors, state, ended_at, released) from failure
 
     def hold_during(self, codes, step, *, max_seconds, label="hold", focus_first=False):
-        """Maintien surveillé (marche continue, docs/deplacement.md DP4) : presse ``codes`` dans l'ordre, puis appelle
+        """Maintien surveillé (marche continue, docs/deplacement.md DP4 ; cassage d'un bloc, docs/monde-casser.md C4) :
+        ``codes`` : touches du clavier ou boutons de souris (codes de ``screen_profile``). Presse ``codes`` dans
+        l'ordre, puis appelle
         ``step()`` en boucle, garde de la fenêtre et de l'arrêt d'urgence avant chaque appel. ``step`` rend l'ensemble
         des codes à **garder** tenus (un sous-ensemble des codes tenus ; les autres sont relâchés aussitôt) ou ``None``
         pour finir. Durée bornée par ``max_seconds`` (échéance du moniteur armée en plus). Tout est relâché à la fin
@@ -759,6 +778,13 @@ class ScreenInputs:
             return self._hold_during(codes, step, max_seconds, label, focus_first)
         finally:
             self._busy.release()
+
+    def _send_code(self, code, pressed):
+        """Touche du clavier ou bouton de souris (``key.attack`` peut être l'un ou l'autre) selon le code."""
+        if is_mouse_code(code):
+            self.desktop.button_code(code, pressed)
+        else:
+            self.desktop.key_code(code, pressed)
 
     def _hold_during(self, codes, step, max_seconds, label, focus_first):
         state, failure, held = _Run(), None, []
@@ -777,7 +803,7 @@ class ScreenInputs:
                 state.phase = "send"
                 holds.claim(code)
                 state.attempted, state.emitted = code, True
-                self.desktop.key_code(code, True)
+                self._send_code(code, True)
                 held.append(code)
                 state.attempted = None
             state.completed = len(codes)
@@ -794,7 +820,7 @@ class ScreenInputs:
                     raise InputRefused("invalid_plan", "Le maintien ne peut pas presser de nouvelle touche.")
                 for code in [code for code in held if code not in keep]:
                     state.phase = "send"
-                    self.desktop.key_code(code, False)
+                    self._send_code(code, False)
                     holds.clear(code)
                     held.remove(code)
         except BaseException as exc:  # tout est relâché avant de relever l'erreur
@@ -931,13 +957,17 @@ class ScreenControl:
     def __init__(self, observer, inputs, *, qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0,
                  fixed=DEFAULT_FIXED_KEYS, policy=None, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                  aim=None, aim_limits=DEFAULT_AIM_LIMITS, aim_path=None, look_settle=LOOK_SETTLE,
-                 open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None, instance_dir=None):
+                 open_settle=OPEN_SETTLE, hover_budget=None, internal=(), recipe_book=None, instance_dir=None,
+                 breaking=None, drop_check=None, break_times=None, tags=None, break_limits=DEFAULT_BREAK_LIMITS):
         if (not isinstance(inputs, ScreenInputs) or hover_budget is not None
                 and (type(hover_budget) is not int or hover_budget < 0)
                 or not hasattr(observer, "observe") or settle < 0
                 or type(open_settle) not in (int, float) or not 0 <= open_settle <= MAX_OPEN_SETTLE
                 or type(max_rereads) is not int or max_rereads < 1 or reread_delay < 0):
             raise Uncertain("ScreenControl : observateur, entrées et stabilisation valides requis.")
+        # Cassage d'un bloc (docs/monde-casser.md) : ``break_block`` n'est exécutable que si la session l'autorise
+        # (``breaking`` : ``BreakPermissions``, clé ``breaking`` de la configuration) ; sans elle, rien ne change.
+        qualified = {*qualified, "break_block"} if breaking is not None else set(qualified) - {"break_block"}
         self.observer, self.inputs, self.qualified = observer, inputs, frozenset(qualified)
         # E8.5 lot 1 : capacités internes exécutables (``INTERNAL_QUALIFIED``) et livre de recettes de la session
         # (appelable sans argument, lu à la première utilisation ; même source que ``screen-session``).
@@ -989,6 +1019,14 @@ class ScreenControl:
         self.last_walk, self.last_sweep = None, None
         self.last_hotbar = None  # ``{"slot", "previous", "ended_at"}`` du dernier choix de case (lot C)
         self.hotbar_settle = HOTBAR_SETTLE
+        self.breaking = breaking  # ``BreakPermissions`` ou ``None`` (lu par ``Engine.permits``)
+        self.break_limits = break_limits
+        self.break_times = break_times if break_times is not None else BreakTimes()
+        self._drop_check = drop_check  # ``(bloc, objet tenu) -> bool | None`` ; défaut : tags des jars du client
+        self._tags_source = tags  # appelable sans argument rendant des ``BlockTags`` ; défaut : jars du client
+        self._tags_value = None
+        self.last_break = None  # ``BreakResult`` du dernier appui (``None`` : aucun, ou refus avant toute entrée)
+        self.reverted_blocks = set()  # blocs revus après un cassage vu : plus aucune relance dans la session (C7)
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1028,8 +1066,22 @@ class ScreenControl:
 
     @property
     def capabilities(self):
-        """Capacités offertes par la dernière lecture **et** qualifiées pour l'exécution."""
-        return tuple(name for name in self.observer.capabilities if name in self.qualified)
+        """Capacités offertes par la dernière lecture **et** qualifiées pour l'exécution. ``break_block`` (si la session
+        l'autorise) est offerte comme ``walk`` : champs de la vue de jeu lus, et de plus le bloc visé lu."""
+        offered = self.observer.capabilities
+        names = [name for name in offered if name in self.qualified and name != "break_block"]
+        if "break_block" in self.qualified and self._break_offered(offered):
+            names.append("break_block")
+        return tuple(names)
+
+    def _break_offered(self, offered):
+        """Vue de jeu prouvée par la dernière lecture complète, champs de la vue de jeu offerts (``look`` : position,
+        angles, dimension, immobilité) et bloc visé lu."""
+        read = self.observer.last_read
+        interface = None if read is None else read.observation.interface
+        f3 = None if read is None else getattr(read, "f3", None)
+        return ("look" in offered and interface is not None and interface.ok and interface.value is Interface.WORLD
+                and f3 is not None and f3.target_block.ok)
 
     @property
     def internal_capabilities(self):
@@ -1055,6 +1107,8 @@ class ScreenControl:
                                "seulement")
         limits["executable"] = name in self.qualified
         limits.update(action_limits(name))
+        if name == "break_block":
+            limits.update(self.break_limit_summary())
         return limits
 
     def observe(self):
@@ -1116,9 +1170,13 @@ class ScreenControl:
         """``context.observation`` de l'observateur, plus la clé additive ``execution`` (protocole v1) : pour chaque
         capacité du catalogue, si ce backend l'exécute, avec quel niveau de qualification, et l'état d'attente."""
         context = dict(self.observer.observation_context())
-        offered = set(self.observer.capabilities) & self.qualified
+        offered = set(self.capabilities)
+        if "break_block" in offered and "available" in context and "break_block" not in context["available"]:
+            context["available"] = [*context["available"], "break_block"]
         capabilities = {}
         for name in RULES:
+            if name == "break_block" and self.breaking is None:
+                continue  # option de session : absente du contexte sans la clé ``breaking``
             executable = name in self.qualified
             entry = {"executable": executable, "offered": name in offered, "backend": "screen"}
             if executable:
@@ -1144,6 +1202,9 @@ class ScreenControl:
         ``transfer_exact`` du catalogue n'a pas de plan fixé d'avance : sa case source vient de l'observation."""
         if self.stack_pending is not None:  # un clic de case reste sans preuve : aucune autre entrée (jamais de renvoi)
             raise InputRefused("pending", "Un clic de case reste sans preuve : réconcilier d'abord, aucune entrée.")
+        if getattr(action, "label", None) == "break_block":
+            self._break_request(action)  # refus avant toute entrée ; les lectures et contrôles suivent à l'appui
+            return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._internal_request(action)  # refus avant toute entrée ; la lecture complète du lot refuse le reste
             return
@@ -1163,6 +1224,9 @@ class ScreenControl:
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
         if getattr(action, "label", None) == "walk_segment":
             self._walk(action, before)
+            return
+        if getattr(action, "label", None) == "break_block":
+            self._break(action, before)
             return
         if getattr(action, "label", None) == "select_hotbar":
             self._select_hotbar(action, before)
@@ -1362,6 +1426,9 @@ class ScreenControl:
         if action.label == "select_hotbar":
             self._hotbar_proven(action, after)
             return
+        if action.label == "break_block":
+            self._break_proven(action, after)
+            return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
             if walk is None or walk.status not in ("proven", "stopped"):
@@ -1399,6 +1466,255 @@ class ScreenControl:
         if seen == state["previous"]:
             raise Uncertain("Effet absent : la case choisie est restée l'ancienne ; relire, aucun renvoi automatique.")
         raise Uncertain("Autre case choisie que celle demandée : suspension, aucun renvoi.")
+
+    # -- cassage d'un bloc (docs/monde-casser.md, lot C) ----------------------------------------------------
+
+    def block_tags(self, block, tag):
+        """Un bloc appartient-il au tag de blocs ``tag`` (sans ``#``) d'après les jars du client ? ``None`` : inconnu
+        (tags illisibles ou tag absent). Lu par ``Engine`` et ``check_break`` pour les permissions par tag."""
+        tags = self._tags()
+        members = None if tags is None else tags.blocks.get(tag)
+        return None if members is None else block in members
+
+    def _tags(self):
+        """``BlockTags`` de la session, lus une fois (même source que la barre rapide) ; ``None`` si illisibles."""
+        if self._tags_value is None:
+            try:
+                if self._tags_source is not None:
+                    value = self._tags_source()
+                elif not self.instance_dir:
+                    value = False  # aucune instance connue : aucun jar à lire
+                else:
+                    from runtime.tag_files import cached
+
+                    value = cached(self.instance_dir, self._client_version())
+            except (Uncertain, OSError, ValueError):
+                value = False  # illisibles : jamais de supposition, et pas de relecture des jars à chaque appel
+            self._tags_value = value
+        return self._tags_value or None
+
+    def _drop(self, block, held):
+        """L'objet du bloc est-il obtenu avec ``held`` (``None`` : main vide) ? ``True``, ``False`` ou ``None``
+        (inconnu). ``drop_check`` injecté, sinon ``block_tools.drops_with`` d'après les tags du client."""
+        if self._drop_check is not None:
+            return self._drop_check(block, held)
+        tags = self._tags()
+        if tags is None:
+            return None
+        try:
+            return drops_with(tool_for_block(block, tags), held, tags)
+        except (Uncertain, ValueError):
+            return None
+
+    def _tool_speed(self, block, held):
+        """Vitesse de minage de l'objet tenu pour ce bloc : celle de son palier si sa famille accélère le bloc, sinon 1
+        (main nue, outil d'une autre famille, famille ou palier inconnus : le cas lent, qui allonge le délai)."""
+        tags = self._tags()
+        if tags is None or held is None:
+            return 1.0
+        try:
+            kind = tool_kind(held, tags)
+            if kind is None or kind not in tool_for_block(block, tags).tool_kinds:
+                return 1.0
+            return TIER_SPEED.get(tool_tier(held, tags), 1.0)
+        except (Uncertain, ValueError):
+            return 1.0
+
+    def _on_server(self):
+        """Vrai si le monde est un serveur (``pause_stops_time`` faux) : latence, bloc rétabli possible (C9)."""
+        return getattr(getattr(self.observer, "day_clock", None), "pause_stops_time", None) is False
+
+    def break_limit_summary(self):
+        times, limits = self.break_times.limits, self.break_limits
+        return {"break": {"reach": limits.reach, "settle": limits.settle, "server_settle": limits.server_settle,
+                          "max_hold_seconds": times.max_hold, "default_hold_seconds": times.default_seconds,
+                          "timing": "temps appris (médiane), sinon formule vanilla, sinon délai prudent",
+                          "no_progress": "un appui au délai maximal sans changement n'est jamais relancé à l'identique",
+                          "server": "stabilisation allongée ; un bloc qui réapparaît rend incertain (reverted)"}}
+
+    def attach_break_memory(self, store):
+        """Branche les temps de cassage appris sur la mémoire du monde (``BreakTimeStore``) ; sans effet sinon."""
+        self.break_times.attach(store)
+
+    def break_report(self):
+        """Résultat détaillé du dernier appui (champ additif ``break`` de la réponse), ou ``None``."""
+        return None if self.last_break is None else self.last_break.to_dict()
+
+    def _break_request(self, action):
+        """Refus avant toute entrée de ``break_block`` qui ne demande aucune lecture : capacité non qualifiée, effet ou
+        clic en attente, entretien suspendu, relance d'un bloc rétabli, touche « Attaquer » inconnue. Rend le code de
+        la touche ou du bouton effectif (``key.attack`` : clavier ou souris, admis ici et nulle part ailleurs)."""
+        if "break_block" not in self.qualified or self.breaking is None:
+            raise InputRefused("not_qualified", "Aucune exécution qualifiée pour break_block (ScreenControl).")
+        if self.suspended is not None or self.stack_pending is not None or self.batch_pending is not None:
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        if action.target is None or not isinstance(action.item, str):
+            raise InputRefused("invalid_plan", "Cassage sans bloc cible ni identifiant attendu.")
+        if tuple(action.target) in self.reverted_blocks:
+            raise InputRefused("reverted_known", "reverted_known : ce bloc est réapparu après un cassage vu "
+                               "(zone protégée ou latence du serveur) : plus de relance dans cette session.")
+        return resolve_binding(self.observer.profile, "key.attack")
+
+    def _break_read(self, before):
+        """Lecture complète récente (celle de ``before`` si elle est assez récente, sinon une lecture neuve : aucune
+        entrée)."""
+        read = self.observer.last_read
+        age = None if read is None else self.inputs.clock() - read.observation.captured_at
+        if read is None or read.observation.seq != before.tick or not 0 <= age <= self.break_limits.max_observation_age:
+            read = self.observer.observe_report()
+        return read
+
+    def _break_preconditions(self, action, before):
+        """Lectures et contrôles de ``break_block`` avant l'appui : ``(lecture réduite de départ, durée maximale,
+        clé de mesure, objet tenu, ``drop``, source du temps)``. ``InputRefused`` sans entrée sinon."""
+        target, block = tuple(action.target), action.item
+        read = self._break_read(before)
+        observation, f3 = read.observation, read.f3
+        screen = GAME_VIEW if observation.interface.ok and observation.interface.value is Interface.WORLD else "autre"
+        profile = self.observer.profile
+        reduced_debug = bool(profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True
+                             or any(problem.code == "reduced_debug_info" for problem in f3.problems))
+
+        def value(field):
+            return field.value if field.ok else None
+        hotbar = getattr(read, "hotbar", None)
+        main_hand = None if hotbar is None else hotbar.main_hand
+        held_known = main_hand is not None and main_hand.ok
+        held = main_hand.value if held_known else None
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        try:
+            start = self._tracker.read()  # identifiant brut du bloc visé : seule la lecture réduite le porte
+            if not start.usable:  # bande périmée : le suiveur s'étalonne de nouveau, une seule nouvelle tentative
+                start = self._tracker.read()
+        except Uncertain as error:
+            raise InputRefused("target_unreadable", f"Bloc visé illisible (lecture réduite) : {error}") from error
+        seen = value(f3.target_block)
+        target_id = (value(start.target_id) if start.usable and start.target_block.ok and seen is not None
+                     and tuple(start.target_block.value) == tuple(seen) else None)
+        drop = self._drop(block, held) if held_known else None
+        try:
+            check_break(screen=screen, reduced_debug=reduced_debug, position=value(f3.position), yaw=value(f3.yaw),
+                        pitch=value(f3.pitch), target_block=seen, target_id=target_id,
+                        age=self.inputs.clock() - observation.captured_at, target=target, block=block,
+                        permissions=self.breaking, hardness=HARDNESS.get(block), drop=drop,
+                        limits=self.break_limits, block_tags=self.block_tags)
+        except BreakRefused as refusal:
+            raise InputRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
+        if not start.usable:
+            raise InputRefused("target_unreadable", "Lecture réduite de départ inutilisable : aucune entrée.")
+        if math.dist(start.position.value, value(f3.position)) > self.break_limits.position_tolerance:
+            raise InputRefused("moved", "Le joueur a bougé entre les deux lectures : nouvelle observation requise.")
+        version = self._client_version() or "unknown"
+        held_id = held if held_known else "unknown"
+        formula = formula_seconds(block, correct_tool_speed=self._tool_speed(block, held), can_harvest=drop is True)
+        budget = self.break_times.hold_budget(version, block, held_id, formula=formula)
+        key = break_key(version, block, held_id)
+        if self.break_times.known_unbreakable(key, budget):
+            raise InputRefused("no_progress_known", "no_progress_known : un appui aussi long n'a rien cassé sur ce "
+                               "bloc avec cet objet ; aucune relance à l'identique.")
+        source = self.break_times.estimate(version, block, held_id, formula=formula)[1]
+        return start, budget, key, drop is True, source
+
+    def _break(self, action, before):
+        """``break_block`` : appui maintenu de la touche « Attaquer » effective par ``hold_during`` (garde de la
+        fenêtre, du focus, de F8 et du délai ; relâchement de tout sur tous les chemins), une lecture réduite par tour
+        jugée par ``BreakMonitor``, puis attente de stabilisation et lecture complète distincte qui prouve
+        (``prove_break``).
+        Jamais de second appui. L'effet est jugé par ``effect_proven`` ; ``broken`` mémorise le temps appris, un délai
+        atteint sans changement mémorise l'absence de progrès."""
+        self.last_break = None
+        code = self._break_request(action)
+        start, budget, key, expected, source = self._break_preconditions(action, before)
+        target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
+        state = {"monitor": None}
+
+        def step():
+            reading = self._tracker.read()
+            now = clock()
+            if state["monitor"] is None:
+                state["monitor"] = BreakMonitor(target, block, start, now, budget=budget, limits=limits)
+            return None if state["monitor"].step(reading, now) is not None else {code}
+        started = clock()
+        try:
+            report = self.inputs.hold_during((code,), step, max_seconds=budget + limits.blind_max + 0.5,
+                                             label="break_block")
+        except InputAborted as error:
+            self._journal("aborted", "break_block", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = report
+        monitor = state["monitor"]
+        released = monitor.reason if monitor is not None and monitor.reason is not None else "unknown"
+        duration = report.ended_at - started
+        server = self._on_server()
+        self._journal("input", "break_block", released, f"Appui relâché ({released}) après {duration:.2f} s.",
+                      at=report.ended_at)
+        self._pause(limits.settle_for(server))
+        final = self._break_final(report.ended_at)
+        if monitor is None:
+            raise Uncertain("break_block : aucune lecture pendant l'appui, effet non prouvé : relire sans renvoyer.")
+        result = prove_break(target, block, released, final, monitor=monitor, server=server, duration=duration,
+                             timing_source=source, drop=expected, limits=limits)
+        self.last_break = result
+        if result.reason == "reverted":
+            self.reverted_blocks.add(target)
+        if result.status == "broken" and result.measured_seconds is not None:
+            self.break_times.record(key, result.measured_seconds)
+        elif result.status == "not_broken" and released == "timeout":
+            self.break_times.record_no_progress(key, budget)
+        self._journal("verification", "break_block", result.reason, f"{result.status} ({released}), "
+                      f"{result.readings} lectures, source du temps {source}.")
+
+    def _break_final(self, ended_at):
+        """``FinalReading`` d'une lecture complète distincte (postérieure à la fin de l'appui) ; ``None`` si illisible.
+        L'identifiant du bloc visé vient d'une lecture réduite qui suit, valable seulement pour le même bloc."""
+        try:
+            read = self.observer.observe_report(not_before=ended_at)
+        except Uncertain:
+            return None
+        observation, f3 = read.observation, read.f3
+        screen = GAME_VIEW if observation.interface.ok and observation.interface.value is Interface.WORLD else "autre"
+        known = f3.target_block.ok
+        block = None if not known or f3.target_block.value is None else tuple(f3.target_block.value)
+        target_id = None
+        if block is not None:
+            try:
+                after = self._tracker.read()
+            except Uncertain:
+                after = None
+            if (after is not None and after.usable and after.target_block.ok and after.target_id.ok
+                    and after.target_block.value is not None and tuple(after.target_block.value) == block):
+                target_id = after.target_id.value
+        return FinalReading(screen, f3.position.value if f3.position.ok else None, f3.yaw.value if f3.yaw.ok else None,
+                            f3.pitch.value if f3.pitch.ok else None, block, target_id, known)
+
+    def _break_proven(self, action, after):
+        """Effet de ``break_block`` : ``broken`` et ``not_broken`` sont des effets connus (le bloc a disparu ou est
+        prouvé toujours là : relance sûre, rien en attente) ; ``uncertain``, ou un appui interrompu sans résultat, reste
+        en attente et se réconcilie par relecture seule : le bloc visé n'est plus la cible dans une lecture
+        postérieure, sauf s'il avait été vu rétabli. Jamais de renvoi."""
+        target = tuple(action.target)
+        result = self.last_break
+        if result is not None and (result.position != target or result.block != action.item):
+            result = None
+        if result is not None and result.status in ("broken", "not_broken"):
+            return
+        read = self.observer.last_read
+        f3 = None if read is None else getattr(read, "f3", None)
+        interface = None if read is None else read.observation.interface
+        view = interface is not None and interface.ok and interface.value is Interface.WORLD
+        if (result is not None and result.reason == "reverted") or target in self.reverted_blocks:
+            raise Uncertain("Le bloc est réapparu après avoir été vu cassé : effet incertain, aucune relance.")
+        if (not view or f3 is None or read.observation.seq != after.tick or not f3.target_block.ok
+                or self.suspended is not None):
+            raise Uncertain("Cassage non prouvé : lecture postérieure illisible ou hors vue de jeu ; relire.")
+        if f3.target_block.value is not None and tuple(f3.target_block.value) == target:
+            raise Uncertain("Cassage non prouvé : le bloc visé est toujours la cible ; relire, aucun renvoi.")
+        reason = "reconciled" if result is None else f"{result.reason}_reconciled"
+        self.last_break = BreakResult("broken", reason, result.released if result is not None else "unknown", target,
+                                      action.item, expected_drop=None if result is None else result.expected_drop,
+                                      duration=0.0 if result is None else result.duration,
+                                      timing_source="default" if result is None else result.timing_source)
 
     # -- tronçon de marche (docs/deplacement.md, N2) --------------------------------------------------------
 
@@ -2835,6 +3151,10 @@ def screen_managed_session(engine, memory, world, source, agent, control):
             return result
 
     session = ScreenManagedSession(engine, memory, world, source, agent)
+    # Cassage d'un bloc : les temps appris sont mémorisés pour ce monde seulement (table ``break_times``, additive).
+    attach, store = getattr(control, "attach_break_memory", None), getattr(memory, "break_time_store", None)
+    if callable(attach) and callable(store) and getattr(control, "breaking", None) is not None:
+        attach(store(session.world))
     # E8.5 lot 2 : sous-missions asynchrones (``delegate`` avec ``criteria.goal``) et ``recipe`` sur le backend écran.
     # Seul le backend écran les exécute ; avec un contrôleur sans livre de recettes, ``recipe`` refuse proprement.
     if hasattr(control, "internal") and hasattr(control, "_recipes"):
@@ -2849,7 +3169,7 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
                          qualified=(), planner=None, limits=DEFAULT_LIMITS, settle=0.0, start=True,
                          fixed=DEFAULT_FIXED_KEYS, max_rereads=MAX_REREADS, reread_delay=REREAD_DELAY,
                          aim_path=None, aim_limits=DEFAULT_AIM_LIMITS, open_settle=OPEN_SETTLE, internal=(),
-                         recipe_book=None, **observer_options):
+                         recipe_book=None, breaking=None, drop_check=None, break_times=None, **observer_options):
     """``ScreenControl`` prêt pour ``Engine``. Tout se fournit déjà construit (tests) ou se construit :
 
     - ``observer`` ou les options de ``build_screen_observer`` (``hwnd``, ``instance_dir``, ``source``…) ;
@@ -2857,6 +3177,8 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
       (``SessionMonitor`` par défaut) ;
     - ``start`` : prend le verrou d'entrées et démarre le moniteur ; le fermer par ``close()`` ou ``with`` ;
     - ``open_settle`` : s entre l'entrée d'ouverture et sa rafale de preuve (réglable pour la qualification) ;
+    - ``breaking`` : ``BreakPermissions`` de la session (clé ``breaking``) ; sans elles ``break_block`` n'existe pas ;
+      ``drop_check`` et ``break_times`` : vérificateur d'objet obtenu et temps de cassage (tests) ;
     - ``aim_path`` : fichier local ignoré de la calibration du regard (aucune écriture sans lui) ;
     - ``internal`` : capacités internes de sous-mission exécutables (``INTERNAL_QUALIFIED``), ``recipe_book`` :
       appelable sans argument qui rend le ``RecipeBook`` de la session (E8.5 lot 1).
@@ -2882,7 +3204,8 @@ def build_screen_control(hwnd=None, *, observer=None, desktop=None, target=None,
     control = ScreenControl(observer, inputs, qualified=qualified, planner=planner, limits=limits, settle=settle,
                             fixed=fixed, max_rereads=max_rereads, reread_delay=reread_delay, aim_path=aim_path,
                             aim_limits=aim_limits, open_settle=open_settle, internal=internal,
-                            recipe_book=recipe_book, instance_dir=instance_dir)
+                            recipe_book=recipe_book, instance_dir=instance_dir, breaking=breaking,
+                            drop_check=drop_check, break_times=break_times)
     return control.start() if start else control
 
 

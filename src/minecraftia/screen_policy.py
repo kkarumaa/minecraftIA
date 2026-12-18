@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .engine import RULES
+from .engine import DEFAULT_NAMES
 from .screen_contracts import CursorState, Rect, WindowIdentity
 from .screen_observation import (
     BLOCKING_PROBLEMS,
@@ -215,7 +215,7 @@ def capability_mask(observation, profile, names=None, require_day=True, thumbnai
     (observation seule, Q6), fenêtre réduite, interface, puis champs requis par capacité. Une capacité
     absente du résultat n'est pas retirée par cette politique (la configuration de session s'applique ensuite).
     """
-    names = tuple(RULES) if names is None else tuple(names)
+    names = DEFAULT_NAMES if names is None else tuple(names)
     global_cause = _global_cause(observation, profile)
     if global_cause is not None:
         missing, reason = global_cause
@@ -234,7 +234,7 @@ def capability_mask(observation, profile, names=None, require_day=True, thumbnai
 def observation_context(removals, names=None, require_day=None):
     """Valeur de ``context.observation`` du protocole v1 (additive, présente seulement avec le backend écran).
     ``require_day`` non ``None`` ajoute la règle de session effective (clé additive ``require_day``)."""
-    names = tuple(RULES) if names is None else tuple(names)
+    names = DEFAULT_NAMES if names is None else tuple(names)
     removed = {r.name for r in removals}
     available = [name for name in names if name not in removed]
     context = {"mode": "actions" if available else "observe_only", "available": available,

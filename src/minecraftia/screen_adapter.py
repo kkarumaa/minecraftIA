@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .day_clock import DayClock
-from .engine import MAX_AGE, RULES
+from .engine import DEFAULT_NAMES, MAX_AGE
 from .screen_contracts import CapturedFrame, FrameSource
 from .screen_observation import (
     BLOCKING_PROBLEMS,
@@ -81,7 +81,7 @@ class ScreenAdapter:
         self.source, self.profile, self.config = source, profile, config
         self.profile_factory, self.clock, self.sleep = profile_factory, clock, sleep
         self.burst_gap, self.parker, self.auto_park, self.park_settle = burst_gap, parker, auto_park, park_settle
-        self.names = tuple(RULES) if names is None else tuple(names)
+        self.names = DEFAULT_NAMES if names is None else tuple(names)
         self.launch = uuid.uuid4().hex[:8]
         self.session_prefix = session_prefix
         self.require_day = require_day  # règle de session ``require_day`` : un coffre exige le jour confirmé

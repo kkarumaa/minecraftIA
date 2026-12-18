@@ -34,6 +34,12 @@ RULES = {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
         "quantity": integer(1, 2304),
     }),
+    # Cassage d'un bloc (docs/monde-casser.md, C2) : n'existe que si la session l'autorise (clé ``breaking``) ; absente
+    # du catalogue sinon. ``block`` est l'identifiant attendu : le backend refuse si F3 lit autre chose.
+    "break_block": ("Casser le bloc visé, autorisé par la session, par un appui maintenu surveillé.", {
+        "target": BLOCK,
+        "block": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
+    }),
 }
 
 ACTION_EVIDENCE = {
@@ -54,7 +60,19 @@ ACTION_EVIDENCE = {
               "Sommeil ou cycle sommeil/réveil observé dans la marge du lit."),
     "transfer_exact": ("Jour, coffre autorisé identifié à portée, curseur vide, stocks et place vérifiés.",
                        "Même menu, curseur vide, variations opposées exactes des deux inventaires."),
+    "break_block": ("Vue de jeu prouvée (aucun menu), bloc visé lu égal à la cible et à l'identifiant attendu, bloc "
+                    "autorisé par les permissions de la session (zone, liste, tags, jamais une station), à portée, "
+                    "objet tenu connu quand l'objet obtenu est exigé, aucun effet en attente.",
+                    "Lecture complète distincte après stabilisation : le bloc visé n'est plus la cible (cassé), ou "
+                    "le même bloc (non cassé, effet connu), ou illisible ou rétabli (incertain). Le résultat détaillé "
+                    "est dans le champ « break » de la réponse."),
 }
+
+
+# Capacités du catalogue qui n'existent que si la session les autorise (``break_block`` : clé ``breaking``). Les listes
+# de capacités d'un observateur (``context.observation``) ne les comptent par défaut pas : rien ne change sans la clé.
+OPT_IN = frozenset({"break_block"})
+DEFAULT_NAMES = tuple(name for name in RULES if name not in OPT_IN)
 
 
 # Capacités **internes** (E8.5 lot 1) : réservées aux sous-missions de l'agent local, validées par le même circuit que
@@ -386,9 +404,28 @@ def plan_step_segment(config, reading, to):
     return Action("step_segment", target=end, seconds=0.0)
 
 
-def plan_observed(config, state, name, args, opened=None):
+def plan_break_block(state, args, breaking, block_tags):
+    """Préconditions de ``break_block`` visibles du moteur (docs/monde-casser.md, C3) : vue de jeu, bloc visé lu égal à
+    la cible, cible autorisée par les permissions de session. Portée, identifiant lu, objet tenu et dureté relèvent du
+    backend, qui les lit. ``Action`` dont ``target`` est le bloc et ``item`` l'identifiant attendu."""
+    from .block_break import permits
+
+    reading, target = state.reading, tuple(args["target"])
+    if reading.screen != "jeu" or reading.position is None:
+        raise Uncertain("not_game_view : casser un bloc exige la vue de jeu prouvée (aucun menu) avec la position lue.")
+    if reading.target is None or tuple(reading.target) != target:
+        raise Uncertain("target_mismatch : le bloc visé n'est pas celui demandé ; viser d'abord le bloc à casser.")
+    allowed, code = permits(breaking, target, args["block"], block_tags)
+    if not allowed:
+        raise Uncertain(f"{code} : cassage refusé par les permissions de la session.")
+    return Action("break_block", target=target, item=args["block"], seconds=0.0)
+
+
+def plan_observed(config, state, name, args, opened=None, *, breaking=None, block_tags=None):
     """Action planifiée pour ``name`` d'après ``state``. ``opened`` : ``(type, bloc)`` de l'établi ou du four ouvert
-    **par le moteur** (``Engine.opened``), exigé par les capacités internes ``craft``, ``smelt`` et ``collect``."""
+    **par le moteur** (``Engine.opened``), exigé par les capacités internes ``craft``, ``smelt`` et ``collect``.
+    ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
+    ``break_block``."""
     reading = state.reading
     check_state(config, reading)
     if (state.metadata or {}).get("focused") is False:
@@ -397,6 +434,8 @@ def plan_observed(config, state, name, args, opened=None):
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
         return plan_step_segment(config, reading, args["to"])
+    if name == "break_block":
+        return plan_break_block(state, args, breaking, block_tags)
     if name == "select_hotbar":
         if reading.screen != "jeu":
             raise Uncertain("Choisir une case de la barre rapide exige la vue de jeu prouvée (aucun menu).")
@@ -544,6 +583,12 @@ def verify_observed(config, before, after, action):
         verify_walk(old, new, action.target)
     elif action.label == "step_segment":
         verify_step(old, new, action.target)
+    elif action.label == "break_block":
+        # Le joueur ne bouge pas, la caméra non plus, et la vue de jeu reste : le cassage lui-même est prouvé par le
+        # backend (``effect_proven``, lecture complète distincte postérieure à l'appui).
+        verify_motion(config, old, new, action)
+        if new.screen != "jeu":
+            raise Uncertain("La vue de jeu n'est plus prouvée après le cassage.")
     elif action.label == "select_hotbar":
         # La touche ne déplace rien : vue de jeu conservée et position inchangée ; la case choisie est prouvée par le
         # backend (``effect_proven``, lecture distincte postérieure).
@@ -611,6 +656,8 @@ class Engine:
             return internal and name in offered and bool(stations)
         if name not in RULES or name not in self.backend.capabilities:
             return False
+        if name == "break_block":  # offert seulement si la session l'autorise (clé ``breaking``) : sinon absent
+            return getattr(self.backend, "breaking", None) is not None
         if name == "sleep":
             return self.config.bed is not None
         if name == "open":
@@ -640,14 +687,24 @@ class Engine:
                                    "additionalProperties": False}})
         return entries
 
-    def capabilities(self):
+    def _limits(self, name):
+        """Limites d'une capacité du catalogue : celles du backend, plus les permissions de session de ``break_block``
+        (``breaking``, pour informer la manageuse). ``None`` si le backend n'en rend aucune."""
         limits = getattr(self.backend, "capability_limits", None)
+        found = limits(name) if limits is not None else None
+        if name == "break_block":
+            found = {**(found or {}), "breaking": self.backend.breaking.to_dict()}
+        return found
+
+    def capabilities(self):
         return [
             {"name": name, "description": description,
              "preconditions": ACTION_EVIDENCE[name][0], "evidence": ACTION_EVIDENCE[name][1],
-             "reconcile": "Relire un tick distinct et revérifier l’effet avant toute nouvelle entrée.",
+             "reconcile": ("Relire un tick distinct et revérifier l’effet avant toute nouvelle entrée ; jamais de "
+                           "renvoi de l'appui." if name == "break_block" else
+                           "Relire un tick distinct et revérifier l’effet avant toute nouvelle entrée."),
              "qualification": getattr(self.backend, "qualification", "backend_declared"),
-             **({"limits": limits(name)} if limits is not None else {}),
+             **({"limits": found} if (found := self._limits(name)) is not None else {}),
              "parameters": {"type": "object", "properties": specs,
                             "required": list(specs), "additionalProperties": False}}
             for name, (description, specs) in RULES.items() if self.permits(name)
@@ -710,7 +767,7 @@ class Engine:
         if after.tick <= before.tick or after.captured_at < before.captured_at:
             raise Uncertain("Aucune observation distincte après l’action.")
         verify_observed(self.config, before, after, action)
-        if action.label in INTERNAL_RULES:
+        if action.label in INTERNAL_RULES or action.label == "break_block":
             proof = getattr(self.backend, "effect_proven", None)
             if proof is None:
                 raise Uncertain("Le backend ne prouve pas l'effet de cette capacité interne.")
@@ -766,7 +823,9 @@ class Engine:
                                 "seule la fermeture du menu est permise.")
             if not same_evidence(observation, before):
                 raise Uncertain("L’état a changé depuis la proposition.")
-            action = plan_observed(self.config, before, name, parameters(name, args), self.opened)
+            action = plan_observed(self.config, before, name, parameters(name, args), self.opened,
+                                   breaking=getattr(self.backend, "breaking", None),
+                                   block_tags=getattr(self.backend, "block_tags", None))
             validate = getattr(self.backend, "validate", None)
             if validate is not None:
                 validate(action, before)
@@ -789,12 +848,13 @@ class Engine:
                 raise Uncertain("La lecture a expiré avant l’envoi.")
             return before, action
 
-        refusals = []
+        refusals, ran = [], []
 
         def execute(prepared):
             before, action = prepared
             self.pending = prepared
             self._proposed = action
+            ran.append(action)
             try:
                 self.backend.execute(action, before)
             except Exception as error:
@@ -803,12 +863,20 @@ class Engine:
                     refusals.append(error)
                 raise
 
+        def finish(result):
+            """Champ additif ``break`` (résultat détaillé de ``break_block``, lot « ramasser ») : seulement quand
+            l'appui a été tenté et que le backend rend un compte rendu ; réponse inchangée sinon."""
+            report = getattr(self.backend, "break_report", None)
+            if ran and ran[0].label == "break_block" and report is not None and (found := report()) is not None:
+                result = {**result, "break": found}
+            return result
+
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
         if outcome.status == "confirmed":
             self.pending = None
             if self._proposed is not None:
                 self._track_opened(self._proposed)
-            return {"status": "confirmed", "observation": outcome.value}
+            return finish({"status": "confirmed", "observation": outcome.value})
         if isinstance(outcome.error, KeyboardInterrupt):
             raise outcome.error
         # ``focus_lost`` (ajout v1, 2026-12-15) : refus avant toute entrée dû à la perte du premier plan. Un effet
@@ -818,10 +886,10 @@ class Engine:
             return {"status": "refused", "reason": str(outcome.error),
                     "code": "stopped" if isinstance(outcome.error, Stopped) else
                     "focus_lost" if focus_lost else "precondition"}
-        return {"status": outcome.status, "reason": str(outcome.error),
-                "code": "stopped" if isinstance(outcome.error, Stopped) else
-                "effect_unverified" if outcome.status == "uncertain" else
-                "focus_lost" if focus_lost else "precondition"}
+        return finish({"status": outcome.status, "reason": str(outcome.error),
+                       "code": "stopped" if isinstance(outcome.error, Stopped) else
+                       "effect_unverified" if outcome.status == "uncertain" else
+                       "focus_lost" if focus_lost else "precondition"})
 
     def reconcile(self):
         if self.pending is None:
@@ -843,4 +911,8 @@ class Engine:
         released = getattr(self.backend, "after_reconcile", None)
         if released is not None:  # la preuve des deux inventaires libère aussi l'attente propre au backend
             released()
-        return {"status": "confirmed", "observation": observation}
+        result = {"status": "confirmed", "observation": observation}
+        report = getattr(self.backend, "break_report", None)
+        if action.label == "break_block" and report is not None and (found := report()) is not None:
+            result["break"] = found  # champ additif : résultat du cassage réconcilié par relecture
+        return result
