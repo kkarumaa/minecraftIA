@@ -7,9 +7,20 @@ import time
 import unittest
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
-from minecraftia.block_place import PlacePermission, PlaceRefused, PlaceSettings, PlaceUncertain, load_placing
+from minecraftia.block_place import (
+    Held,
+    PlacePermission,
+    PlaceRefused,
+    PlaceSettings,
+    PlaceUncertain,
+    held_from_hotbar,
+    load_placing,
+)
 from minecraftia.engine import Engine, Observation
+from minecraftia.hotbar import HotbarReading, HotbarSlot
+from minecraftia.screen_observation import Field, Quality, Source
 from minecraftia.state import Config, Reading, Uncertain
 from minecraftia.terrain import TerrainMap
 
@@ -129,7 +140,8 @@ class ScreenControlPlacingTests(unittest.TestCase):
 
         control = ScreenControl.__new__(ScreenControl)
         control.__dict__.update(qualified=frozenset({"place_block"}), suspended=None, batch_pending=None,
-                                stack_pending=None, placing=placing, terrain=TerrainMap(),
+                                stack_pending=None, placing=placing, terrain=TerrainMap(), _held_seen={},
+                                observer=SimpleNamespace(last_read=None),
                                 place_settings=PlaceSettings(), calibration=lambda: None)
         return control
 
@@ -149,6 +161,51 @@ class ScreenControlPlacingTests(unittest.TestCase):
                 self.control(placing)._place_request(self.action(), self.before())
             self.assertEqual(caught.exception.code, code)
             self.assertFalse(getattr(caught.exception, "emitted", False))
+
+
+    def test_held_item_reads_the_hotbar_of_the_same_reading_only(self):
+        control = self.control(None)
+        before = self.before()
+        hotbar = hotbar_reading(0, {0: ("minecraft:cobblestone", 12)})
+        control.observer = SimpleNamespace(last_read=SimpleNamespace(observation=SimpleNamespace(seq=before.tick),
+                                                                     hotbar=hotbar))
+        self.assertEqual(control.held_item(before), Held("minecraft:cobblestone", 12, 0))
+        control.observer = SimpleNamespace(last_read=SimpleNamespace(observation=SimpleNamespace(seq=before.tick + 1),
+                                                                     hotbar=hotbar_reading(0, {})))
+        self.assertEqual(control.held_item(before), Held("minecraft:cobblestone", 12, 0))  # déjà lu pour elle
+        later = Observation("fake", before.tick + 5, before.reading, time.monotonic())
+        self.assertIsNone(control.held_item(later))  # lecture d'un autre numéro : inconnu
+
+
+def valid(value):
+    return Field.valid(value, Source.SCREEN, 1.0, 0.0, "test")
+
+
+def hotbar_reading(selected, contents, unknown=()):
+    slots = []
+    for index in range(9):
+        if index in unknown:
+            gone = Field.unknown(Quality.UNREADABLE, 0.0, "test")
+            slots.append(HotbarSlot(index, gone, gone))
+            continue
+        item, count = contents.get(index, (None, None))
+        slots.append(HotbarSlot(index, valid(item), valid(count)))
+    chosen = valid(selected) if selected is not None else Field.unknown(Quality.UNREADABLE, 0.0, "test")
+    return HotbarReading(chosen, tuple(slots), valid(contents.get(selected, (None,))[0]))
+
+
+class HeldFromHotbarTests(unittest.TestCase):
+    def test_main_hand_from_the_selected_slot(self):
+        self.assertEqual(held_from_hotbar(hotbar_reading(2, {2: ("minecraft:dirt", 5)})), Held("minecraft:dirt", 5, 2))
+        self.assertEqual(held_from_hotbar(hotbar_reading(1, {})), Held(None, 0, 1))
+        self.assertIsNone(held_from_hotbar(None))
+        self.assertIsNone(held_from_hotbar(hotbar_reading(None, {})))
+        self.assertIsNone(held_from_hotbar(hotbar_reading(3, {}, unknown=(3,))))
+        unread = hotbar_reading(0, {0: ("minecraft:dirt", 5)})
+        slots = (HotbarSlot(0, valid("minecraft:dirt"), Field.unknown(Quality.UNREADABLE, 0.0, "test")),
+                 *unread.slots[1:])
+        self.assertEqual(held_from_hotbar(HotbarReading(unread.selected, slots, unread.main_hand)),
+                         Held("minecraft:dirt", None, 0))
 
 
 if __name__ == "__main__":

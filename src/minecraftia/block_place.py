@@ -392,6 +392,24 @@ class Held:
     slot: int | None = None
 
 
+def held_from_hotbar(hotbar):
+    """``Held`` de la main principale d'après une ``hotbar.HotbarReading`` (docs/monde-barre-rapide.md, interface §2),
+    ou ``None`` (inconnu) : barre absente, case choisie ou objet illisibles. Main vide prouvée :
+    ``Held(None, 0, case)``. Objet lu sans quantité lue : ``count`` ``None`` (la pose le refuse)."""
+    if hotbar is None or not hotbar.selected.ok:
+        return None
+    index = hotbar.selected.value
+    if type(index) is not int or not 0 <= index < len(hotbar.slots):
+        return None
+    slot = hotbar.slots[index]
+    if not slot.item.ok:
+        return None
+    if slot.item.value is None:
+        return Held(None, 0, index)
+    count = slot.count.value if slot.count.ok and type(slot.count.value) is int else None
+    return Held(slot.item.value, count, index)
+
+
 class PlaceRefused(InputRefused):
     """Pose refusée avant l'impulsion d'utilisation (rien n'a été émis pour poser ; la vue a pu tourner). ``code`` :
     voir ``docs/monde-poser.md`` (plus ``unreadable`` : lecture réduite inutilisable avant la pose)."""
@@ -730,5 +748,6 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
 
 __all__ = ["FACES", "FLUIDS", "ITEM_BLOCK_MISMATCH", "OPPOSITE", "Held", "PlacePermission", "PlaceRefused",
            "PlaceResult", "PlaceSettings", "PlaceUncertain", "angles_to", "check_place", "direction",
-           "face_aim_point", "face_toward", "is_gravity_block", "item_block_refusal", "load_placing", "neighbor",
+           "face_aim_point", "face_toward", "held_from_hotbar", "is_gravity_block", "item_block_refusal",
+           "load_placing", "neighbor",
            "parse_placing", "place_block", "ray_entry", "support_admissible", "support_candidates"]

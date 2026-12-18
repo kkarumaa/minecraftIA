@@ -435,7 +435,8 @@ def plan_keytap(profile, binding, hold=None, *, limits=DEFAULT_LIMITS):
     """Impulsion du raccourci effectif ``binding`` (ex. ``key.use``, ``key.inventory``) lu dans le profil.
 
     Refus explicite : liaison inconnue ; « Attaquer » et tout raccourci lié au bouton gauche (un clic gauche en
-    monde est interdit) ; touches numériques (Q8)."""
+    monde est interdit) ; touches numériques (Q8). Le choix d'une case de la barre rapide passe par
+    ``plan_hotbar_select`` (capacité interne ``select_hotbar``), jamais par ici."""
     if isinstance(binding, str) and binding.startswith(HOTBAR_PREFIX):
         raise InputRefused("number_key_refused", "Aucun transfert ni sélection par touche numérique (Q8).")
     if binding == WORLD_ATTACK_BINDING:
@@ -444,6 +445,19 @@ def plan_keytap(profile, binding, hold=None, *, limits=DEFAULT_LIMITS):
     if code == LEFT_BUTTON:
         raise InputRefused("world_click_forbidden", "Le raccourci est lié au bouton gauche : refusé en monde.")
     return plan_fixed_keytap(code, hold, label=binding, limits=limits)
+
+
+def plan_hotbar_select(profile, slot, *, limits=DEFAULT_LIMITS):
+    """Impulsion de ``key.hotbar.<slot+1>`` (case ``slot`` de la barre rapide, 0..8) résolue dans le profil : jamais de
+    défaut supposé (disposition AZERTY comprise : le code vient du profil), jamais la molette. Refus : ``slot`` non
+    entier ou hors de 0..8 (``invalid_slot``), liaison inconnue, raccourci lié au bouton gauche. Portée « monde » :
+    en menu, la touche numérique transférerait la pile survolée, d'où la précondition de vue de jeu côté moteur."""
+    if not _int(slot) or not 0 <= slot <= 8:
+        raise InputRefused("invalid_slot", "Case de la barre rapide : entier de 0 à 8 attendu.")
+    code = resolve_binding(profile, f"{HOTBAR_PREFIX}{slot + 1}")
+    if code == LEFT_BUTTON:
+        raise InputRefused("world_click_forbidden", "Le raccourci est lié au bouton gauche : refusé en monde.")
+    return plan_fixed_keytap(code, label="select_hotbar", scope=PlanScope.WORLD, limits=limits)
 
 
 def motion_steps(dx, dy, count):
@@ -546,7 +560,7 @@ __all__ = [
     "DEFAULT_FIXED_KEYS", "DEFAULT_LIMITS", "HARD_MAX_PLAN_SECONDS", "LEFT_BUTTON", "MIN_HOLD", "RIGHT_BUTTON",
     "FixedKeys", "HoldAnalysis", "InputLimits", "InputPlan", "InputRefused", "InputStep", "PlanScope",
     "StepKind", "analyze_holds", "button_down", "button_up", "held_after", "key_down", "key_up", "motion_steps",
-    "plan_click", "plan_fixed_keytap", "plan_keytap", "plan_move_to", "plan_pulse_look", "plan_shift_click",
-    "plan_smooth_look", "press", "release", "release_steps", "require_fresh", "resolve_binding", "validate_plan",
-    "wait",
+    "plan_click", "plan_fixed_keytap", "plan_hotbar_select", "plan_keytap", "plan_move_to", "plan_pulse_look",
+    "plan_shift_click", "plan_smooth_look", "press", "release", "release_steps", "require_fresh", "resolve_binding",
+    "validate_plan", "wait",
 ]

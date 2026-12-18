@@ -24,6 +24,7 @@ from enum import StrEnum
 import numpy as np
 
 from .engine import (
+    INTERNAL_RULES,
     MAX_AGE,
     RULES,
     UnidentifiedStack,
@@ -42,6 +43,7 @@ from .screen_input import (
     PlanScope,
     plan_click,
     plan_fixed_keytap,
+    plan_hotbar_select,
     plan_keytap,
     plan_move_to,
     plan_pulse_look,
@@ -256,6 +258,8 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
         return plan_place_stack(params.get("permission"), limits=limits)
     if name == "transfer_exact":
         return plan_transfer(params.get("permission"), fixed, limits=limits)
+    if name == "select_hotbar":
+        return plan_hotbar_select(profile, params.get("slot"), limits=limits)
     raise InputRefused("unknown_action", f"Action hors du premier lot : {name}.")
 
 
@@ -273,6 +277,8 @@ def make_planner(profile, *, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, cl
             return plan_for("look", profile=current, fixed=fixed, limits=limits, dx=dx, dy=dy)
         if name in ("open", "close", "sleep", "place_block"):
             return plan_for(name, profile=current, fixed=fixed, limits=limits, via=close_via)
+        if name == "select_hotbar":
+            return plan_for(name, profile=current, fixed=fixed, limits=limits, slot=action.quantity)
         raise InputRefused("unknown_action", f"Aucun plan d'entrées du planificateur pour {name}.")
     return planner
 
@@ -1166,7 +1172,8 @@ def verify_transfer(expectation, report):
 @dataclass(frozen=True)
 class ActionSheet:
     name: str
-    category: str  # "maintenance" (interne, N1), "catalogue" (dans RULES) ou "qualification" (primitive, N3)
+    category: str  # "maintenance" (interne, N1), "catalogue" (dans RULES), "qualification" (primitive, N3) ou
+    # "internal" (capacité interne de sous-mission, ``INTERNAL_RULES`` : jamais au catalogue de la manageuse)
     order: int  # ordre de qualification de la section 3.0
     parameters: dict  # schéma des paramètres (celui de RULES pour une capacité du catalogue)
     preconditions: tuple
@@ -1283,6 +1290,20 @@ SHEETS = {sheet.name: sheet for sheet in (
                              "(other_state), suspension, aucun renvoi"),
                    "container": "coffre standard accepté (titre et géométrie)",
                    "numeric_keys": "refusées (Q8)"}),
+    _sheet("select_hotbar", "internal", 9,
+           ("Vue de jeu prouvée, aucun menu (dans un menu, la touche numérique transférerait la pile survolée).",
+            "Lecture récente (âge maximal), case choisie de la barre lue.",
+            "Raccourci key.hotbar.N résolu dans le profil (jamais supposé), non lié au bouton gauche.",
+            "Si la case demandée est déjà la case choisie : aucune entrée, effet déjà présent."),
+           "key.hotbar.N du profil : un appui, un relâchement ; jamais la molette.",
+           ("appui ≤ 80 ms", "une seule tentative"),
+           "La case demandée de la barre rapide devient la case choisie.",
+           "Lecture distincte postérieure : repère de sélection sur la case demandée.",
+           "Case attendue = fait ; ancienne case = absent (on peut proposer à nouveau) ; autre case ou illisible = "
+           "incertain, suspension, aucun renvoi automatique.",
+           parameters=dict(INTERNAL_RULES["select_hotbar"][1]),
+           limits={"numeric_keys": "seulement en vue de jeu ; refusées dans tout menu (Q8)",
+                   "wheel": "jamais la molette"}),
 )}
 
 

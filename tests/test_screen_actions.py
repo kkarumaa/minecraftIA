@@ -87,12 +87,14 @@ def refused(test, code, call, *args, **kwargs):
 class TestSheets(unittest.TestCase):
     def test_first_batch_is_complete_and_ordered(self):
         self.assertEqual(list(SHEETS), ["pause_exit", "f3_open", "park", "look", "close", "open", "pickup_stack",
-                                        "place_stack", "transfer_exact"])
-        self.assertEqual([sheet.order for sheet in SHEETS.values()], [1, 2, 3, 4, 5, 6, 7, 7, 8])
+                                        "place_stack", "transfer_exact", "select_hotbar"])
+        self.assertEqual([sheet.order for sheet in SHEETS.values()], [1, 2, 3, 4, 5, 6, 7, 7, 8, 9])
 
     def test_maintenance_actions_are_internal_and_outside_the_catalogue(self):
         for name, sheet in SHEETS.items():
-            if sheet.category != "qualification":
+            if sheet.category == "internal":
+                self.assertNotIn(name, RULES)  # capacité interne de sous-mission (lot C), hors catalogue
+            elif sheet.category != "qualification":
                 self.assertEqual(sheet.category == "maintenance", name not in RULES, name)
             else:
                 self.assertNotIn(name, RULES)  # N3 : primitives de qualification, hors catalogue

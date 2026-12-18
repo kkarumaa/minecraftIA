@@ -86,6 +86,10 @@ INTERNAL_RULES = {
     # (avant et saut) ou plus bas (avant seul). ``to`` : bloc des pieds à l'arrivée.
     "step_segment": ("Monter ou descendre d'un bloc vers la colonne voisine (côté), pieds au bloc indiqué.", {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3}}),
+    # Barre rapide (docs/monde-barre-rapide.md, lot C) : une impulsion de ``key.hotbar.<slot + 1>`` du profil, vue de
+    # jeu seulement. Interne : la manageuse ne pilote jamais les touches.
+    "select_hotbar": ("Choisir une case de la barre rapide par sa touche (vue de jeu seulement).", {
+        "slot": integer(0, 8)}),
 }
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
@@ -106,6 +110,10 @@ INTERNAL_EVIDENCE = {
                      "lit.",
                      "Lecture distincte : pieds à la hauteur d'arrivée dans la colonne visée, ou à la hauteur de "
                      "départ sans avoir quitté la colonne de départ (arrêt connu)."),
+    "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
+                      "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
+                      "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
+                      "aucune entrée, effet déjà présent)."),
     "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
                 "Sortie prise par un Maj + clic, conservation prouvée par lecture complète."),
 }
@@ -397,6 +405,10 @@ def plan_observed(config, state, name, args, opened=None):
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
         return plan_step_segment(config, reading, args["to"])
+    if name == "select_hotbar":
+        if reading.screen != "jeu":
+            raise Uncertain("Choisir une case de la barre rapide exige la vue de jeu prouvée (aucun menu).")
+        return Action("select_hotbar", quantity=args["slot"], seconds=0.0)
     if name in INTERNAL_RULES:
         menu = INTERNAL_MENU[name]
         kind = {"crafting": "crafting_table", "furnace": "furnace"}[menu]
@@ -549,6 +561,12 @@ def verify_observed(config, before, after, action):
         verify_walk(old, new, action.target)
     elif action.label == "step_segment":
         verify_step(old, new, action.target)
+    elif action.label == "select_hotbar":
+        # La touche ne déplace rien : vue de jeu conservée et position inchangée ; la case choisie est prouvée par le
+        # backend (``effect_proven``, lecture distincte postérieure).
+        verify_motion(config, old, new, action)
+        if new.screen != "jeu":
+            raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
     elif action.label in INTERNAL_RULES:
         # Capacités internes : le menu reste le même (type et fenêtre), rien ne bouge ; l'effet lui-même est prouvé par
         # le backend (``effect_proven``, lecture complète du lot) dans ``Engine.confirm``.
@@ -602,7 +620,7 @@ class Engine:
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
         n'existent que pour lui) ; le catalogue de la manageuse n'en passe jamais."""
-        if name in ("walk_segment", "step_segment"):
+        if name in ("walk_segment", "step_segment", "select_hotbar"):
             return internal and name in getattr(self.backend, "internal_capabilities", ())
         if name in INTERNAL_RULES or name in INTERNAL_READS:
             offered = getattr(self.backend, "internal_capabilities", ())
@@ -633,6 +651,7 @@ class Engine:
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
                     "reconcile": ("Relire la position ; jamais de renvoi." if name in ("walk_segment", "step_segment")
+                                  else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"
                                   else "Relire sans clic l'effet du lot ; jamais de renvoi."),
                     "qualification": getattr(self.backend, "qualification", "backend_declared"),
                     "parameters": {"type": "object", "properties": specs,
