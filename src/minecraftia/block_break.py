@@ -206,8 +206,8 @@ def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, ta
     l'absence de progrès (``BreakTimes.record_no_progress``). ``drop`` : ``True``/``False``/``None`` (résultat de
     ``drops_with``, puis objet obtenu appris ; inconnu si l'objet tenu l'est). ``held_known`` : l'objet tenu a été lu
     (main vide comprise) : ``drop`` inconnu est alors accepté (fluidité, ci-dessous), sinon refusé par
-    ``held_item_unknown`` (objet tenu réellement non lu ; ``drop_unknown`` n'est plus émis). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
-    visée ; ici ils doivent seulement être connus.
+    ``held_item_unknown`` (objet tenu réellement non lu ; ``drop_unknown`` n'est plus émis). ``yaw`` et
+    ``pitch`` sont lus par l'appelant pour la visée ; ici ils doivent seulement être connus.
 
     Fluidité du cassage (décision du joueur du 2026-12-18) : avec ``require_drop``, un objet obtenu **inconnu** (objet
     tenu lu, tags muets, rien d'appris) n'est plus refusé : le premier cassage sert d'apprentissage. Une conclusion
