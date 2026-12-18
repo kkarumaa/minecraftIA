@@ -202,11 +202,13 @@ class InteractiveSupportTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "sneak_unavailable")
         self.assertEqual(world.uses, 0)
 
-    def test_a_door_support_is_refused_with_or_without_sneak(self):
+    def test_a_door_support_without_its_state_is_refused_with_or_without_sneak(self):
+        # QP2b : une porte n'est plus refusée par principe, mais sa forme exige ses propriétés lues dans F3 ; la lecture
+        # simulée ici n'en donne aucune (cas accepté : tests/test_place_partial_support.py)
         world = self.world(DOOR)
         with self.assertRaises(bp.PlaceRefused) as caught:
             tbp.run(world, (0, 64, 3), terrain=only_below(DOOR))
-        self.assertEqual(caught.exception.code, "support_unsupported")
+        self.assertEqual(caught.exception.code, "support_shape_unknown")
         self.assertEqual(world.uses, 0)
 
     def test_a_gaze_that_cannot_serve_standing_and_sneaking_is_refused_not_guessed(self):

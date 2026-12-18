@@ -122,6 +122,7 @@ from minecraftia.screen_aim import (
 )
 from minecraftia.screen_click import ClickSequencer, TooltipPending
 from minecraftia.screen_contracts import Rect
+from minecraftia.screen_f3 import scan_f3
 from minecraftia.screen_icons import (
     TOOLTIP_STYLE,
     ConfirmStatus,
@@ -153,6 +154,7 @@ from minecraftia.screen_target import (
     aim_at_block,
 )
 from minecraftia.screen_text import TemplateGlyphReader
+from minecraftia.screen_track import track_layout
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import FocusLost, IdentityConfig, Uncertain
@@ -962,6 +964,30 @@ class ScreenInputs:
         return InputAborted(code, message, **extra)
 
 
+class _PlaceTracker(ScreenTracker):
+    """Lecture réduite de la pose (docs/monde-poser.md, QP2b) : comme ``ScreenTracker``, mais la bande comprend aussi
+    les lignes de propriétés d'état du bloc visé (``track_layout(..., target_state=True)``), pour connaître la forme
+    réelle d'un appui de forme partielle. Les autres suivis (marche, visée) gardent leur bande inchangée."""
+
+    def calibrate(self):
+        observer = self.observer
+        profile, config = observer.profile, observer.config
+        if not profile.gui_scale.ok:
+            raise Uncertain("Lecture réduite impossible : échelle d'interface non validée.")
+        captured = observer.source.grab()
+        size = (captured.frame.width, captured.frame.height)
+        if tuple(profile.resolution) != size:
+            raise Uncertain("Lecture réduite impossible : profil calculé pour une autre taille de fenêtre.")
+        scale = profile.gui_scale.value
+        reader = TemplateGlyphReader(config.font, scale, style=config.f3_style)
+        scan = scan_f3(captured.frame, reader, config.f3_geometry, captured.captured_at)
+        self.layout = track_layout(scan.texts, size, scale, fmt=config.f3_format, geometry=config.f3_geometry,
+                                   target_state=True)
+        self.reader = reader
+        self.calibrations += 1
+        return self.layout
+
+
 # ---------------------------------------------------------------------------------------------------
 # ScreenControl
 # ---------------------------------------------------------------------------------------------------
@@ -1404,13 +1430,15 @@ class ScreenControl:
         self.calibration()
 
     def _place_track(self):
-        """Lecture réduite de F3 après une rotation (lignes repérées de nouveau) ; une lecture impossible devient un
-        refus ``unreadable`` (avant la pose) ou une preuve manquante (après)."""
-        if self._tracker is None:
-            self._tracker = ScreenTracker(self.observer)
-        self._tracker.layout = None
+        """Lecture réduite de F3 après une rotation (lignes repérées de nouveau), avec les propriétés d'état du bloc
+        visé (``_PlaceTracker``, QP2b) ; une lecture impossible devient un refus ``unreadable`` (avant la pose) ou une
+        preuve manquante (après)."""
+        tracker = getattr(self, "_place_tracker", None)
+        if tracker is None or tracker.observer is not self.observer:
+            tracker = self._place_tracker = _PlaceTracker(self.observer)
+        tracker.layout = None
         try:
-            return self._tracker.read()
+            return tracker.read()
         except Uncertain as error:
             raise PlaceRefused("unreadable", f"Lecture réduite impossible : {error}") from error
 

@@ -2,7 +2,9 @@
 
 Logique pure, sans Windows ni entrée réelle (le module n'importe jamais ``runtime/``). Spécification :
 ``docs/monde-poser.md`` (décisions P1 à P10). La face visée n'est pas donnée par F3 : elle est **calculée** par le
-rayon du regard (position et angles lus) contre la boîte du bloc d'appui (``ray_entry``).
+rayon du regard (position et angles lus) contre la boîte du bloc d'appui (``ray_entry``) : le cube unité pour un bloc
+plein, les boîtes de sélection réelles (``block_shapes``, d'après les propriétés d'état lues dans F3) pour un appui de
+forme partielle connue (QP2b : ``ray_hit``, boîte touchée la plus proche).
 
 Déroulé de ``place_block`` : contrôles statiques (``check_place``), choix des appuis (``support_candidates``), visée du
 centre de la face voulue avec une preuve géométrique de la face, nouvelle vérification de l'objet tenu, **une seule**
@@ -26,6 +28,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import block_shapes
+from .block_shapes import CUBE
 from .navigation import POSITION_ERROR
 from .screen_input import InputRefused
 from .screen_target import EYE_HEIGHT, PITCH_LIMIT
@@ -60,9 +64,17 @@ def face_toward(support, target):
     return None
 
 
-def face_aim_point(support, face, inset=0.0):
-    """Centre de la face ``face`` de ``support``, déplacé de ``inset`` vers l'intérieur du bloc."""
-    return tuple(c + 0.5 + n * (0.5 - inset) for c, n in zip(support, FACES[face], strict=True))
+def face_aim_point(support, face, inset=0.0, box=None):
+    """Centre de la face ``face`` de ``support``, déplacé de ``inset`` vers l'intérieur du bloc. ``box`` : boîte de
+    sélection ``(x0, y0, z0, x1, y1, z1)`` relative à la case (``block_shapes``), dont on vise la face ; ``None`` :
+    cube unité."""
+    if box is None:
+        return tuple(c + 0.5 + n * (0.5 - inset) for c, n in zip(support, FACES[face], strict=True))
+    out = []
+    for axis, (c, n) in enumerate(zip(support, FACES[face], strict=True)):
+        low, high = box[axis], box[axis + 3]
+        out.append(c + (high if n > 0 else low) - n * inset if n else c + (low + high) / 2)
+    return tuple(out)
 
 
 def direction(yaw, pitch):
@@ -71,30 +83,92 @@ def direction(yaw, pitch):
     return -math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p)
 
 
-def ray_entry(eye, yaw, pitch, block):
-    """Entrée du rayon du regard dans le cube unité ``block`` (méthode des dalles) : ``(face, point, edge_distance)``,
-    ou ``None`` si le rayon (demi-droite) ne le traverse pas ou si l'œil est dans le bloc. ``face`` est la face du
-    bloc par laquelle le rayon entre ; ``edge_distance`` : distance du point d'entrée à la plus proche arête de cette
-    face."""
-    d = direction(yaw, pitch)
+def _slab(eye, d, low, high):
+    """``(t, axe)`` d'entrée du rayon dans la boîte ``[low, high]`` (méthode des dalles), ou ``None`` (pas de
+    traversée, ou œil dans la boîte)."""
     t_near, t_far, axis_in = -math.inf, math.inf, None
     for axis in range(3):
-        low = block[axis]
         if abs(d[axis]) < 1e-12:
-            if not low <= eye[axis] <= low + 1:
+            if not low[axis] <= eye[axis] <= high[axis]:
                 return None
             continue
-        t1, t2 = (low - eye[axis]) / d[axis], (low + 1 - eye[axis]) / d[axis]
+        t1, t2 = (low[axis] - eye[axis]) / d[axis], (high[axis] - eye[axis]) / d[axis]
         near, far = min(t1, t2), max(t1, t2)
         if near > t_near:
             t_near, axis_in = near, axis
         t_far = min(t_far, far)
     if axis_in is None or t_near > t_far or t_near < 0.0:
         return None
+    return t_near, axis_in
+
+
+def ray_hit(eye, yaw, pitch, block, boxes=None):
+    """Première boîte de ``boxes`` (boîtes de sélection relatives à la case ``block``, ``block_shapes`` ; ``None`` :
+    cube unité) touchée par le rayon du regard : ``(face, point, edge_distance, index)``, ou ``None``. ``face`` est la
+    face **de cette boîte** par laquelle le rayon entre (sa normale est la direction du ``BlockHitResult`` du jeu, et la
+    case posée est ``block`` + cette normale) ; ``edge_distance`` : distance du point d'entrée à la plus proche arête de
+    cette face ; ``index`` : rang de la boîte. L'œil dans une boîte ne donne rien pour elle."""
+    d = direction(yaw, pitch)
+    best = None
+    for index, shape in enumerate(boxes or CUBE):
+        low = tuple(c + shape[a] for a, c in enumerate(block))
+        high = tuple(c + shape[a + 3] for a, c in enumerate(block))
+        found = _slab(eye, d, low, high)
+        if found is not None and (best is None or found[0] < best[0]):
+            best = (found[0], found[1], low, high, index)
+    if best is None:
+        return None
+    t_near, axis_in, low, high, index = best
     point = tuple(e + c * t_near for e, c in zip(eye, d, strict=True))
     face = (("west", "east"), ("down", "up"), ("north", "south"))[axis_in][0 if d[axis_in] > 0 else 1]
-    edge = min(min(point[a] - block[a], block[a] + 1 - point[a]) for a in range(3) if a != axis_in)
-    return face, point, max(edge, 0.0)
+    edge = min(min(point[a] - low[a], high[a] - point[a]) for a in range(3) if a != axis_in)
+    return face, point, max(edge, 0.0), index
+
+
+def ray_entry(eye, yaw, pitch, block, boxes=None):
+    """Entrée du rayon du regard dans le cube unité ``block`` (méthode des dalles) : ``(face, point, edge_distance)``,
+    ou ``None`` si le rayon (demi-droite) ne le traverse pas ou si l'œil est dans le bloc. ``face`` est la face du
+    bloc par laquelle le rayon entre ; ``edge_distance`` : distance du point d'entrée à la plus proche arête de cette
+    face. ``boxes`` : boîtes de sélection d'une forme partielle (``ray_hit``) au lieu du cube unité."""
+    hit = ray_hit(eye, yaw, pitch, block, boxes)
+    return None if hit is None else hit[:3]
+
+
+def aim_box(boxes, face):
+    """Rang de la boîte de ``boxes`` (``None`` : cube unité) dont on vise la face ``face`` : la plus avancée dans la
+    direction de la normale (face extérieure de la forme), à égalité celle dont la face est la plus grande."""
+    normal = FACES[face]
+    axis = next(a for a in range(3) if normal[a])
+    others = [a for a in range(3) if a != axis]
+
+    def key(item):
+        shape = item[1]
+        reach = shape[axis + 3] if normal[axis] > 0 else -shape[axis]
+        area = (shape[others[0] + 3] - shape[others[0]]) * (shape[others[1] + 3] - shape[others[1]])
+        return reach, area
+    return max(enumerate(boxes or CUBE), key=key)[0]
+
+
+def cells_on_segment(start, end, limit=64):
+    """Cases traversées par le segment ``start`` -> ``end`` (parcours de grille, dans l'ordre), au plus ``limit``."""
+    cell = [math.floor(c) for c in start]
+    last = [math.floor(c) for c in end]
+    delta = [b - a for a, b in zip(start, end, strict=True)]
+    step, t_max, t_delta = [0, 0, 0], [math.inf] * 3, [math.inf] * 3
+    for axis in range(3):
+        if delta[axis] > 0:
+            step[axis], t_max[axis], t_delta[axis] = 1, (cell[axis] + 1 - start[axis]) / delta[axis], 1 / delta[axis]
+        elif delta[axis] < 0:
+            step[axis], t_max[axis], t_delta[axis] = -1, (start[axis] - cell[axis]) / -delta[axis], -1 / delta[axis]
+    out = [tuple(cell)]
+    while cell != last and len(out) < limit:
+        axis = min(range(3), key=lambda a: t_max[a])
+        if t_max[axis] > 1.0:
+            break
+        cell[axis] += step[axis]
+        t_max[axis] += t_delta[axis]
+        out.append(tuple(cell))
+    return out
 
 
 def angles_to(eye, point, yaw=None):
@@ -219,8 +293,10 @@ def support_admissible(block_id, permission=None):
 # Appuis **interactifs** (QP2, décision du joueur du 2026-12-18) : un clic droit sur eux ouvre une interface ou agit au
 # lieu de poser ; ils ne servent d'appui qu'accroupi (touche ``key.sneak`` effective maintenue pendant l'impulsion
 # « utiliser »). Seuls les blocs dont la forme est (presque) le cube plein y figurent : la face est calculée contre le
-# cube unité ; coffres (14/16) admis, marge ``face_margin`` ; portes, trappes, portillons, boutons, leviers, panneaux,
-# lits, établis de forge à forme partielle (enclume, meule, tailleur de pierre, table d'enchantement) restent refusés.
+# cube unité ; coffres (14/16) admis, marge ``face_margin``. Les familles de forme partielle couvertes par
+# ``block_shapes`` (portes, trappes, portillons, boutons, leviers, enclumes, table d'enchantement, tailleur de pierre,
+# lits) sont admises accroupi quand leur forme est connue (QP2b, ``support_use``) ; les autres (panneaux, meule…)
+# restent refusées.
 INTERACTIVE_SUPPORT_EXACT = frozenset({
     "minecraft:chest", "minecraft:trapped_chest", "minecraft:ender_chest", "minecraft:barrel",
     "minecraft:crafting_table", "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker",
@@ -237,12 +313,25 @@ def interactive_support(block_id):
         or block_id.startswith("minecraft:") and _path(block_id).endswith(INTERACTIVE_SUPPORT_SUFFIXES))
 
 
-def support_use(block_id, permission=None):
+def support_use(block_id, permission=None, state=None):
     """Comment s'appuyer sur ``block_id`` : ``"plain"`` (appui plein non interactif), ``"sneak"`` (appui interactif :
-    accroupi) ou ``None`` (inadmissible)."""
+    accroupi) ou ``None`` (inadmissible). Un bloc d'une famille de forme partielle couverte par ``block_shapes``
+    (porte, trappe, portillon, bouton, levier, enclume, table d'enchantement, tailleur de pierre, lit : QP2b) est
+    ``"sneak"`` seulement si sa forme est connue avec certitude d'après ``state`` (propriétés lues dans F3), sinon
+    ``None`` (motif ``support_shape_unknown``) ; ``permission.supports`` ne change rien pour ces familles."""
+    if block_shapes.family(block_id) is not None:
+        return "sneak" if block_shapes.outline(block_id, state) is not None else None
     if interactive_support(block_id):
         return "sneak"
     return "plain" if support_admissible(block_id, permission) else None
+
+
+def support_outline(block_id, state=None):
+    """Boîtes de sélection de l'appui : forme partielle connue (``block_shapes.outline``), ``None`` si elle est
+    inconnue, cube unité (``CUBE``) pour tout autre bloc."""
+    if block_shapes.family(block_id) is not None:
+        return block_shapes.outline(block_id, state)
+    return CUBE
 
 
 def is_gravity_block(block_id):
@@ -450,7 +539,8 @@ def held_from_hotbar(hotbar):
 
 class PlaceRefused(InputRefused):
     """Pose refusée avant l'impulsion d'utilisation (rien n'a été émis pour poser ; la vue a pu tourner). ``code`` :
-    voir ``docs/monde-poser.md`` (plus ``unreadable`` : lecture réduite inutilisable avant la pose)."""
+    voir ``docs/monde-poser.md`` (plus ``unreadable`` : lecture réduite inutilisable avant la pose, et
+    ``support_shape_unknown`` : appui de forme partielle dont la forme n'est pas connue avec certitude, QP2b)."""
 
 
 class PlaceUncertain(Uncertain):
@@ -531,19 +621,29 @@ def _is_known_fluid(terrain, cell):
     return known is not None and getattr(known, "block", None) in FLUIDS
 
 
-def _face_visible(eye, support, face):
-    """Vrai si ``eye`` est du côté extérieur du plan de la face ``face`` de ``support`` : sinon le regard traverse le
-    bloc avant d'atteindre la face (celle d'un appui situé du même côté que le joueur regarde dans le mauvais sens)."""
-    center = face_aim_point(support, face, 0.0)
+def _face_visible(eye, support, face, box=None):
+    """Vrai si ``eye`` est du côté extérieur du plan de la face ``face`` de ``support`` (de sa boîte ``box`` pour une
+    forme partielle ; ``None`` : cube unité) : sinon le regard traverse le bloc avant d'atteindre la face (celle d'un
+    appui situé du même côté que le joueur regarde dans le mauvais sens)."""
+    center = face_aim_point(support, face, 0.0, box)
     return sum(n * (e - c) for n, e, c in zip(FACES[face], eye, center, strict=True)) > 1e-6
 
 
-def support_candidates(target, eye, terrain=None, gravity=False):
+def support_candidates(target, eye, terrain=None, gravity=False, shape=None):
     """Appuis possibles pour poser en ``target`` : liste de ``(support, face)`` (``face`` : face de l'appui tournée
     vers la cible). Ordre P4 : le dessous (face ``up``), les côtés du plus proche de l'œil au plus loin, le dessus
     (face ``down``). Un voisin connu vide sur la carte est écarté, de même qu'un appui dont la face est tournée à
     l'opposé de l'œil (le regard traverserait le bloc : par exemple le voisin du côté du joueur, dont la face tournée
-    vers la cible est cachée). Un bloc à gravité (``gravity``) n'a que le dessous."""
+    vers la cible est cachée). Un bloc à gravité (``gravity``) n'a que le dessous. ``shape(case)`` : boîtes de
+    sélection connues de la case (``None`` : cube unité) ; la visibilité se juge alors sur la face de la boîte visée
+    (``aim_box``). Le plan d'une face de boîte n'est jamais plus loin que celui du cube : le cube est un filtre plus
+    strict, celui des contrôles statiques (``check_place``), avant que la forme réelle ne soit lue."""
+    def visible(cell, face):
+        boxes = shape(cell) if shape is not None else None
+        if boxes is None:
+            return _face_visible(eye, cell, face)
+        return _face_visible(eye, cell, face, boxes[aim_box(boxes, face)])
+
     target = _cell(target)
     below = neighbor(target, "down")
     out = [(below, "up")]
@@ -553,7 +653,7 @@ def support_candidates(target, eye, terrain=None, gravity=False):
         above = neighbor(target, "up")
         out.append((above, "down"))
     return [(cell, face) for cell, face in out
-            if not _is_known_empty(terrain, cell) and _face_visible(eye, cell, face)]
+            if not _is_known_empty(terrain, cell) and visible(cell, face)]
 
 
 def _player_in_cell(position, cell):
@@ -635,18 +735,23 @@ class _Track:
     pitch: float
     block: tuple | None
     block_id: str | None
+    state: dict | None = None  # propriétés d'état du bloc visé (``target_state``), ``None`` : non lues
 
 
 def _read_track(track, journal=None):
     """Convertit une ``TrackReading`` en ``_Track`` ; position et angles illisibles : refus ``unreadable``. Un bloc visé
-    illisible donne ``block=None``."""
+    illisible donne ``block=None``. Les propriétés du bloc visé (``target_state``, champ facultatif de la lecture
+    réduite) ne sont gardées que validées."""
     reading = track()
     if not (reading.position.ok and reading.yaw.ok and reading.pitch.ok):
         raise _refuse("unreadable", "Lecture réduite : position ou orientation illisible.", journal)
     block = tuple(reading.target_block.value) if reading.target_block.ok and reading.target_block.value else None
     block_id = reading.target_id.value if reading.target_id.ok else None
+    found = getattr(reading, "target_state", None)
+    state = (dict(found.value) if block_id is not None and found is not None and found.ok
+             and isinstance(found.value, dict) else None)
     return _Track(tuple(reading.position.value), float(reading.yaw.value), float(reading.pitch.value),
-                  block if block_id is not None else None, block_id)
+                  block if block_id is not None else None, block_id, state)
 
 
 def _soft_track(track):
@@ -661,8 +766,34 @@ def _soft_track(track):
 # Pose
 # --------------------------------------------------------------------------------------------------------------------
 
-def _classify(read, target, item, support, support_id, held_before, held_now, start):
-    """``placed``, ``absent`` ou ``unproven`` pour une lecture de preuve."""
+def _low_ray_blocked(eye, point, support, terrain):
+    """Case connue pleine sur la carte que le rayon **accroupi** (calculé, jamais montré par F3) traverse entre l'œil
+    et le point touché, hors de l'appui et de la case de l'œil ; ``None`` sinon. Pour une boîte qui n'atteint pas la
+    frontière de sa case (bouton, face intérieure d'une porte, dessus d'un lit…), le rayon traverse la case cible ou
+    une case voisine, puis la partie vide de la case d'appui : F3 prouve que rien n'arrête le rayon debout (le bloc
+    visé est l'appui), et la boîte touchée est la plus proche des boîtes de l'appui ; ce contrôle couvre le rayon
+    accroupi sur ce que la carte connaît (une case inconnue reste le risque résiduel de QP2)."""
+    d = [b - a for a, b in zip(eye, point, strict=True)]
+    length = math.hypot(*d)
+    if length <= 1e-9:
+        return None
+    end = tuple(p - c / length * 1e-6 for p, c in zip(point, d, strict=True))
+    first = tuple(math.floor(c) for c in eye)
+    for cell in cells_on_segment(eye, end):
+        if cell in (first, tuple(support)):
+            continue
+        known = _known(terrain, cell)
+        if known is not None and known.state == "solid":
+            return cell
+    return None
+
+
+def _classify(read, target, item, support, support_id, held_before, held_now, start, support_state=None):
+    """``placed``, ``absent`` ou ``unproven`` pour une lecture de preuve. Appui de forme partielle (``support_state``
+    : ses propriétés lues avant l'impulsion) : l'absence exige aussi les **mêmes** propriétés (une porte ouverte ou un
+    bouton enfoncé par l'impulsion est un effet, pas une absence)."""
+    if support_state is not None and read is not None and read.block == support and read.state != support_state:
+        return "unproven"
     if read is None or math.dist(read.position, start) > POSITION_ERROR or held_now is None:
         return "unproven"
     if read.block == target and read.block_id == item:
@@ -693,7 +824,15 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
     jars pour ``placing.blocks`` (QP4). Appui interactif (coffre, établi…) : ``press_use(sneak=True)`` (accroupi, la
     touche Sneak effective tenue pendant l'impulsion, relâchée même après échec par la garde des entrées) ; sans
     ``sneak_available`` (touche non liée), un tel appui est écarté (``sneak_unavailable``). ``press_use()`` sans
-    argument pour un appui plein."""
+    argument pour un appui plein.
+
+    Appui de forme partielle (QP2b, ``block_shapes``) : la première visée vise le cube unité ; dès que la lecture
+    réduite donne l'identifiant et les propriétés (``target_state``) de l'appui, la visée reprend vers le centre de la
+    face de la boîte réelle (``aim_box``), et la face est calculée contre les boîtes de sélection (``ray_hit``). Forme
+    inconnue (propriétés non lues, incomplètes, inattendues) : ``support_shape_unknown``, aucune impulsion. Un tel
+    appui est interactif : accroupi, avec la même face de la même boîte pour le rayon debout (prouvé par F3) et le rayon
+    accroupi (calculé), qui ne doit traverser aucune case connue pleine avant l'appui. La preuve d'absence exige les
+    mêmes propriétés de l'appui qu'avant l'impulsion."""
     started = clock()
     target, item = request
     held_before = held(before)
@@ -709,11 +848,23 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         code = "support_obstructed"
         aimed = None
         known = _known(terrain, support)  # identifiant parfois connu de la carte : viser accroupi d'emblée
-        sneak_aim = support_use(getattr(known, "block", None), permission) == "sneak"
+        known_id = getattr(known, "block", None)
+        partial_known = block_shapes.family(known_id) is not None
+        sneak_aim = support_use(known_id, permission) == "sneak" or partial_known
+        boxes = CUBE  # forme visée : cube unité tant que l'appui n'est pas lu (QP2b : forme réelle ensuite)
+        provisional = fallback = False  # visée provisoire du cœur de la case (forme partielle connue de la carte)
         for attempt in range(settings.adjustments + 1):
             position = last_read.position if last_read is not None else start
             eye = _eye(position, settings, between=sneak_aim)
-            wanted = face_aim_point(support, face, settings.aim_inset)
+            if provisional:
+                # Visée provisoire (QP2b), une fois, si la carte dit l'appui de forme partielle et que la visée du
+                # centre de la face du cube l'a manqué (trappe fermée, lit, porte au fond de sa case) : le rayon vers
+                # le centre de la case le rencontre souvent. Elle ne sert qu'à lire l'identifiant et l'état ; la pose
+                # vise ensuite la face réelle.
+                wanted = _center(support)
+            else:
+                wanted = face_aim_point(support, face, settings.aim_inset,
+                                        None if boxes is CUBE else boxes[aim_box(boxes, face)])
             yaw, pitch = angles_to(eye, wanted, cur_yaw)
             if abs(pitch) > PITCH_LIMIT:
                 code = "face_ambiguous"
@@ -746,15 +897,22 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
             if last_read.block != support:
                 if not aligned and more:
                     continue
+                if partial_known and not fallback and more:
+                    provisional = fallback = True
+                    continue
                 code = "support_obstructed"
                 if journal is not None:
                     journal(code, f"appui {support} : bloc visé {last_read.block}")
                 break
-            use = support_use(last_read.block_id, permission)
+            was_provisional, provisional = provisional, False
+            use = support_use(last_read.block_id, permission, last_read.state)
             if use is None:
-                code = "support_unsupported"
+                partial = block_shapes.family(last_read.block_id) is not None
+                code = "support_shape_unknown" if partial else "support_unsupported"
                 if journal is not None:
-                    journal(code, f"appui {support} : {last_read.block_id} n'est pas un appui admissible")
+                    journal(code, f"appui {support} : {last_read.block_id} "
+                                  + ("de forme partielle, propriétés d'état non lues ou inattendues"
+                                     if partial else "n'est pas un appui admissible"))
                 break
             if use == "sneak" and not sneak_available:
                 code = "sneak_unavailable"
@@ -762,11 +920,25 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
                     journal(code, f"appui {support} : {last_read.block_id} est interactif et la touche Sneak n'est pas "
                                   "liée dans le profil")
                 break
+            real = support_outline(last_read.block_id, last_read.state)
             if use == "sneak" and not sneak_aim and more:
                 sneak_aim = True  # appui interactif découvert à la lecture : viser de nouveau, entre les deux hauteurs
+                boxes = real
                 continue
-            entry = ray_entry(_eye(last_read.position, settings), last_read.yaw, last_read.pitch, support)
-            if entry is None or entry[0] != face or entry[2] < settings.face_margin:
+            if real != boxes or was_provisional:
+                boxes = real  # forme réelle lue (QP2b) : viser le centre de la face de sa boîte
+                if more:
+                    continue
+            high_eye = _eye(last_read.position, settings)
+            if not _face_visible(high_eye, support, face, None if boxes is CUBE else boxes[aim_box(boxes, face)]):
+                code = "face_ambiguous"
+                if journal is not None:
+                    journal(code, f"appui {support} : la face {face} de sa forme est tournée à l'opposé de l'œil")
+                break
+            entry = ray_hit(high_eye, last_read.yaw, last_read.pitch, support, boxes)
+            # Case posée par le jeu : appui + normale de la face touchée (``BlockHitResult``) ; elle doit être la cible.
+            if (entry is None or entry[0] != face or entry[2] < settings.face_margin
+                    or neighbor(support, entry[0]) != target):
                 if more:
                     continue
                 code = "face_ambiguous"
@@ -774,20 +946,29 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
                     journal(code, f"appui {support} : entrée {None if entry is None else entry[0]} marge "
                                   f"{None if entry is None else round(entry[2], 3)}")
                 break
-            reach = math.dist(_eye(last_read.position, settings), entry[1])
+            reach = math.dist(high_eye, entry[1])
             if reach > settings.reach - settings.reach_margin:
                 raise _refuse("out_of_reach", f"Point visé à {reach:.2f} blocs (portée {settings.reach}).", journal)
             if use == "sneak":
-                # Accroupi, les yeux descendent : le même regard doit toujours entrer par la même face de l'appui.
-                low = ray_entry(_eye(last_read.position, settings, sneaking=True), last_read.yaw, last_read.pitch,
-                                support)
-                if low is None or low[0] != face or low[2] < settings.face_margin:
+                # Accroupi, les yeux descendent : le même regard doit toujours entrer par la même face de la même
+                # boîte de l'appui.
+                low_eye = _eye(last_read.position, settings, sneaking=True)
+                low = ray_hit(low_eye, last_read.yaw, last_read.pitch, support, boxes)
+                if low is None or low[0] != face or low[3] != entry[3] or low[2] < settings.face_margin:
                     code = "face_ambiguous"
                     if journal is not None:
                         journal(code, f"appui {support} : accroupi, l'entrée "
                                       f"{None if low is None else low[0]} diffère ou passe trop près d'une arête")
                     break
-            aimed = (support, face, last_read.block_id, use == "sneak")
+                blocked = None if boxes is CUBE else _low_ray_blocked(low_eye, low[1], support, terrain)
+                if blocked is not None:
+                    code = "support_obstructed"
+                    if journal is not None:
+                        journal(code, f"appui {support} : accroupi, le rayon traverse la case {blocked}, connue "
+                                      "pleine, avant l'appui")
+                    break
+            aimed = (support, face, last_read.block_id, use == "sneak",
+                     None if boxes is CUBE else last_read.state)
             break
         attempts.append((support, face, "aimed" if aimed else code))
         if aimed is not None:
@@ -796,7 +977,7 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         last_code = code
     if chosen is None:
         raise _refuse(last_code, f"Aucun appui utilisable ({tried} essayés, dernier motif {last_code}).", journal)
-    support, face, support_id, sneak = chosen
+    support, face, support_id, sneak, support_state = chosen
     # Revérification de l'objet tenu sur l'observation lue après la rotation, juste avant l'impulsion.
     now = held(last_obs)
     if now is None or now.count is None:
@@ -818,7 +999,7 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         observation = observe()
         latest_held = held(observation) if observation.reading.screen == "jeu" else None
         reads += 1
-        state = _classify(read, target, item, support, support_id, held_before, latest_held, start)
+        state = _classify(read, target, item, support, support_id, held_before, latest_held, start, support_state)
         if journal is not None:
             journal("proof", f"lecture {reads} : {state}")
         if state == "placed":
@@ -834,6 +1015,6 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
 __all__ = ["FACES", "FLUIDS", "ITEM_BLOCK_MISMATCH", "OPPOSITE", "Held", "PlacePermission", "PlaceRefused",
            "PlaceResult", "PlaceSettings", "PlaceUncertain", "PlaceAbsent", "angles_to", "check_place", "direction",
            "face_aim_point", "face_toward", "held_from_hotbar", "interactive_support", "is_gravity_block",
-           "item_block_refusal", "support_use",
+           "item_block_refusal", "support_use", "support_outline", "ray_hit", "aim_box", "cells_on_segment",
            "load_placing", "neighbor",
            "parse_placing", "place_block", "ray_entry", "support_admissible", "support_candidates"]

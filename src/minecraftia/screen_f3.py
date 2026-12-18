@@ -41,6 +41,7 @@ TOAST_MIN_RUN = 4  # largeur minimale (px d'interface) d'une bulle qui glisse en
 POSITION_NOT_CROSSED = 0.9  # position lue sans la ligne « Block » pour la recouper
 F3_KEY = "key.keyboard.f3"  # touche physique fixe en vanilla (pas un raccourci d'options.txt) ; surchargeable
 DIRECTIONS = {"north": 180.0, "east": -90.0, "south": 0.0, "west": 90.0}  # lacet central de chaque direction
+MAX_STATE_ROWS = 8  # lignes de propriétés d'état du bloc visé lues au plus (un bloc vanilla en a au plus 7)
 
 # Style du texte de F3 : mesuré sur 1.20.6 vanilla, 2026-12-12 : texte gris clair (221, 221, 221) SANS ombre, sur un
 # fond translucide par ligne ; les valeurs booléennes des propriétés du bloc visé sont colorées : ``false`` mesuré
@@ -67,7 +68,9 @@ class F3Format:
     - ``version`` : ``version`` et ``loader`` ;
     - ``xyz`` : ``x``, ``y``, ``z`` ; ``block`` : ``x``, ``y``, ``z`` (+ ``rx``, ``ry``, ``rz`` facultatifs) ;
     - ``facing`` : ``dir``, ``yaw``, ``pitch`` ; ``dimension`` (liste) : ``value`` ;
-    - ``target`` : ``x``, ``y``, ``z`` ; ``target_id`` (ligne suivante) : ``id``.
+    - ``target`` : ``x``, ``y``, ``z`` ; ``target_id`` (ligne suivante) : ``id`` ;
+    - ``target_property`` (lignes suivantes, propriétés d'état du bloc visé) : ``name``, ``value`` ; ``target_tag`` :
+      ligne de tag (``#espace:chemin``) qui suit les propriétés en 1.20.6.
 
     Les valeurs par défaut sont mesurées sur 1.20.6 vanilla, 2026-12-12 (version ``Minecraft 1.20.6 (1.20.6/vanilla)``,
     dimension ``minecraft:overworld FC: 0``, ``Facing: south (Towards positive Z) (1.2 / 45.3)``, ``Targeted Block:
@@ -90,6 +93,12 @@ class F3Format:
                         re.compile(r"(?P<value>[a-z0-9_.-]+:[a-z0-9_./-]+) FC: [0-9]+"))
     target: re.Pattern = re.compile(r"Targeted Block: (?P<x>-?[0-9]+), (?P<y>-?[0-9]+), (?P<z>-?[0-9]+)")
     target_id: re.Pattern = re.compile(r"(?P<id>[a-z0-9_.-]+:[a-z0-9_./-]+)")
+    # Propriétés d'état (1.20.6 : ``nom: valeur`` sous l'identifiant, puis les tags ``#espace:chemin``). Les valeurs
+    # booléennes sont colorées (``false`` rouge mesuré, ``true`` vert estimé) : la valeur se lit par son **texte**, la
+    # couleur sert seulement d'encre (``F3_STYLE.accents``) ; une couleur non reconnue laisse ``nom:`` sans valeur,
+    # ligne qui ne correspond pas au motif : propriétés inconnues, jamais devinées.
+    target_property: re.Pattern = re.compile(r"(?P<name>[a-z0-9_]+): (?P<value>[a-z0-9_]+)")
+    target_tag: re.Pattern = re.compile(r"#[a-z0-9_.-]+:[a-z0-9_./-]+")
     position_side: str = "left"
     target_side: str = "right"
     # Identifiant de bloc -> type du moteur (comme l'adaptateur Forge) ; tout autre bloc : type None (valide).
@@ -98,7 +107,8 @@ class F3Format:
     bed_pattern: re.Pattern = re.compile(r"minecraft:[a-z_]+_bed")
 
     def __post_init__(self):
-        for name in ("version", "xyz", "block", "facing", "target", "target_id", "bed_pattern"):
+        for name in ("version", "xyz", "block", "facing", "target", "target_id", "bed_pattern", "target_property",
+                     "target_tag"):
             object.__setattr__(self, name, _compile(getattr(self, name)))
         object.__setattr__(self, "dimension", tuple(_compile(p) for p in self.dimension))
         if (self.position_side not in ("left", "right", "any") or self.target_side not in ("left", "right", "any")
@@ -210,6 +220,9 @@ class F3Reading:
     captured_at: float | None = None
     seq: int | None = None
     lines_read: int = 0  # lignes décodées (pas leur texte : il contient des coordonnées réelles)
+    # Propriétés d'état du bloc visé (QP2b, interne : ni ``WorldReading`` ni protocole v1) : ``{nom: valeur}`` lues sur
+    # les lignes qui suivent l'identifiant, validées seulement si leur fin est établie (``target_state_lines``).
+    target_state: Field = NOT_READ
 
     def to_world_reading(self, *, stationary=NOT_READ, empty_hands=NOT_READ, phase=NOT_READ,
                          day_tick=NOT_READ, target_chest_partner=NOT_READ):
@@ -529,8 +542,62 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
         dimension = absent("dimension", fmt.position_side)
     # -- bloc visé et type ---------------------------------------------------------------------------
     target_block, target_type = _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks)
+    target_state = _full_target_state(scan, fmt, one, target_block, target_type, captured_at)
     return F3Reading(state, position, yaw, pitch, dimension, target_block, target_type, version, loader,
-                     tuple(problems), captured_at, seq, scan.lines)
+                     tuple(problems), captured_at, seq, scan.lines, target_state)
+
+
+def target_state_lines(texts, fmt, side, id_slot, *, rows=None, end_blank_ok=False):
+    """Propriétés d'état du bloc visé lues sur les lignes de ``texts`` (``{(côté, rang): texte}``) qui suivent
+    l'identifiant (rang ``id_slot``, colonne ``side``) : ``(dictionnaire, None)`` ou ``(None, motif)``.
+
+    ``rows`` ``None`` (lecture complète) : les lignes ``nom: valeur`` consécutives, au plus ``MAX_STATE_ROWS`` ;
+    ``rows`` entier (lecture réduite) : exactement ``rows`` lignes de propriétés, toutes lues. Dans les deux cas, la
+    ligne qui suit la dernière propriété doit **établir la fin** de la liste : une ligne de tag (``target_tag``), ou une
+    rangée vide quand ``end_blank_ok`` (l'appelant sait qu'aucune ligne de cette colonne n'est illisible ni masquée)
+    et que la rangée d'après n'est ni une propriété ni un tag (sinon c'est un trou dans la liste). Une ligne
+    tronquée (``open:`` sans sa valeur colorée), illisible ou en double rend les propriétés inconnues."""
+    found, slot = {}, id_slot + 1
+    while rows is None or slot <= id_slot + rows:
+        text = texts.get((side, slot))
+        match = fmt.target_property.fullmatch(text) if text else None
+        if match is None:
+            if rows is not None:
+                return None, "ligne de propriété du bloc visé absente ou illisible"
+            break
+        if match["name"] in found:
+            return None, "propriété du bloc visé en double"
+        found[match["name"]] = match["value"]
+        slot += 1
+        if len(found) > MAX_STATE_ROWS:
+            return None, "trop de lignes de propriétés"
+    end = texts.get((side, slot))
+    if end is None:
+        after = texts.get((side, slot + 1)) or ""
+        # Une rangée vide suivie d'une autre propriété ou d'un tag est un trou dans la liste, pas sa fin.
+        if not end_blank_ok or fmt.target_property.fullmatch(after) or fmt.target_tag.fullmatch(after):
+            return None, "fin des propriétés du bloc visé non établie"
+    elif not fmt.target_tag.fullmatch(end):
+        return None, "fin des propriétés du bloc visé non établie"
+    return found, None
+
+
+def _full_target_state(scan, fmt, one, target_block, target_type, captured_at):
+    """Propriétés du bloc visé d'une lecture **complète** (``scan.layout`` connu). Une rangée vide après les
+    propriétés n'établit leur fin que sans ligne illisible, coupée ou masquée de ce côté, ni bulle, ni panneau."""
+    if scan.layout is None:
+        return NOT_READ
+    if not (target_block.ok and target_block.value is not None and target_type.ok):
+        return Field.unknown(Quality.UNREADABLE, captured_at, "bloc visé ou identifiant non lu")
+    status, entry = one("target")
+    if status != "one":
+        return Field.unknown(Quality.UNREADABLE, captured_at, "ligne de bloc visé non établie")
+    side, slot = entry[0], entry[1]
+    blank_ok = (scan.unreadable_on(side) == 0 and not scan.clipped and not scan.dimmed and not scan.toasts)
+    found, why = target_state_lines(scan.texts, fmt, side, slot + 1, end_blank_ok=blank_ok)
+    if found is None:
+        return Field.unknown(Quality.UNREADABLE, captured_at, why)
+    return Field.valid(found, Source.SCREEN, LINE_CONFIDENCE, captured_at, "propriétés du bloc visé (F3)")
 
 
 def _position(one, absent, fail, captured_at, *, require_block=False):
@@ -809,5 +876,5 @@ __all__ = [
     "F3Checks",
     "F3Expectation",
     "F3Format", "F3Geometry", "F3OpenDecision", "F3Reading", "F3State", "F3Verdict", "OpenReason",
-    "decide_f3_open", "read_f3", "verify_f3_opened",
+    "MAX_STATE_ROWS", "decide_f3_open", "read_f3", "target_state_lines", "verify_f3_opened",
 ]
