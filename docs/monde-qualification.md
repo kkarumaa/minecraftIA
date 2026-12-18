@@ -66,4 +66,25 @@ Pour qualifier le client moddé, un second monde figé suit les mêmes règles (
 | Créé le | 2026-12-14, avec l’accord du joueur |
 | Référence | `worlds/MinecraftIA-Qualification-Mods/` (ignoré par Git), copiée sans `session.lock` et vérifiée par empreintes SHA-256 |
 
-Au premier lancement, l’écran d’accueil (narrateur, accessibilité) a été fermé par « Continue » sans changer aucun réglage. L’outil de restauration de l’opérateur (`captures/requalification-2/restaurer.py`, hors Git) vise ce monde avec `--monde MinecraftIA-Qualification-Mods` ; il n’accepte que les deux mondes de qualification, chacun dans son instance. Il vérifie que Minecraft est fermé par ses fenêtres de jeu et que `session.lock` est libre, sans jamais lire la ligne de commande des processus, qui contient le jeton d’accès du compte.
+Au premier lancement, l’écran d’accueil (narrateur, accessibilité) a été fermé par « Continue » sans changer aucun réglage. L’outil de restauration de l’opérateur (`captures/requalification-2/restaurer.py`, hors Git) vise ce monde avec `--monde MinecraftIA-Qualification-Mods` ; il n’accepte que les mondes de qualification décrits ici, chacun dans son instance. Il vérifie que Minecraft est fermé par ses fenêtres de jeu et que `session.lock` est libre, sans jamais lire la ligne de commande des processus, qui contient le jeton d’accès du compte.
+
+## Monde de qualification naturel
+
+Pour les essais qui exigent un terrain naturel et une difficulté hors Paisible (déplacement sur relief, [procédure 10.101](execution-ecran.md#10101-procédure-dessai-en-jeu-du-déplacement-sur-terrain-naturel-à-jouer-sur-main) ; [survie](monde-survie.md#procédure-dessai-en-jeu-à-jouer-sur-main) ; [constructions](monde-construire.md)), un troisième monde figé suit les mêmes règles que les deux autres (restauré avant chaque essai, commandes réservées à l’opérateur, aucun autre monde de l’instance touché).
+
+| Élément | Valeur |
+| --- | --- |
+| Instance | Application FTB, instance « Minecraft 1.20.6 » (vanilla), la même que le monde plat |
+| Nom du monde (et du dossier `saves`) | `MinecraftIA-Qualification-Nature` (le champ de nom du jeu est limité à 32 caractères) |
+| Mode de jeu | Survie |
+| Difficulté | **Facile** |
+| Commandes | Autorisées (préparation par l’opérateur uniquement) |
+| Type de monde | Par défaut (génération naturelle) |
+| Graine | `minecraftia` |
+| Structures | Désactivées ; coffre bonus désactivé |
+| Règles de jeu | Par défaut, sauf `spawnRadius` à 0 (réapparition exacte) |
+| Point d’apparition | Déplacé par l’opérateur (`/setworldspawn`) sur une berge de rivière : eau, sapins à tronc simple et berges en gradins à quelques blocs ; le joueur y est enregistré, heure 1000, inventaire vide, santé et faim pleines |
+| Créé le | 2026-12-18, avec l’accord du joueur (réponse à QS1 et à la question du relief) |
+| Référence | `worlds/MinecraftIA-Qualification-Nature/` (ignoré par Git), copiée sans `session.lock` ; restauration vérifiée par empreintes SHA-256 (IDENTIQUE) |
+
+Les coordonnées du point d’apparition et des sites repérés restent hors du dépôt, dans `captures/monde-nature/reperes.md` (ignoré). Les sites propres à un essai (pente, chute, enclos, coffre de vivres) se repèrent ou se posent à la préparation de cet essai ; une référence ainsi décorée ne remplace l’actuelle qu’avec l’accord du joueur, comme pour le monde plat. Restauration : `restaurer.py --monde MinecraftIA-Qualification-Nature`.

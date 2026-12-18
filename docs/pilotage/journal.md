@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Monde de qualification naturel `MinecraftIA-Qualification-Nature`
+
+- **Agent / modèle** — Claude Code (Opus 5.5), coordinateur des cinq chantiers (pose, cassage, déplacement, survie, constructions), opérateur pour la préparation du monde.
+- **Objectif de la session** — Préparer le monde naturel Facile commun aux essais de relief, de survie et de constructions (décisions du joueur QS1 et relief).
+- **Réalisé** — Instance FTB vanilla 1.20.6 : monde de repérage créé (graine `minecraftia`, Facile), site choisi par `/locate` et observation en spectateur (rivière à environ 115 blocs du point d’apparition naturel, en taïga) ; le joueur s’est noyé lors d’une téléportation au fond de la rivière, donc ce monde de repérage, créé quelques minutes plus tôt, a été supprimé. Monde définitif recréé avec les mêmes réglages, `/setworldspawn` sur une berge, `spawnRadius` 0, heure 1000, enregistré puis copié dans `worlds/MinecraftIA-Qualification-Nature/` sans `session.lock`. `restaurer.py` (hors Git) accepte ce troisième monde ; restauration complète vérifiée IDENTIQUE (20 fichiers). Documentation : `monde-qualification.md` (nouvelle section), `monde-survie.md`, procédure 10.101 d’`execution-ecran.md`, `etat.md` ; repères chiffrés dans `captures/monde-nature/reperes.md` (ignoré).
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo : création et commandes d’opérateur seulement, aucune capacité du moteur essayée. Restauration et comparaison des empreintes : IDENTIQUE.
+- **Décisions** — Nom `MinecraftIA-Qualification-Nature` (limite de 32 caractères) ; `spawnRadius` 0 ; point d’apparition au bord de l’eau (etat.md).
+- **Non terminé / blocages** — Sites propres aux essais (pente de chute de 3 et 4 blocs, enclos de combat, coffre de vivres) à repérer ou poser à la préparation de chaque essai, puis référence à refiger avec l’accord du joueur.
+- **Passation** — Essais sur `main` : pose 10.103 et cassage 10.102 dans le monde plat ; déplacement 10.101, survie et constructions dans le monde naturel.
+
 ## 2026-12-18 — Survie (E11) : combat enchaîné, recul, interrupteur `vitals_unknown`
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier « Survie » ; deux lots délégués (Opus, même copie de travail, fichiers disjoints), branche `claude/survie-combat` partie de `main` (`741ee9d`).
