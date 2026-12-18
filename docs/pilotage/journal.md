@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Agir sur le monde : barre rapide et objet tenu (worktree `pillow-png-c8d56a`, branche `claude/monde-barre-rapide-dbe666`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du lot ; quatre lots délégués (Sonnet).
+- **Objectif de la session** — Lire la barre rapide, choisir une case, tenir un objet ou l’outil adapté à un bloc ; interface publiée tôt pour les lots casser, poser et ramasser.
+- **Réalisé** — Interface ([monde-barre-rapide.md](../monde-barre-rapide.md)) fusionnée dans `main` dès `d35c7b3`, puis lots A à C (`08280c2`, `496cc37`). Lot A : `block_tools` (pur) et `runtime/tag_files` (tags `mineable`, `needs_*`, `incorrect_for_*`, outils). Lot B : `hotbar.read_hotbar`, publié dans `ScreenRead.hotbar`/`WorldReading.hotbar`. Lot C : `plan_hotbar_select`, capacité interne `select_hotbar`. Lot D (`b965a3e`) : `plan_hold`, capacité interne `hold_item` (barre, ou menu d’inventaire puis `split_slots`, fermeture, sélection). Le lot D a été relancé après une interruption de l’application.
+- **Vérifications** — Simulation seulement, sur `81e2ffd` (fusion de `main`) : ruff propre, pytest 2853 réussis (28 ignorés), 1 échec propre au worktree (`test_client_profile`, déjà constaté), compileall, pip check et `git diff --check` propres. Aucun essai en jeu.
+- **Décisions** — etat.md (2026-12-18, barre rapide) ; questions QB1–QB3.
+- **Non terminé / blocages** — Identification des icônes de la barre en vue de jeu ; échange quand la barre est pleine ; qualification en jeu (liste dans la doc).
+- **Passation** — Mesures en jeu de [monde-barre-rapide.md](../monde-barre-rapide.md#mesures-en-jeu-à-faire-plus-tard-sur-main), sur `main`, avec l’accord du joueur.
+
 ## 2026-12-18 — Agir sur le monde : poser un bloc (worktree `monde-poser-6147db`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du lot 4 ; développement délégué à Sonnet (P1 ; P2 interrompu par un redémarrage de l'application et terminé par le chef de projet).
