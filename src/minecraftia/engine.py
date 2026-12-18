@@ -125,6 +125,12 @@ INTERNAL_RULES = {
         "for_block": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True},
         # Barre pleine (QB2) : case que l'agent local choisit de libérer (sa pile va dans l'inventaire principal).
         "free_slot": {**integer(0, 8), "optional": True}}),
+    # Balayage du regard sur place (lot B du déplacement, ``explore.scan_plan``) : une sonde F3 par regard, inscrite
+    # sur la carte du terrain ; aucune touche de marche, monde non modifié. Interne : la manageuse ne pilote jamais
+    # les touches. ``step`` : degrés entre deux regards d'une rangée ; ``band`` : bande de tangage.
+    "scan_area": ("Balayer le tour du regard sur place, une sonde F3 par regard inscrite sur la carte du terrain.", {
+        "step": {**integer(15, 90), "optional": True},
+        "band": {"type": "string", "enum": ["level", "ground", "all"], "optional": True}}),
 }
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
@@ -160,6 +166,9 @@ INTERNAL_EVIDENCE = {
                   "tenu concordant (sinon la lecture du menu juste avant sa fermeture) ; menu refermé."),
     "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
                 "Sortie prise par un Maj + clic, conservation prouvée par lecture complète."),
+    "scan_area": ("Vue de jeu, position et angles lus, regard calibré ; nombre de regards borné (MAX_SCAN_LOOKS).",
+                  "Lecture distincte : vue de jeu, joueur immobile (position inchangée) ; balayage journalisé par le "
+                  "backend (regards, cases, blocs et fluides vus) ; un regard non prouvé arrête le balayage."),
 }
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
@@ -463,6 +472,20 @@ def plan_step_segment(config, reading, to):
     return Action("step_segment", target=end, seconds=0.0)
 
 
+def plan_scan_area(config, reading, args):
+    """Préconditions d'un balayage sur place (``scan_area``) : vue de jeu, position et angles lus, plan de regards
+    borné. ``Action`` dont ``quantity`` est le pas de lacet et ``kind`` la bande de tangage. Permis de nuit (aucun
+    déplacement)."""
+    from .explore import DEFAULT_YAW_STEP, MAX_SCAN_LOOKS, scan_plan
+
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Un balayage exige la vue de jeu avec position et angles lus.")
+    step, band = args.get("step", DEFAULT_YAW_STEP), args.get("band", "all")
+    if len(scan_plan(reading.yaw, step, band)) > MAX_SCAN_LOOKS:
+        raise Uncertain(f"Balayage de plus de {MAX_SCAN_LOOKS} regards : pas trop fin pour cette bande.")
+    return Action("scan_area", quantity=step, kind=band, seconds=0.0)
+
+
 def plan_break_block(state, args, breaking, block_tags):
     """Préconditions de ``break_block`` visibles du moteur (docs/monde-casser.md, C3) : vue de jeu, bloc visé lu égal à
     la cible, cible autorisée par les permissions de session. Portée, identifiant lu, objet tenu et dureté relèvent du
@@ -493,6 +516,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
         return plan_step_segment(config, reading, args["to"])
+    if name == "scan_area":
+        return plan_scan_area(config, reading, args)
     if name == "break_block":
         return plan_break_block(state, args, breaking, block_tags)
     if name == "select_hotbar":
@@ -658,6 +683,12 @@ def verify_observed(config, before, after, action):
         verify_walk(old, new, action.target)
     elif action.label == "step_segment":
         verify_step(old, new, action.target)
+    elif action.label == "scan_area":
+        # Seul le regard a tourné : vue de jeu et position inchangée ; le balayage lui-même est journalisé par le
+        # backend (``effect_proven``). Le monde n'est pas modifié.
+        if new.screen != "jeu" or new.position is None or old.position is None or (
+                math.dist(old.position, new.position) > POSITION_ERROR):
+            raise Uncertain("Le joueur a bougé ou la vue de jeu n'est plus prouvée après le balayage.")
     elif action.label == "break_block":
         # Le joueur ne bouge pas, la caméra non plus, et la vue de jeu reste : le cassage lui-même est prouvé par le
         # backend (``effect_proven``, lecture complète distincte postérieure à l'appui).
@@ -729,7 +760,7 @@ class Engine:
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
         n'existent que pour lui) ; le catalogue de la manageuse n'en passe jamais."""
-        if name in ("walk_segment", "step_segment", "select_hotbar", "hold_item"):
+        if name in ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area"):
             return internal and name in getattr(self.backend, "internal_capabilities", ())
         if name in INTERNAL_RULES or name in INTERNAL_READS:
             offered = getattr(self.backend, "internal_capabilities", ())
@@ -762,6 +793,8 @@ class Engine:
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
                     "reconcile": ("Relire la position ; jamais de renvoi." if name in ("walk_segment", "step_segment")
+                                  else "Relire la position ; le balayage ne modifie rien, jamais de renvoi."
+                                  if name == "scan_area"
                                   else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"
                                   else "Relire la case choisie, l'objet tenu et le menu ; jamais de renvoi."
                                   if name == "hold_item"

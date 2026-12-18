@@ -31,12 +31,16 @@ CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
     "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
 # Ajout additif v1 (E8.5 lot 2) : ``goal`` délègue un but à l'agent local, sous-mission asynchrone (réponse immédiate
-# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``).
+# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``) ;
+# ajout additif (lot B du déplacement) : ``find`` (``resource``, ``radius``, ``seconds``).
 GOAL = {"type": "object", "properties": {
-    "kind": {"enum": ["craft", "smelt"]}, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
+    "kind": {"enum": ["craft", "smelt", "find"]},
+    "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,
-                                                                        "maxLength": 118}},
+                                                                        "maxLength": 118},
+    "resource": {"type": "string", "minLength": 1, "maxLength": 128}, "radius": integer(1, 1000),
+    "seconds": integer(60, 600)},
     "required": ["kind"], "additionalProperties": False}
 CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 # Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``context``, ``mission_status`` et ``request_status``
@@ -90,9 +94,9 @@ def tools_for(engine, agent, managed=None):
             "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
                          "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères. offered dépend "
                          "de la dernière lecture de l’écran : delegate revérifie préconditions, fraîcheur et capacités "
-                         "avant toute entrée. criteria.goal (craft, smelt, resume) lance une sous-mission asynchrone : "
-                         "réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; jusqu'à "
-                         "l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
+                         "avant toute entrée. criteria.goal (craft, smelt, resume, find) lance une sous-mission "
+                         "asynchrone : réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; "
+                         "jusqu'à l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
                          "mission_execute, mission_advance, request_reconcile et un nouveau delegate sont refusés "
                          "(code sub_mission_active, délai restant) ; suivre par request_status, annuler par "
                          "request_cancel.", {

@@ -60,6 +60,25 @@ from .crafting_plan import (
 )
 from .day_clock import finishes_before_night, sleep_advice
 from .engine import ITEM, WALK_ZONE_MARGIN, Stopped
+from .explore import (
+    COVERAGE_DONE,
+    DEFAULT_YAW_STEP,
+    MAX_FIND_MOVES,
+    MAX_LEG_MOVES,
+    MAX_MOVE_REFUSALS,
+    MAX_REPORTED_CANDIDATES,
+    MOVE_SECONDS,
+    FindGoal,
+    Matcher,
+    candidates,
+    changed_keys,
+    column_of,
+    coverage,
+    frontier_targets,
+    parse_find_goal,
+    scan_plan,
+    scan_seconds,
+)
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
 from .route import next_move, visible
@@ -236,14 +255,16 @@ def _only(declared, key, label):
 
 
 def parse_goal(goal, config):
-    """``CraftGoal``, ``SmeltGoal`` ou ``CollectDropsGoal`` d'après un dictionnaire de but et la configuration de la
-    session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est
-    jamais ouvert hors de la configuration."""
-    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt", "collect_drops"):
-        raise Uncertain("But : « kind » vaut craft, smelt ou collect_drops.")
+    """``CraftGoal``, ``SmeltGoal``, ``CollectDropsGoal`` ou ``FindGoal`` d'après un dictionnaire de but et la
+    configuration de la session ; ``Uncertain`` (motif lisible) si un champ manque, est inconnu ou désigne un bloc non
+    déclaré. Rien n'est jamais ouvert hors de la configuration."""
+    if not isinstance(goal, dict) or goal.get("kind") not in ("craft", "smelt", "collect_drops", "find"):
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops ou find.")
     kind = goal["kind"]
     if kind == "collect_drops":
         return parse_collect_goal(goal, config)
+    if kind == "find":  # recherche d'une ressource (lot B du déplacement, ``explore``)
+        return parse_find_goal(goal, config)
     resuming = kind == "smelt" and "resume" in goal
     allowed = ({"kind", "item", "quantity", "source", "table"} if kind == "craft"
                else {"kind", "resume", "destination", "furnace"} if resuming
@@ -1485,6 +1506,264 @@ class GoalRun:
         raise self._success()
 
 
+class FindRun(GoalRun):
+    """Machine à états d'un but ``find`` (lot B du déplacement, ``explore``) : chercher une ressource sur un terrain
+    inconnu. Phases : ``start``, ``scan`` (un balayage du regard sur place, capacité interne ``scan_area``) et
+    ``explore`` (un pas ``walk_segment`` ou ``step_segment`` vers une colonne de frontière, ``route.next_move`` avec
+    ``arrive``). Chaque ``advance()`` fait **un seul pas borné** ; tous les pas passent par ``env.propose`` (moteur,
+    mêmes gardes que les autres buts : zone, nuit, arrêt, focus) ; jamais de renvoi.
+
+    Seules les cases sondées **pendant la recherche** prouvent un candidat (la carte d'avant sert seulement à
+    planifier). Compte rendu : ``succeeded`` / ``found`` (``evidence.found`` : ``block``, ``id``, ``distance``,
+    ``accessible``, ``fluid`` ; ``evidence.candidates``) ou ``blocked`` / ``not_found`` (``evidence.not_found.stop`` :
+    ``radius_exhausted``, ``budget_exhausted`` ou ``no_route``) ; la couverture (``evidence.coverage``) est toujours
+    rendue. Aucun menu n'est ouvert ni fermé ; le monde n'est pas modifié."""
+
+    def __init__(self, goal, env, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_MAX_SECONDS, poll=ASYNC_POLL,
+                 **_ignored):
+        super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        self.budget = min(float(goal.seconds), float(max_seconds))  # budget de la recherche (s)
+        self.center = None  # (x, z) des pieds au départ : centre du rayon
+        self.position = None
+        self.matcher = None
+        self.fresh = set()  # cases observées pendant la recherche
+        self.fresh_fluids = {}  # fluides visés lus pendant la recherche : {case: identifiant}
+        self.seen = set()  # colonnes traversées ou touchées par un rayon (ou parcourues) pendant la recherche
+        self.scans = self.looks = self.moves = 0
+        self.tried = set()  # colonnes de frontière abandonnées (sans route, refusées, sans avance)
+        self.target = None  # ((x, z), pieds) : colonne de frontière visée
+        self.leg_moves = 0
+        self.refusals = []
+
+    # -- environnement --------------------------------------------------------------------------------------------
+
+    def _backend(self, name):
+        """Attribut de l'environnement, sinon de son backend (``ScreenGoalEnv.control``) : ``block_tags``,
+        ``fluid_hits``, ``last_scan``. ``None`` s'il n'existe pas."""
+        value = getattr(self.env, name, None)
+        if value is None:
+            value = getattr(getattr(self.env, "control", None), name, None)
+        return value
+
+    def _scan_offered(self):
+        offered = getattr(self.env, "scan_offered", None)
+        if callable(offered):
+            return bool(offered())
+        engine = getattr(self.env, "engine", None)
+        if engine is not None and callable(getattr(engine, "permits", None)):
+            return bool(engine.permits("scan_area", internal=True))
+        return True  # sans moyen de le savoir : le moteur refusera lui-même, sans entrée
+
+    def _offered(self, name):
+        offered = getattr(self.env, name, None)
+        return bool(offered is not None and offered())
+
+    def _zone(self):
+        return getattr(self.env.config, "zone", None)
+
+    def _left(self):
+        return self.budget - (self.env.now() - self.started)
+
+    def _snapshot(self):
+        terrain = self.env.terrain
+        fluids = self._backend("fluid_hits")
+        return dict(terrain.cells), dict(fluids) if isinstance(fluids, dict) else {}
+
+    def _absorb(self, snapshot):
+        """Cases et fluides observés depuis ``snapshot`` : ils deviennent preuves de la recherche et colonnes vues."""
+        cells, fluids = snapshot
+        keys = changed_keys(cells, self.env.terrain.cells)
+        self.fresh |= keys
+        self.seen |= {(key[0], key[2]) for key in keys}
+        now = self._backend("fluid_hits")
+        if isinstance(now, dict):
+            for key, entry in now.items():
+                if fluids.get(key) is not entry and isinstance(entry, dict):
+                    self.fresh_fluids[tuple(key)] = entry.get("id")
+                    self.seen.add((key[0], key[2]))
+
+    def _game_position(self):
+        observation = self.read(self.env.observe)
+        reading = observation.reading
+        if reading.screen != "jeu":
+            raise _Stop("blocked", "unexpected_screen", screen=reading.screen,
+                        menu=getattr(observation, "menu_kind", None))
+        if reading.position is None:
+            raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
+        self.position = tuple(reading.position)
+        return self.position
+
+    # -- compte rendu ----------------------------------------------------------------------------------------------
+
+    def _not_found(self, stop, **detail):
+        raise _Stop("blocked", "not_found", not_found={"stop": stop, **detail})
+
+    def _check_found(self, position):
+        found = candidates(self.env.terrain, self.fresh, self.matcher, self.center, self.goal.radius, position,
+                           zone=self._zone(), fluids=self.fresh_fluids)
+        if found:
+            raise _Stop("succeeded", "found", found=dict(found[0]), candidates=found[:MAX_REPORTED_CANDIDATES])
+
+    def _coverage(self):
+        return coverage(self.seen, self.center, self.goal.radius, self._zone())
+
+    def _evidence(self):
+        goal = self.goal
+        evidence = {"resource": goal.resource.to_dict(), "radius": goal.radius,
+                    "radius_requested": goal.requested_radius, "radius_clamped": goal.radius_clamped,
+                    "seconds_budget": self.budget, "scans": self.scans, "looks": self.looks, "moves": self.moves}
+        if self.center is not None:
+            evidence["center"] = [round(self.center[0], 3), round(self.center[1], 3)]
+            evidence["coverage"] = self._coverage()
+        if self.matcher is not None:
+            evidence["matched_by"] = sorted(self.matcher.sources) or (
+                ["identifier"] if goal.resource.kind == "block" else [])
+        if goal.resource.fluids:
+            # La ligne « Targeted Fluid » n'est lue que lorsqu'elle est à l'écran : son absence ne prouve rien.
+            evidence["fluid_absence_proven"] = False
+        if self.refusals:
+            evidence["move_refusals"] = list(self.refusals)
+        return evidence
+
+    def _finish(self, stop):
+        for name, value in self._evidence().items():
+            stop.evidence.setdefault(name, value)
+        return super()._finish(stop)
+
+    def _close_on_block(self, stop, key="close_on_block", cancelled=False):
+        """Aucun menu n'est ouvert par ce but : rien à fermer."""
+        return stop
+
+    def abort(self, reason, status="blocked", *, close_menu=False, **evidence):
+        return super().abort(reason, status, close_menu=False, **evidence)
+
+    def _budget(self):
+        if self.actions >= self.max_actions:
+            self._not_found("budget_exhausted", budget="actions", max_actions=self.max_actions)
+        if self.env.now() - self.started > self.max_seconds:
+            self._not_found("budget_exhausted", budget="wall", max_seconds=self.max_seconds)
+
+    # -- phases -----------------------------------------------------------------------------------------------------
+
+    def _start(self):
+        goal, env = self.goal, self.env
+        self.steps.append({"n": 0, "name": "goal", "kind": type(goal).__name__, "resource": goal.resource.name})
+        if getattr(env, "terrain", None) is None:
+            raise _Stop("blocked", "terrain_unavailable", detail="Ce backend ne tient pas de carte du terrain.")
+        x, _, z = self._game_position()
+        self.center = (x, z)
+        spec = goal.resource
+        self.matcher = Matcher(spec, self._backend("block_tags"))
+        if spec.kind == "tag" and not self.matcher.tags_available():
+            raise _Stop("blocked", "tag_unavailable", tag=spec.name,
+                        detail="Tags de blocs du client illisibles ou tag inconnu : aucun appariement deviné.")
+        if spec.fluids and self._backend("fluid_hits") is None:
+            raise _Stop("blocked", "fluid_unreadable",
+                        detail="Ce backend ne lit pas le fluide visé de F3 : l'eau ne peut pas être reconnue.")
+        if not self._scan_offered():
+            raise _Stop("blocked", "scan_unavailable", detail="scan_area n'est pas offert par le moteur.")
+        self.phase = "scan"
+
+    def _scan(self):
+        """Un balayage du regard sur place (``scan_area``), puis les candidats sondés pendant la recherche."""
+        band = self.goal.resource.band
+        planned = len(scan_plan(0.0, DEFAULT_YAW_STEP, band))
+        if self._left() < scan_seconds(planned):
+            self._not_found("budget_exhausted", budget="seconds", detail="Plus assez de temps pour un balayage.")
+        snapshot = self._snapshot()
+        try:
+            self.act("scan_area", {"step": DEFAULT_YAW_STEP, "band": band})
+        finally:
+            self._absorb(snapshot)
+        self.scans += 1
+        last = self._backend("last_scan")
+        looks = last.get("looks") if isinstance(last, dict) else None
+        self.looks += looks if type(looks) is int else planned
+        self.steps[-1].update(looks=looks, cells=len(self.fresh), columns_seen=len(self.seen))
+        self._check_found(self.position)
+        self.phase = "explore"
+
+    def _explore(self):
+        """Un pas d'exploration vers la meilleure colonne de frontière (calcul sans entrée, puis un seul tronçon)."""
+        env = self.env
+        if self.moves >= MAX_FIND_MOVES:
+            self._not_found("budget_exhausted", budget="moves", max_moves=MAX_FIND_MOVES)
+        if self._left() < MOVE_SECONDS:
+            self._not_found("budget_exhausted", budget="seconds")
+        position = self._game_position()
+        if self.target is not None and column_of(position) == self.target[0]:
+            self.target = None
+            self.phase = "scan"
+            return
+        if self.target is not None and self.leg_moves >= MAX_LEG_MOVES:
+            self.tried.add(self.target[0])
+            self.target = None
+        if not self._offered("walk_offered"):
+            self._not_found("no_route", detail="walk_segment n'est pas offert par le moteur.")
+        covered = self._coverage()
+        if covered["fraction"] >= COVERAGE_DONE:
+            self._not_found("radius_exhausted")
+        terrain, zone = env.terrain, self._zone()
+        contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+        options = ([(self.target[0], self.target[1], None)] if self.target is not None else
+                   frontier_targets(terrain, position, self.center, self.goal.radius, self.seen, zone=zone,
+                                    tried=self.tried))
+        if not options:
+            self._not_found("no_route" if covered["fraction"] < 1.0 else "radius_exhausted",
+                            detail="Aucune colonne praticable connue au bord de l'inconnu dans le rayon.")
+        move, failures = None, []
+        for column, feet, _gain in options:
+            try:
+                move = next_move(terrain, position, (column[0], feet, column[1]), contains=contains, reach=0.0,
+                                 steps=self._offered("step_offered"),
+                                 arrive=lambda point, c=column: column_of(point) == c)
+            except Uncertain as error:
+                self.tried.add(column)
+                failures.append(str(error).split(":")[0])
+                continue
+            if self.target is None or self.target[0] != column:
+                self.target, self.leg_moves = (column, feet), 0
+            break
+        if move is None:
+            if self.target is not None:  # la colonne visée n'a plus de route : une autre au pas suivant, sans entrée
+                self.target = None
+                return
+            self._not_found("no_route", detail="Aucun itinéraire connu vers la frontière.", route_errors=failures)
+        name, to = move
+        column = self.target[0]
+        snapshot = self._snapshot()
+        self.moves += 1
+        self.leg_moves += 1
+        try:
+            self.act(name, {"to": to})
+        except _Stop as stop:
+            self._absorb(snapshot)
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                # Pas refusé (nuit, zone, obstacle connu…) : cette colonne est abandonnée, sans entrée de plus.
+                self.refusals.append({"column": list(column), "step": name, "reason": stop.reason,
+                                      "engine_reason": stop.evidence.get("engine_reason")})
+                self.tried.add(column)
+                self.target = None
+                if len(self.refusals) >= MAX_MOVE_REFUSALS:
+                    self._not_found("no_route", detail="Pas d'exploration refusés par le moteur.")
+                return
+            raise
+        self._absorb(snapshot)
+        after = self._game_position()
+        self._check_found(after)
+        if column_of(after) == column:
+            self.target, self.stalled = None, 0
+            self.phase = "scan"
+            return
+        if math.hypot(after[0] - position[0], after[2] - position[2]) >= MIN_APPROACH_PROGRESS:
+            self.stalled = 0
+            return
+        self.stalled += 1
+        if self.stalled >= MAX_STALLED_SEGMENTS:  # sans avance : la colonne est abandonnée, une autre sera choisie
+            self.tried.add(column)
+            self.target, self.stalled = None, 0
+
+
 def announce_goal(goal, book, *, remaining_cook=None, choice_seconds=0.0):
     """Délai annoncé à la manageuse pour un but (calculé par le code, **sans aucune lecture du jeu**) : durée de
     cuisson de ``cook_duration`` (pire cas : 64 objets si la quantité n'est pas donnée) et borne du nombre de pas qui
@@ -1536,6 +1815,8 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
             from .collect_run import CollectRun
 
             run = CollectRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        elif isinstance(parsed, FindGoal):
+            run = FindRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         else:
             run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
                           objective=objective, night=night)
@@ -1545,7 +1826,7 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
 
 
 __all__ = ["ACTION_SECONDS", "ASYNC_POLL", "AgentChoiceDecider", "CHOICE_ALLOWANCE", "CHOICE_TIMEOUT_CAP",
-           "ConstrainedBook", "CraftGoal", "CraftPlan", "GoalReport", "GoalRun", "Inventory", "Outcome",
+           "ConstrainedBook", "CraftGoal", "CraftPlan", "FindRun", "GoalReport", "GoalRun", "Inventory", "Outcome",
            "SmeltGoal", "SmeltPlan", "agent_choice_decider", "announce_goal", "find_choices", "goal_budget",
            "NIGHT_PREFERENCES", "night_choice", "option_ids", "parse_goal", "pick_stacks", "plan_craft", "plan_smelt",
            "run_goal", "subset_sum"]
