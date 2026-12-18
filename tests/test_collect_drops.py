@@ -290,7 +290,7 @@ class JudgeTests(unittest.TestCase):
 
 class ConfigurationTests(unittest.TestCase):
     def test_absent_means_the_defaults(self):
-        self.assertEqual(parse_collect_drops({}), CollectSettings(1.0, 2.5, 12.0, 240.0))
+        self.assertEqual(parse_collect_drops({}), CollectSettings(1.0, 2.5, 12.0, 240.0, 8, 20.0))
 
     def test_values_are_validated_and_bounded(self):
         settings = parse_collect_drops({"collect_drops": {"pickup_delay": 0.5, "max_distance": 8}})
@@ -315,6 +315,25 @@ class ConfigurationTests(unittest.TestCase):
                 Config.load(path)
         self.assertEqual(load_collect_drops(None), CollectSettings())
         self.assertEqual(load_collect_drops(ROOT / "config.example.json"), CollectSettings())
+
+
+class SearchSettingsTests(unittest.TestCase):
+    def test_search_bounds_are_validated(self):
+        settings = parse_collect_drops({"collect_drops": {"search_moves": 0, "search_seconds": 5}})
+        self.assertEqual((settings.search_moves, settings.search_seconds), (0, 5.0))
+        for bad in ({"search_moves": -1}, {"search_moves": 17}, {"search_moves": 2.0}, {"search_moves": True},
+                    {"search_seconds": 0}, {"search_seconds": 500}):
+            with self.subTest(bad), self.assertRaises(Uncertain):
+                parse_collect_drops({"collect_drops": bad})
+
+    def test_the_ring_of_neighbour_columns_is_fixed(self):
+        from minecraftia.collect_drops import in_column, search_columns
+        ring = search_columns((10, 65, 20))
+        self.assertEqual(len(ring), 8)
+        self.assertEqual(len({tuple(c) for c in ring}), 8)
+        self.assertNotIn([10, 20], ring)
+        self.assertTrue(in_column((10.5, 65.0, 20.5), (10, 65, 20)))
+        self.assertFalse(in_column((11.2, 65.0, 20.5), (10, 65, 20)))
 
 
 if __name__ == "__main__":

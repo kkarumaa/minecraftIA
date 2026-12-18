@@ -50,6 +50,20 @@ Simulation seulement (voir [monde-casser.md](monde-casser.md#corrections-après-
 | R15 (10.96 c) | Objet ramassé **pendant l'appui** : le but le voyait déjà présent et concluait `drops_missing`. | La référence d'inventaire du but enchaîné est la lecture complète **antérieure au premier appui** (`break_block` avec `collect` la prend avant toute attaque et ne l'oublie pas) ; `CollectRun` compare à elle. Série `final: false` : la référence est celle d'avant le premier cassage. |
 | R16 (QB3b) | L'objet obtenu à main nue n'est pas déductible des tags. | La preuve d'inventaire finale **apprend** l'objet obtenu pour (bloc, objet tenu) : `CollectRun` appelle `env.learn_drop` (gain prouvé ; « rien » seulement sans ambiguïté : inventaire lu en entier des deux côtés, joueur dans la boîte, attente écoulée, aucun autre gain). Un but non final, une preuve par la barre ou une lecture illisible n'apprennent rien. |
 
+## Corrections après l'essai en jeu 10.97 (2026-12-18)
+
+Simulation seulement.
+
+| # | Constat de l'essai | Réalisation |
+| --- | --- | --- |
+| R17 (10.97 a) | Après un cassage confirmé, le but a marché jusqu'à la colonne **voisine**, jugée « dans la boîte » (`in_pickup_box` suppose l'objet au repos au centre du bloc). L'objet avait roulé d'environ un bloc, hors de portée. | **Mode colonne** : si la carte du terrain prouve la colonne du bloc d'origine sûre (`terrain.classify(at)` « walkable » : bloc lu vide, sol plein dessous, dans la zone), le critère d'arrivée est `in_column` (pieds dans la colonne du bloc **et** dans la boîte) ; un joueur déjà dans la boîte mais pas dans la colonne y marche encore. Colonne non sûre (bloc plein ou inconnu, trou, eau, sol absent) ou pas de carte : comportement d'avant (`evidence.column_mode` faux). Si la colonne est inaccessible alors que le joueur est déjà dans la boîte, l'attente commence comme avant. |
+| R18 (10.97 b) | Quatre lectures complètes sans gain, puis `drops_missing` : rien trouvé, rien appris. | **Recherche bornée** (but `final` seulement, mode colonne, aucun gain ; un gain partiel garde l'attente d'avant ; un but non final ne cherche pas, il ne prouve rien) : la première attente (`pickup_delay` puis `pickup_timeout`) se passe **sans relecture complète** après la première lecture sans gain ; le but visite ensuite les colonnes voisines (les 8 autour du bloc, la plus proche du joueur d'abord, à égalité l'ordre fixe nord, est, sud, ouest, puis angles ; seulement celles « walkable » à la hauteur du bloc et dans la zone avec la marge de la marche), chaque déplacement étant un `walk_segment` ou `step_segment` du même circuit (observation relue après chaque pas, arrêt d'urgence vérifié à chaque pas). **Pas de menu pendant la recherche** : au plus un indice par la barre rapide (seulement si le rangement prévu y met l'objet), un gain complet confirme comme une preuve par la barre, un gain partiel arrête la recherche ; **une seule** lecture complète de preuve à la fin. Un déplacement refusé par le moteur termine la recherche (preuve finale quand même) ; `stopped`, `focus_lost` et `effect_unverified` s'arrêtent comme partout. |
+| R19 | Bornes. | `collect_drops.search_moves` (0 à 16, défaut **8** déplacements, 0 : pas de recherche) et `collect_drops.search_seconds` (défaut **20 s**), toutes deux **à qualifier en jeu** ; au plus 3 déplacements vers une même colonne. `announce_collect` ajoute `search_moves` à `actions_bound`, une lecture finale et `search_seconds` au délai. Tout reste dans `max_actions`. |
+| R20 | Compte rendu. | `evidence.column_mode`, `evidence.searched_columns` (`[{column: [x, z], reached}]`, dans l'ordre visité), `evidence.search` (`moves`, `max_moves`, `max_seconds`, `ended` : `found`, `gain_hint`, `moves_exhausted`, `time_exhausted`, `no_safe_column`, `move_refused`, `walk_unavailable`) ; cause possible `item_rolled_beyond_search` en tête de `possible_causes`. |
+| R21 | Apprentissage. | « Rien obtenu » (QB3b) n'est appris qu'à une preuve non ambiguë **et** sans recherche, ou après la visite réussie des 8 colonnes : une recherche partielle laisse la possibilité d'un objet roulé plus loin. |
+
+Limites connues (à qualifier en jeu) : la portée de la recherche est le voisinage immédiat (un objet roulé de plus d'un bloc et demi du bord de la colonne voisine reste hors de portée) ; sans carte du terrain ni colonne prouvée, rien ne change ; un but non final ne cherche pas (la fluidité d'une série prime, la recherche se fait au dernier ramassage).
+
 ## Interface du but
 
 Entrée (`criteria.goal`) :
@@ -67,7 +81,7 @@ Forme de `break_block` (alignée) : `break` = `{"status": "broken", "position": 
 
 ## Configuration (ajout facultatif, validé)
 
-Clé `collect_drops` de la configuration de session, absente par défaut : `pickup_delay`, `pickup_timeout`, `max_distance`, `max_drop_age`. Valeurs par défaut ci-dessus, toutes **à qualifier**.
+Clé `collect_drops` de la configuration de session, absente par défaut : `pickup_delay`, `pickup_timeout`, `max_distance`, `max_drop_age`, et (essai 10.97) `search_moves`, `search_seconds`. Valeurs par défaut ci-dessus, toutes **à qualifier**.
 
 ## Lots
 

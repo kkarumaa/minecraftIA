@@ -30,6 +30,9 @@ DEFAULT_PICKUP_DELAY = 1.0  # s : attente avant la première lecture d'après (1
 DEFAULT_PICKUP_TIMEOUT = 2.5  # s : durée d'attente totale depuis l'arrivée
 DEFAULT_MAX_DISTANCE = 12.0  # blocs entre le joueur et ``at`` au départ
 DEFAULT_MAX_DROP_AGE = 240.0  # s : un objet disparaît après 300 s au sol (marge)
+DEFAULT_SEARCH_MOVES = 8  # déplacements au plus de la recherche sans gain (à qualifier : essai 10.97)
+DEFAULT_SEARCH_SECONDS = 20.0  # s : durée totale de la recherche sans gain (à qualifier)
+MAX_SEARCH_MOVES = 16
 GOAL_KEYS = {"kind", "at", "item", "quantity", "final"}
 REFERENCE_MAX_AGE = 600.0  # s : âge maximal de la dernière lecture complète admise comme référence (à qualifier)
 
@@ -223,6 +226,19 @@ def in_pickup_box(feet, at):
     return at[1] + ITEM_HEIGHT >= feet[1] - PICKUP_REACH_V and at[1] <= feet[1] + PLAYER_HEIGHT + PICKUP_REACH_V
 
 
+def in_column(feet, at):
+    """Les pieds ``(x, y, z)`` sont-ils dans la colonne (blocs entiers) du bloc ``at`` ET dans sa boîte de ramassage ?
+    Critère d'arrivée quand le bloc d'origine est une colonne sûre (essai 10.97 : l'objet roule hors de portée de la
+    colonne voisine)."""
+    return (math.floor(feet[0]) == at[0] and math.floor(feet[2]) == at[2]) and in_pickup_box(feet, at)
+
+
+def search_columns(at):
+    """Les 8 colonnes autour de ``at`` (``[x, z]``), dans un ordre fixe : côtés (nord, est, sud, ouest) puis angles."""
+    return [[at[0] + dx, at[2] + dz] for dx, dz in
+            ((0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1))]
+
+
 def pickup_column(feet):
     """Colonne ``[x, z]`` (blocs entiers) où se tient le joueur : celle de la preuve du ramassage."""
     return [math.floor(feet[0]), math.floor(feet[2])]
@@ -307,9 +323,12 @@ class CollectSettings:
     pickup_timeout: float = DEFAULT_PICKUP_TIMEOUT
     max_distance: float = DEFAULT_MAX_DISTANCE
     max_drop_age: float = DEFAULT_MAX_DROP_AGE
+    search_moves: int = DEFAULT_SEARCH_MOVES  # 0 : aucune recherche des colonnes voisines
+    search_seconds: float = DEFAULT_SEARCH_SECONDS
 
 
-SETTING_LIMITS = {"pickup_delay": 10.0, "pickup_timeout": 30.0, "max_distance": 32.0, "max_drop_age": 6000.0}
+SETTING_LIMITS = {"pickup_delay": 10.0, "pickup_timeout": 30.0, "max_distance": 32.0, "max_drop_age": 6000.0,
+                  "search_seconds": 120.0}
 
 
 def parse_collect_drops(data):
@@ -319,9 +338,14 @@ def parse_collect_drops(data):
     value = data.get("collect_drops")
     if value is None:
         return CollectSettings()
-    if not isinstance(value, dict) or set(value) - set(SETTING_LIMITS):
-        raise Uncertain("collect_drops : dictionnaire de " + ", ".join(SETTING_LIMITS) + " attendu.")
+    if not isinstance(value, dict) or set(value) - set(SETTING_LIMITS) - {"search_moves"}:
+        raise Uncertain("collect_drops : dictionnaire de " + ", ".join([*SETTING_LIMITS, "search_moves"]) + " attendu.")
     values = {}
+    if "search_moves" in value:
+        moves = value["search_moves"]
+        if type(moves) is not int or not 0 <= moves <= MAX_SEARCH_MOVES:
+            raise Uncertain(f"collect_drops.search_moves : entier de 0 à {MAX_SEARCH_MOVES} attendu.")
+        values["search_moves"] = moves
     for key, limit in SETTING_LIMITS.items():
         if key not in value:
             continue

@@ -32,11 +32,13 @@ from .collect_drops import (
     PICKUP_REACH_H,
     REFERENCE_MAX_AGE,
     CollectSettings,
+    in_column,
     in_pickup_box,
     judge,
     pickup_column,
     predict_slots,
     room_for,
+    search_columns,
 )
 from .engine import WALK_ZONE_MARGIN, Stopped
 from .goals import (
@@ -53,9 +55,11 @@ from .state import Uncertain
 
 MAX_APPROACH_STEPS = 8  # pas d'approche au plus (``walk_segment`` ou ``step_segment``)
 MAX_AFTER_READS = 6  # lectures d'après au plus (barre, puis inventaire complet, puis reprises)
+MAX_SEARCH_TARGET_MOVES = 3  # déplacements au plus vers une même colonne voisine avant de l'abandonner
 POLL_SLICE = 0.5  # s entre deux lectures d'après après la première attente
 CAUSES = ("hole_or_water", "despawned", "picked_up_by_another_player", "inventory_full_meanwhile",
           "item_out_of_reach")
+SEARCH_CAUSE = "item_rolled_beyond_search"
 
 
 def _cells(reading):
@@ -81,15 +85,25 @@ def announce_collect(goal, settings=None):
     ``ANNOUNCE_OVERHEAD``. Même forme que ``goals.announce_goal``."""
     settings = settings or CollectSettings()
     actions = MAX_APPROACH_STEPS + 1 + MAX_AFTER_READS  # approche, lecture d'avant, lectures d'après
-    deadline = round(ANNOUNCE_OVERHEAD + ACTION_SECONDS * actions + settings.pickup_timeout, 1)
+    search = settings.search_moves
+    if search:
+        actions += 1  # la lecture complète finale de preuve après la recherche
+    deadline = round(ANNOUNCE_OVERHEAD + ACTION_SECONDS * actions + settings.pickup_timeout
+                     + (settings.search_seconds if search else 0.0), 1)
     return {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
-            "actions_bound": MAX_APPROACH_STEPS, "cook_seconds": 0.0}
+            "actions_bound": MAX_APPROACH_STEPS + search, "cook_seconds": 0.0}
 
 
 class CollectRun(GoalRun):
     """Machine à états d'un but ``collect_drops``. Phases : ``start``, ``read_before``, ``approach``, ``wait``,
     ``read_after``. Chaque ``advance()`` fait **un seul pas borné** (une capacité, une lecture ou une attente sans
-    entrée)."""
+    entrée).
+
+    Essai 10.97 : quand la colonne du bloc d'origine est prouvée sûre par la carte (``terrain.classify`` « walkable »,
+    donc bloc cassé lu vide, sol plein dessous), l'arrivée est **dans cette colonne** (``column``). Un but final sans
+    gain après la première attente cherche ensuite, de façon bornée (``search_moves`` déplacements,
+    ``search_seconds``), dans les colonnes voisines sûres, avec au plus un indice par la barre rapide entre deux pas
+    (jamais de menu) ; la lecture complète de preuve n'a lieu qu'à la fin. Phases en plus : ``search``."""
 
     def __init__(self, goal, env, *, settings=None, max_actions=80, max_seconds=1800.0, poll=1.0, **_ignored):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
@@ -105,6 +119,14 @@ class CollectRun(GoalRun):
         self.after_source = None
         self.arrival = None  # position des pieds à l'arrivée
         self.verdict = None
+        self.column = None  # None : pas encore évalué ; vrai : arrivée dans la colonne du bloc d'origine
+        self.search_done = False  # la recherche est finie : la prochaine lecture est la preuve finale
+        self.search_started = None  # horloge au début de la recherche
+        self.search_moves = 0
+        self.searched = []  # colonnes visitées : {"column": [x, z], "reached": bool}
+        self.search_state = None  # raison de fin de recherche
+        self._target = None
+        self._target_moves = 0
 
     # -- compte rendu -----------------------------------------------------------------------------------
 
@@ -113,7 +135,12 @@ class CollectRun(GoalRun):
                     "after": None if self.after is None else _summary(self.after),
                     "reference": self.reference, "final": self.goal.final, "hotbar_hint": self.hint,
                     "waited_seconds": round(self.waited, 3), "drop_fate": "unknown", "possible_causes": [],
-                    "gain": {}, "pickup_column": self.arrival, "drop_spread": DROP_SPREAD}
+                    "gain": {}, "pickup_column": self.arrival, "drop_spread": DROP_SPREAD,
+                    "column_mode": bool(self.column)}
+        if self.searched or self.search_state is not None:
+            evidence["searched_columns"] = [dict(entry) for entry in self.searched]
+            evidence["search"] = {"moves": self.search_moves, "max_moves": self.settings.search_moves,
+                                  "max_seconds": self.settings.search_seconds, "ended": self.search_state}
         if self.verdict is not None:
             evidence["gain"] = dict(self.verdict.gain)
             if self.verdict.other_gains:
@@ -142,10 +169,17 @@ class CollectRun(GoalRun):
                 learn(self.goal.at, gain)
             elif (stop.reason == "drops_missing" and verdict.unread_cells == 0 and not verdict.other_gains
                     and before.offhand is not False and after.offhand is not False and self.arrival is not None
-                    and self.waited >= self.settings.pickup_timeout - 1e-9):
+                    and self._search_complete() and self.waited >= self.settings.pickup_timeout - 1e-9):
                 learn(self.goal.at, {}, nothing=True)
         except Uncertain:
             return
+
+    def _search_complete(self):
+        """Rien n'a été cherché hors de la colonne, ou les 8 colonnes voisines ont toutes été visitées : sinon un objet
+        roulé plus loin rendrait « rien obtenu » faux."""
+        if self.search_state is None and not self.searched:
+            return True
+        return len(self.searched) == 8 and all(entry["reached"] for entry in self.searched)
 
     def _close_on_block(self, stop, key="close_on_block", cancelled=False):
         """Aucune fermeture automatique de menu dans ce lot (R1) : le but ne l'a jamais ouvert lui-même."""
@@ -228,8 +262,28 @@ class CollectRun(GoalRun):
         except (Uncertain, AttributeError):
             return None
 
+    def _column_safe(self):
+        """La colonne du bloc d'origine est-elle **prouvée** sûre (bloc lu vide, sol plein dessous, dans la zone) ?
+        Inconnu, trou, eau, bloc plein : non, et le comportement d'avant (boîte de ramassage) reste."""
+        terrain = getattr(self.env, "terrain", None)
+        if terrain is None:
+            return False
+        try:
+            return terrain.classify(self.goal.at) == "walkable" and self._in_zone(self.goal.at)
+        except (Uncertain, AttributeError, TypeError):
+            return False
+
+    def _in_zone(self, block):
+        zone = getattr(self.env.config, "zone", None)
+        return zone is None or zone.contains(tuple(value + 0.5 for value in block), WALK_ZONE_MARGIN)
+
+    def _arrived(self, feet):
+        return in_column(feet, self.goal.at) if self.column else in_pickup_box(feet, self.goal.at)
+
     def _approach(self):
         env, goal = self.env, self.goal
+        if self.column is None:
+            self.column = self._column_safe()
         observation = self.read(env.observe)
         reading = observation.reading
         if reading.screen != "jeu":
@@ -238,11 +292,15 @@ class CollectRun(GoalRun):
         start = reading.position
         if start is None:
             raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
-        if in_pickup_box(start, goal.at):
+        if self._arrived(start):
             self.arrival = pickup_column(start)
             self.phase = "wait"
             return
         if self.approach_steps >= MAX_APPROACH_STEPS:
+            if self.column and in_pickup_box(start, goal.at):  # colonne non atteinte mais dans la boîte : comme avant
+                self.arrival = pickup_column(start)
+                self.phase = "wait"
+                return
             raise _Stop("blocked", "path_blocked", position_reached=list(start), approach_steps=self.approach_steps)
         if not _offered(env, "walk_offered"):
             raise _Stop("blocked", "not_in_position", needed="walk_segment",
@@ -256,10 +314,13 @@ class CollectRun(GoalRun):
                 zone = getattr(env.config, "zone", None)
                 contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
                 name, to = next_move(terrain, start, goal.at, contains=contains, reach=PICKUP_REACH_H,
-                                     steps=_offered(env, "step_offered"),
-                                     arrive=lambda feet: in_pickup_box(feet, goal.at))
+                                     steps=_offered(env, "step_offered"), arrive=self._arrived)
                 args = {"to": to}
         except Uncertain as error:
+            if self.column and in_pickup_box(start, goal.at):  # déjà dans la boîte : la colonne n'est qu'un mieux
+                self.arrival = pickup_column(start)
+                self.phase = "wait"
+                return
             raise _Stop("blocked", "not_in_position", needed=name, detail=str(error)) from error
         self.approach_steps += 1
         try:
@@ -271,7 +332,7 @@ class CollectRun(GoalRun):
         after = self.read(env.observe).reading
         if after.screen != "jeu" or after.position is None:
             raise _Stop("blocked", "unexpected_screen", screen=after.screen)
-        if in_pickup_box(after.position, goal.at):
+        if self._arrived(after.position):
             self.arrival = pickup_column(after.position)
             self.stalled = 0
             self.phase = "wait"
@@ -346,18 +407,150 @@ class CollectRun(GoalRun):
             self._forget()
         if verdict.status == "succeeded" and verdict.reason == "drops_collected":
             raise _Stop("succeeded", "drops_collected", produced=verdict.produced(self.goal), drop_fate="collected")
+        if self.search_done:  # preuve finale après la recherche : la dernière lecture tranche, sans autre attente
+            self._missing(verdict, searched=True)
         if source == "hotbar":  # gain incomplet sur la barre : l'inventaire complet tranche, sans attendre
             self.after_source = "full"
             if self.after_reads < MAX_AFTER_READS:
                 return
+        if self._search_possible(verdict):
+            self.phase = "search"
+            return
         if self.waited < self.settings.pickup_timeout - 1e-9 and self.after_reads < MAX_AFTER_READS:
             self.phase = "wait"
             return
+        self._missing(verdict)
+
+    def _missing(self, verdict, searched=False):
         missing = () if self.goal.item is None else ({"item": self.goal.item, "count": verdict.missing},)
         causes = list(CAUSES) + (["unread_cells"] if verdict.unread_cells else [])
+        if searched and self.searched:
+            causes.insert(0, SEARCH_CAUSE)
         # Gain partiel : ``succeeded`` avec le manque chiffré (décision du joueur, 2026-12-18) ; gain nul : ``blocked``.
         raise _Stop(verdict.status, verdict.reason, missing=missing, produced=verdict.produced(self.goal),
                     missing_count=verdict.missing, possible_causes=causes)
+
+    # -- recherche bornée (essai 10.97) -----------------------------------------------------------------------
+
+    def _search_possible(self, verdict):
+        """Recherche des colonnes voisines : but final, colonne d'origine sûre, **aucun gain** (un gain partiel garde
+        l'attente d'avant), réglage non nul."""
+        return bool(self.column and self.goal.final and self.settings.search_moves > 0 and not self.search_done
+                    and self.arrival is not None and verdict.reason == "drops_missing"
+                    and not any(verdict.gain.values()))
+
+    def _clock(self):
+        now = getattr(self.env, "now", None)
+        return now() if callable(now) else 0.0
+
+    def _candidates(self, feet):
+        """Colonnes voisines sûres non visitées (carte : « walkable » à la hauteur du bloc ; zone de la session),
+        la plus proche d'abord, à égalité l'ordre fixe de ``search_columns``."""
+        at, terrain = self.goal.at, self.env.terrain
+        seen = {tuple(entry["column"]) for entry in self.searched}
+        ordered = []
+        for rank, (x, z) in enumerate(search_columns(at)):
+            if (x, z) in seen:
+                continue
+            block = (x, at[1], z)
+            if terrain.classify(block) != "walkable" or not self._in_zone(block):
+                continue
+            ordered.append((math.hypot(feet[0] - (x + 0.5), feet[2] - (z + 0.5)), rank, [x, z]))
+        return [column for _, _, column in sorted(ordered)]
+
+    def _end_search(self, why):
+        self.search_state = why
+        self.search_done = True
+        self.after_source = "full"  # la preuve de fin : l'inventaire complet, une seule fois
+        self.phase = "read_after"
+
+    def _search(self):
+        """Un pas de recherche : attente restante à la première entrée, puis un déplacement borné vers la colonne
+        voisine la plus proche, relu, avec au plus l'indice de la barre rapide (jamais de menu)."""
+        env = self.env
+        self._check_stop()
+        if self.search_started is None:
+            self.search_started = self._clock()
+            self.search_state = "running"
+            left = self.settings.pickup_timeout - self.waited
+            if left > 1e-9:  # fin de la première attente, sans lecture
+                self.steps.append({"n": self.actions, "name": "wait", "seconds": round(left, 3)})
+                self.waits += 1
+                env.wait(left)
+                self.waited += left
+        observation = self.read(env.observe)
+        reading = observation.reading
+        if reading.screen != "jeu":
+            raise _Stop("blocked", "unexpected_screen", screen=reading.screen,
+                        menu=getattr(observation, "menu_kind", None))
+        if reading.position is None:
+            raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
+        feet = reading.position
+        if self._target is not None and in_column(feet, self._block_of(self._target)):
+            self.searched.append({"column": list(self._target), "reached": True})
+            self._target, self._target_moves = None, 0
+            if self._hint():
+                return self._end_search("gain_hint")
+        if self.search_moves >= self.settings.search_moves:
+            return self._end_search("moves_exhausted")
+        if self._clock() - self.search_started >= self.settings.search_seconds:
+            return self._end_search("time_exhausted")
+        if self._target is None:
+            candidates = self._candidates(feet)
+            if not candidates:
+                return self._end_search("no_safe_column")
+            self._target, self._target_moves = candidates[0], 0
+        if not _offered(env, "walk_offered"):
+            return self._end_search("walk_unavailable")
+        target = self._target
+        if self._target_moves >= MAX_SEARCH_TARGET_MOVES:
+            self.searched.append({"column": list(target), "reached": False})
+            self._target, self._target_moves = None, 0
+            return
+        goal_block = self._block_of(target)
+        zone = getattr(env.config, "zone", None)
+        contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+        try:
+            name, to = next_move(env.terrain, feet, goal_block, contains=contains, reach=0.0,
+                                 steps=_offered(env, "step_offered"),
+                                 arrive=lambda point: in_column(point, goal_block))
+        except Uncertain:  # aucun itinéraire sûr vers cette colonne : la suivante
+            self.searched.append({"column": list(target), "reached": False})
+            self._target, self._target_moves = None, 0
+            return
+        self.search_moves += 1
+        self._target_moves += 1
+        try:
+            self.act(name, {"to": to})
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                self.searched.append({"column": list(target), "reached": False})
+                return self._end_search("move_refused")
+            raise
+
+    def _block_of(self, column):
+        return (column[0], self.goal.at[1], column[1])
+
+    def _hint(self):
+        """Indice bon marché entre deux pas : la barre rapide, **seulement** si le rangement prévu y met l'objet ; sans
+        menu. Un gain complet est une preuve comme les lectures d'après (arrêt ``drops_collected``) ; un gain partiel
+        arrête la recherche (la lecture complète finale tranche). Rien (``False``) sinon."""
+        if self._planned_source() != "hotbar":
+            return False
+        try:
+            reading = self.read(lambda: self.env.read_player("hotbar"))
+        except Uncertain as error:
+            if isinstance(error, Stopped) or getattr(error, "code", "") in ("stopped", "focus_lost"):
+                raise
+            return False
+        verdict = judge(self.before, reading, self.goal)
+        self.hint = {**_cells(reading), "gain": dict(verdict.gain)}
+        if verdict.reason == "drops_collected":
+            self.after, self.verdict = reading, verdict
+            self._forget()
+            self.search_state = "found"
+            raise _Stop("succeeded", "drops_collected", produced=verdict.produced(self.goal), drop_fate="collected")
+        return any(verdict.gain.values())
 
 
 def _offered(env, name):

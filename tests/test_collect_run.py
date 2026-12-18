@@ -200,8 +200,8 @@ class SuccessTests(unittest.TestCase):
         env = PickupEnv(drops=[(AT, COBBLE, 1, 1.7)])
         _, report = run_goal(env)
         self.assertEqual(report.status, "succeeded", report.evidence)
-        self.assertEqual(env.waits, [1.0, 0.5, 0.5])
-        self.assertEqual(report.evidence["waited_seconds"], 2.0)
+        self.assertEqual(env.waits, [1.0, 1.5])  # recherche : fin de l'attente sans lecture, preuve finale ensuite
+        self.assertEqual(report.evidence["waited_seconds"], 2.5)
 
 
 class SeriesEnv(PickupEnv):
@@ -311,7 +311,7 @@ class MissingTests(unittest.TestCase):
 
     def test_a_zero_gain_waits_the_timeout_without_a_loop_or_a_new_walk(self):
         env = PickupEnv(drops=[(AT, COBBLE, 1, 99.0)])
-        _, report = run_goal(env)
+        _, report = run_goal(env, settings=CollectSettings(search_moves=0))  # sans recherche : comportement d'avant
         self.assertEqual((report.status, report.reason), ("blocked", "drops_missing"))
         self.assertEqual(report.produced, ())
         self.assertEqual(env.inputs(), ["walk_segment"])  # pas de nouvelle marche, pas de renvoi
@@ -539,6 +539,191 @@ class DelegateTests(Fixture, unittest.TestCase):
         for request_id in ("bad", "bad2", "bad3"):
             self.assertIsNone(self.record(rig, request_id))
         self.assertFalse(rig.session.busy())
+
+
+class RollEnv(PickupEnv):
+    """``PickupEnv`` où l'on ramasse aussi **pendant un déplacement** (objet roulé que la marche rejoint) et où un
+    déplacement coûte ``move_seconds`` ; ``stop_after_moves`` : arrêt d'urgence après ce nombre de déplacements."""
+
+    def __init__(self, *args, move_seconds=0.0, stop_after_moves=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.move_seconds, self.stop_after_moves = move_seconds, stop_after_moves
+
+    def propose(self, name, args):
+        self.check_stop()
+        outcome = super().propose(name, args)
+        self.clock += self.move_seconds
+        self.pickups()
+        if self.stop_after_moves is not None and len(self.log) >= self.stop_after_moves:
+            self.stop_flag = True
+        return outcome
+
+
+ROLLED = (104, 65, 98)  # roulé de 2 blocs : hors de portée depuis la colonne du bloc cassé (centre à 2,0 blocs)
+
+
+def make_empty(env, block):
+    env.terrain.observe(block, "empty", None, 0.0, "probe")
+
+
+class SearchTests(unittest.TestCase):
+    """Essai 10.97 : aller dans la colonne du bloc cassé, puis chercher de façon bornée sans lecture de menu."""
+
+    def test_the_player_stands_in_the_column_of_the_broken_block(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual((int(env.position[0]), int(env.position[2])), (AT[0], AT[2]))
+        self.assertEqual(report.evidence["pickup_column"], [AT[0], AT[2]])
+        self.assertTrue(report.evidence["column_mode"])
+        self.assertNotIn("searched_columns", report.evidence)
+
+    def test_an_item_rolled_into_a_neighbour_column_is_found(self):
+        env = RollEnv(drops=[(ROLLED, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_collected"), report.evidence)
+        self.assertEqual(report.produced, ({"item": COBBLE, "count": 1},))
+        self.assertEqual(env.inputs(), ["walk_segment", "walk_segment"])  # approche, puis un seul pas de recherche
+        self.assertEqual(report.evidence["searched_columns"], [{"column": [AT[0], AT[2] - 1], "reached": True}])
+        self.assertEqual(report.evidence["search"]["ended"], "found")
+        self.assertEqual(env.reads.count("full"), 2)  # avant, première attente : aucune lecture complète ensuite
+
+    def test_the_search_reads_no_menu_between_steps_and_proves_once_at_the_end(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "drops_missing"), report.evidence)
+        first_poll = env.reads.index("full", 1)
+        self.assertEqual(set(env.reads[first_poll + 1:-1]), {"hotbar"})  # que des indices sans menu
+        self.assertEqual(env.reads[-1], "full")  # la preuve finale
+        self.assertEqual(env.reads.count("full"), 3)  # avant, première attente, fin
+        self.assertEqual(sum(env.waits), 2.5)
+
+    def test_an_exhausted_search_reports_the_visited_columns(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        _, report = run_goal(env)
+        evidence = report.evidence
+        self.assertEqual(len(evidence["searched_columns"]), 8)
+        self.assertTrue(all(entry["reached"] for entry in evidence["searched_columns"]))
+        self.assertEqual(len({tuple(entry["column"]) for entry in evidence["searched_columns"]}), 8)
+        self.assertEqual(evidence["search"]["moves"], 8)
+        self.assertIn("item_rolled_beyond_search", evidence["possible_causes"])
+        self.assertEqual(env.inputs().count("walk_segment"), 1 + 8)
+        self.assertEqual(report.actions_used, 9)
+
+    def test_the_search_order_is_deterministic(self):
+        runs = []
+        for _ in range(2):
+            env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+            _, report = run_goal(env)
+            runs.append([entry["column"] for entry in report.evidence["searched_columns"]])
+        self.assertEqual(runs[0], runs[1])
+
+    def test_the_search_is_bounded_by_the_number_of_moves(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        _, report = run_goal(env, settings=CollectSettings(search_moves=3))
+        self.assertEqual(env.inputs().count("walk_segment"), 1 + 3)
+        self.assertEqual(report.evidence["search"]["ended"], "moves_exhausted")
+        self.assertEqual(report.reason, "drops_missing")
+
+    def test_the_search_is_bounded_by_its_duration(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)], move_seconds=10.0)
+        _, report = run_goal(env, settings=CollectSettings(search_seconds=15.0))
+        self.assertEqual(report.evidence["search"]["ended"], "time_exhausted")
+        self.assertEqual(env.inputs().count("walk_segment"), 1 + 2)
+
+    def test_an_unsafe_neighbour_column_is_never_visited(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        env.terrain.observe((AT[0], 64, AT[2] - 1), "empty", None, 0.0, "probe")  # trou au nord
+        _, report = run_goal(env)
+        visited = [tuple(entry["column"]) for entry in report.evidence["searched_columns"]]
+        self.assertNotIn((AT[0], AT[2] - 1), visited)
+        self.assertEqual(len(visited), 7)
+
+    def test_a_planned_full_read_gives_no_hint_so_no_menu_and_no_hotbar_read_during_the_search(self):
+        env = RollEnv(player={i: (DIRT, 1) for i in range(9)}, drops=[(AT, COBBLE, 1, 99.0)])
+        _, report = run_goal(env)
+        self.assertEqual(report.reason, "drops_missing")
+        self.assertEqual(env.reads, ["full", "full", "full"])
+
+    def test_a_non_final_collect_never_searches(self):
+        env = RollEnv(drops=[(ROLLED, COBBLE, 1, 0.0)])
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 1, final=False))
+        self.assertEqual(report.reason, "drops_pending_proof")
+        self.assertEqual(env.inputs(), ["walk_segment"])
+
+    def test_a_partial_gain_does_not_search(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 0.0), (ROLLED, COBBLE, 1, 0.0)])
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 2))
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_partial"))
+        self.assertEqual(env.inputs(), ["walk_segment"])
+
+    def test_an_unsafe_origin_column_keeps_the_previous_behaviour(self):
+        for label, prepare in (("plein", lambda t: t.observe(AT, "solid", "minecraft:stone", 0.0, "probe")),
+                               ("trou", lambda t: t.observe((AT[0], 64, AT[2]), "empty", None, 0.0, "probe")),
+                               ("inconnu", lambda t: t.cells.pop(AT))):
+            with self.subTest(label):
+                env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+                prepare(env.terrain)
+                _, report = run_goal(env)
+                self.assertEqual(report.reason, "drops_missing")
+                self.assertFalse(report.evidence["column_mode"])
+                self.assertNotIn("searched_columns", report.evidence)
+                self.assertEqual(env.inputs(), ["walk_segment"])
+                self.assertTrue(in_pickup_box(env.position, AT))
+
+    def test_without_a_terrain_map_the_previous_behaviour_is_kept(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)], terrain=False)
+        _, report = run_goal(env)
+        self.assertFalse(report.evidence["column_mode"])
+        self.assertEqual(env.inputs(), ["walk_segment"])
+
+    def test_a_player_already_in_the_box_but_not_the_column_still_walks_into_the_column(self):
+        env = RollEnv(position=(105.9, 65.0, 100.5), drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(env.inputs(), ["walk_segment"])
+        self.assertEqual(report.evidence["pickup_column"], [AT[0], AT[2]])
+
+    def test_an_emergency_stop_during_the_search_sends_no_further_input(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)], stop_after_moves=3)  # approche + 2 pas de recherche
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "stopped"))
+        self.assertEqual(env.inputs().count("walk_segment"), 3)
+        self.assertEqual(env.reads.count("full"), 2)  # jamais de preuve finale après l'arrêt
+
+    def test_a_refused_search_move_ends_the_search_and_proves(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        outcomes = []
+        original = env.propose
+
+        def propose(name, args):
+            outcomes.append(name)
+            if len(outcomes) == 2:  # le premier pas de recherche est refusé
+                return Outcome("refused", reason="obstacle", code="refused")
+            return original(name, args)
+
+        env.propose = propose
+        _, report = run_goal(env)
+        self.assertEqual(report.reason, "drops_missing")
+        self.assertEqual(report.evidence["search"]["ended"], "move_refused")
+        self.assertEqual(env.reads[-1], "full")
+
+    def test_a_learned_nothing_needs_the_whole_ring_to_have_been_visited(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        learned = []
+        env.learn_drop = lambda at, gain, nothing=False: learned.append((at, gain, nothing))
+        run_goal(env)
+        self.assertEqual(learned, [(AT, {}, True)])
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        env.learn_drop = lambda at, gain, nothing=False: learned.append((at, gain, nothing))
+        run_goal(env, settings=CollectSettings(search_moves=3))
+        self.assertEqual(len(learned), 1)  # recherche incomplète : rien n'est appris
+
+    def test_the_announce_counts_the_search(self):
+        plain = announce_collect(CollectDropsGoal(AT, COBBLE, 1), CollectSettings(search_moves=0))
+        searching = announce_collect(CollectDropsGoal(AT, COBBLE, 1))
+        self.assertEqual(searching["actions_bound"], plain["actions_bound"] + 8)
+        self.assertGreater(searching["deadline_seconds"], plain["deadline_seconds"])
 
 
 if __name__ == "__main__":
