@@ -82,6 +82,11 @@ INTERNAL_RULES = {
     # jeu seulement. Interne : la manageuse ne pilote jamais les touches.
     "select_hotbar": ("Choisir une case de la barre rapide par sa touche (vue de jeu seulement).", {
         "slot": integer(0, 8)}),
+    # Objet tenu (docs/monde-barre-rapide.md, lot D) : suite bornée et prouvée d'actions du backend (inventaire ouvert
+    # au besoin, pile déplacée dans la barre, fermeture, choix de la case). Exactement l'un des deux paramètres.
+    "hold_item": ("Tenir en main principale un objet, ou le meilleur outil pour un bloc.", {
+        "item": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True},
+        "for_block": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True}}),
 }
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
@@ -106,6 +111,11 @@ INTERNAL_EVIDENCE = {
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
                       "aucune entrée, effet déjà présent)."),
+    "hold_item": ("Vue de jeu prouvée, lecture récente, case choisie lue, exactement un de item et for_block ; objet "
+                  "ou outil trouvé dans la barre, ou dans l'inventaire (key.inventory du profil résolu, curseur "
+                  "prouvé vide, place libre dans la barre) ; jamais de touche numérique sous un menu.",
+                  "Lecture distincte postérieure : case choisie = case prévue et, si l'objet y est identifiable, objet "
+                  "tenu concordant (sinon la lecture du menu juste avant sa fermeture) ; menu refermé."),
     "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
                 "Sortie prise par un Maj + clic, conservation prouvée par lecture complète."),
 }
@@ -321,6 +331,8 @@ def parameters(name, args):
     required = {key for key, spec in specs.items() if not spec.get("optional")}
     if not isinstance(args, dict) or not required <= args.keys() <= specs.keys():
         raise Uncertain("Paramètres obligatoires ou clés inattendues.")
+    if name == "hold_item" and ("item" in args) == ("for_block" in args):
+        raise Uncertain("Tenir un objet : exactement un de item et for_block.")
     for key, spec in specs.items():
         if key not in args:
             continue
@@ -401,6 +413,11 @@ def plan_observed(config, state, name, args, opened=None):
         if reading.screen != "jeu":
             raise Uncertain("Choisir une case de la barre rapide exige la vue de jeu prouvée (aucun menu).")
         return Action("select_hotbar", quantity=args["slot"], seconds=0.0)
+    if name == "hold_item":
+        if reading.screen != "jeu":
+            raise Uncertain("Tenir un objet exige la vue de jeu prouvée (aucun menu).")
+        # ``kind`` porte ici le bloc pour lequel on veut le meilleur outil (champ générique de ``Action``).
+        return Action("hold_item", item=args.get("item"), kind=args.get("for_block"), seconds=0.0)
     if name in INTERNAL_RULES:
         menu = INTERNAL_MENU[name]
         kind = {"crafting": "crafting_table", "furnace": "furnace"}[menu]
@@ -550,6 +567,12 @@ def verify_observed(config, before, after, action):
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
+    elif action.label == "hold_item":
+        # L'inventaire éventuellement ouvert est refermé : vue de jeu, position inchangée ; la case choisie et l'objet
+        # tenu sont prouvés par le backend (``effect_proven``).
+        verify_motion(config, old, new, action)
+        if new.screen != "jeu":
+            raise Uncertain("La vue de jeu n'est plus prouvée après avoir tenu l'objet.")
     elif action.label in INTERNAL_RULES:
         # Capacités internes : le menu reste le même (type et fenêtre), rien ne bouge ; l'effet lui-même est prouvé par
         # le backend (``effect_proven``, lecture complète du lot) dans ``Engine.confirm``.
@@ -603,7 +626,7 @@ class Engine:
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
         n'existent que pour lui) ; le catalogue de la manageuse n'en passe jamais."""
-        if name in ("walk_segment", "step_segment", "select_hotbar"):
+        if name in ("walk_segment", "step_segment", "select_hotbar", "hold_item"):
             return internal and name in getattr(self.backend, "internal_capabilities", ())
         if name in INTERNAL_RULES or name in INTERNAL_READS:
             offered = getattr(self.backend, "internal_capabilities", ())
@@ -633,6 +656,8 @@ class Engine:
                     "evidence": INTERNAL_EVIDENCE[name][1],
                     "reconcile": ("Relire la position ; jamais de renvoi." if name in ("walk_segment", "step_segment")
                                   else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"
+                                  else "Relire la case choisie, l'objet tenu et le menu ; jamais de renvoi."
+                                  if name == "hold_item"
                                   else "Relire sans clic l'effet du lot ; jamais de renvoi."),
                     "qualification": getattr(self.backend, "qualification", "backend_declared"),
                     "parameters": {"type": "object", "properties": specs,

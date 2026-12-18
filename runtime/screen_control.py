@@ -61,9 +61,11 @@ from minecraftia.engine import (
     inventory_view,
     same_evidence,
 )
+from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, plan_hold
 from minecraftia.interactions import sleep_blocker
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
-from minecraftia.navigation import angle_difference
+from minecraftia.menu_roles import slot_state
+from minecraftia.navigation import Action, angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.screen_actions import (
     Decision,
@@ -152,6 +154,8 @@ NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : 
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
 HOTBAR_SETTLE = 0.05  # s, entre le relâchement de key.hotbar.N et la lecture qui prouve la case choisie (à qualifier)
+INVENTORY_SETTLE = 0.15  # s, entre key.inventory et la lecture qui prouve l'inventaire ouvert (hold_item, à qualifier)
+HOLD_CLOSE_SETTLE = 0.10  # s, entre Échap et la lecture qui prouve le retour en vue de jeu (hold_item, à qualifier)
 OPEN_SETTLE = 0.15  # s, estimation de trois ticks de 50 ms pour stabiliser le rendu, à mesurer en jeu
 MAX_OPEN_SETTLE = 0.50  # s, borne du délai explicite avant la rafale qui prouve une ouverture
 MISSION_HOVER_BUDGET = 12  # survols d'apprentissage au plus par mission (ID4, I5) ; réarmé par reset_hover_budget
@@ -169,7 +173,9 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # (``Engine.propose(..., internal=True)``), jamais au catalogue de la manageuse. ``craft``, ``smelt``, ``collect`` :
 # simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.88).
 # ``select_hotbar`` (docs/monde-barre-rapide.md, lot C) : simulation seulement.
-INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar")
+# ``hold_item`` (lot D) : simulation seulement, de même.
+INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
+                      "hold_item")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -210,6 +216,9 @@ SESSION_QUALIFICATION = {
     "collect": "simulation seulement (lot E8.3) : à qualifier en direct (Maj + clic sur la sortie du four)",
     "select_hotbar": "simulation seulement (lot C) : à qualifier en direct (key.hotbar.N du profil, délai "
                      "HOTBAR_SETTLE, repère de sélection relu, rangée des chiffres AZERTY)",
+    "hold_item": "simulation seulement (lot D) : à qualifier en direct (key.inventory du profil, INVENTORY_SETTLE, "
+                 "prise et pose de la pile entière dans l'inventaire du joueur, Échap, HOLD_CLOSE_SETTLE, identité "
+                 "des objets de la barre en vue de jeu, tags des jars)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -989,6 +998,12 @@ class ScreenControl:
         self.last_walk, self.last_sweep = None, None
         self.last_hotbar = None  # ``{"slot", "previous", "ended_at"}`` du dernier choix de case (lot C)
         self.hotbar_settle = HOTBAR_SETTLE
+        # Objet tenu (lot D) : dernier ``hold_item`` (``{"slot", "item", "ended_at", "proven"}``), source des tags
+        # (appelable sans argument ; par défaut ``tag_files.cached`` sur ``instance_dir``, comme les recettes) et
+        # acceptation de la main vide pour un bloc sans outil adapté (non exposée par les paramètres de la capacité).
+        self.last_hold = None
+        self.tag_source = None
+        self.hold_allow_empty_hand = False
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1037,7 +1052,7 @@ class ScreenControl:
         lecture : menu reconnu, curseur lu). Lues par ``Engine.permits(..., internal=True)``."""
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
-                     and (self._hotbar_offered() if name == "select_hotbar"
+                     and (self._hotbar_offered() if name in ("select_hotbar", "hold_item")
                           else "walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
 
     def _hotbar_offered(self):
@@ -1167,6 +1182,9 @@ class ScreenControl:
         if getattr(action, "label", None) == "select_hotbar":
             self._select_hotbar(action, before)
             return
+        if getattr(action, "label", None) == "hold_item":
+            self._hold_item(action, before)
+            return
         if getattr(action, "label", None) == "step_segment":
             self._step(action, before)
             return
@@ -1271,6 +1289,9 @@ class ScreenControl:
         if name == "select_hotbar":
             self._hotbar_request(action)
             return None, ()
+        if name == "hold_item":
+            self._hold_request(action)
+            return None, ()
         if name in WALK_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
@@ -1362,6 +1383,9 @@ class ScreenControl:
         if action.label == "select_hotbar":
             self._hotbar_proven(action, after)
             return
+        if action.label == "hold_item":
+            self._hold_proven(after)
+            return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
             if walk is None or walk.status not in ("proven", "stopped"):
@@ -1399,6 +1423,203 @@ class ScreenControl:
         if seen == state["previous"]:
             raise Uncertain("Effet absent : la case choisie est restée l'ancienne ; relire, aucun renvoi automatique.")
         raise Uncertain("Autre case choisie que celle demandée : suspension, aucun renvoi.")
+
+    # -- tenir un objet (docs/monde-barre-rapide.md, lot D) -------------------------------------------------
+    # Suite bornée, chaque étape prouvée par une lecture distincte avant la suivante : (a) ``plan_hold`` sur la barre
+    # lue en vue de jeu ; (b) au besoin, ``key.inventory`` puis lecture garée de l'inventaire ; (c) prise et pose de la
+    # pile entière (``split_slots`` : prise puis pose par clics gauches gardés, preuve par lecture complète) ; (d)
+    # Échap et retour en vue de jeu ; (e) ``key.hotbar.N`` ; (f) preuve finale par ``effect_proven``. Jamais de renvoi.
+
+    def _hold_tags(self, intent):
+        """``BlockTags`` des jars (``for_block`` seulement) ; ``None`` si illisibles (``tool_unknown``)."""
+        if intent.for_block is None:
+            return None
+        try:
+            if self.tag_source is not None:
+                return self.tag_source()
+            from runtime import tag_files
+            return tag_files.cached(self.instance_dir, self._client_version())
+        except (Uncertain, OSError, ValueError) as error:
+            self._journal("decision", "hold_item", "tags_unreadable", f"Tags illisibles : {error}", act=False)
+            return None
+
+    def _hold_open_plan(self):
+        """Impulsion de ``key.inventory`` du profil (jamais supposée) ; ``InputRefused`` sinon."""
+        return self.planner(Action("open_inventory", seconds=0.0), None)
+
+    def _hold_request(self, action):
+        """Refus avant toute entrée de ``hold_item`` : vue de jeu, barre lue, raccourcis résolus, plan faisable.
+        Rend ``(intention, plan, tags)`` ; un plan ``unknown`` annonce le chemin par l'inventaire."""
+        read = self.observer.last_read
+        interface = None if read is None else read.observation.interface
+        if interface is None or not interface.ok or interface.value is not Interface.WORLD:
+            raise InputRefused("not_world_view", "Tenir un objet exige la vue de jeu prouvée : aucune entrée.")
+        hotbar = getattr(read, "hotbar", None)
+        if hotbar is None or not hotbar.selected.ok or type(hotbar.selected.value) is not int:
+            raise InputRefused("hotbar_unreadable", "Barre rapide ou case choisie non lue : aucune entrée.")
+        intent = HoldIntent(item=action.item, for_block=action.kind, allow_empty_hand=self.hold_allow_empty_hand)
+        tags = self._hold_tags(intent)
+        try:
+            plan = plan_hold(intent, hotbar, tags)
+        except Uncertain as error:
+            raise InputRefused("invalid_request", str(error)) from error
+        if plan.status == "unavailable" or plan.status == "unknown" and plan.reason != "hotbar_unreadable":
+            raise InputRefused(plan.reason, f"Objet non tenable ({plan.status} : {plan.reason}) : aucune entrée.")
+        if self.planner is None:
+            raise InputRefused("not_qualified", "Aucun planificateur d'entrées pour hold_item (ScreenControl).")
+        if plan.status == "unknown":
+            self._hold_open_plan()
+        if plan.status not in ("held", "empty_hand"):
+            self._hotbar_request(Action("select_hotbar", quantity=plan.slot or 0, seconds=0.0))  # raccourcis résolus
+        return intent, plan, tags
+
+    def _hold_item(self, action, before):
+        self._internal_request(action)
+        intent, plan, tags = self._hold_request(action)
+        self.last_hold = {"slot": None, "item": None, "ended_at": None, "proven": False}
+        if plan.status == "unknown":
+            plan = self._hold_through_inventory(intent, tags)
+        self.last_hold.update(slot=plan.slot, item=plan.item)
+        if plan.status in ("held", "empty_hand"):
+            self._journal("decision", "hold_item", plan.status, "Rien à faire : déjà en main.")
+        else:
+            report = self._hold_select(plan.slot)
+            self.last_hold["ended_at"] = None if report is None else report.ended_at
+        self.last_hold["proven"] = True
+
+    def _hold_select(self, slot):
+        """``key.hotbar.N`` du profil sur la dernière lecture de vue de jeu ; ``None`` si la case est déjà choisie."""
+        plan, current = self._hotbar_request(Action("select_hotbar", quantity=slot, seconds=0.0))
+        if current == slot:
+            return None
+        try:
+            report = self.inputs.run(plan)
+        except InputAborted as error:
+            self._journal("aborted", "hold_item", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = report
+        self._journal("input", "hold_item", "pressed", "Touche de la case émise.", at=report.ended_at)
+        self._pause(self.hotbar_settle)
+        return report
+
+    def _hold_read_menu(self, floor):
+        """Lecture complète de l'inventaire, curseur garé : ``(lecture, MenuView)`` ; ``InputRefused`` sinon."""
+        from runtime import screen_batch
+        return screen_batch.Batch(self, "hold_item").read_parked(not_before=floor)
+
+    def _hold_through_inventory(self, intent, tags):
+        """Ouvre l'inventaire, relit la barre dans ses cases, déplace au besoin la pile, le referme. Rend le plan final
+        (``held``, ``select`` ou ``empty_hand``) ; ``InputRefused`` si rien n'est tenable et que la vue de jeu est
+        retrouvée, ``Uncertain`` pour toute entrée émise sans preuve."""
+        hotbar = self.observer.last_read.hotbar
+        try:
+            opened = self.inputs.run(self._hold_open_plan())
+        except InputAborted as error:
+            self._journal("aborted", "hold_item", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = opened
+        self._journal("input", "hold_item", "inventory_opened", "key.inventory émise.", at=opened.ended_at)
+        floor = opened.ended_at + INVENTORY_SETTLE + NOT_BEFORE_MARGIN
+        read = view = None
+        for count in range(1, self.max_rereads + 1):
+            self._pause(floor - self.inputs.clock() if count == 1 else self.reread_delay)
+            try:
+                read, view = self._hold_read_menu(floor)
+            except Stopped:
+                raise
+            except InputRefused as error:
+                if getattr(error, "emitted", False):
+                    raise Uncertain(f"Inventaire : entrée émise sans preuve ({error}) : aucun renvoi.") from error
+                self._journal("read_failed", "hold_item", error.code, str(error))
+                continue
+            if read.observation.captured_at > opened.ended_at:
+                break
+            read = view = None
+        if view is None or view.kind is not Interface.INVENTORY:
+            raise Uncertain("Inventaire non prouvé ouvert après key.inventory : aucun renvoi, rien n'est fermé.")
+        if view.cursor_empty is not True:
+            raise InputRefused("carried_stack", "carried_stack : une pile est portée, jamais lâchée ; inventaire "
+                                                "laissé au joueur.")
+        menu = read.observation.menu
+        try:
+            plan = plan_hold(intent, hotbar, tags, inventory=menu)
+        except Uncertain as error:
+            self._hold_leave(InputRefused("invalid_request", str(error)))
+        if plan.status in ("unavailable", "unknown"):
+            reason = plan.reason if plan.status == "unavailable" or plan.reason != "hotbar_unreadable" \
+                else "hotbar_unreadable"
+            self._hold_leave(InputRefused(reason, f"Objet non tenable après lecture de l'inventaire : {reason}."))
+        if plan.status == "from_inventory":
+            plan = self._hold_move(plan, menu)
+        self._hold_close()
+        return plan
+
+    def _hold_move(self, plan, menu):
+        """Prise et pose de la pile entière de ``plan.source`` dans la case ``plan.slot`` de la barre (la case ``n`` du
+        menu d'inventaire est l'indice ``37 + n``). Rend le plan ``select`` suivant. Sans clic émis : refus après
+        fermeture ; effet non prouvé : ``Uncertain`` et menu laissé tel quel."""
+        state = slot_state(menu.slots[plan.source])
+        result = self.split_slots(plan.source, state.count, (HOTBAR_MENU_OFFSET + plan.slot,))
+        if result.status == "done":
+            self._journal("verification", "hold_item", "stack_moved", f"{state.item} x{state.count} dans la barre.")
+            return HoldPlan("select", plan.item, plan.slot)
+        if result.status == "refused" and result.clicks == 0:
+            self._hold_leave(InputRefused(result.reason, result.detail or f"Pile non déplaçable : {result.reason}."))
+        if result.status in ("restored", "absent"):  # état d'avant prouvé de nouveau, curseur vide
+            self._hold_leave(Uncertain(f"Pile non déplacée ({result.status} : {result.reason}) : aucun renvoi."))
+        raise Uncertain(f"Pile non prouvée déplacée ({result.status} : {result.reason}) : menu laissé tel quel.")
+
+    def _hold_leave(self, failure):
+        """Referme l'inventaire ouvert par ``hold_item`` (curseur prouvé vide) puis lève ``failure`` ; si la vue de jeu
+        n'est pas prouvée de nouveau, ``Uncertain``."""
+        try:
+            self._hold_close()
+        except Stopped:
+            raise
+        except (InputRefused, Uncertain) as error:
+            raise Uncertain(f"{failure} ; fermeture de l'inventaire non prouvée : {error}") from error
+        raise failure
+
+    def _hold_close(self):
+        """Échap (``close`` du planificateur) puis lecture distincte : la vue de jeu est de retour (barre lue)."""
+        plan = self.planner(Action("close", seconds=0.0), None)
+        try:
+            report = self.inputs.run(plan)
+        except InputAborted as error:
+            self._journal("aborted", "hold_item", error.code, f"entrée émise : {error.emitted} ; {error}")
+            raise
+        self.last_input = report
+        self._journal("input", "hold_item", "inventory_closed", "Fermeture émise.", at=report.ended_at)
+        floor = report.ended_at + HOLD_CLOSE_SETTLE + NOT_BEFORE_MARGIN
+        for count in range(1, self.max_rereads + 1):
+            self._pause(floor - self.inputs.clock() if count == 1 else self.reread_delay)
+            read = self._read_for_maintenance(not_before=floor)
+            if read is None or read.observation.captured_at <= report.ended_at:
+                continue
+            interface = read.observation.interface
+            hud = getattr(read, "hud", None)
+            if (interface.ok and interface.value is Interface.WORLD and hud is not None and hud.selected.ok
+                    and type(hud.selected.value) is int):
+                return read
+        raise Uncertain("Retour en vue de jeu non prouvé après la fermeture : aucun renvoi.")
+
+    def _hold_proven(self, after):
+        """Lecture distincte postérieure : case choisie = case prévue ; objet tenu concordant s'il est identifié (sinon
+        l'identité vient de la lecture du menu ou de la barre qui a fondé le plan). ``Uncertain`` hors du fait."""
+        state, read = self.last_hold, self.observer.last_read
+        if state is None or not state["proven"] or self.suspended is not None:
+            raise Uncertain("L'objet tenu n'est pas prouvé : aucune suite d'entrées aboutie suivie par la session.")
+        hud = None if read is None else getattr(read, "hud", None)
+        if hud is None or not hud.selected.ok or read.observation.seq != after.tick:
+            raise Uncertain("Case choisie illisible dans la lecture postérieure : suspension, aucun renvoi.")
+        if state["ended_at"] is not None and read.observation.captured_at <= state["ended_at"]:
+            raise Uncertain("La lecture ne suit pas l'appui : relire, aucun renvoi.")
+        if hud.selected.value != state["slot"]:
+            raise Uncertain("Autre case choisie que celle prévue : suspension, aucun renvoi.")
+        hotbar = getattr(read, "hotbar", None)
+        held = None if hotbar is None else hotbar.main_hand
+        if held is not None and held.ok and held.value != state["item"]:
+            raise Uncertain("L'objet tenu lu n'est pas celui prévu : suspension, aucun renvoi.")
 
     # -- tronçon de marche (docs/deplacement.md, N2) --------------------------------------------------------
 

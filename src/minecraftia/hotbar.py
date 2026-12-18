@@ -22,13 +22,16 @@ Règles :
 
 from dataclasses import dataclass
 
+from .block_tools import drops_with, rank_tools, tool_for_block
+from .menu_roles import _slots, slot_indices
 from .screen_contracts import Rect, frame_ok
 from .screen_layout import pixels_of
 from .screen_menus import DEFAULT_STYLE as DEFAULT_MENU_STYLE
 from .screen_menus import DIGITS, _read_count
-from .screen_observation import Field, Problem, Quality, Source
+from .screen_observation import Field, Interface, Problem, Quality, Source
 from .screen_reader import DERIVED_CONFIDENCE, HudStyle, _main_hand, _selected_slots
 from .screen_text import TemplateGlyphReader
+from .state import Uncertain
 
 SLOTS = 9
 
@@ -126,3 +129,122 @@ def _identify(frame, rect, icons, captured_at):
         # Case occupée selon le fond, vide selon l'icône : conflit, jamais tranché au profit du vide.
         return Field.unknown(Quality.UNREADABLE, captured_at, "case occupée selon le fond, vide selon l'icône")
     return item
+
+
+# ---------------------------------------------------------------------------------------------------
+# Tenir un objet (lot D de docs/monde-barre-rapide.md, section « Interface » §4) : planificateur pur
+# ---------------------------------------------------------------------------------------------------
+
+HOTBAR_MENU_OFFSET = 37  # indice, dans le menu d'inventaire, de la case 0 de la barre (``menu_roles`` : player_hotbar)
+
+
+@dataclass(frozen=True)
+class HoldIntent:
+    item: str | None = None  # tenir cet objet
+    for_block: str | None = None  # ou le meilleur outil pour ce bloc (block_tools)
+    allow_empty_hand: bool = False  # pour for_block : main vide acceptable si aucun outil ne convient
+
+
+@dataclass(frozen=True)
+class HoldPlan:
+    status: str  # "held", "select", "from_inventory", "empty_hand", "unavailable", "unknown"
+    item: str | None
+    slot: int | None  # case de la barre à choisir (select / from_inventory) ; case choisie pour held / empty_hand
+    source: int | None = None  # from_inventory : indice de la case dans le menu d'inventaire (rôle player_main)
+    reason: str = ""
+
+
+_EMPTY, _UNKNOWN = "empty", "unknown"
+
+
+def _hotbar_cells(hotbar, inventory):
+    """Contenu de chaque case de la barre : objet (``str``), ``_EMPTY`` ou ``_UNKNOWN``. La lecture en vue de jeu
+    d'abord, complétée par la barre du menu d'inventaire (fond opaque) là où elle est inconnue ; deux lectures
+    connues et divergentes rendent la case inconnue (jamais tranché au hasard)."""
+    cells = []
+    for slot in hotbar.slots:
+        if slot.item.ok:
+            cells.append(_EMPTY if slot.item.value is None else slot.item.value)
+        else:
+            cells.append(_UNKNOWN)
+    if inventory is not None:
+        _, states = inventory
+        for index in range(SLOTS):
+            state = states[slot_indices(Interface.INVENTORY, "player_hotbar")[index]]
+            seen = _UNKNOWN if not state.known else _EMPTY if state.state == "empty" else state.item
+            if cells[index] == _UNKNOWN:
+                cells[index] = seen
+            elif seen != _UNKNOWN and seen != cells[index]:
+                cells[index] = _UNKNOWN
+    return cells
+
+
+def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags=None, inventory=None) -> HoldPlan:
+    """Suite d'actions qui met en main principale l'objet voulu (``intent.item``) ou le meilleur outil pour un bloc
+    (``intent.for_block``, classé par ``block_tools.rank_tools``). Pure : aucune entrée, aucune lecture.
+
+    ``inventory`` : ``MenuReading`` d'inventaire du joueur (``Interface.INVENTORY``, rôles de ``menu_roles``) lu curseur
+    garé, ou ``None``. Ordre : déjà en main (``held``) ; dans la barre (``select``) ; dans l'inventaire principal
+    (``from_inventory`` : ``source`` = indice du menu, ``slot`` = case choisie si elle est vide, sinon première case
+    vide de la barre ; ``unavailable``/``hotbar_full`` sinon). Jamais deviné : une case inconnue n'est ni vide ni
+    l'objet. ``Uncertain`` si exactement un de ``item`` et ``for_block`` n'est pas donné ou si ``inventory`` n'est
+    pas un inventaire du joueur."""
+    if (intent.item is None) == (intent.for_block is None) or not (
+            isinstance(intent.item, str) or isinstance(intent.for_block, str)):
+        raise Uncertain("Tenir un objet : exactement un de item et for_block.")
+    menu = None if inventory is None else _slots(inventory, Interface.INVENTORY)
+    cells = _hotbar_cells(hotbar, menu)
+    selected = hotbar.selected.value if hotbar.selected.ok and type(hotbar.selected.value) is int else None
+    main = {} if menu is None else {index: menu[1][index] for index in slot_indices(Interface.INVENTORY, "player_main")}
+    barre_unknown = any(cell == _UNKNOWN for cell in cells)
+    main_unknown = menu is not None and any(not state.known for state in main.values())
+    unreadable = ("hotbar_unreadable" if barre_unknown else "inventory_unreadable" if main_unknown else None)
+    wanted_item = intent.item
+
+    requirement = None
+    if intent.for_block is not None:
+        if tags is None:
+            return HoldPlan("unknown", None, None, reason="tool_unknown")
+        requirement = tool_for_block(intent.for_block, tags)
+        if not requirement.known:
+            return HoldPlan("unknown", None, None, reason="tool_unknown")  # le bloc n'apparaît dans aucun tag lu
+        available = [cell for cell in cells if cell not in (_EMPTY, _UNKNOWN)]
+        available += [state.item for state in main.values() if state.state == "stack"]
+        candidates = rank_tools(requirement, available, tags)
+    else:
+        candidates = (intent.item,)
+
+    for candidate in candidates:
+        if selected is not None and cells[selected] == candidate:
+            return HoldPlan("held", candidate, selected)
+        if candidate in cells:
+            return HoldPlan("select", candidate, cells.index(candidate))
+        source = next((index for index, state in main.items() if state.state == "stack" and state.item == candidate),
+                      None)
+        if source is None:
+            continue
+        empties = [index for index, cell in enumerate(cells) if cell == _EMPTY]
+        if selected is not None and selected in empties:
+            return HoldPlan("from_inventory", candidate, selected, source)
+        if empties:
+            return HoldPlan("from_inventory", candidate, empties[0], source)
+        if barre_unknown:  # une case non lue peut être vide : « barre pleine » ne se conclut pas
+            return HoldPlan("unknown", candidate, None, source, "hotbar_unreadable")
+        return HoldPlan("unavailable", candidate, None, source, "hotbar_full")
+
+    if unreadable is not None:  # l'objet (ou un meilleur outil) peut se trouver dans une case non lue
+        return HoldPlan("unknown", wanted_item, None, reason=unreadable)
+    if requirement is None:
+        return HoldPlan("unavailable", wanted_item, None, reason="item_not_found")
+    if not intent.allow_empty_hand or drops_with(requirement, None, tags) is False:
+        return HoldPlan("unavailable", None, None, reason="no_suitable_tool")
+    if selected is not None and cells[selected] == _EMPTY:
+        return HoldPlan("empty_hand", None, selected)
+    empties = [index for index, cell in enumerate(cells) if cell == _EMPTY]
+    if empties:
+        return HoldPlan("select", None, empties[0], reason="empty_hand")
+    return HoldPlan("unavailable", None, None, reason="hotbar_full")
+
+
+__all__ = ["HOTBAR_MENU_OFFSET", "SLOTS", "HoldIntent", "HoldPlan", "HotbarReading", "HotbarSlot", "plan_hold",
+           "read_hotbar"]
