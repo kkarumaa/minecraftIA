@@ -36,6 +36,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -85,6 +86,9 @@ from .screen_policy import ClickConfirmation, ClickTarget, ScreenPolicy, menu_ac
 from .screen_profile import ClientProfile
 from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
 from .state import Uncertain
+
+if TYPE_CHECKING:
+    from .hotbar import HotbarReading
 
 DERIVED_CONFIDENCE = 0.85  # valeur dérivée de deux trames ou d'une mémoire : jamais 1.0 (réservé au recoupement)
 CARRIED_CONFIDENCE = 0.7  # valeur conservée d'une observation précédente (menu ouvert)
@@ -536,6 +540,7 @@ class ScreenRead:
     epoch_break: str | None = None
     problems: tuple = field(default_factory=tuple)  # copie de observation.problems, pour le diagnostic
     reference: FrameLike | None = field(default=None, repr=False, compare=False)  # preuve visuelle interne de coffre
+    hotbar: "HotbarReading | None" = None  # lecture des neuf cases en vue de jeu ; None ailleurs (lot B)
 
 
 class _LineCache(TemplateGlyphReader):
@@ -664,11 +669,14 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
 
     # -- monde : F3, immobilité, barre rapide, phase ---------------------------------------------------
     stationary = stationary_field(f3_first, f3_last, first, last)
-    hud = None
+    hud = hotbar = None
     if kind is Interface.WORLD and scale is not None:
         hud = read_hud(last.frame, scale, captured_at=last.captured_at, style=config.hud,
                        ink=(config.f3_style.color,))
         problems.extend(hud.problems)
+        from .hotbar import read_hotbar  # import local : hotbar réutilise les aides de ce module
+        hotbar = read_hotbar(last.frame, scale, captured_at=last.captured_at, style=config.hud, icons=config.icons,
+                             ink=(config.f3_style.color,), font=config.font, menu_style=config.menu_style)
         if f3_last.state is F3State.CLOSED and not hud.selected.ok:
             # « Fermé » n'est concluant qu'avec un indice positif de la vue de jeu (barre d'objets retrouvée) :
             # sinon (HUD masqué par F1, trame sombre, barre recouverte) l'absence de texte ne prouve rien.
@@ -719,7 +727,7 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     world = WorldReading(position=f3_last.position, yaw=f3_last.yaw, pitch=f3_last.pitch,
                          dimension=f3_last.dimension, target_block=f3_last.target_block,
                          target_type=f3_last.target_type, stationary=stationary, empty_hands=hands, phase=phase,
-                         day_tick=day_tick, target_chest_partner=partner)
+                         day_tick=day_tick, target_chest_partner=partner, hotbar=hotbar)
     observation = ScreenObservation(
         session_id=session_id, seq=last.seq, captured_at=first.captured_at,
         window=last.window, profile_fingerprint=profile.fingerprint, world=world, menu=menu,
@@ -732,7 +740,7 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
             [*observation.problems, Problem("cursor_not_parked", "menu.slots",
                                             "cases inconnues sous le curseur : garer le curseur et relire")]))
     return ScreenRead(observation, deep, f3_last, hud, memory, last.cursor, want_parking, parking, reason,
-                      observation.problems, last.frame if kind is Interface.CHEST or masked_chest else None)
+                      observation.problems, last.frame if kind is Interface.CHEST or masked_chest else None, hotbar)
 
 
 def _masked_chest_continues(config, known, slot, first, last, deep, f3_first, f3_last, stationary, problems):
