@@ -449,7 +449,8 @@ class CollectRun(GoalRun):
 
     def _candidates(self, feet):
         """Colonnes voisines non visitées ni « blocked » ni « hole » sur la carte (donc « walkable » ou « unknown » : la
-        marche s'y fait accroupie), à la hauteur du bloc et dans la zone de la session, la plus proche d'abord, à égalité l'ordre fixe de ``search_columns``."""
+        marche s'y fait accroupie), à la hauteur du bloc et dans la zone de la session, la plus proche d'abord,
+        à égalité l'ordre fixe de ``search_columns``."""
         at, terrain = self.goal.at, self.env.terrain
         seen = {tuple(entry["column"]) for entry in self.searched}
         ordered = []
