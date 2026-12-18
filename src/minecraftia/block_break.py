@@ -336,6 +336,9 @@ class BreakResult:
     unusable: int = 0
     server: bool = False
     drop: str = "unknown"  # expected (objet attendu) | none (connu comme « rien ») | unknown (ni tags ni appris)
+    held: str = "unknown"  # objet tenu avant l'appui : identifiant, ``empty`` ou ``unknown`` (lot A, champs additifs)
+    held_after: str = "unknown"  # objet tenu lu par la lecture complète finale, même vocabulaire
+    tool_broken: bool | None = None  # main devenue vide pendant l'appui (outil usé) ; ``None`` : inconnu
 
     def to_dict(self):
         return {"status": self.status, "reason": self.reason, "released": self.released,
@@ -343,11 +346,31 @@ class BreakResult:
                 "duration": round(self.duration, 3),
                 "measured_seconds": None if self.measured_seconds is None else round(self.measured_seconds, 3),
                 "timing_source": self.timing_source, "readings": self.readings, "unusable": self.unusable,
-                "server": self.server, "drop": self.drop}
+                "server": self.server, "drop": self.drop, "held": self.held, "held_after": self.held_after,
+                "tool_broken": self.tool_broken}
+
+
+def held_name(known, value):
+    """Nom d'un objet tenu pour le résultat : l'identifiant, ``empty`` (main vide lue) ou ``unknown`` (non lu)."""
+    if not known:
+        return "unknown"
+    return "empty" if value in (None, "") else value
+
+
+def tool_change(held, held_after):
+    """Outil cassé pendant l'appui ? ``held`` et ``held_after`` : noms rendus par ``held_name``.
+
+    En vanilla, un outil perd sa dernière durabilité au moment où le bloc casse : la main principale devient **vide**.
+    Rend ``True`` si un objet tenu avant l'appui a laissé la main vide ; ``False`` si l'objet tenu est le même, ou s'il
+    a changé autrement (autre objet en main : glissement de case, ramassage dans une case vide choisie : aucune
+    conclusion) ; ``None`` si l'une des deux lectures manque. L'usure elle-même (barre de durabilité) n'est pas lue."""
+    if held == "unknown" or held_after == "unknown":
+        return None
+    return held != "empty" and held_after == "empty"
 
 
 def prove_break(target, block, released, final, *, start=None, monitor=None, server=False, reverted=False,
-                duration=0.0, timing_source="default", drop=True, limits=DEFAULT_BREAK_LIMITS):
+                duration=0.0, timing_source="default", drop=True, refill=False, limits=DEFAULT_BREAK_LIMITS):
     """Preuve sur ``final`` (``FinalReading`` ou ``None`` si illisible) après le relâchement. ``start`` : ``(position,
     yaw, pitch)`` de départ (pris du moniteur s'il est donné). ``released == "broken"`` : le moniteur a vu le
     changement. ``drop`` : ``True`` (objet attendu : ``expected_drop`` rend ``block``), ``False`` (connu comme
@@ -357,7 +380,12 @@ def prove_break(target, block, released, final, *, start=None, monitor=None, ser
     - ``broken`` : lecture finale valide, immobile, qui montre autre chose que (``target``, ``block``) ;
     - ``not_broken`` : le bloc est toujours visé avec le même identifiant et le moniteur n'a pas vu ``broken`` ;
     - ``uncertain`` : ``unreadable``, ``view_lost``, ``moved``, ou ``reverted`` (changement vu puis bloc revu : zone
-      protégée ou latence serveur)."""
+      protégée ou latence serveur).
+
+    ``refill`` (monde solo **prouvé**, lot A) : un changement vu par le moniteur puis le même identifiant revu à la
+    même position est la chute du bloc du dessus (sable, gravier…) : ``broken`` motif ``refilled``. Sans ``refill``
+    (serveur ou mode inconnu), la règle prudente reste ``reverted``. Aucune liste de blocs qui tombent n'est lue ni
+    écrite : seul le mode du monde décide."""
     target = _block(target)
     seen_broken = released == "broken"
     readings = unusable = 0
@@ -391,6 +419,8 @@ def prove_break(target, block, released, final, *, start=None, monitor=None, ser
     if _block(final.target_block) == target and final.target_id is None:
         return result("uncertain", "unreadable")  # coordonnées lues sans identifiant : le même bloc n'est pas prouvé
     if still_there:
+        if seen_broken and refill and not reverted:
+            return result("broken", "refilled")  # solo : le bloc du dessus est tombé dans la case cassée
         return result("uncertain", "reverted") if seen_broken or reverted else result("not_broken", "still_there")
     if reverted:
         return result("uncertain", "reverted")
