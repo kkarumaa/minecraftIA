@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Corrections après l’essai en jeu 10.96
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet ; un lot délégué (Sonnet, worktree).
+- **Objectif de la session** — Corriger les trois constats de 10.96 avec la décision du joueur sur QB3b (apprendre l’objet obtenu).
+- **Réalisé** — `96faa04` (avance rapide sur `main`) : table mémoire additive `drop_outcomes` et `DropKnowledge` ; refus `drop_unknown` distinct de `held_item_unknown` ; champ additif `break.drop` (`expected`/`none`/`unknown`), ramassage enchaîné sauf `none` ; avec `collect`, référence d’inventaire complète prise avant l’appui (dernière lecture valide ou lecture dédiée, refus `reference_unavailable` sans attaque) ; `Action.collect` additif.
+- **Vérifications** — Simulation seulement sur `96faa04` : ruff propre, unittest 3062 OK (2 ignorés), compileall et pip check OK, fichier d’arrêt non créé.
+- **Décisions** — QB3b (etat.md). Choix du lot à confirmer : « rien obtenu » utilisé après 2 observations concordantes.
+- **Non terminé / blocages** — Refaire l’essai en jeu (bûche avec `require_drop: false` et `collect`, puis second cassage avec `require_drop` vrai grâce à l’apprentissage). Liens cassage → ramassage en mémoire de session seulement (16 positions).
+- **Passation** — Demander l’accord du joueur pour l’essai en jeu.
+
 ## 2026-12-18 — Premier essai en jeu : casser une bûche puis ramasser
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
