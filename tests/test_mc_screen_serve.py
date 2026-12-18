@@ -186,7 +186,9 @@ class TestJsonJourney(ServeCase):
         self.assertEqual((execution["suspended"], execution["stack_pending"]), (None, False))
         entries = execution["capabilities"]
         self.assertEqual(set(entries), {"walk", "look", "navigate", "target", "open", "close", "sleep",
-                                        "transfer_exact"})
+                                        "transfer_exact", "place_block"})
+        # Poser un bloc (docs/monde-poser.md) : jamais offert sans permission ``placing`` de la session.
+        self.assertFalse(entries["place_block"]["offered"])
         for name in ("open", "close"):
             self.assertEqual((entries[name]["executable"], entries[name]["level"]), (True, "direct"))
             self.assertIn("10.13", entries[name]["reference"])
@@ -220,7 +222,8 @@ class TestJsonJourney(ServeCase):
 
     def test_the_execution_table_is_the_one_of_the_documented_qualification(self):
         self.assertEqual({name: level for name, (level, _, _) in EXECUTION_QUALIFICATION.items()},
-                         {"open": "direct", "close": "direct", "transfer_exact": "direct"})
+                         {"open": "direct", "close": "direct", "transfer_exact": "direct",
+                          "place_block": "simulation"})
 
     def test_actions_without_a_proper_observation_or_capability_are_refused_before_any_input(self):
         stale = {"session_id": "autre", "tick": 3}

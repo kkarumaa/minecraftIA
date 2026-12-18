@@ -317,6 +317,17 @@ class Config:
         parse_screen_config(data.get("screen"))
         # Même principe pour ``pause_stops_time`` (heure estimée, E8.4) : validée ici, lue à part.
         parse_pause_stops_time(data)
+        # Et pour ``placing`` (poser un bloc, docs/monde-poser.md) : validée ici, lue à part par
+        # ``block_place.load_placing(path, config.zone, stations)`` (``stations`` : coffres, lit, établis, fours, jamais
+        # posables). Import local : ``block_place`` importe ce module.
+        from .block_place import parse_placing
+
+        parse_placing(data, zone, (*chests, *([bed] if bed is not None else []), *crafting_tables, *furnaces))
+        # Et ``collect_drops`` (ramassage des objets tombés) : validée ici, lue à part (import tardif : le module
+        # importe ``state``).
+        from .collect_drops import parse_collect_drops
+
+        parse_collect_drops(data)
         return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
 
 

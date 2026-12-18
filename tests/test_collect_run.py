@@ -1,0 +1,451 @@
+"""Lot R1 de « ramasser » : exécuteur ``CollectRun`` (``minecraftia.collect_run``) **en simulation** : joueur,
+inventaire, objets au sol, terrain et horloge en mémoire derrière l'interface ``GoalEnv`` (+ ``read_player``). Aucune
+entrée réelle, aucune fenêtre Minecraft."""
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from minecraftia.collect_drops import (
+    CollectDropsGoal,
+    CollectSettings,
+    PlayerReading,
+    in_pickup_box,
+    parse_collect_goal,
+)
+from minecraftia.collect_run import CollectRun, announce_collect
+from minecraftia.engine import Stopped
+from minecraftia.goals import Outcome
+from minecraftia.state import FocusLost, Uncertain, Zone
+from minecraftia.terrain import TerrainMap
+from test_sub_missions import Fixture, delegate, statuses
+
+COBBLE, DIRT = "minecraft:cobblestone", "minecraft:dirt"
+ZONE = Zone((100.5, 65.0, 100.5), (93, 62, 93), (112, 70, 112), 20, 2)
+START = (100.5, 65.0, 100.5)
+AT = (104, 65, 100)
+
+
+def flat_terrain():
+    """Sol plein à y = 64, deux cases vides au-dessus, de x = 95 à 110 et z = 95 à 106 (bloc ``AT`` déjà cassé)."""
+    terrain = TerrainMap()
+    for x in range(95, 111):
+        for z in range(95, 107):
+            terrain.observe((x, 64, z), "solid", "minecraft:stone", 0.0, "probe")
+            for y in (65, 66):
+                terrain.observe((x, y, z), "empty", None, 0.0, "probe")
+    return terrain
+
+
+class PickupEnv:
+    """``GoalEnv`` simulé d'un ramassage : un joueur (36 cases), des objets au sol (``drops`` : bloc, objet, nombre,
+    délai avant ramassage), une carte, une horloge. ``log`` : tous les pas proposés ; ``reads`` : les lectures de
+    l'inventaire (source) ; ``waits`` : les attentes."""
+
+    def __init__(self, *, position=START, player=None, drops=(), terrain=True, refuse=None, frozen=False,
+                 fail_reads=None, picks_up=True, screen="jeu"):
+        self.config = SimpleNamespace(zone=ZONE)
+        self.version, self.stacks = "1.20.6", None
+        self.position, self.screen, self.menu_kind = position, screen, None if screen == "jeu" else "chest"
+        self.player = [None] * 36
+        for index, cell in dict(player or {}).items():
+            self.player[index] = cell
+        self.clock = 1000.0
+        self.log, self.reads, self.waits = [], [], []
+        self.drops = [{"at": at, "item": item, "count": count, "ready": self.clock + delay, "taken": False}
+                      for at, item, count, delay in drops]
+        self.terrain = flat_terrain() if terrain else None
+        self.refuse, self.frozen, self.picks_up = dict(refuse or {}), frozen, picks_up
+        self.fail_reads = dict(fail_reads or {})  # ``(source, n-ième lecture de cette source)`` -> exception
+        self.stop_flag = False
+        self.stop_after_waits = None
+        self.opened = None
+
+    # -- interface GoalEnv -----------------------------------------------------------------------------------
+    def now(self):
+        return self.clock
+
+    def check_stop(self):
+        if self.stop_flag:
+            raise Stopped("Arrêt (simulation).")
+
+    def observe(self):
+        reading = SimpleNamespace(screen=self.screen, position=self.position, target=None)
+        return SimpleNamespace(reading=reading, menu_kind=self.menu_kind, cursor_empty=True)
+
+    def walk_offered(self):
+        return True
+
+    def step_offered(self):
+        return True
+
+    def wait(self, seconds):
+        self.check_stop()
+        self.clock += seconds
+        self.waits.append(seconds)
+        if self.stop_after_waits is not None and len(self.waits) >= self.stop_after_waits:
+            self.stop_flag = True
+        self.pickups()
+
+    def propose(self, name, args):
+        self.log.append((name, args))
+        if name in self.refuse:
+            return self.refuse[name]
+        if not self.frozen:
+            if name == "walk_segment":
+                self.position = (args["to"][0] + 0.5, self.position[1], args["to"][1] + 0.5)
+            elif name == "step_segment":
+                self.position = (args["to"][0] + 0.5, float(args["to"][1]), args["to"][2] + 0.5)
+        return Outcome("confirmed")
+
+    def read_player(self, source):
+        self.reads.append(source)
+        number = self.reads.count(source)
+        failure = self.fail_reads.get((source, number))
+        if failure is not None:
+            raise failure
+        slots = list(self.player)
+        if source == "hotbar":
+            slots[9:] = [False] * 27
+        return PlayerReading(source, tuple(slots), selected=0, offhand=None, at=self.clock)
+
+    # -- monde --------------------------------------------------------------------------------------------------
+    def pickups(self):
+        for drop in self.drops:
+            if drop["taken"] or drop["ready"] > self.clock or not self.picks_up:
+                continue
+            if in_pickup_box(self.position, drop["at"]) and self.add(drop["item"], drop["count"]):
+                drop["taken"] = True
+
+    def add(self, item, count):
+        for index, cell in enumerate(self.player):
+            if cell is not None and cell[0] == item and cell[1] + count <= 64:
+                self.player[index] = (item, cell[1] + count)
+                return True
+        for index, cell in enumerate(self.player):
+            if cell is None:
+                self.player[index] = (item, count)
+                return True
+        return False
+
+    def inputs(self):
+        return [name for name, _ in self.log]
+
+
+def run_goal(env, goal=None, *, settings=None, **options):
+    goal = goal or CollectDropsGoal(AT, COBBLE, 1)
+    run = CollectRun(goal, env, settings=settings, **options)
+    return run, run.run()
+
+
+class SuccessTests(unittest.TestCase):
+    def test_success_by_the_hotbar_after_one_approach_and_a_silent_wait(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.5)])
+        run, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_collected"), report.evidence)
+        self.assertEqual(report.produced, ({"item": COBBLE, "count": 1},))
+        self.assertEqual(env.inputs(), ["walk_segment"])  # une seule entrée : l'approche
+        self.assertEqual(env.reads, ["full", "hotbar"])  # avant complet, après par la barre (rangement prévu : case 0)
+        self.assertEqual(env.waits, [1.0])
+        self.assertEqual(report.actions_used, 1)
+        evidence = report.evidence
+        self.assertEqual((evidence["before"]["source"], evidence["after"]["source"]), ("full", "hotbar"))
+        self.assertEqual(evidence["gain"], {COBBLE: 1})
+        self.assertEqual(evidence["drop_fate"], "collected")
+        self.assertEqual(evidence["waited_seconds"], 1.0)
+        self.assertTrue(in_pickup_box(env.position, AT))
+        self.assertEqual(evidence["pickup_column"], [int(env.position[0]), int(env.position[2])])
+        self.assertTrue(evidence["steps"])
+        self.assertEqual(run.phase, "read_after")
+
+    def test_success_by_the_full_inventory_when_the_hotbar_is_full(self):
+        env = PickupEnv(player={i: (DIRT, 1) for i in range(9)}, drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(env.reads, ["full", "full"])  # le premier rangement libre est la case 9 : hors de la barre
+        self.assertEqual(report.evidence["after"]["source"], "full")
+
+    def test_already_in_the_box_sends_no_input_at_all(self):
+        env = PickupEnv(position=(104.5, 65.0, 100.5), drops=[(AT, COBBLE, 2, 0.0)])
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 2))
+        self.assertEqual((report.status, report.actions_used, env.inputs()), ("succeeded", 0, []))
+
+    def test_a_larger_gain_and_other_gains_are_noted(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 3, 0.0), (AT, DIRT, 2, 0.0)])
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 2))
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(report.evidence["notes"], ["other_gains", "more_than_expected"])
+        self.assertEqual(report.evidence["other_gains"], {DIRT: 2})
+        self.assertEqual(report.produced, ({"item": COBBLE, "count": 3},))
+
+    def test_without_an_item_any_gain_confirms_by_the_full_inventory(self):
+        env = PickupEnv(drops=[(AT, DIRT, 2, 0.0)])
+        _, report = run_goal(env, CollectDropsGoal(AT))
+        self.assertEqual((report.status, report.evidence["notes"]), ("succeeded", ["item_uncertain"]))
+        self.assertEqual(env.reads, ["full", "full"])
+
+    def test_a_reading_failure_of_the_hotbar_falls_back_to_the_full_inventory(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)], fail_reads={("hotbar", 1): Uncertain("barre masquée")})
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(env.reads, ["full", "hotbar", "full"])
+
+    def test_an_item_arriving_after_the_first_read_is_found_by_a_later_one(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 1.7)])
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+        self.assertEqual(env.waits, [1.0, 0.5, 0.5])
+        self.assertEqual(report.evidence["waited_seconds"], 2.0)
+
+
+class MissingTests(unittest.TestCase):
+    def test_a_partial_gain_is_blocked_with_what_is_proven_and_never_resent(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 2, 0.0)])
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 3))
+        self.assertEqual((report.status, report.reason), ("blocked", "drops_partial"))
+        self.assertEqual(report.produced, ({"item": COBBLE, "count": 2},))
+        self.assertEqual(report.missing, ({"item": COBBLE, "count": 1},))
+        self.assertEqual(report.evidence["drop_fate"], "unknown")
+        self.assertIn("despawned", report.evidence["possible_causes"])
+        self.assertEqual(env.inputs(), ["walk_segment"])
+
+    def test_a_zero_gain_waits_the_timeout_without_a_loop_or_a_new_walk(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "drops_missing"))
+        self.assertEqual(report.produced, ())
+        self.assertEqual(env.inputs(), ["walk_segment"])  # pas de nouvelle marche, pas de renvoi
+        self.assertEqual(sum(env.waits), 2.5)  # exactement ``pickup_timeout``
+        self.assertEqual(report.evidence["waited_seconds"], 2.5)
+        self.assertEqual(report.evidence["gain"], {})
+        self.assertLessEqual(len(env.reads), 1 + 6)
+
+    def test_an_item_that_is_nowhere_in_the_inventory_never_confirms_by_a_neighbour_stack(self):
+        env = PickupEnv(player={4: (COBBLE, 10)}, drops=[(AT, COBBLE, 1, 99.0)])
+        _, report = run_goal(env)
+        self.assertEqual(report.reason, "drops_missing")  # le stock déjà présent ne compte pas
+
+    def test_a_full_inventory_blocks_before_any_input(self):
+        env = PickupEnv(player={i: (DIRT, 1) for i in range(36)}, drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "inventory_full"))
+        self.assertEqual((env.inputs(), env.reads, env.waits), ([], ["full"], []))
+
+    def test_a_partial_stack_of_the_item_gives_room_in_an_otherwise_full_inventory(self):
+        player = {i: (DIRT, 1) for i in range(36)}
+        player[20] = (COBBLE, 10)
+        env = PickupEnv(player=player, drops=[(AT, COBBLE, 1, 0.0)])
+        env.stacks = SimpleNamespace(limit=lambda item, version: 64)
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+
+
+class RefusalTests(unittest.TestCase):
+    def test_a_position_out_of_the_zone_is_refused_without_a_read_or_an_input(self):
+        env = PickupEnv()
+        _, report = run_goal(env, CollectDropsGoal((140, 65, 100), COBBLE, 1))
+        self.assertEqual((report.status, report.reason), ("blocked", "out_of_zone"))
+        self.assertEqual((env.inputs(), env.reads), ([], []))
+
+    def test_too_far_is_refused_without_an_input(self):
+        env = PickupEnv()
+        _, report = run_goal(env, settings=CollectSettings(max_distance=3.0))
+        self.assertEqual((report.status, report.reason), ("blocked", "too_far"))
+        self.assertEqual(env.inputs(), [])
+
+    def test_a_menu_left_open_is_never_closed_by_the_goal(self):
+        env = PickupEnv(screen="coffre")
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "unexpected_screen"))
+        self.assertEqual((env.inputs(), env.reads), ([], []))
+
+    def test_a_backend_without_a_player_reader_is_refused(self):
+        env = PickupEnv()
+        env.read_player = None
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "inventory_reader_unavailable"))
+
+    def test_a_blocked_path_stops_after_two_steps_without_progress(self):
+        env = PickupEnv(frozen=True)
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "path_blocked"))
+        self.assertEqual(env.inputs(), ["walk_segment", "walk_segment"])
+        self.assertEqual(env.waits, [])
+
+    def test_a_blocked_path_without_a_map_stops_after_one_step(self):
+        env = PickupEnv(frozen=True, terrain=False)
+        _, report = run_goal(env)
+        self.assertEqual((report.reason, env.inputs()), ("path_blocked", ["walk_segment"]))
+
+    def test_without_a_map_the_straight_line_approach_still_arrives(self):
+        env = PickupEnv(terrain=False, drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env)
+        self.assertEqual(report.status, "succeeded", report.evidence)
+
+    def test_an_engine_refusal_is_not_in_position_and_never_resent(self):
+        refused = Outcome("refused", "L'arrivée du tronçon sort de la zone autorisée (avec marge).", "precondition")
+        env = PickupEnv(refuse={"walk_segment": refused})
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "not_in_position"))
+        self.assertEqual(env.inputs(), ["walk_segment"])
+        self.assertIn("zone", report.evidence["engine_reason"])
+
+    def test_at_night_the_engine_refusal_of_a_walk_away_from_the_bed_blocks(self):
+        night = Outcome("refused", "De nuit, seul un trajet qui rapproche du lit est permis.", "precondition")
+        env = PickupEnv(refuse={"walk_segment": night})
+        _, report = run_goal(env)
+        self.assertEqual((report.reason, env.inputs()), ("not_in_position", ["walk_segment"]))
+        self.assertIn("nuit", report.evidence["engine_reason"])
+
+    def test_a_map_without_any_known_route_is_not_in_position(self):
+        env = PickupEnv()
+        env.terrain = TerrainMap()  # le départ est un îlot : tout autour, des trous connus
+        for x in range(95, 111):
+            for z in range(95, 107):
+                env.terrain.observe((x, 64, z), "empty" if (x, z) != (100, 100) else "solid",
+                                    None if (x, z) != (100, 100) else "minecraft:stone", 0.0, "probe")
+        _, report = run_goal(env, CollectDropsGoal(AT, COBBLE, 1))
+        self.assertEqual((report.status, report.reason), ("blocked", "not_in_position"))
+        self.assertIn("no_route", report.evidence["detail"])
+        self.assertEqual(env.inputs(), [])
+
+
+class UncertainTests(unittest.TestCase):
+    def test_an_unreadable_after_inventory_is_uncertain_and_nothing_is_resent(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)],
+                        fail_reads={("hotbar", 1): Uncertain("barre"), ("full", 2): Uncertain("menu illisible")})
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("uncertain", "inventory_unproven"))
+        self.assertEqual(env.inputs(), ["walk_segment"])
+        self.assertEqual(report.evidence["drop_fate"], "unknown")
+        self.assertIn("menu illisible", report.evidence["detail"])
+
+    def test_an_emergency_stop_during_the_wait_is_reported_without_further_input(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        env.stop_flag = False
+        run = CollectRun(CollectDropsGoal(AT, COBBLE, 1), env)
+        while run.phase != "wait":
+            self.assertIsNone(run.step())
+        env.stop_flag = True
+        report = run.step()
+        self.assertEqual((report.status, report.reason), ("blocked", "stopped"))
+        self.assertEqual(env.inputs(), ["walk_segment"])
+        self.assertEqual(env.reads, ["full"])
+
+    def test_a_lost_focus_while_reading_is_reported(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)], fail_reads={("hotbar", 1): FocusLost("fenêtre")})
+        _, report = run_goal(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "focus_lost"))
+        self.assertEqual(env.inputs(), ["walk_segment"])
+
+    def test_abort_sends_nothing_and_keeps_the_cancellation(self):
+        env = PickupEnv()
+        run = CollectRun(CollectDropsGoal(AT, COBBLE, 1), env)
+        report = run.abort("cancelled", close_menu=True)
+        self.assertEqual((report.status, report.reason, run.phase), ("blocked", "cancelled", "start"))
+        self.assertEqual((env.inputs(), env.reads), ([], []))
+        self.assertIs(run.abort("stopped"), report)  # idempotent
+
+
+class InterfaceTests(unittest.TestCase):
+    def test_progress_and_journal_are_readable_without_any_read(self):
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        run = CollectRun(CollectDropsGoal(AT, COBBLE, 1), env)
+        run.step()
+        progress = run.progress()
+        self.assertEqual((progress["phase"], progress["actions_used"], env.reads), ("read_before", 0, []))
+        run.run()
+        names = [step["name"] for step in run.journal()]
+        self.assertIn("walk_segment", names)
+        self.assertNotIn("wait", names)
+
+    def test_the_announced_delay_is_bounded_and_has_the_goal_announce_shape(self):
+        announce = announce_collect(CollectDropsGoal(AT, COBBLE, 1))
+        self.assertEqual(set(announce), {"deadline_seconds", "next_poll_seconds", "actions_bound", "cook_seconds"})
+        self.assertTrue(30.0 < announce["deadline_seconds"] <= 200.0)
+        self.assertGreaterEqual(announce["next_poll_seconds"], 2.0)
+
+    def test_a_parsed_goal_runs(self):
+        goal = parse_collect_goal({"kind": "collect_drops", "at": list(AT), "item": "cobblestone", "quantity": 1},
+                                  SimpleNamespace(zone=ZONE))
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        _, report = run_goal(env, goal)
+        self.assertEqual(report.status, "succeeded")
+
+    def test_goals_run_goal_dispatches_a_collect_goal(self):
+        from minecraftia.goals import run_goal as goals_run_goal
+
+        env = PickupEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        report = goals_run_goal(env, {"kind": "collect_drops", "at": list(AT), "item": "cobblestone", "quantity": 1})
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_collected"), report.evidence)
+
+    def test_screen_sessions_carry_the_configured_settings(self):
+        import json
+        import tempfile
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from mc import with_collect_settings
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({"collect_drops": {"pickup_delay": 1.5}}), encoding="utf-8")
+            session = with_collect_settings(SimpleNamespace(), path)
+            self.assertEqual(session.collect_settings.pickup_delay, 1.5)
+            self.assertEqual(with_collect_settings(SimpleNamespace(), None).collect_settings, CollectSettings())
+
+    def test_the_action_budget_applies_to_the_approach(self):
+        env = PickupEnv(frozen=True, terrain=False)
+        _, report = run_goal(env, max_actions=1)
+        self.assertIn(report.reason, ("path_blocked", "actions_budget_exhausted"))
+
+
+class DelegateTests(Fixture, unittest.TestCase):
+    """``delegate`` d'un but ``collect_drops`` par le serveur JSON : vraie ``ManagedSession`` et mémoire SQLite,
+    environnement de ramassage simulé (le lecteur d'inventaire du backend écran n'existe pas encore : lot R2)."""
+
+    KIND = "json"
+    GOAL = {"kind": "collect_drops", "at": list(AT), "item": "cobblestone", "quantity": 1}
+
+    def test_a_collect_goal_answers_at_once_then_succeeds_without_a_recipe_book(self):
+        rig, env = self.rig(), PickupEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        rig.session.goal_env_factory = lambda performer: env
+        rig.session.recipe_book = None
+        replies = self.serve(rig, [delegate("sub", self.GOAL), *statuses(40)])
+        first = replies[0].value
+        self.assertEqual((first["status"], first["kind"], first["phase"]), ("in_progress", "goal", "start"))
+        self.assertTrue(first["deadline_seconds"] > 0 and first["next_poll_seconds"] > 0)
+        final = replies[-1].value
+        self.assertEqual((final["status"], final["result"]["status"]), ("succeeded", "succeeded"), final["result"])
+        report = final["result"]["report"]
+        self.assertEqual((report["reason"], report["produced"]), ("drops_collected", [{"item": COBBLE, "count": 1}]))
+        self.assertEqual(report["evidence"]["gain"], {COBBLE: 1})
+        self.assertEqual(env.inputs(), ["walk_segment"])
+        self.assertEqual(self.record(rig)["status"], "succeeded")
+
+    def test_a_blocked_collect_goal_is_recorded_blocked(self):
+        rig, env = self.rig(), PickupEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        rig.session.goal_env_factory = lambda performer: env
+        replies = self.serve(rig, [delegate("sub", self.GOAL), *statuses(40)])
+        final = replies[-1].value
+        self.assertEqual((final["status"], final["result"]["report"]["reason"]), ("blocked", "drops_missing"))
+
+    def test_an_invalid_collect_goal_is_refused_at_once_without_a_row(self):
+        rig = self.rig()
+        replies = self.serve(rig, [delegate("bad", {**self.GOAL, "at": [200, 65, 100]}),
+                                   delegate("bad2", {**self.GOAL, "quantity": 0}),
+                                   delegate("bad3", {**self.GOAL, "extra": 1})])
+        for reply in replies:
+            self.assertEqual(reply.error["code"], "invalid_goal", reply.error)
+        for request_id in ("bad", "bad2", "bad3"):
+            self.assertIsNone(self.record(rig, request_id))
+        self.assertFalse(rig.session.busy())
+
+
+if __name__ == "__main__":
+    unittest.main()

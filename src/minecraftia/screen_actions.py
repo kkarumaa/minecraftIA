@@ -206,6 +206,12 @@ def plan_sleep(profile, *, limits=DEFAULT_LIMITS):
     return replace(plan_keytap(profile, "key.use", limits=limits), label="sleep")
 
 
+def plan_place_block(profile, *, limits=DEFAULT_LIMITS):
+    """Pose d'un bloc (docs/monde-poser.md) : une impulsion du raccourci « utiliser » (``key.use``) du profil, jamais le
+    bouton gauche ; la face visée est préparée et prouvée par ``block_place.place_block`` avant cette impulsion."""
+    return replace(plan_keytap(profile, "key.use", limits=limits), label="place_block")
+
+
 def plan_close(profile=None, fixed=DEFAULT_FIXED_KEYS, *, via="escape", limits=DEFAULT_LIMITS):
     """Fermeture d'une interface : Échap (par défaut, sans dépendance au clavier) ou ``key.inventory`` du profil."""
     if via == "escape":
@@ -248,6 +254,8 @@ def plan_for(name, *, profile=None, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIM
         return plan_open(profile, limits=limits)
     if name == "sleep":
         return plan_sleep(profile, limits=limits)
+    if name == "place_block":
+        return plan_place_block(profile, limits=limits)
     if name == "close":
         return plan_close(profile, fixed, via=params.get("via", "escape"), limits=limits)
     if name == "pickup_stack":
@@ -275,7 +283,7 @@ def make_planner(profile, *, fixed=DEFAULT_FIXED_KEYS, limits=DEFAULT_LIMITS, cl
         if name == "look":
             dx, dy = action.delta
             return plan_for("look", profile=current, fixed=fixed, limits=limits, dx=dx, dy=dy)
-        if name in ("open", "close", "sleep"):
+        if name in ("open", "close", "sleep", "place_block"):
             return plan_for(name, profile=current, fixed=fixed, limits=limits, via=close_via)
         if name == "select_hotbar":
             return plan_for(name, profile=current, fixed=fixed, limits=limits, slot=action.quantity)
