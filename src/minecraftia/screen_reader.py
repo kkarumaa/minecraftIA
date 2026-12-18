@@ -52,7 +52,9 @@ from .screen_f3 import (
     F3Geometry,
     F3Reading,
     F3State,
+    TargetRow,
     assemble_f3,
+    find_target_row,
     read_f3,
     scan_dimmed_f3,
     scan_f3,
@@ -267,6 +269,7 @@ class Memory:
     hands: tuple | None = None  # (empty_hands, captured_at, case choisie, offhand_empty) de la dernière vue de jeu
     last: LastSeen | None = None
     phase: PhaseMemory = PhaseMemory()
+    target_row: TargetRow | None = None  # rangée de la ligne du bloc visé, de la dernière lecture qui la montrait
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -590,7 +593,7 @@ class _LineCache(TemplateGlyphReader):
         return result
 
 
-def read_f3_cached(config, profile, captured, reader, panel=None):
+def read_f3_cached(config, profile, captured, reader, panel=None, target_row=None):
     """Lecture avec le cache de la rafale, éventuellement derrière un panneau de coffre vérifié."""
     frame = captured.frame
     if reader is None or not frame_ok(frame):
@@ -602,8 +605,8 @@ def read_f3_cached(config, profile, captured, reader, panel=None):
         if dim.lines:
             scan = dim
     state = F3State.CLOSED if scan.lines == 0 else None
-    return (assemble_f3(scan, state, profile, captured.captured_at, captured.seq, config.f3_format, config.f3_checks),
-            scan.texts, scan.dimmed)
+    return (assemble_f3(scan, state, profile, captured.captured_at, captured.seq, config.f3_format, config.f3_checks,
+                        target_row), scan.texts, scan.dimmed)
 
 
 def _chest_panel(reading):
@@ -653,8 +656,13 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
                              style=config.menu_style, templates=config.templates, contents=False)
     deep = read_interface(last.frame, profile, captured_at=last.captured_at, cursor=last.cursor, font=config.font,
                           style=config.menu_style, icons=config.icons, templates=config.templates)
-    f3_first, first_texts, first_dimmed = read_f3_cached(config, profile, first, cache, _chest_panel(shallow))
-    f3_last, last_texts, last_dimmed = read_f3_cached(config, profile, last, cache, _chest_panel(deep))
+    f3_first, first_texts, first_dimmed = read_f3_cached(config, profile, first, cache, _chest_panel(shallow),
+                                                         memory.target_row)
+    f3_last, last_texts, last_dimmed = read_f3_cached(config, profile, last, cache, _chest_panel(deep),
+                                                      memory.target_row)
+    target_row = None if last_dimmed or scale is None else find_target_row(last_texts, last.window.size, scale,
+                                                                        config.f3_format)
+    target_row = target_row or memory.target_row
     problems.extend(f3_last.problems)
     problems.extend(deep.problems)
 
@@ -740,7 +748,7 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
         hands, memory_out = _hands_and_chest(config, memory, kind, menu, hud, f3_last, stationary, partner, position,
                                              dimension, first, last, problems, dim_chest=dim_chest)
         menu, memory = memory_out["menu"], memory_out["memory"]
-    memory = dataclasses.replace(memory, last=current)
+    memory = dataclasses.replace(memory, last=current, target_row=target_row)
 
     session_id = f"{session_prefix}-{memory.epoch}"
     if config.phase is None:

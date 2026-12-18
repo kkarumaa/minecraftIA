@@ -137,6 +137,7 @@ class ObserveSinceTests(unittest.TestCase):
         read = SimpleNamespace(observation=SimpleNamespace(to_engine=lambda **_: "observation"))
         fake = SimpleNamespace(last_read=read, last_burst=(SimpleNamespace(captured_at=first_at), None),
                                clock=lambda: now, _with_sky=lambda state: state, _thumbnails=lambda _: None)
+        fake.report_since = lambda since, age: ScreenAdapter.report_since(fake, since, age)
         return lambda since: ScreenAdapter.observe_since(fake, since, 0.35)
 
     def test_a_reading_after_the_input_and_fresh_is_given(self):

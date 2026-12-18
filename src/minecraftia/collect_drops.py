@@ -158,8 +158,13 @@ def predict_slots(reading, item, count, stack_limit):
         raise ValueError("count : entier positif attendu.")
     slots = reading.slots
     if reading.selected not in HOTBAR:
-        return None
-    sequence = [reading.selected, OFFHAND, *range(PLAYER_SLOTS)]
+        # Case choisie non lue (lecture complète par le menu) : elle ne compte que si une pile de l'objet est dans la
+        # barre. Sans cela, l'ordre du jeu est connu sans elle.
+        if any(slots[i] is False or slots[i] is not None and slots[i][0] == item for i in HOTBAR):
+            return None
+        sequence = [OFFHAND, *range(PLAYER_SLOTS)]
+    else:
+        sequence = [reading.selected, OFFHAND, *range(PLAYER_SLOTS)]
     remaining, touched, seen = count, [], set()
 
     def cell_of(index):

@@ -657,7 +657,7 @@ class TestRaisedLookInOneMovement(sc.LookCase):
         back = self.control.look_by(0.0, sc.LOOK_SPEC.pitch - self.camera.pitch)
         self.assertEqual((back.status, back.impulses), ("aligned", 1))
         self.assertAlmostEqual(self.camera.pitch, sc.LOOK_SPEC.pitch, delta=0.5)
-        self.assertEqual(self.reads, 4)  # lecture initiale + preuve, deux fois
+        self.assertEqual(self.reads, 3)  # lecture initiale, preuve (départ du second regard), preuve
         self.assertEqual(len(self.impulses()), 2)
         self.assertEqual(self.desktop.down, set())
         print(f"\n[mesure] regard leve de sleep aller-retour : {self.reads} lectures F3, "

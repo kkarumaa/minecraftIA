@@ -295,6 +295,25 @@ class WalkTests(unittest.TestCase):
         self.assertLess(ups[FORWARD], ups[SNEAK])
         self.assertGreaterEqual(ups[SNEAK] - ups[FORWARD], 0.6)  # Maj tenu après l'avance (élan contre un bord)
 
+    def test_sneak_is_released_early_only_on_one_proven_solid_column(self):
+        def held(world, terrain, end):
+            result = rig(world, terrain=terrain).walk(end, SNEAKING)
+            ups = {code: t for t, code, down in world.events if not down}
+            return result, ups[SNEAK] - ups[FORWARD]
+        result, seconds = held(SimWorld(), TerrainMap(), (0.5, 3.5))
+        self.assertEqual(result.status, "proven")
+        self.assertLess(seconds, 0.5)  # sol prouvé par la marche, loin de tout bord
+        _, seconds = held(SimWorld(), TerrainMap(), (0.5, 4.0))  # à cheval sur deux colonnes
+        self.assertGreaterEqual(seconds, 0.6)
+
+    def test_sneaking_at_an_edge_with_a_map_stops_without_falling(self):
+        world = SimWorld(edge_z=2.0)
+        result = rig(world, terrain=TerrainMap()).walk((0.5, 4.5), SNEAKING)
+        self.assertEqual((result.status, result.reason), ("stopped", "path_blocked"))
+        self.assertEqual(world.position[1], 64.0)
+        ups = {code: t for t, code, down in world.events if not down}
+        self.assertGreaterEqual(ups[SNEAK] - ups[FORWARD], 0.6)
+
     def test_sneaking_at_an_edge_stops_without_falling(self):
         world = SimWorld(edge_z=2.0)
         result = rig(world).walk((0.5, 4.5), SNEAKING)

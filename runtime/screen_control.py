@@ -1161,6 +1161,7 @@ class ScreenControl:
         self._tags_value = None
         self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
         # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
+        self.proven_menu = None  # (lecture, vue) du menu après une prise partielle prouvée (``run_split``)
         self.last_inventory = None  # dernière ``PlayerReading`` complète valide (référence d'une série de ramassages)
         self.last_break = None  # ``BreakResult`` du dernier appui (``None`` : aucun, ou refus avant toute entrée)
         self.reverted_blocks = set()  # blocs revus après un cassage vu : plus aucune relance dans la session (C7)
@@ -1306,6 +1307,25 @@ class ScreenControl:
                 or getattr(self.observer, "clock", None) is not self.inputs.clock):
             return None
         return observe_since(since, REUSE_AGE)
+
+    def _look_proof(self):
+        """``proof_after`` ou ``None`` si cette lecture n'est pas utilisable par le moteur (une lecture neuve suit)."""
+        try:
+            return self.proof_after()
+        except Stopped:
+            raise
+        except Uncertain:
+            return None
+
+    def _fresh_report(self):
+        """Dernière lecture complète prise après la dernière entrée et il y a au plus ``REUSE_AGE`` s : départ d'un
+        regard sans nouvelle capture ; ``None`` sinon, hors vue de jeu ou avec un effet en attente."""
+        report_since = getattr(self.observer, "report_since", None)
+        if (report_since is None or self._open_ended_at is not None
+                or getattr(self.observer, "clock", None) is not self.inputs.clock):
+            return None
+        read = report_since(getattr(self.inputs, "last_input_end", None), REUSE_AGE)
+        return read if self._game_view(read) else None
 
     def observe_idle(self):
         """Lecture de ``Engine.observe`` sans effet en attente. Avec ``auto_park`` (désactivé par défaut ; activé par
@@ -1502,7 +1522,9 @@ class ScreenControl:
         seen = []
 
         def observe():
-            seen.append(self.observe())
+            # La lecture complète qui a prouvé la rotation montre aussi le bloc visé : une seule fois, puis relecture.
+            state = None if seen else self._look_proof()
+            seen.append(self.observe() if state is None else state)
             return replace(seen[-1], target_type=action.kind) if breakable else seen[-1]
         try:
             aimed = aim_at_block(action.target, action.kind, before, observe=observe, look_to=look_to,
@@ -2768,8 +2790,15 @@ class ScreenControl:
                                   "selected": hotbar.selected.value if hotbar.selected.ok else None}
             self._hold_leave(refusal)
         if plan.status in ("from_inventory", "make_room"):
+            self.proven_menu = None
             plan = self._hold_move(plan, menu)
+            read, view = self.proven_menu or (None, None)
         self._hold_close()
+        # L'inventaire vient d'être lu en entier : il sert de référence au ramassage, sans rouvrir le menu.
+        from runtime.screen_inventory import menu_complete, menu_reading
+
+        if menu_complete(view):
+            self.last_inventory = menu_reading(read, view)
         return plan
 
     @staticmethod
@@ -4223,7 +4252,7 @@ class ScreenControl:
         except InputRefused as error:
             return self._looked(LookResult("refused", error.code))
         pending, impulses, rotations, rereads = None, 0, [], 0
-        main_done, corrections = False, 0
+        main_done, corrections, first = False, 0, True
         target = None if to is None else (wrap_yaw(float(to[0])), float(to[1]))
 
         def result(status, reason, orientation=None, remaining=None):
@@ -4239,7 +4268,10 @@ class ScreenControl:
                 if clock is not None:
                     delay = max(delay, pending.not_before - clock() + NOT_BEFORE_MARGIN)
                 self._pause(delay)
-            read = self._read_for_maintenance()
+            read = self._fresh_report() if first else None  # départ seulement : la preuve est une lecture neuve
+            first = False
+            if read is None:
+                read = self._read_for_maintenance()
             if read is None:
                 return result("refused" if pending is None else "unverified", "read_failed")
             if pending is not None:

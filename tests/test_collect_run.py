@@ -144,7 +144,26 @@ def run_goal(env, goal=None, *, settings=None, **options):
     return run, run.run()
 
 
+class SlowWalkEnv(PickupEnv):
+    """La marche dure ``walk_seconds`` : le délai de ramassage s'écoule pendant ce temps."""
+
+    walk_seconds = 2.0
+
+    def propose(self, name, args):
+        self.clock += self.walk_seconds
+        return super().propose(name, args)
+
+
 class SuccessTests(unittest.TestCase):
+    def test_the_walk_counts_in_the_pickup_delay_and_an_early_read_concludes_nothing(self):
+        env = SlowWalkEnv(drops=[(AT, COBBLE, 1, 0.5)])
+        _, report = run_goal(env)
+        self.assertEqual(report.reason, "drops_collected")
+        self.assertEqual(env.waits, [0.1])
+        late = SlowWalkEnv(drops=[(AT, COBBLE, 1, 2.6)])  # encore intouchable à la première lecture
+        _, report = run_goal(late)
+        self.assertEqual(report.reason, "drops_collected", report.evidence)
+
     def test_success_by_the_hotbar_after_one_approach_and_a_silent_wait(self):
         env = PickupEnv(drops=[(AT, COBBLE, 1, 0.5)])
         run, report = run_goal(env)

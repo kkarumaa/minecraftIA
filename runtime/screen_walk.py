@@ -10,6 +10,7 @@ terrain si elle est fournie.
 Les touches viennent d'``options.txt`` (``key.forward``, ``key.sneak``) ; rien n'est codé en dur.
 """
 
+import math
 import time
 
 from minecraftia.screen_input import resolve_binding
@@ -32,7 +33,9 @@ from minecraftia.screen_walk import (
     prove_step,
 )
 from minecraftia.state import Uncertain
-from minecraftia.terrain import STANDING_EYE
+from minecraftia.terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE
+
+SOLID_MARGIN = 0.1  # blocs autour du corps : au-delà de la glissade accroupie (0,08, mesurée)
 
 
 class ScreenWalker:
@@ -49,6 +52,19 @@ class ScreenWalker:
         read = self.tracker.observer.observe_report()
         position = read.f3.position
         return tuple(position.value) if position.ok else None
+
+    def _on_solid(self, reading):
+        """Vrai si le corps, élargi de ``SOLID_MARGIN``, tient sur une seule colonne dont le sol est **prouvé plein** :
+        aucun bord à portée de la glissade, Maj n'a pas à rester tenu ``sneak_settle`` (l'immobilité reste lue)."""
+        if self.terrain is None or not reading.usable:
+            return False
+        x, y, z = reading.position.value
+        half = PLAYER_HALF_WIDTH + SOLID_MARGIN
+        if abs(y - round(y)) > 1e-3 or math.floor(x - half) != math.floor(x + half) \
+                or math.floor(z - half) != math.floor(z + half):
+            return False
+        floor = self.terrain.get((math.floor(x), round(y) - 1, math.floor(z)))
+        return floor is not None and floor.state == SOLID and floor.contradictions == 0
 
     def _record(self, reading, mode):
         if self.terrain is not None and reading.usable:
@@ -93,7 +109,7 @@ class ScreenWalker:
                 reason = state["monitor"].step(reading, now)
                 if reason is None:
                     return set(codes)
-                settle = self.limits.sneak_settle if mode == SNEAKING else 0.0
+                settle = self.limits.sneak_settle if mode == SNEAKING and not self._on_solid(reading) else 0.0
                 state["released"], state["watch"] = reason, StopWatch(now, self.limits, settle)
                 last = state["monitor"].last
                 state["release_progress"] = None if last is None else segment.along(last.position.value)[0]

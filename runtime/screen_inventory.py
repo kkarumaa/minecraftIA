@@ -55,6 +55,20 @@ def player_cells(contents):
     return tuple(_cell(contents[i]) for i in indices)
 
 
+def menu_complete(view):
+    """Vrai si ``view`` est le menu du joueur lu avec toutes ses cases."""
+    return (view is not None and view.kind is Interface.INVENTORY
+            and len(getattr(view, "contents", None) or ()) > max(slot_indices(Interface.INVENTORY, "player_main")))
+
+
+def menu_reading(read, view):
+    """``PlayerReading`` complète d'un menu ``inventory`` lu curseur garé."""
+    offhand = slot_indices(Interface.INVENTORY, "offhand")[0]
+    observation = read.observation
+    return PlayerReading("full", player_cells(view.contents), None, _cell(view.contents[offhand]),
+                         observation.captured_at, str(getattr(observation, "session_id", "") or ""))
+
+
 def _cell(slot):
     if slot is None:
         return None
@@ -253,7 +267,7 @@ class _FullRead:
         if proof is None:
             raise self._error("inventory_not_opened", "Le menu du joueur n'est pas prouvé ouvert après l'appui sur "
                               f"{OPEN_BINDING} : rien d'autre n'est envoyé (aucun renvoi), relire l'état.")
-        reading, failure = self._read_menu()
+        reading, failure = self._read_menu(proof)
         closed = self._close()
         if not closed:
             raise self._error("inventory_left_open", "Le menu du joueur peut être resté ouvert : fermeture par Échap "
@@ -263,26 +277,26 @@ class _FullRead:
         self._journal("verification", "full_read", "Inventaire complet lu, menu refermé et vue de jeu prouvée.")
         return reading
 
-    def _read_menu(self):
+    def _read_menu(self, opened):
         """Lecture complète curseur garé du menu ouvert ; ``(PlayerReading, None)`` ou ``(None, motif)``. L'arrêt
         d'urgence se propage ; tout autre échec laisse la fermeture à l'appelant."""
+        batch = Batch(self.control, "inventory")
+        # La lecture qui a prouvé l'ouverture dit déjà s'il faut garer le pointeur : une lecture de moins.
+        hidden = opened.interface.layout is not None and opened.parking_point is not None \
+            and batch._must_park(opened, opened.interface.layout)
         try:
-            read, view = Batch(self.control, "inventory").read_parked()
+            read, view = batch.read_parked(park_with=opened if hidden else None)
         except Stopped:
             raise
         except (Uncertain, ControlError) as error:
             self._journal("read_failed", getattr(error, "code", "unreadable"), str(error))
             return None, str(error)
-        if view.kind is not Interface.INVENTORY or len(view.contents) <= max(slot_indices(Interface.INVENTORY,
-                                                                                          "player_main")):
+        if not menu_complete(view):
             self._journal("read_failed", "not_inventory", "La lecture complète n'est pas celle du menu du joueur.")
             return None, "menu lu autre que le menu du joueur"
         if view.cursor_empty is not True:
             self._journal("verification", "cursor_not_proven_empty", "Curseur non prouvé vide (informatif).")
-        offhand = slot_indices(Interface.INVENTORY, "offhand")[0]
-        observation = read.observation
-        return PlayerReading("full", player_cells(view.contents), None, _cell(view.contents[offhand]),
-                             observation.captured_at, observation.session_id), None
+        return menu_reading(read, view), None
 
     def _close(self):
         """Une fermeture par Échap prouvée par une lecture distincte de la vue de jeu. Vrai si la vue de jeu est

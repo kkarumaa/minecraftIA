@@ -177,6 +177,39 @@ class ReadingTests(unittest.TestCase):
         self.assertNotIn("XYZ", str(data))
 
 
+class NothingTargetedTests(unittest.TestCase):
+    """Face au ciel, la ligne du bloc visé disparaît quand le bloc casse : la bande le prouve sans lecture complète."""
+
+    def read(self, right, *, tweak=None):
+        layout = calibrate(frame())
+        strip = band(frame(right=right), layout)
+        if tweak is not None:
+            canvas = fx.Canvas(strip.width, strip.height)
+            canvas.pixels = bytearray(strip.rgb)
+            tweak(canvas, layout)
+            strip = canvas.freeze()
+        return track(strip, layout)
+
+    def test_empty_row_with_the_anchor_reread_proves_nothing_is_targeted(self):
+        reading = self.read(RIGHT[:3])
+        self.assertTrue(reading.usable)
+        self.assertTrue(reading.nothing_targeted)
+        self.assertFalse(reading.target_block.ok)  # les autres usages gardent « inconnu »
+
+    def test_target_still_there_other_anchor_or_residual_line_proves_nothing(self):
+        self.assertFalse(self.read(RIGHT).nothing_targeted)
+        self.assertFalse(self.read([None, None, "Display: 1920x1080"]).nothing_targeted)
+        self.assertFalse(self.read([None] * 3).nothing_targeted)
+        self.assertFalse(self.read([*RIGHT[:3], None, None, "minecraft:chest"]).nothing_targeted)
+
+    def test_a_bubble_over_the_row_leaves_it_unknown(self):
+        def bubble(canvas, layout):  # bord gauche noir d'une bulle qui couvre les rangées, intérieur opaque
+            x = canvas.width - 160 * 2
+            canvas.rect(x, 2 * 18, 320, canvas.height - 2 * 18, (0, 0, 0))
+            canvas.rect(x + 2, 2 * 18, 316, canvas.height - 2 * 18, (222, 222, 222))
+        self.assertFalse(self.read(RIGHT[:3], tweak=bubble).nothing_targeted)
+
+
 class CostTests(unittest.TestCase):
     def test_band_read_is_much_cheaper_than_the_full_read_at_scale_4(self):
         scale, width, height = 4, 2752, 1104

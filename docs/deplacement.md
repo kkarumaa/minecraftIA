@@ -12,7 +12,7 @@ Mesures en jeu, vanilla 1.20.6 solo, détail en [10.85](execution-ecran.md#1085-
 - **Coût** : lecture complète 0,157 s (≈ 6/s), dont 2 × 0,031 s de capture ; 81 % d’un cœur pendant la boucle ; FPS inchangés sur la machine de mesure (haut de gamme ; PC modeste non mesuré).
 - **Corrigé dans la conception** :
   - surveillance de la marche debout impossible avec la lecture complète (1,3 bloc parcouru entre la dernière trame lue et l’arrêt) : la lecture réduite (N1) est un **préalable** à la marche debout ; avant elle, marche accroupie seulement ;
-  - **ordre de relâchement** : avance d’abord, arrêt prouvé (deux lectures identiques, ≥ 0,6 s mesurées), Maj ensuite ; relâcher Maj avec de l’élan fait tomber ;
+  - **ordre de relâchement** : avance d’abord, arrêt prouvé (deux lectures identiques, ≥ 0,6 s mesurées), Maj ensuite ; relâcher Maj avec de l’élan fait tomber ; exception depuis le 2026-12-19 : si le corps, élargi de 0,1 bloc, tient sur une seule colonne au sol prouvé plein, l’immobilité lue suffit ;
   - un arrêt alors que l’avance est tenue en étant accroupi signale un **bord atteint** ;
   - **l’eau n’est pas vue** par le bloc visé (le rayon la traverse) et la ligne de fluide sort de l’écran sous une longue liste d’étiquettes : une case traversée sans bloc est traitée comme un trou (échec fermé), l’eau au-dessus du sol reste non détectée (QD7) ;
   - la carte exige l’**identifiant du bloc visé** (dalle, tapis, herbe haute), que le lecteur ne rend aujourd’hui que pour les stations.

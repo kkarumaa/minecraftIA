@@ -1675,6 +1675,7 @@ class TestLook(LookCase):
         primes = [e for e in self.control.journal if e.kind == "prime"]
         self.assertEqual(len(primes), 1)
         self.control.observer.last_menu_seq = self.control.observer.last_read.observation.seq  # un menu a été lu
+        self.control.inputs.last_input_end = None  # la vue de jeu est relue après le menu
         self.control.look_by(3.0, 0.0)
         self.assertEqual(len([e for e in self.control.journal if e.kind == "prime"]), 2)
 

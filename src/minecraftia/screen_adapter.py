@@ -159,15 +159,21 @@ class ScreenAdapter:
         return self._with_sky(read.observation.to_engine(now=self.clock(), max_age=MAX_AGE,
                                                          thumbnails=self._thumbnails(read)))
 
-    def observe_since(self, since, max_age):
-        """``Observation`` du moteur tirée de la **dernière lecture complète publiée**, sans nouvelle capture, si sa
-        première trame a été prise strictement après ``since`` (fin de la dernière entrée) et il y a au plus ``max_age``
-        s ; sinon ``None``. Lève ``Uncertain`` comme ``observe`` si cette lecture n'est pas valide pour le moteur."""
+    def report_since(self, since, max_age):
+        """``ScreenRead`` de la dernière lecture complète publiée, mêmes conditions que ``observe_since`` ; ``None``
+        sinon. Aucune capture."""
         read, burst = self.last_read, self.last_burst
         if read is None or burst is None or since is None:
             return None
         first = burst[0].captured_at
-        if not first > since or not 0 <= self.clock() - first <= max_age:
+        return read if first > since and 0 <= self.clock() - first <= max_age else None
+
+    def observe_since(self, since, max_age):
+        """``Observation`` du moteur tirée de la **dernière lecture complète publiée**, sans nouvelle capture, si sa
+        première trame a été prise strictement après ``since`` (fin de la dernière entrée) et il y a au plus ``max_age``
+        s ; sinon ``None``. Lève ``Uncertain`` comme ``observe`` si cette lecture n'est pas valide pour le moteur."""
+        read = self.report_since(since, max_age)
+        if read is None:
             return None
         return self._with_sky(read.observation.to_engine(now=self.clock(), max_age=MAX_AGE,
                                                          thumbnails=self._thumbnails(read)))

@@ -56,6 +56,7 @@ from .state import Uncertain
 MAX_APPROACH_STEPS = 8  # pas d'approche au plus (``walk_segment`` ou ``step_segment``)
 MAX_AFTER_READS = 6  # lectures d'après au plus (barre, puis inventaire complet, puis reprises)
 MAX_SEARCH_TARGET_MOVES = 3  # déplacements au plus vers une même colonne voisine avant de l'abandonner
+MIN_PICKUP_SETTLE = 0.10  # s (2 ticks) d'attente au moins après l'arrivée, même si ``pickup_delay`` est déjà écoulé
 POLL_SLICE = 0.5  # s entre deux lectures d'après après la première attente
 CAUSES = ("hole_or_water", "despawned", "picked_up_by_another_player", "inventory_full_meanwhile",
           "item_out_of_reach")
@@ -127,6 +128,7 @@ class CollectRun(GoalRun):
         self.search_state = None  # raison de fin de recherche
         self._target = None
         self._target_moves = 0
+        self.started_clock = None  # horloge au début du but
 
     # -- compte rendu -----------------------------------------------------------------------------------
 
@@ -198,6 +200,7 @@ class CollectRun(GoalRun):
 
     def _start(self):
         goal, env = self.goal, self.env
+        self.started_clock = self._clock()
         self.steps.append({"n": 0, "name": "goal", "kind": type(goal).__name__})
         if not callable(getattr(env, "read_player", None)):
             raise _Stop("blocked", "inventory_reader_unavailable",
@@ -351,7 +354,14 @@ class CollectRun(GoalRun):
     def _wait(self):
         """Attente **sans entrée** : ``pickup_delay`` avant la première lecture, ensuite des tranches courtes."""
         left = self.settings.pickup_timeout - self.waited
-        seconds = self.settings.pickup_delay if self.after_reads == 0 else min(POLL_SLICE, left)
+        if self.after_reads == 0:
+            # Le délai de ramassage court depuis la chute des objets, tombés avant le début du but : la marche compte.
+            # Une lecture trop tôt ne conclut rien (gain incomplet : on attend et on relit jusqu'à ``pickup_timeout``).
+            delay = self.settings.pickup_delay
+            spent = 0.0 if self.started_clock is None else max(0.0, self._clock() - self.started_clock)
+            seconds = max(min(MIN_PICKUP_SETTLE, delay), delay - spent)
+        else:
+            seconds = min(POLL_SLICE, left)
         seconds = max(0.0, seconds)
         self.waits += 1
         self.steps.append({"n": self.actions, "name": "wait", "seconds": round(seconds, 3)})

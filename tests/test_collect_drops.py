@@ -145,7 +145,12 @@ class PredictSlotsTests(unittest.TestCase):
     def test_an_unknown_selected_cell_or_offhand_makes_it_impossible(self):
         self.assertIsNone(predict_slots(reading({0: False}), COBBLE, 1, 64))
         self.assertIsNone(predict_slots(reading(offhand=False), COBBLE, 1, 64))
-        self.assertIsNone(predict_slots(reading(selected=None), COBBLE, 1, 64))
+
+    def test_an_unknown_selected_cell_matters_only_with_a_hotbar_stack_of_the_item(self):
+        self.assertIsNone(predict_slots(reading({4: (COBBLE, 5)}, selected=None), COBBLE, 1, 64))
+        self.assertIsNone(predict_slots(reading({4: False}, selected=None), COBBLE, 1, 64))
+        self.assertEqual(predict_slots(reading({0: (SWORD, 1)}, selected=None), COBBLE, 2, None), [1, 2])
+        self.assertEqual(predict_slots(reading({20: (COBBLE, 5)}, selected=None), COBBLE, 1, 64), [20])
 
     def test_a_hotbar_reading_leaves_the_main_inventory_unknown(self):
         # une case 9 à 35 non lue pourrait porter une pile partielle de l'objet, rangée avant toute case vide

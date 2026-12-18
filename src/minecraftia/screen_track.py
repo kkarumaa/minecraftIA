@@ -25,6 +25,8 @@ Le module est pur (aucune capture, aucune entrée) et n'importe jamais ``runtime
 
 from dataclasses import dataclass, replace
 
+import numpy as np
+
 from .screen_contracts import Rect, frame_ok
 from .screen_f3 import (
     DEFAULT_CHECKS,
@@ -32,13 +34,17 @@ from .screen_f3 import (
     DEFAULT_GEOMETRY,
     LINE_CONFIDENCE,
     MAX_STATE_ROWS,
+    TOAST_MIN_RUN,
+    TOAST_WIDTH,
     F3Checks,
     F3Format,
     F3Geometry,
+    TargetRow,
     _plan_row,
     _Scan,
     assemble_f3,
     f3_reader,
+    find_target_row,
     scan_f3,
     target_state_lines,
 )
@@ -65,6 +71,7 @@ class TrackLayout:
     # Lignes de propriétés du bloc visé repérées à l'étalonnage (QP2b), lues avec la ligne suivante ; ``None`` : non
     # lues.
     state_rows: int | None = None
+    target_row: TargetRow | None = None  # rangée du bloc visé et son ancre (preuve que plus rien n'est visé)
 
     def __post_init__(self):
         width, height = self.size
@@ -124,7 +131,11 @@ def track_layout(texts, size, scale, *, fmt: F3Format = DEFAULT_FORMAT, geometry
         cells += [(entries[0][0], target_slot), (entries[0][0], target_slot + 1)]
     elif len(entries) > 1:
         raise Uncertain("Lecture réduite impossible : ligne du bloc visé en double.")
-    plain = TrackLayout(tuple(size), scale, min(slots), max(slots), target_slot, geometry, tuple(sorted(set(cells))))
+    row = None if target_slot is None else find_target_row(texts, size, scale, fmt)
+    if row is not None:
+        slots.append(row.anchor_slot)  # capturée avec la bande, lue seulement quand la ligne du bloc visé manque
+    plain = TrackLayout(tuple(size), scale, min(slots), max(slots), target_slot, geometry, tuple(sorted(set(cells))),
+                        target_row=row)
     if not target_state or target_slot is None:
         return plain
     side, rows = entries[0][0], 0
@@ -133,7 +144,7 @@ def track_layout(texts, size, scale, *, fmt: F3Format = DEFAULT_FORMAT, geometry
     extra = [(side, target_slot + 2 + row) for row in range(rows + 1)]  # propriétés et ligne qui les suit
     try:
         return TrackLayout(tuple(size), scale, min(slots), max(slots + [slot for _, slot in extra]), target_slot,
-                           geometry, tuple(sorted(set(cells + extra))), rows)
+                           geometry, tuple(sorted(set(cells + extra))), rows, row)
     except Uncertain:
         return plain  # bande trop haute pour la fenêtre : propriétés non lues, jamais devinées
 
@@ -152,6 +163,8 @@ class TrackReading:
     seq: int | None
     problems: tuple = ()
     target_state: Field = NOT_READ  # propriétés du bloc visé (QP2b, interne ; absent de ``to_dict``)
+    # Prouvé que plus rien n'est visé (``_nothing_targeted``) ; ``target_block`` reste inconnu pour les autres usages.
+    nothing_targeted: bool = False
 
     @property
     def usable(self):
@@ -200,6 +213,7 @@ def _scan_cells(frame, reader, layout, captured_at):
         if overlap:
             for side in sides:
                 scan.unreadable[side] += 1
+                scan.unreadable_slots.add((side, slot))
                 scan.lines += 1
             continue
         for side, x0, x1 in bands:
@@ -212,6 +226,7 @@ def _scan_cells(frame, reader, layout, captured_at):
                 scan.lines += 1
             elif result.quality is Quality.UNREADABLE:
                 scan.unreadable[side] += 1
+                scan.unreadable_slots.add((side, slot))
                 scan.lines += 1
     return scan
 
@@ -257,7 +272,29 @@ def read_track(frame, layout: TrackLayout, profile, *, captured_at, font, style,
         # Ligne sortie de la bande (F3 a changé de disposition), recouverte ou illisible : nouvel étalonnage requis.
         problems += (Problem("layout_changed", "track", "position ou orientation absente de la bande"),)
     return TrackReading(f3.position, f3.yaw, f3.pitch, target_block, target_type, target_id, captured_at, seq,
-                        problems, target_state)
+                        problems, target_state, nothing_targeted=f3.position.ok and f3.yaw.ok and f3.pitch.ok
+                        and not f3.target_block.ok and _nothing_targeted(frame, reader, layout, scan, captured_at))
+
+
+def _nothing_targeted(frame, reader, layout, scan, captured_at):
+    """La ligne du bloc visé, lue à l'étalonnage, a disparu : ancre relue identique à son rang, rangée de la ligne et
+    rangée suivante vides et lisibles, et aucun trait noir de bulle sur ces rangées (un toast a un pourtour noir pur :
+    une colonne noire sur toute la hauteur d'une rangée, ou une rangée noire). Un fond noir laisse « inconnu »."""
+    row = layout.target_row
+    if row is None or not layout.cells or any(
+            (row.side, slot) in scan.texts or (row.side, slot) in scan.unreadable_slots
+            for slot in (row.slot, row.slot + 1)):
+        return False
+    geometry, scale = layout.band_geometry(), layout.scale
+    pixels = np.frombuffer(frame.rgb, dtype=np.uint8).reshape(frame.height, frame.width, 3)
+    left = max(0, frame.width - TOAST_WIDTH * scale)
+    for slot in (row.slot, row.slot + 1):
+        top = (geometry.first_line_y + (slot - layout.first_slot) * geometry.pitch) * scale
+        black = ~pixels[top:top + geometry.pitch * scale, left:].any(axis=2)
+        if not black.size or black.all(axis=0).any() or (black.sum(axis=1) >= TOAST_MIN_RUN * scale).any():
+            return False
+    anchor = _scan_cells(frame, reader, replace(layout, cells=((row.side, row.anchor_slot),)), captured_at)
+    return anchor.texts.get((row.side, row.anchor_slot)) == row.anchor_text
 
 
 def _band_state(scan, fmt, side, id_slot, rows, captured_at):

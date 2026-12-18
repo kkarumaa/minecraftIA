@@ -28,6 +28,7 @@ from minecraftia.screen_f3 import (
     OpenReason,
     assemble_f3,
     decide_f3_open,
+    find_target_row,
     find_toasts,
     read_f3,
     scan_f3,
@@ -648,6 +649,29 @@ class AbsentTargetTests(unittest.TestCase):
         self.assertTrue(reading.position.ok and reading.yaw.ok)  # les autres champs ne sont pas touchés
         # la même scène sans la bulle : le bloc visé est lu
         self.assertEqual(vanilla_read(vanilla_frame(NEAR_LEFT, right)).target_block.value, (1, 64, 4))
+
+    def test_known_empty_row_proves_nothing_is_targeted_under_a_bubble(self):
+        # Récolte en jeu (2026-12-19) : la bulle de recette du premier ramassage recouvre le haut de la colonne, et la
+        # preuve du cassage attendait 6 s sa disparition. La rangée de la ligne, lue juste avant, tranche.
+        seen = scan_f3(vanilla_frame(NEAR_LEFT, [*SKY_RIGHT, None, SHORT_TARGET]).frame,
+                       TemplateGlyphReader(FONT, 4, style=F3_STYLE), DEFAULT_GEOMETRY, T)
+        prof = profile(4, (1888, 1104), version="1.20.6")
+        row = find_target_row(seen.texts, (1888, 1104), 4, F3Format())
+        self.assertEqual((row.side, row.slot, row.anchor_slot), ("right", 10, 8))
+
+        def target(right, slot, known=row):
+            scene = toast_scene(NEAR_LEFT, right, slot=slot)
+            scan = scan_f3(scene.frame, TemplateGlyphReader(FONT, 4, style=F3_STYLE), DEFAULT_GEOMETRY, T)
+            return assemble_f3(scan, None, prof, T, 1, F3Format(), F3Checks(), known).target_block
+        proven = target(SKY_RIGHT, 0)
+        self.assertTrue(proven.ok, proven.evidence)
+        self.assertIsNone(proven.value)
+        self.assertFalse(target(SKY_RIGHT, 0, None).ok)  # sans rangée connue : comme avant
+        self.assertFalse(target([*SKY_RIGHT, None, SHORT_TARGET], 3).ok)  # la bulle recouvre la rangée elle-même
+        moved = [*SKY_RIGHT[:8], "autre ligne"]
+        self.assertFalse(target(moved, 0).ok)  # ancre différente : la colonne a pu changer
+        other = dataclasses.replace(row, size=(1280, 720))
+        self.assertFalse(target(SKY_RIGHT, 0, other).ok)
 
     def test_every_right_line_hidden_under_bubbles_is_unprovable(self):
         reading = vanilla_read(toast_scene(VANILLA_LEFT, [None] * 3))

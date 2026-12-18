@@ -18,6 +18,23 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Récolte d'un arbre en moins de 20 s, mesurée en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`51308bb`), essai autorisé par le joueur.
+- **Objectif de la session** — Mesurer l'accélération en jeu, puis descendre à 20 s au plus.
+- **Réalisé** — Mesure de départ : 31,3 s. Corrections, dans l'ordre :
+  1. **Bulle de recette** (6,4 s perdues) : la rangée de la ligne du bloc visé est retenue avec la ligne lue juste au-dessus (`TargetRow`). Si cette ancre est relue identique et que la rangée est vide et non recouverte, « rien n'est visé » est prouvé malgré la bulle. Même preuve dans la lecture réduite (`nothing_targeted`) : la fin du cassage face au ciel est vue tout de suite.
+  2. **Inventaire** : le menu lu par `hold_item` sert de référence au ramassage ; une lecture de moins à l'inventaire final.
+  3. **Ramassage** : `pickup_delay` court depuis le début du but (la marche compte), avec 0,1 s au moins après l'arrivée.
+  4. **Regard et visée** : départ du regard et bloc visé tirés de la dernière lecture complète postérieure à la dernière entrée (0,35 s au plus).
+  5. **Cassage** : stabilisation solo de 0,25 à 0,15 s (serveur inchangé : 0,6 s).
+  6. **Marche accroupie** : Maj relâché dès l'immobilité si le corps tient sur une seule colonne au sol prouvé plein ; sinon 0,6 s comme avant.
+  7. `predict_slots` : case choisie non lue admise si aucune pile de l'objet n'est dans la barre.
+- **Vérifications** — Simulation : ruff propre, pytest 6976 tests (0 échec, 2 ignorés), compileall OK, pip check OK. **Minecraft 1.20.6 vanilla, solo, monde plat de qualification**, arbre de 6 bûches avec feuilles, hache en bois dans l'inventaire, durée de la sous-mission (`started_at` à `updated_at`) : 31,3 s, 22,1 s, 21,1 s, puis **19,85 s** (avec bulle de recette) et **19,89 s** ; à chaque fois 6 bûches cassées et 6 ramassées. Monde restauré IDENTIQUE.
+- **Décisions** — Aucune sur le protocole ni les formats.
+- **Non terminé / blocages** — Marge de 0,1 s seulement. Incompressible : 6 appuis de 1,75 s (10,5 s, hache en bois). Non joués : arbre naturel, serveur, récolte sous la pluie avec ces réglages, stabilisation de 0,15 s sur un client lent.
+- **Passation** — Pour gagner de la marge : marche accroupie (2 s), prise de l'outil (1,3 s), inventaire final (1,3 s).
+
 ## 2026-12-19 — Accélération de la récolte (critère : un arbre en 20 s au plus)
 
 - **Agent / modèle** — Claude Code (Opus 5.5) et un sous-agent (lecture d'écran), sur `main` (`2346819`), à la demande du joueur.

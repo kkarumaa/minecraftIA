@@ -172,7 +172,7 @@ class BreakLimits:
     position_tolerance: float = 0.05  # blocs de déplacement toléré depuis le départ ; à qualifier
     max_age: float = 0.25  # s, âge maximal d'une lecture pendant l'appui
     blind_max: float = 0.30  # s sans lecture utilisable (ou sans bloc visé connu) tolérées pendant l'appui
-    settle: float = 0.25  # s avant la lecture de preuve, solo ; à qualifier
+    settle: float = 0.15  # s (3 ticks) avant la lecture de preuve, solo : le serveur intégré répond en un tick
     server_settle: float = 0.6  # s avant la lecture de preuve sur serveur (latence) ; à qualifier
     max_observation_age: float = 0.5  # s, âge maximal de la lecture complète précédant l'appui
 
@@ -279,6 +279,9 @@ class BreakMonitor:
         if (angle_gap(reading.yaw.value, self.start_yaw) > limits.aim_tolerance
                 or abs(reading.pitch.value - self.start_pitch) > limits.aim_tolerance):
             return self._stop("aim_drift")
+        if not reading.target_block.ok and getattr(reading, "nothing_targeted", False):
+            self.last_target_seen = self.broken_at = reading.captured_at  # plus rien de visé, prouvé (face au ciel)
+            return self._stop("broken")
         if not reading.target_block.ok:  # champ inconnu : jamais « cassé »
             seen = self.last_target_seen if self.last_target_seen is not None else self.started_at
             self.unusable += 1

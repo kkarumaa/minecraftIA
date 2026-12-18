@@ -406,6 +406,7 @@ def run_split(control, source, quantity, destinations, *, furnace=False):
     if verdict.effect is Effect.EXPECTED:
         control.batch_pending = None
         control.carried = None
+        control.proven_menu = (read, view)  # lecture complète postérieure aux clics
         return batch.result("done", verdict.code, effect=verdict.effect.value, detail=verdict.detail,
                             moved=plan.total, interrupted=error.code if error is not None else None)
     if read is None:

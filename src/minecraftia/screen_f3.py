@@ -264,6 +264,7 @@ class _Scan:
     # (côté, ligne) coupées par le panneau du menu : texte collé au bord du panneau, qui peut se poursuivre dessous ;
     # seule cette cause explique l'échec (ni bulle, ni pixel partiel, ni ancrage au bord de l'écran).
     clipped: set = field(default_factory=set)
+    unreadable_slots: set = field(default_factory=set)  # (côté, ligne) des lignes illisibles de ``scan_f3``
 
     def unreadable_on(self, side):
         return sum(self.unreadable.values()) if side == "any" else self.unreadable[side]
@@ -325,6 +326,7 @@ def scan_f3(frame, reader, geometry, captured_at):
         if overlap:  # deux lignes qui se chevauchent : aucune des deux n'est lisible
             for side in ("left", "right"):
                 scan.unreadable[side] += 1
+                scan.unreadable_slots.add((side, slot))
                 scan.lines += 1
             continue
         for side, x0, x1 in bands:
@@ -337,8 +339,53 @@ def scan_f3(frame, reader, geometry, captured_at):
                 scan.lines += 1
             elif result.quality is Quality.UNREADABLE:
                 scan.unreadable[side] += 1
+                scan.unreadable_slots.add((side, slot))
                 scan.lines += 1
     return scan
+
+
+@dataclass(frozen=True)
+class TargetRow:
+    """Rangée où la ligne du bloc visé a été **lue** (``side``, ``slot``), et la ligne lue juste au-dessus dans la même
+    colonne (``anchor_slot``, ``anchor_text``). Tant que cette ancre est relue identique au même rang, la colonne n'a
+    pas glissé : la ligne du bloc visé ne peut être qu'à cette rangée, et sa rangée vide et non recouverte prouve que
+    rien n'est visé, même si une bulle recouvre le haut de la colonne."""
+
+    size: tuple
+    scale: int
+    side: str
+    slot: int
+    anchor_slot: int
+    anchor_text: str
+
+
+def find_target_row(texts, size, scale, fmt):
+    """``TargetRow`` des lignes lues d'une trame, ou ``None`` (ligne absente, en double, ou sans ancre lue)."""
+    rows = [(side, slot) for (side, slot), text in texts.items() if fmt.target.fullmatch(text)]
+    if len(rows) != 1 or fmt.target_side != "any" and rows[0][0] != fmt.target_side:
+        return None
+    side, slot = rows[0]
+    above = [s for (column, s) in texts if column == side and s < slot]
+    if not above:
+        return None
+    return TargetRow(tuple(size), scale, side, slot, max(above), texts[side, max(above)])
+
+
+def _row_proves_nothing(scan, row):
+    """Vrai si ``row`` (rangée connue de la ligne du bloc visé) prouve que rien n'est visé sur cette trame : même
+    fenêtre et même échelle, ancre relue identique à son rang, rangée de la ligne et rangée suivante vides, ni
+    illisibles, ni recouvertes par une bulle. Jamais derrière un panneau."""
+    if row is None or scan.layout is None or scan.dimmed or scan.clipped:
+        return False
+    width, height, scale, first, pitch = scan.layout
+    if row.size != (width, height) or row.scale != scale or scan.texts.get((row.side, row.anchor_slot)) \
+            != row.anchor_text:
+        return False
+    if any((row.side, slot) in scan.texts or (row.side, slot) in scan.unreadable_slots
+           for slot in (row.slot, row.slot + 1)):
+        return False
+    y0, y1 = (first + row.slot * pitch) * scale, (first + (row.slot + 2) * pitch) * scale
+    return y1 <= height and not any(by0 < y1 and y0 < by1 for _, by0, _, by1 in scan.toasts)
 
 
 def scan_dimmed_f3(frame, reader, geometry, captured_at, panel, fmt, profile):
@@ -495,7 +542,8 @@ def _blind(captured_at, seq, quality, evidence, field_name="f3"):
                      problems=(Problem(quality.value, field_name, evidence),), captured_at=captured_at, seq=seq)
 
 
-def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
+def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks, target_row=None):
+    """``target_row`` : ``TargetRow`` d'une lecture antérieure, seconde preuve possible que rien n'est visé."""
     found = {}  # clé -> [(côté, ligne, correspondance)]
     for (side, slot), text in sorted(scan.texts.items(), key=lambda item: (item[0][1], item[0][0])):
         classified = fmt.classify(text)
@@ -569,7 +617,8 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
     else:
         dimension = absent("dimension", fmt.position_side)
     # -- bloc visé et type ---------------------------------------------------------------------------
-    target_block, target_type = _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks)
+    target_block, target_type = _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks,
+                                        target_row)
     target_fluid = _fluid(one, scan, captured_at, fmt, state, position, yaw, pitch, checks)
     target_state = _full_target_state(scan, fmt, one, target_block, target_type, captured_at)
     target_entity = _target_entity(scan, captured_at, fmt, state)
@@ -713,7 +762,7 @@ def _covered(captured_at):
     return Field.unknown(Quality.MASKED, captured_at, "ligne de F3 coupée par le panneau du menu")
 
 
-def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks):
+def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks, target_row=None):
     status, entry = one("target")
     if status == "dup":
         bad = fail("target_block", Quality.UNREADABLE, "ligne de bloc visé en double")
@@ -722,6 +771,10 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
         if state is F3State.REDUCED:
             gone = Field.unknown(Quality.MASKED, captured_at, "reduced_debug_info : bloc visé absent de F3")
             return gone, gone
+        if _row_proves_nothing(scan, target_row):
+            nothing = Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at,
+                                  "rangée connue du bloc visé vide, ancre relue")
+            return nothing, nothing
         if scan.unreadable_on(fmt.target_side):
             bad = fail("target_block", Quality.UNREADABLE, "ligne absente, une ligne illisible pourrait être celle-ci")
             return bad, bad
