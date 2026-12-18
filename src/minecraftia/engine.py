@@ -996,9 +996,12 @@ class Engine:
                 # Absence d'effet prouvée (pose sans effet, QP3) : même échec que le bloc intact, rendu d'abord à
                 # l'agent local (``ManagedSession.delegate_steps``) ; rien n'est en attente.
                 return finish({"status": "failed", "code": "action_failed", "reason": str(outcome.error)})
-            return {"status": "refused", "reason": str(outcome.error),
-                    "code": "stopped" if isinstance(outcome.error, Stopped) else
-                    "focus_lost" if focus_lost else "precondition"}
+            refused = {"status": "refused", "reason": str(outcome.error),
+                       "code": "stopped" if isinstance(outcome.error, Stopped) else
+                       "focus_lost" if focus_lost else "precondition"}
+            if isinstance(getattr(outcome.error, "hotbar", None), dict):  # refus structuré (QB2), additif
+                refused["hotbar"] = outcome.error.hotbar
+            return refused
         return finish({"status": outcome.status, "reason": str(outcome.error),
                        "code": "stopped" if isinstance(outcome.error, Stopped) else
                        "effect_unverified" if outcome.status == "uncertain" else

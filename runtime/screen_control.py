@@ -76,7 +76,7 @@ from minecraftia.engine import (
     inventory_view,
     same_evidence,
 )
-from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_summary, plan_hold
+from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_cells, hotbar_summary, plan_hold
 from minecraftia.interactions import sleep_blocker
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
@@ -2099,8 +2099,12 @@ class ScreenControl:
         if plan.status in ("unavailable", "unknown"):
             reason = plan.reason if plan.status == "unavailable" or plan.reason != "hotbar_unreadable" \
                 else "hotbar_unreadable"
-            self._hold_leave(InputRefused(reason, f"Objet non tenable après lecture de l'inventaire : {reason}."
-                                          + self._full_hotbar_advice(reason, hotbar, menu)))
+            refusal = InputRefused(reason, f"Objet non tenable après lecture de l'inventaire : {reason}."
+                                   + self._full_hotbar_advice(reason, hotbar, menu))
+            if reason in ("hotbar_full", "inventory_full"):  # refus structuré additif (QB2) : le texte reste inchangé
+                refusal.hotbar = {"reason": reason, "slots": hotbar_cells(hotbar, menu),
+                                  "selected": hotbar.selected.value if hotbar.selected.ok else None}
+            self._hold_leave(refusal)
         if plan.status in ("from_inventory", "make_room"):
             plan = self._hold_move(plan, menu)
         self._hold_close()
