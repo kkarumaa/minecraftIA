@@ -1708,3 +1708,20 @@ Minecraft Java 1.20.6 vanilla, solo, monde restauré avant et après (IDENTIQUE)
 | 1 | `place_block` refusé **sans entrée** `held_unknown` (« L'objet tenu ou sa quantité n'est pas lu »). Diagnostic en lecture seule : case choisie lue (0), quantité lue (4), objet illisible : « texel non uniforme hors zones neutralisées ». |
 
 Constat : en vue de jeu, le fond de la barre rapide est translucide sur le monde ; l'icône d'un bloc (cube 3D) n'est reconnue que par une empreinte exacte apprise sur le fond gris uni des menus, qui ne peut pas correspondre. Le refus est sûr (rien n'est émis) mais toute pose est bloquée tant que l'objet tenu n'est pas identifiable en vue de jeu. Pose accroupie non essayée (même blocage).
+
+### 10.101 Procédure à jouer sur `main` : refaire la pose (10.100) avec le dessin des icônes
+
+**Non jouée** (rédigée le 2026-12-18 par le chantier « Poser des blocs », simulation seulement). À jouer sur `main` après la fusion, avec l'accord du joueur : Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification` restauré avant et après (IDENTIQUE attendu), échelle 4, configuration de 10.100 (`placing {blocks [minecraft:oak_log, minecraft:cobblestone], radius 6}`), fichier d'arrêt prêt. Préparation de l'inventaire : 4 bûches de chêne en case 0, de la pierre taillée (`cobblestone`) dans l'inventaire principal (pas dans la barre), un établi posé à portée.
+
+| Étape | Action | Ce qu'il faut mesurer ou constater |
+| --- | --- | --- |
+| 0 | Lecture seule en vue de jeu (`observe`), avant tout menu. | Barre : case choisie 0, quantité 4, objet **inconnu** (« dessin jamais appris » ou « aucun dessin d'objet appris » si la calibration n'a pas encore de dessin). Aucun dessin ne doit être inventé. |
+| 1 | Ouvrir l'inventaire du joueur par le moteur (`hold_item {item: minecraft:oak_log}` : la barre étant inconnue, il passe par le menu), puis refermer. | Fichier de calibration : clé `drawings` apparue, une entrée par objet identifié et visible (bûche comprise) ; `drawing_collisions` vide ; aucune écriture si rien de nouveau à une seconde ouverture. Durée de l'action. |
+| 2 | Lecture seule en vue de jeu. | Case 0 identifiée `minecraft:oak_log` par le **dessin** (motif « dessin exact de l'objet »), quantité 4. Recommencer après une rotation de la vue (autre fond derrière la barre : ciel, feuillage, sol) : même résultat. Noter tout pixel d'objet qui diffère (lumière, mipmap, échelle). |
+| 3 | `place_block {target: case au sol libre à 2,5 blocs, item: minecraft:oak_log}` (refait l'essai 1 de 10.100). | `placed`, face `up`, bûche visible dans F3 à la cible, quantité 3 lue par le dessin + chiffres. Délai d'apparition (`settle`), nombre de lectures de preuve, orientation obtenue (constat). |
+| 4 | Même pose sur une cible dont l'appui est l'**établi** (face latérale ou dessus). | Sneak (`key.sneak` du profil) maintenue pendant l'impulsion, établi **non ouvert**, `sneaked: true`, Sneak relâchée ensuite (vérifier qu'aucune touche ne reste enfoncée). Hauteur des yeux accroupi (1,27 attendu) : face prouvée ou `face_ambiguous`. |
+| 5 | Plan de poses `place_blocks` de 3 bûches en ligne (sous-mission, voir [monde-poser.md](monde-poser.md)), dernière cible volontairement occupée par un bloc. | Deux poses prouvées une par une, arrêt sur la troisième (`target_occupied`, aucune entrée pour elle), compte rendu `placed` / `failed_at` / `remaining`. |
+| 6 | `place_block {item: minecraft:cobblestone}` alors que la pierre n'est que dans l'inventaire principal : d'abord `hold_item {item: minecraft:cobblestone}`. | Pile ramenée dans la barre, dessin de la pierre appris au passage, pose prouvée. |
+| 7 | Après la série : relire la barre avec 3 objets différents visibles. | Aucune fausse identification ; une case jamais vue dans un menu reste inconnue. |
+
+À consigner pour chaque étape : `main` utilisé (commit), réponse JSON, journal du moteur (motifs), durée, état du monde (IDENTIQUE après restauration). Toute fausse identification par le dessin est un **arrêt** de la série : la signaler et ne pas continuer les poses.
