@@ -3,7 +3,8 @@ du prochain tronçon ``walk_segment``. Pur : aucune lecture, aucune entrée.
 
 Le joueur va en ligne droite vers la station et s'arrête à ``reach`` blocs (horizontaux) de son centre, en tronçons
 d'au plus ``max_length`` blocs. Un obstacle sur la ligne arrête le tronçon (``path_blocked``) : aucun contournement
-n'est tenté ici (piste ultérieure : plus court chemin sur la carte, DP2).
+n'est tenté ici, sans carte du terrain ; avec la carte, l'itinéraire de ``route.next_move`` (DP2) contourne les
+obstacles et enchaîne marches et chutes bornées.
 """
 
 import math

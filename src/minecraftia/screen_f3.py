@@ -90,6 +90,10 @@ class F3Format:
                         re.compile(r"(?P<value>[a-z0-9_.-]+:[a-z0-9_./-]+) FC: [0-9]+"))
     target: re.Pattern = re.compile(r"Targeted Block: (?P<x>-?[0-9]+), (?P<y>-?[0-9]+), (?P<z>-?[0-9]+)")
     target_id: re.Pattern = re.compile(r"(?P<id>[a-z0-9_.-]+:[a-z0-9_./-]+)")
+    # Fluide visé (ajout, lot B du déplacement) : ligne « Targeted Fluid » puis l'identifiant du fluide. Format de
+    # 1.20.6 vanilla (même forme que « Targeted Block », code du jeu) ; ligne jamais vue à l'écran en N0 (repoussée sous
+    # le bas de l'écran par les étiquettes du bloc visé) : à qualifier en jeu.
+    fluid: re.Pattern = re.compile(r"Targeted Fluid: (?P<x>-?[0-9]+), (?P<y>-?[0-9]+), (?P<z>-?[0-9]+)")
     position_side: str = "left"
     target_side: str = "right"
     # Identifiant de bloc -> type du moteur (comme l'adaptateur Forge) ; tout autre bloc : type None (valide).
@@ -98,7 +102,7 @@ class F3Format:
     bed_pattern: re.Pattern = re.compile(r"minecraft:[a-z_]+_bed")
 
     def __post_init__(self):
-        for name in ("version", "xyz", "block", "facing", "target", "target_id", "bed_pattern"):
+        for name in ("version", "xyz", "block", "facing", "target", "target_id", "bed_pattern", "fluid"):
             object.__setattr__(self, name, _compile(getattr(self, name)))
         object.__setattr__(self, "dimension", tuple(_compile(p) for p in self.dimension))
         if (self.position_side not in ("left", "right", "any") or self.target_side not in ("left", "right", "any")
@@ -107,7 +111,7 @@ class F3Format:
 
     def classify(self, text):
         """``(clé, correspondance)`` de la ligne, ou ``None`` ; la ligne du type de bloc se rattache à la précédente."""
-        for key in ("version", "xyz", "block", "facing", "target"):
+        for key in ("version", "xyz", "block", "facing", "target", "fluid"):
             match = getattr(self, key).fullmatch(text)
             if match:
                 return key, match
@@ -210,6 +214,11 @@ class F3Reading:
     captured_at: float | None = None
     seq: int | None = None
     lines_read: int = 0  # lignes décodées (pas leur texte : il contient des coordonnées réelles)
+    # Fluide visé (ajout facultatif, lot B du déplacement) : ``((x, y, z), identifiant)`` validé seulement quand la
+    # ligne « Targeted Fluid » et l'identifiant qui la suit sont lus et que la case est sur le rayon du regard ; sinon
+    # inconnu. Son **absence n'est jamais prouvée** (la ligne peut sortir de l'écran sous les étiquettes du bloc visé,
+    # mesure N0) : jamais « aucun fluide ».
+    target_fluid: Field = NOT_READ
 
     def to_world_reading(self, *, stationary=NOT_READ, empty_hands=NOT_READ, phase=NOT_READ,
                          day_tick=NOT_READ, target_chest_partner=NOT_READ):
@@ -529,8 +538,9 @@ def assemble_f3(scan, state, profile, captured_at, seq, fmt, checks):
         dimension = absent("dimension", fmt.position_side)
     # -- bloc visé et type ---------------------------------------------------------------------------
     target_block, target_type = _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pitch, checks)
+    target_fluid = _fluid(one, scan, captured_at, fmt, state, position, yaw, pitch, checks)
     return F3Reading(state, position, yaw, pitch, dimension, target_block, target_type, version, loader,
-                     tuple(problems), captured_at, seq, scan.lines)
+                     tuple(problems), captured_at, seq, scan.lines, target_fluid)
 
 
 def _position(one, absent, fail, captured_at, *, require_block=False):
@@ -665,6 +675,42 @@ def _target(one, absent, fail, scan, captured_at, fmt, state, position, yaw, pit
         return target_block, target_type
     return target_block, Field.valid(fmt.block_type(id_match["id"]), Source.SCREEN, LINE_CONFIDENCE, captured_at,
                                      "identifiant du bloc visé")
+
+
+def _fluid(one, scan, captured_at, fmt, state, position, yaw, pitch, checks):
+    """Fluide visé (ajout facultatif) : jamais de ``Problem`` ajouté (les lectures existantes sont inchangées), jamais
+    « aucun fluide ». Valide seulement si la ligne est lue une seule fois, du côté du bloc visé, suivie d'un
+    identifiant lisible, et si la case est sur le rayon du regard dans la portée de F3 (mêmes recoupements que le bloc
+    visé, position et angles lus sur la même trame)."""
+    def unknown(quality, evidence):
+        return Field.unknown(quality, captured_at, evidence)
+
+    if state is F3State.REDUCED:
+        return unknown(Quality.MASKED, "reduced_debug_info : fluide visé absent de F3")
+    if scan.dimmed:
+        return unknown(Quality.UNREADABLE, "F3 assombri derrière un menu : fluide visé non lu")
+    status, entry = one("fluid")
+    if status == "dup":
+        return unknown(Quality.UNREADABLE, "ligne de fluide visé en double")
+    if status == "absent":
+        return unknown(Quality.UNREADABLE, "ligne de fluide visé absente : aucune absence n'est prouvée (elle peut "
+                                           "sortir de l'écran sous les étiquettes du bloc visé)")
+    side, slot, match = entry
+    if fmt.target_side != "any" and side != fmt.target_side:
+        return unknown(Quality.UNREADABLE, "ligne de fluide visé hors de la colonne attendue")
+    block = tuple(int(match[axis]) for axis in "xyz")
+    if any(abs(c) > MAX_XZ for c in block):
+        return unknown(Quality.UNREADABLE, "fluide visé hors des limites du monde")
+    if not (position.ok and yaw.ok and pitch.ok and checks.target_ray and checks.target_max_distance is not None):
+        return unknown(Quality.UNREADABLE, "recoupement du fluide visé impossible sans position et regard lus")
+    if not _target_reachable(position.value, yaw.value, pitch.value, block, checks):
+        return unknown(Quality.INCONSISTENT, "le fluide visé est incompatible avec la position et le regard")
+    following = scan.texts.get((side, slot + 1))
+    id_match = fmt.target_id.fullmatch(following) if following else None
+    if not id_match:
+        return unknown(Quality.UNREADABLE, "identifiant du fluide visé absent ou illisible")
+    return Field.valid((block, id_match["id"]), Source.SCREEN, FULL_CONFIDENCE, captured_at,
+                       "ligne de fluide visé de F3, recoupée par le rayon du regard")
 
 
 def _target_reachable(position, yaw, pitch, block, checks):

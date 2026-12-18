@@ -31,17 +31,20 @@ CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
     "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
 # Ajout additif v1 (E8.5 lot 2) : ``goal`` délègue un but à l'agent local, sous-mission asynchrone (réponse immédiate
-# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``).
+# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``) ;
+# ajout additif (lot B du déplacement) : ``find`` (``resource``, ``radius``, ``seconds``).
 # Ajouts additifs v1 (chantier « Casser, outils et récolte », 2026-12-18) : ``collect_drops`` (``at``, ``item``,
 # ``quantity``, ``final``, docs/monde-ramasser.md) et ``harvest`` (``at``, ``block``, ``shape``, ``max_blocks``,
 # ``collect``, ``tool``, docs/monde-recolter.md), déjà acceptés par ``goals.parse_goal`` : la manageuse MCP peut les
 # déléguer comme le serveur JSON. Les contrôles fins restent ceux de ``parse_goal`` (refus motivé, sans entrée).
 GOAL = {"type": "object", "properties": {
-    "kind": {"enum": ["craft", "smelt", "collect_drops", "harvest"]},
+    "kind": {"enum": ["craft", "smelt", "find", "collect_drops", "harvest"]},
     "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,
                                                                         "maxLength": 118},
+    "resource": {"type": "string", "minLength": 1, "maxLength": 128}, "radius": integer(1, 1000),
+    "seconds": integer(60, 600),
     "at": BLOCK, "final": {"type": "boolean"}, "block": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
     "shape": {"enum": ["column", "connected"]}, "max_blocks": integer(1, 32), "collect": {"type": "boolean"},
     "tool": {"type": "boolean"}},
@@ -99,9 +102,9 @@ def tools_for(engine, agent, managed=None):
             "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
                          "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères. offered dépend "
                          "de la dernière lecture de l’écran : delegate revérifie préconditions, fraîcheur et capacités "
-                         "avant toute entrée. criteria.goal (craft, smelt, resume) lance une sous-mission asynchrone : "
-                         "réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; jusqu'à "
-                         "l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
+                         "avant toute entrée. criteria.goal (craft, smelt, resume, find) lance une sous-mission "
+                         "asynchrone : réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; "
+                         "jusqu'à l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
                          "mission_execute, mission_advance, request_reconcile et un nouveau delegate sont refusés "
                          "(code sub_mission_active, délai restant) ; suivre par request_status, annuler par "
                          "request_cancel.", {

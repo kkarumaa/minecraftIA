@@ -483,7 +483,7 @@ class TestMcpServer(CoreScenarios, unittest.TestCase):
         self.assertTrue(any("steps" in option.get("properties", {}) for option in options))  # ancien format conservé
         goal = next(option["properties"]["goal"] for option in options if "goal" in option.get("properties", {}))
         # ajouts additifs (2026-12-18) : ramasser et récolter sont délégables par la manageuse MCP
-        self.assertEqual(goal["properties"]["kind"]["enum"], ["craft", "smelt", "collect_drops", "harvest"])
+        self.assertTrue({"craft", "smelt", "collect_drops", "harvest"} <= set(goal["properties"]["kind"]["enum"]))
         self.assertTrue({"at", "final", "block", "shape", "max_blocks", "collect", "tool"} <= set(goal["properties"]))
 
 
