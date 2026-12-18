@@ -5,9 +5,10 @@ from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
 
-from .engine import Observation, Stopped, block_center, counts, parameters
+from .engine import INSPECT_RANGE, Observation, Stopped, block_center, counts, inspect_outcome, parameters
 from .interactions import near
 from .state import Reading, Uncertain
+from .terrain import direction, traversed
 
 SCENARIOS = ("normal", "insufficient", "night", "stopped", "uncertain")
 ITEM = "minecraft:iron_ingot"
@@ -49,6 +50,7 @@ def move_items(source, destination, item, quantity):
 class Simulation:
     qualification = "simulation"
     capabilities = ("navigate", "target", "open", "close", "transfer_exact", "sleep")
+    internal_capabilities = ("inspect_block",)  # revérification d'une case (B7) : interne, jamais au catalogue
 
     def __init__(self, config, scenario, stop_requested):
         self.config = config
@@ -66,6 +68,11 @@ class Simulation:
             self.chests[config.chests[1]][0] = (ITEM, 1)
         self.player = [(ITEM, 2)] + [None] * 35
         self.night_at_tick = None
+        # Blocs pleins connus du monde simulé, ``{case: identifiant}`` (coffres et lit déclarés ; modifiable par les
+        # tests) : ce que ``inspect_block`` relit. Toute autre case est vide.
+        self.blocks = {**{chest: "minecraft:chest" for chest in config.chests},
+                       **({config.bed: "minecraft:red_bed"} if config.bed is not None else {})}
+        self.last_inspect = None
 
     def guard(self):
         if self.scenario == "stopped" or self.stop_requested():
@@ -134,8 +141,30 @@ class Simulation:
             move_items(source, destination, action.item, quantity)
             if taking and self.scenario == "night":
                 self.night_at_tick = self.tick + 2
+        elif action.label == "inspect_block":
+            self._inspect(action.target)
         else:
             raise Uncertain("Action indisponible dans cette simulation.")
+
+    def _inspect(self, target):
+        """Regard sur le centre de ``target`` puis lecture du premier bloc plein du rayon (portée de F3) : même issue
+        que la lecture réduite réelle (``inspect_outcome``). Aucune modification du monde."""
+        self.last_inspect = None
+        x, y, z = self.reading.position
+        dx, dy, dz = (c - e for c, e in zip(block_center(target), (x, y + 1.62, z), strict=True))
+        yaw = math.degrees(math.atan2(-dx, dz))
+        pitch = math.degrees(math.atan2(-dy, math.hypot(dx, dz)))
+        eye, hit = (x, y + 1.62, z), None
+        for cell, _ in traversed(eye, direction(yaw, pitch), INSPECT_RANGE):
+            if cell in self.blocks:
+                hit = cell
+                break
+        self.reading = replace(self.reading, yaw=yaw, pitch=pitch, target=hit)
+        self.last_inspect = inspect_outcome(target, (x, y, z), yaw, pitch, hit, self.blocks.get(hit))
+
+    def inspect_report(self):
+        """Issue de la dernière revérification simulée (champ additif ``inspect``), ou ``None``."""
+        return self.last_inspect
 
 
 def make_simulation(config, scenario="normal", stop_requested=lambda: False):

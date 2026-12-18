@@ -31,12 +31,16 @@ CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
     "steps": {"type": "array", "items": CHOICE, "minItems": 1, "maxItems": 8},
 })]}
 # Ajout additif v1 (E8.5 lot 2) : ``goal`` délègue un but à l'agent local, sous-mission asynchrone (réponse immédiate
-# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``).
+# ``in_progress`` avec le délai annoncé). Formes de ``goals.parse_goal`` : ``craft``, ``smelt`` (et ``resume``) ;
+# ajout additif (lot B du déplacement) : ``find`` (``resource``, ``radius``, ``seconds``).
 GOAL = {"type": "object", "properties": {
-    "kind": {"enum": ["craft", "smelt"]}, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
+    "kind": {"enum": ["craft", "smelt", "find"]},
+    "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,
-                                                                        "maxLength": 118}},
+                                                                        "maxLength": 118},
+    "resource": {"type": "string", "minLength": 1, "maxLength": 128}, "radius": integer(1, 1000),
+    "seconds": integer(60, 600)},
     "required": ["kind"], "additionalProperties": False}
 CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 # Ajout additif v1, 2026-12-15 : ``summary`` facultatif de ``context``, ``mission_status`` et ``request_status``
@@ -44,6 +48,7 @@ CRITERIA["anyOf"].append(object_schema({"goal": GOAL}))
 SUMMARY = {"type": "boolean"}
 REQUEST = {"request_id": TEXT}
 TRACKED = {"mission_id": TEXT, **REQUEST}
+BOX = object_schema({"min": BLOCK, "max": BLOCK})
 
 
 def tools_for(engine, agent, managed=None):
@@ -90,9 +95,9 @@ def tools_for(engine, agent, managed=None):
             "delegate": ("Déléguer au modèle local une action bornée, ou une sous-mission de une à huit étapes "
                          "(criteria.steps) enchaînées sans retour à la manageuse, avec leurs critères. offered dépend "
                          "de la dernière lecture de l’écran : delegate revérifie préconditions, fraîcheur et capacités "
-                         "avant toute entrée. criteria.goal (craft, smelt, resume) lance une sous-mission asynchrone : "
-                         "réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; jusqu'à "
-                         "l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
+                         "avant toute entrée. criteria.goal (craft, smelt, resume, find) lance une sous-mission "
+                         "asynchrone : réponse immédiate in_progress avec deadline_seconds et next_poll_seconds ; "
+                         "jusqu'à l'échéance ou au retour de l'agent, state, context, mission_verify, execute, "
                          "mission_execute, mission_advance, request_reconcile et un nouveau delegate sont refusés "
                          "(code sub_mission_active, délai restant) ; suivre par request_status, annuler par "
                          "request_cancel.", {
@@ -116,6 +121,20 @@ def tools_for(engine, agent, managed=None):
                        "sans livre de recettes (backend sans écran).", {"item": TEXT, "quantity": {
                            "type": "integer", "minimum": 1, "maximum": 2304}}),
             "request_reconcile": ("Revérifier un effet sans réenvoyer d’entrée.", REQUEST),
+            # Ajouts additifs v1 (E12, docs/monde-construire.md B7, B9) : carte des blocs prouvés.
+            "blocks": ("Lire la carte des blocs prouvés dans une boîte (min, max ; au plus 4 096 cases), sans "
+                       "observation ni entrée : état, identifiant, preuve (placed, broken, inspected, targeted), "
+                       "session et proven (fait de la session courante, 600 s au plus).", {"box": BOX}),
+            "blocks_inspect": ("Revérifier de 1 à 16 cases par le regard seulement (aucune modification du monde) : "
+                               "une requête durable <request_id>#<n> par case, arrêt au premier résultat non "
+                               "confirmé ; les faits appris (inspected) entrent dans la carte. Refusé pendant une "
+                               "sous-mission.", {**REQUEST, "cells": {"type": "array", "items": BLOCK, "minItems": 1,
+                                                                       "maxItems": 16}}),
+            "build_plan": ("Calculer sans observation ni entrée le plan d'un gabarit {origin, blocks: [{at: "
+                           "[dx, dy, dz], block}]} (1 à 512 blocs, décalages de 32 au plus) : cases déjà faites, "
+                           "conflits, ordre de pose et appuis, cases sans appui, matériaux nécessaires et manquants "
+                           "(inventaire de la dernière lecture), sous-missions prêtes pour delegate (criteria.steps) "
+                           "et critère structure pour mission_define.", {"template": {"type": "object"}}),
         })
     elif capabilities:
         tools["reconcile"] = ("Vérifier l’effet d’une action suspendue.", {})

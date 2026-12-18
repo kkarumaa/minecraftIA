@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass, replace
 
 from .interactions import near, plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, Action, bed_distance, check_state, verify_motion
-from .state import FocusLost, Reading, Uncertain, vector
+from .state import FocusLost, Reading, Uncertain, start_anywhere, vector
 from .survival import SurvivalLimits, damage_between
-from .terrain import floor_level, same_floor
+from .terrain import MAX_DROP, MIN_SEGMENT, PROBE_RANGE, STANDING_EYE, direction, floor_level, same_floor, traversed
 from .transaction import transact
 
 VERSION = 1
@@ -113,7 +113,8 @@ INTERNAL_RULES = {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
     # Marche d'un bloc (docs/deplacement.md, montées) : vers la colonne voisine (côté, pas diagonale), un bloc plus haut
     # (avant et saut) ou plus bas (avant seul). ``to`` : bloc des pieds à l'arrivée.
-    "step_segment": ("Monter ou descendre d'un bloc vers la colonne voisine (côté), pieds au bloc indiqué.", {
+    "step_segment": ("Monter d'un bloc ou descendre de 1 à 2 blocs vers la colonne voisine (côté), pieds au bloc "
+                     "indiqué.", {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3}}),
     # Barre rapide (docs/monde-barre-rapide.md, lot C) : une impulsion de ``key.hotbar.<slot + 1>`` du profil, vue de
     # jeu seulement. Interne : la manageuse ne pilote jamais les touches.
@@ -126,6 +127,16 @@ INTERNAL_RULES = {
         "for_block": {"type": "string", "pattern": f"^{ITEM.pattern}$", "optional": True},
         # Barre pleine (QB2) : case que l'agent local choisit de libérer (sa pile va dans l'inventaire principal).
         "free_slot": {**integer(0, 8), "optional": True}}),
+    # Balayage du regard sur place (lot B du déplacement, ``explore.scan_plan``) : une sonde F3 par regard, inscrite
+    # sur la carte du terrain ; aucune touche de marche, monde non modifié. Interne : la manageuse ne pilote jamais
+    # les touches. ``step`` : degrés entre deux regards d'une rangée ; ``band`` : bande de tangage.
+    "scan_area": ("Balayer le tour du regard sur place, une sonde F3 par regard inscrite sur la carte du terrain.", {
+        "step": {**integer(15, 90), "optional": True},
+        "band": {"type": "string", "enum": ["level", "ground", "all"], "optional": True}}),
+    # Revérification d'une case (docs/monde-construire.md, B7) : regarder le centre de la case et la relire par la
+    # lecture réduite de F3. Aucune modification du monde ; résultat dans le champ additif ``inspect``.
+    "inspect_block": ("Regarder le centre d'une case et la relire (lecture réduite de F3) : bloc plein et son "
+                      "identifiant, case vide ou masquée. Ne modifie pas le monde.", {"target": BLOCK}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -134,7 +145,8 @@ INTERNAL_RULES = {
         "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
 }
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
-GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "eat", "attack_entity")
+GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
+                      "attack_entity")
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
 WALK_ZONE_MARGIN = 0.5
@@ -150,7 +162,8 @@ INTERNAL_EVIDENCE = {
                      "Lecture distincte : même hauteur, avance le long de la ligne sans la dépasser, écart latéral "
                      "borné, dans la zone ; arrivée ou arrêt prouvé par le backend (motif rendu)."),
     "step_segment": ("Vue de jeu, position et angles lus, pieds à une hauteur entière, arrivée dans la colonne "
-                     "voisine (côté), un bloc plus haut ou plus bas, dans la zone avec marge. De nuit, rapprocher du "
+                     "voisine (côté), un bloc plus haut ou 1 à 2 blocs plus bas (chute bornée), dans la zone "
+                     "avec marge. De nuit, rapprocher du "
                      "lit.",
                      "Lecture distincte : pieds à la hauteur d'arrivée dans la colonne visée, ou à la hauteur de "
                      "départ sans avoir quitté la colonne de départ (arrêt connu)."),
@@ -167,8 +180,18 @@ INTERNAL_EVIDENCE = {
                   "numérique sous un menu.",
                   "Lecture distincte postérieure : case choisie = case prévue et, si l'objet y est identifiable, objet "
                   "tenu concordant (sinon la lecture du menu juste avant sa fermeture) ; menu refermé."),
+    "inspect_block": ("Vue de jeu prouvée (aucun menu), lecture récente, position et angles lus, reducedDebugInfo "
+                      "absent, case dans la zone de la session, à au plus 20 blocs de l'œil (portée de F3), "
+                      "différente des cases des pieds et de la tête du joueur.",
+                      "Lecture réduite distincte après une seule rotation prouvée vers le centre de la case : le "
+                      "champ « inspect » rend solid (bloc visé = la case, identifiant lu), empty (bloc visé plus loin "
+                      "sur le rayon) ou occluded (bloc visé avant la case). Lecture inutilisable ou rotation non "
+                      "prouvée : refus après rotation, rien en attente (le monde n'a pas changé)."),
     "collect": ("Four ouvert par le moteur, cuisson mémorisée, tout cuit ou échéance passée, place vérifiée.",
                 "Sortie prise par un Maj + clic, conservation prouvée par lecture complète."),
+    "scan_area": ("Vue de jeu, position et angles lus, regard calibré ; nombre de regards borné (MAX_SCAN_LOOKS).",
+                  "Lecture distincte : vue de jeu, joueur immobile (position inchangée) ; balayage journalisé par le "
+                  "backend (regards, cases, blocs et fluides vus) ; un regard non prouvé arrête le balayage."),
     "eat": ("Vue de jeu prouvée, faim lue sous 20, aliment de la liste prudente tenu en main principale (sinon "
             "hold_item d'abord), key.use du profil résolu.",
             "Lecture distincte après le maintien : faim lue en hausse et quantité tenue réduite de un (confirmé) ; "
@@ -456,8 +479,11 @@ def plan_walk_segment(config, reading, to):
 
 
 def plan_step_segment(config, reading, to):
-    """Préconditions d'une marche d'un bloc (``step_segment``) ; ``Action`` dont ``target`` est l'arrivée ``(x, y, z)``
-    (centre de la colonne, pieds au bloc ``to[1]``)."""
+    """Préconditions d'une marche (``step_segment``) ; ``Action`` dont ``target`` est l'arrivée ``(x, y, z)`` (centre de
+    la colonne, pieds au bloc ``to[1]``). Montée d'un bloc au plus ; descente de 1 à ``MAX_DROP`` blocs (chute bornée,
+    lot A du déplacement : changement additif, une descente de 2 blocs naguère refusée est admise) ; au-delà, refus
+    ``drop_too_high`` sans entrée. La carte (colonne d'arrivée praticable, cases de chute vides) est vérifiée par
+    l'itinéraire et par le backend."""
     if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
         raise Uncertain("Une marche d'un bloc exige la vue de jeu avec position et angles lus.")
     x, y, z = reading.position
@@ -465,8 +491,12 @@ def plan_step_segment(config, reading, to):
     if abs(y - feet) > POSITION_ERROR:
         raise Uncertain("Une marche d'un bloc part de pieds à une hauteur entière.")
     column = (math.floor(x), math.floor(z))
-    if abs(to[0] - column[0]) + abs(to[2] - column[1]) != 1 or abs(to[1] - feet) != 1:
-        raise Uncertain("Marche d'un bloc : colonne voisine de côté, un bloc plus haut ou plus bas.")
+    rise = to[1] - feet
+    if abs(to[0] - column[0]) + abs(to[2] - column[1]) != 1 or rise == 0 or rise > 1:
+        raise Uncertain("Marche d'un bloc : colonne voisine de côté, un bloc plus haut ou de 1 à "
+                        f"{MAX_DROP} blocs plus bas.")
+    if rise < -MAX_DROP:
+        raise Uncertain(f"drop_too_high: descente de {-rise} blocs au-delà de la chute bornée ({MAX_DROP}).")
     end = (to[0] + 0.5, float(to[1]), to[2] + 0.5)
     if not config.zone.contains(end, WALK_ZONE_MARGIN):
         raise Uncertain("L'arrivée de la marche sort de la zone autorisée (avec marge).")
@@ -474,6 +504,73 @@ def plan_step_segment(config, reading, to):
             bed_distance(config, end) >= bed_distance(config, reading.position)):
         raise Uncertain("De nuit, seul un trajet qui rapproche du lit est permis.")
     return Action("step_segment", target=end, seconds=0.0)
+
+
+def plan_scan_area(config, reading, args):
+    """Préconditions d'un balayage sur place (``scan_area``) : vue de jeu, position et angles lus, plan de regards
+    borné. ``Action`` dont ``quantity`` est le pas de lacet et ``kind`` la bande de tangage. Permis de nuit (aucun
+    déplacement)."""
+    from .explore import DEFAULT_YAW_STEP, MAX_SCAN_LOOKS, scan_plan
+
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Un balayage exige la vue de jeu avec position et angles lus.")
+    step, band = args.get("step", DEFAULT_YAW_STEP), args.get("band", "all")
+    if len(scan_plan(reading.yaw, step, band)) > MAX_SCAN_LOOKS:
+        raise Uncertain(f"Balayage de plus de {MAX_SCAN_LOOKS} regards : pas trop fin pour cette bande.")
+    return Action("scan_area", quantity=step, kind=band, seconds=0.0)
+
+
+INSPECT_RANGE = PROBE_RANGE  # blocs : portée de la lecture réduite de F3 (essai 10.85)
+
+
+def plan_inspect_block(config, reading, target):
+    """Préconditions de ``inspect_block`` visibles du moteur (B7) : vue de jeu, position et angles lus, case dans la
+    zone, œil à au plus ``INSPECT_RANGE`` du centre, case différente de celles des pieds et de la tête. Le contrôle de
+    ``reducedDebugInfo`` relève du backend. ``Action`` dont ``target`` est la case."""
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Revérifier une case exige la vue de jeu prouvée (aucun menu) avec position et angles lus.")
+    target = tuple(target)
+    center = block_center(target)
+    if not config.zone.contains(center):
+        raise Uncertain("La case à revérifier est hors de la zone autorisée.")
+    x, y, z = reading.position
+    eye = (x, y + STANDING_EYE, z)
+    if math.dist(eye, center) > INSPECT_RANGE:
+        raise Uncertain(f"La case est à plus de {INSPECT_RANGE:g} blocs de l'œil (portée de F3).")
+    feet = (math.floor(x), floor_level(y), math.floor(z))
+    if target in (feet, (feet[0], feet[1] + 1, feet[2])):
+        raise Uncertain("La case est celle des pieds ou de la tête du joueur.")
+    return Action("inspect_block", target=target, seconds=0.0)
+
+
+def inspect_outcome(target, position, yaw, pitch, hit, hit_id):
+    """Issue de ``inspect_block`` (pure) d'après une lecture réduite : ``position`` (pieds), angles, bloc visé ``hit``
+    (``None`` : rien n'est visé dans la portée) et son identifiant. ``{"status": "solid" | "empty" | "occluded",
+    "target", "block", "seen", "seen_block"}``. ``solid`` : le bloc visé est la case (identifiant exigé) ; ``empty`` :
+    le rayon traverse la case (au moins ``MIN_SEGMENT``) avant le bloc visé, ou rien n'est visé ; ``occluded`` : le bloc
+    visé est avant la case. ``Uncertain`` si le rayon ne traverse pas la case ou si l'identifiant manque."""
+    target = tuple(target)
+    answer = {"target": list(target), "block": None, "seen": None, "seen_block": hit_id}
+    if hit is None:
+        return {**answer, "status": "empty", "seen_block": None}
+    hit = tuple(hit)
+    if hit == target:
+        if not hit_id:
+            raise Uncertain("Identifiant du bloc visé illisible : la case n'est pas relue.")
+        return {**answer, "status": "solid", "block": hit_id, "seen": list(hit)}
+    eye = (position[0], position[1] + STANDING_EYE, position[2])
+    start, spans = 0.0, {}
+    for cell, length in traversed(eye, direction(yaw, pitch), INSPECT_RANGE + 2):
+        spans.setdefault(cell, (start, length))
+        start += length
+    if hit not in spans or target not in spans:
+        raise Uncertain("Le rayon du regard ne traverse pas la case ou le bloc visé : lecture non concluante.")
+    answer = {**answer, "seen": list(hit)}
+    if spans[hit][0] < spans[target][0]:
+        return {**answer, "status": "occluded"}
+    if spans[target][1] < MIN_SEGMENT:
+        raise Uncertain("Le rayon ne fait qu'effleurer la case : lecture non concluante.")
+    return {**answer, "status": "empty"}
 
 
 def plan_break_block(state, args, breaking, block_tags):
@@ -506,12 +603,16 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
         return plan_step_segment(config, reading, args["to"])
+    if name == "scan_area":
+        return plan_scan_area(config, reading, args)
     if name == "break_block":
         return plan_break_block(state, args, breaking, block_tags)
     if name == "select_hotbar":
         if reading.screen != "jeu":
             raise Uncertain("Choisir une case de la barre rapide exige la vue de jeu prouvée (aucun menu).")
         return Action("select_hotbar", quantity=args["slot"], seconds=0.0)
+    if name == "inspect_block":
+        return plan_inspect_block(config, reading, args["target"])
     if name in ("eat", "attack_entity"):
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : manger ou frapper exige la vue de jeu prouvée (aucun menu).")
@@ -675,6 +776,12 @@ def verify_observed(config, before, after, action):
         verify_walk(old, new, action.target)
     elif action.label == "step_segment":
         verify_step(old, new, action.target)
+    elif action.label == "scan_area":
+        # Seul le regard a tourné : vue de jeu et position inchangée ; le balayage lui-même est journalisé par le
+        # backend (``effect_proven``). Le monde n'est pas modifié.
+        if new.screen != "jeu" or new.position is None or old.position is None or (
+                math.dist(old.position, new.position) > POSITION_ERROR):
+            raise Uncertain("Le joueur a bougé ou la vue de jeu n'est plus prouvée après le balayage.")
     elif action.label == "break_block":
         # Le joueur ne bouge pas, la caméra non plus, et la vue de jeu reste : le cassage lui-même est prouvé par le
         # backend (``effect_proven``, lecture complète distincte postérieure à l'appui).
@@ -699,6 +806,11 @@ def verify_observed(config, before, after, action):
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après avoir tenu l'objet.")
+    elif action.label == "inspect_block":
+        # Seul le regard a tourné : vue de jeu conservée et position inchangée ; la lecture réduite qui prouve l'issue
+        # a eu lieu pendant l'exécution (``screen_inspect``), sans effet sur le monde.
+        if new.screen != "jeu" or math.dist(old.position, new.position) > POSITION_ERROR:
+            raise Uncertain("La vue de jeu ou la position a changé pendant la revérification.")
     elif action.label in INTERNAL_RULES:
         # Capacités internes : le menu reste le même (type et fenêtre), rien ne bouge ; l'effet lui-même est prouvé par
         # le backend (``effect_proven``, lecture complète du lot) dans ``Engine.confirm``.
@@ -790,9 +902,13 @@ class Engine:
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
                     "reconcile": ("Relire la position ; jamais de renvoi." if name in ("walk_segment", "step_segment")
+                                  else "Relire la position ; le balayage ne modifie rien, jamais de renvoi."
+                                  if name == "scan_area"
                                   else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"
                                   else "Relire la case choisie, l'objet tenu et le menu ; jamais de renvoi."
                                   if name == "hold_item"
+                                  else "Relire sans rotation ; aucun effet sur le monde, jamais de renvoi."
+                                  if name == "inspect_block"
                                   else "Relire la faim et l'objet tenu ; jamais de renvoi." if name == "eat"
                                   else "Rien en attente : relire l'entité visée ; jamais de relance automatique."
                                   if name == "attack_entity"
@@ -852,7 +968,10 @@ class Engine:
             # Menu fermable resté ouvert (établi, four, inventaire, coffre) : lu sans exiger l'origine (position
             # inconnue sous F3 recouvert, ou joueur hors de l'origine). Seul ``close`` est offert, par le même
             # circuit de validation ; l'origine se vérifie sur une lecture neuve en vue de jeu, après la fermeture.
-            off = position is not None and math.dist(position, self.config.zone.origin) > ORIGIN_ERROR
+            # DP7 (clé facultative ``start_anywhere``) : toute position lue dans la zone (``check_state`` ci-dessus,
+            # avec sa marge) vaut l'origine pour le démarrage ; l'origine reste le centre du rayon.
+            off = (position is not None and math.dist(position, self.config.zone.origin) > ORIGIN_ERROR
+                   and not start_anywhere(self.config))
             if (leftover or state.reading.screen == "coffre" and self.permits("close")) and (position is None or off):
                 self._leftover_seen = True
                 return state
@@ -860,8 +979,7 @@ class Engine:
                 if self._closing and self._leftover_seen:  # preuve de la fermeture : retour en vue de jeu, hors origine
                     return state
                 raise NotAtOrigin("Le démarrage exige la vue de jeu à l’origine configurée.")
-            if (state.reading.screen not in ("jeu", "coffre") and not leftover
-                    or math.dist(position, self.config.zone.origin) > ORIGIN_ERROR):
+            if state.reading.screen not in ("jeu", "coffre") and not leftover or off:
                 raise Uncertain("Le démarrage exige la vue de jeu à l’origine configurée.")
             if state.reading.screen == "jeu":  # coffre déjà ouvert : lecture rendue, démarrage après le retour en jeu
                 self.started = True
@@ -889,6 +1007,8 @@ class Engine:
             if proof is None:
                 raise Uncertain("Le backend ne prouve pas l'effet de la pose.")
             proof(action, before, after)  # identifiant et quantité tenue : ``Uncertain`` si non prouvés
+        elif action.label == "inspect_block":
+            pass  # aucun effet à prouver : l'issue est rendue par la lecture réduite de l'exécution (champ ``inspect``)
         elif action.label in INTERNAL_RULES or action.label == "break_block":
             proof = getattr(self.backend, "effect_proven", None)
             if proof is None:
@@ -1025,6 +1145,9 @@ class Engine:
             placed = getattr(self.backend, "place_report", None)
             if ran and ran[0].label == "place_block" and placed is not None and (found := placed()) is not None:
                 result = {**result, "place": found}  # champ additif : compte rendu de la pose (posée ou échec prouvé)
+            inspected = getattr(self.backend, "inspect_report", None)
+            if ran and ran[0].label == "inspect_block" and inspected is not None and (found := inspected()) is not None:
+                result = {**result, "inspect": found}  # champ additif : issue de la revérification (B7)
             for label, key in (("eat", "eat"), ("attack_entity", "attack")):  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:

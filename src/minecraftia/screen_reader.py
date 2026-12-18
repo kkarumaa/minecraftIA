@@ -56,6 +56,7 @@ from .screen_f3 import (
     scan_dimmed_f3,
     scan_f3,
 )
+from .screen_icons import draw_icon
 from .screen_layout import DEFAULT_TEMPLATES, color_mask, pixels_of
 from .screen_menus import (
     DEFAULT_STYLE as DEFAULT_MENU_STYLE,
@@ -545,6 +546,9 @@ class ScreenRead:
     problems: tuple = field(default_factory=tuple)  # copie de observation.problems, pour le diagnostic
     reference: FrameLike | None = field(default=None, repr=False, compare=False)  # preuve visuelle interne de coffre
     hotbar: "HotbarReading | None" = None  # lecture des neuf cases en vue de jeu ; None ailleurs (lot B)
+    # Dessins d'objet (``(objet, IconDrawing)``) des cases d'un menu identifiées valablement dans cette lecture, que
+    # l'observateur enregistre dans la calibration (lecture de la barre en vue de jeu) ; vide hors menu.
+    drawings: tuple = field(default_factory=tuple, repr=False, compare=False)
 
 
 class _LineCache(TemplateGlyphReader):
@@ -751,8 +755,33 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
         observation = dataclasses.replace(observation, problems=_unique(
             [*observation.problems, Problem("cursor_not_parked", "menu.slots",
                                             "cases inconnues sous le curseur : garer le curseur et relire")]))
+    drawings = (_menu_drawings(config, deep, last.frame) if burst_ok and same_interface and not blank
+                and profile.resolution == last.window.size and reason is None else ())
     return ScreenRead(observation, deep, f3_last, hud, memory, last.cursor, want_parking, parking, reason,
-                      observation.problems, last.frame if kind is Interface.CHEST or masked_chest else None, hotbar)
+                      observation.problems, last.frame if kind is Interface.CHEST or masked_chest else None, hotbar,
+                      drawings)
+
+
+def _menu_drawings(config, deep, frame):
+    """``(objet, IconDrawing)`` de chaque case d'un menu lue avec un objet identifié, curseur vide (aucun objet porté
+    ni recouvrement), cadre de la case vérifié. Pure : l'enregistrement est fait par l'observateur. Aucun dessin sans
+    lecteur d'icônes à calibration."""
+    geometry = getattr(config.icons, "geometry", None)
+    menu, layout = deep.menu, deep.layout
+    if (geometry is None or menu is None or layout is None or not hasattr(config.icons, "with_calibration")
+            or not menu.cursor_empty.ok or menu.cursor_empty.value is not True or layout.scale != geometry.scale):
+        return ()
+    found = []
+    for slot in menu.slots:
+        if (not slot.item.ok or slot.item.value is None or not 0 <= slot.index < len(layout.slots)
+                or not layout.verified[slot.index]):
+            continue
+        cell = layout.slots[slot.index]
+        size = geometry.icon_px
+        drawing = draw_icon(frame, Rect(cell.x + layout.scale, cell.y + layout.scale, size, size), geometry)
+        if drawing is not None:
+            found.append((slot.item.value, drawing))
+    return tuple(found)
 
 
 def _masked_chest_continues(config, known, slot, first, last, deep, f3_first, f3_last, stationary, problems):
