@@ -423,7 +423,7 @@ class PlaceFlowTests(unittest.TestCase):
         self.assertEqual((result.support, result.face), ((-1, 64, 3), "east"))
 
     def test_interactive_support_skipped(self):
-        world = floor_world(extra={(0, 63, 3): "minecraft:chest", (-1, 64, 3): STONE})
+        world = floor_world(extra={(0, 63, 3): "minecraft:oak_door", (-1, 64, 3): STONE})
         result = run(world, (0, 64, 3))
         self.assertEqual(result.support, (-1, 64, 3))
         self.assertEqual(result.candidates_tried, 2)
