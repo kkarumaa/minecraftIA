@@ -58,10 +58,13 @@ class TestDropKnowledge(unittest.TestCase):
         knowledge.record_nothing(KEY)  # un « rien » ne défait jamais un gain prouvé
         self.assertIs(knowledge.drop(KEY), True)
 
-    def test_a_single_nothing_is_not_trusted(self):
+    def test_a_single_nothing_is_trusted(self):
+        # fluidité du cassage : « rien » dès une observation nette (avant : deux)
         knowledge = DropKnowledge()
         knowledge.record_nothing(KEY)
-        self.assertIsNone(knowledge.drop(KEY))
+        self.assertIs(knowledge.drop(KEY), False)
+        knowledge.record_obtained(KEY, {"minecraft:stick": 1})  # un gain ultérieur l'efface
+        self.assertIs(knowledge.drop(KEY), True)
 
     def test_invalid_gains_are_refused(self):
         for bad in ({}, None, {"x": 0}, {"x": 1.5}, {"": 1}):
@@ -110,11 +113,15 @@ class TestCheckBreakCodes(unittest.TestCase):
                   permissions=bb.parse_breaking({"breaking": {"blocks": ["minecraft:oak_log"]}}, bb.ZONE))
         return check_break(**{**ok, **overrides})
 
-    def test_unknown_drop_with_a_read_held_item_is_drop_unknown(self):
+    def test_unknown_drop_with_a_read_held_item_is_accepted(self):
+        # fluidité du cassage (décision du joueur du 2026-12-18) : le premier cassage sert d'apprentissage
+        self.assertGreater(self.check(held_known=True), 0)
+
+    def test_a_learned_nothing_never_blocks_but_the_game_data_do(self):
+        self.assertGreater(self.check(held_known=True, drop=False, drop_learned=True), 0)
         with self.assertRaises(BreakRefused) as caught:
-            self.check(held_known=True)
-        self.assertEqual(caught.exception.code, "drop_unknown")
-        self.assertIn("require_drop", str(caught.exception))
+            self.check(held_known=True, drop=False)
+        self.assertEqual(caught.exception.code, "no_drop")
 
     def test_an_unread_held_item_stays_held_item_unknown(self):
         with self.assertRaises(BreakRefused) as caught:
@@ -123,23 +130,26 @@ class TestCheckBreakCodes(unittest.TestCase):
 
 
 class TestEngineRefusalAndLearning(bb.BreakCase):
-    def test_an_empty_hand_on_a_log_is_drop_unknown_then_learned_obtained_allows_it(self):
+    def test_an_empty_hand_on_a_log_is_broken_while_unknown_then_learned_obtained(self):
         self.build(drop=None, held=None)
-        self.refused_without_input(self.propose(), "drop_unknown")
+        first = self.propose()  # fluidité : objet obtenu inconnu, cassage accepté (apprentissage)
+        self.assertEqual(first["status"], "confirmed", first)
+        self.assertEqual(first["break"]["drop"], "unknown")
         self.assertEqual(self.control.learn_drop((1, 2, 3), {"x": 1}), None)  # aucun cassage connu à cette position
+        self.build(drop=None, held=None)
         key = break_key(self.control._client_version() or "unknown", bb.BLOCK, None)
         self.control.drop_knowledge.record_obtained(key, {"minecraft:oak_log": 1})
         result = self.propose()
         self.assertEqual(result["status"], "confirmed", result)
         self.assertEqual(result["break"]["drop"], "expected")
 
-    def test_learned_nothing_refuses_with_no_drop_once_confirmed(self):
+    def test_learned_nothing_never_blocks_the_break(self):
         self.build(drop=None, held=None)
         key = break_key(self.control._client_version() or "unknown", bb.BLOCK, None)
-        self.control.drop_knowledge.record_nothing(key)
-        self.refused_without_input(self.propose(), "drop_unknown")  # une seule observation : pas encore sûre
-        self.control.drop_knowledge.record_nothing(key)
-        self.refused_without_input(self.propose(), "no_drop")
+        self.control.drop_knowledge.record_nothing(key)  # une seule observation suffit
+        result = self.propose()
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(result["break"]["drop"], "none")  # aucun ramassage enchaîné ne sera lancé
 
     def test_tags_win_over_what_was_learned(self):
         self.build(drop=lambda block, held: False)

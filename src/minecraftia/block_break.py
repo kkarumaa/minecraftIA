@@ -200,14 +200,20 @@ def _block(value):
 
 def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, target_id, age, target, block,
                 permissions, stations=frozenset(), drop=None, limits=DEFAULT_BREAK_LIMITS,
-                block_tags=None, held_known=False):
+                block_tags=None, held_known=False, drop_learned=False):
     """Préconditions du cassage sur une lecture complète. Rend la portée (œil -> centre du bloc, en blocs) ou lève
     ``BreakRefused``. Aucune table de duretés (décision du joueur, 2026-12-18) : un bloc incassable se reconnaît à
     l'absence de progrès (``BreakTimes.record_no_progress``). ``drop`` : ``True``/``False``/``None`` (résultat de
     ``drops_with``, puis objet obtenu appris ; inconnu si l'objet tenu l'est). ``held_known`` : l'objet tenu a été lu
-    (main vide comprise) : ``drop`` inconnu se refuse alors par ``drop_unknown`` (objet obtenu non établi), sinon par
-    ``held_item_unknown`` (objet tenu réellement non lu). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
-    visée ; ici ils doivent seulement être connus."""
+    (main vide comprise) : ``drop`` inconnu est alors accepté (fluidité, ci-dessous), sinon refusé par
+    ``held_item_unknown`` (objet tenu réellement non lu ; ``drop_unknown`` n'est plus émis). ``yaw`` et ``pitch`` sont lus par l'appelant pour la
+    visée ; ici ils doivent seulement être connus.
+
+    Fluidité du cassage (décision du joueur du 2026-12-18) : avec ``require_drop``, un objet obtenu **inconnu** (objet
+    tenu lu, tags muets, rien d'appris) n'est plus refusé : le premier cassage sert d'apprentissage. Une conclusion
+    négative **apprise** (``drop`` faux et ``drop_learned`` vrai : « rien » observé) ne bloque jamais un cassage. Seul
+    ``drop`` faux **par les données du jeu** (tags : outil d'un palier trop bas, par exemple le fer à la pioche en bois)
+    refuse ``no_drop`` ; un objet tenu réellement non lu refuse toujours ``held_item_unknown``."""
     if screen != GAME_VIEW:
         raise BreakRefused("not_game_view", "Aucune vue de jeu prouvée : un menu ou un autre écran est ouvert.")
     if reduced_debug:
@@ -229,15 +235,10 @@ def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, ta
     if reach > limits.reach:
         raise BreakRefused("out_of_reach", f"Bloc hors de portée ({reach:.2f} > {limits.reach}).")
     if permissions.require_drop:
-        if drop is None and held_known:
-            raise BreakRefused(
-                "drop_unknown", "Objet obtenu inconnu : ni les données du jeu ni un cassage précédent ne disent si ce "
-                "bloc donne un objet avec l'objet tenu. Une mission peut accepter de ne rien récupérer "
-                "(breaking.require_drop: false) pour un premier cassage, avec collect, qui servira d'apprentissage.")
-        if drop is None:
+        if drop is None and not held_known:
             raise BreakRefused("held_item_unknown", "Objet tenu inconnu : l'objet obtenu ne peut pas être garanti.")
-        if drop is False:
-            raise BreakRefused("no_drop", "Avec l'objet tenu, le cassage ne donnerait rien.")
+        if drop is False and not drop_learned:
+            raise BreakRefused("no_drop", "Avec l'objet tenu, le cassage ne donnerait rien (données du jeu).")
     return reach
 
 
