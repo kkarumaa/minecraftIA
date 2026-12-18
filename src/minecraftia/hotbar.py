@@ -300,6 +300,11 @@ def plan_hold(intent: HoldIntent, hotbar: HotbarReading, tags=None, inventory=No
 
     if unreadable is not None:  # l'objet (ou un meilleur outil) peut se trouver dans une case non lue
         return HoldPlan("unknown", wanted_item, None, reason=unreadable)
+    if menu is None and (requirement is None or requirement.tool_kinds):
+        # Barre lue sans l'objet (ou sans outil adapté) : l'inventaire principal n'est pas lu, l'objet peut s'y trouver.
+        # Déroulé documenté (docs/monde-barre-rapide.md) : ouvrir le menu d'inventaire et replanifier avec sa lecture ;
+        # le refus définitif (``item_not_found``, ``no_suitable_tool``) ne se conclut qu'inventaire lu.
+        return HoldPlan("unknown", wanted_item, None, reason="inventory_needed")
     if requirement is None:
         return HoldPlan("unavailable", wanted_item, None, reason="item_not_found")
     if not intent.allow_empty_hand or not empty_hand_drops(requirement, tags):

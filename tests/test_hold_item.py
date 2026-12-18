@@ -254,19 +254,22 @@ class TestInView(HoldCase):
         self.assertEqual(result["status"], "refused", result)
         self.assertNothingPressed()
 
-    def test_no_suitable_tool_refuses_without_input(self):
+    def test_no_suitable_tool_refuses_after_reading_the_inventory(self):
+        # la barre lue sans outil ne suffit pas : l'outil peut être dans l'inventaire principal (lu puis refermé)
         self.build(bar=[SWORD] * 9)
         result = self.hold(for_block="minecraft:stone")
         self.assertEqual(result["status"], "refused", result)
         self.assertIn("no_suitable_tool", result["reason"])
-        self.assertNothingPressed()
+        self.assertEqual(self.presses(), [INVENTORY_KEY, ESCAPE_KEY])
+        self.assertEqual(self.world.view, Interface.WORLD)
 
-    def test_everything_read_and_absent_refuses_without_input(self):
+    def test_an_item_absent_from_the_bar_is_searched_in_the_inventory_before_refusing(self):
         self.build(bar=[SWORD] + [None] * 8)
         result = self.hold(item=TORCH)
         self.assertEqual(result["status"], "refused", result)
         self.assertIn("item_not_found", result["reason"])
-        self.assertNothingPressed()
+        self.assertEqual(self.presses(), [INVENTORY_KEY, ESCAPE_KEY])
+        self.assertEqual(self.world.view, Interface.WORLD)
 
     def test_a_missing_effect_is_uncertain_and_never_resent(self):
         self.build(bar=[None, TORCH] + [None] * 7, select_works=False)

@@ -102,6 +102,19 @@ _DROP_OUTCOMES_SCHEMA = """CREATE TABLE IF NOT EXISTS drop_outcomes (
     PRIMARY KEY (world_id, version, block_id, held_item_id)
 )"""
 
+# Carte des blocs prouvés (docs/monde-construire.md, B1–B4) : un fait par case, distinct de la carte du terrain. Même
+# régime que ``day_clock`` : table créée à la première écriture, ``user_version`` inchangée, données existantes
+# intactes. Les faits d'une autre session ne prouvent rien (B5) : ils servent à planifier.
+_BLOCK_FACTS_SCHEMA = """CREATE TABLE IF NOT EXISTS block_facts (
+    world_id TEXT NOT NULL, dimension TEXT NOT NULL,
+    x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('solid', 'empty')), block TEXT,
+    proof TEXT NOT NULL, source TEXT NOT NULL, session_id TEXT NOT NULL, request_id TEXT,
+    observed_unix REAL NOT NULL, confirmations INTEGER NOT NULL, contradictions INTEGER NOT NULL,
+    PRIMARY KEY (world_id, dimension, x, y, z)
+)"""
+MAX_BLOCK_FACTS = 200_000
+
 
 def _identifier(value, label):
     if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value.strip() != value
@@ -640,6 +653,70 @@ class WorldMemory:
     def break_time_store(self, world_id):
         """Magasin des temps de cassage d'un monde, au contrat de ``BreakTimes.attach``."""
         return BreakTimeStore(self, _identifier(world_id, "monde"))
+
+    # -- carte des blocs prouvés (E12, docs/monde-construire.md B4) -------------------------------------------------
+
+    @staticmethod
+    def _has_block_facts(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'block_facts'"
+                          ).fetchone() is not None
+
+    def save_block_facts(self, world_id, dimension, facts):
+        """Enregistre des faits de blocs (``{(x, y, z): block_map.BlockFact}``, par exemple
+        ``BlockMap.take_changes()``), en remplaçant le fait connu de chaque case. Crée la table au premier appel, sans
+        changer ``user_version``. Refus au-delà de ``MAX_BLOCK_FACTS`` cases par monde et dimension. Rend le nombre de
+        cases écrites."""
+        from .block_map import BlockFact, cell_key
+        scope = _scope(world_id, dimension)
+        rows = []
+        for cell, fact in facts.items():
+            if not isinstance(fact, BlockFact):
+                raise Uncertain("Fait de bloc invalide pour la mémoire.")
+            rows.append((*scope, *cell_key(cell), fact.state, fact.block, fact.proof, fact.source, fact.session_id,
+                         fact.request_id, fact.observed_unix, fact.confirmations, fact.contradictions))
+        if not rows:
+            return 0
+        with self._connect(write=True) as db:
+            db.execute(_BLOCK_FACTS_SCHEMA)
+            known = db.execute("SELECT COUNT(*) FROM block_facts WHERE world_id = ? AND dimension = ?",
+                               scope).fetchone()[0]
+            fresh = sum(db.execute("SELECT 1 FROM block_facts WHERE world_id = ? AND dimension = ? AND x = ? AND y = ? "
+                                   "AND z = ?", row[:5]).fetchone() is None for row in rows)
+            if known + fresh > MAX_BLOCK_FACTS:
+                raise Uncertain("Carte des blocs pleine pour ce monde : effacer avant d'enregistrer.")
+            db.executemany("INSERT OR REPLACE INTO block_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           rows)
+        return len(rows)
+
+    def load_block_map(self, world_id, dimension, *, box=None):
+        """``BlockMap`` des faits enregistrés, éventuellement limitée à une boîte (``{"min", "max"}`` ou couple)."""
+        from .block_map import BlockFact, BlockMap, box_bounds
+        scope = _scope(world_id, dimension)
+        where, args = "", []
+        if box is not None:
+            low, high = box_bounds(box)
+            where = " AND x BETWEEN ? AND ? AND y BETWEEN ? AND ? AND z BETWEEN ? AND ?"
+            args = [value for axis in range(3) for value in (low[axis], high[axis])]
+        with self._connect() as db:
+            if not self._has_block_facts(db):
+                return BlockMap()
+            rows = db.execute(f"SELECT * FROM block_facts WHERE world_id = ? AND dimension = ?{where}",
+                              (*scope, *args)).fetchall()
+        return BlockMap({(row["x"], row["y"], row["z"]): BlockFact(
+            row["state"], row["block"], row["proof"], row["source"], row["session_id"], row["observed_unix"],
+            row["request_id"], row["confirmations"], row["contradictions"]) for row in rows})
+
+    def block_map_summary(self, world_id, dimension):
+        """Comptes, étendue et dates de la carte des blocs (consultation ``mc.py memory --blocks``)."""
+        return self.load_block_map(world_id, dimension).summary()
+
+    def clear_block_map(self, world_id, dimension):
+        """Efface la carte des blocs d'un monde et d'une dimension ; rend le nombre de cases effacées."""
+        scope = _scope(world_id, dimension)
+        with self._connect(write=True) as db:
+            if not self._has_block_facts(db):
+                return 0
+            return db.execute("DELETE FROM block_facts WHERE world_id = ? AND dimension = ?", scope).rowcount
 
     def query(self, world_id, dimension, *, kind=None, session_id=None,
               max_age=None, limit=100, history=False):

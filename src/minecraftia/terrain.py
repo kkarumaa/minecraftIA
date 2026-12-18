@@ -14,6 +14,17 @@ Une observation qui contredit l'état connu est comptée (``contradictions``). U
 barrière, peut laisser passer un rayon), la case devient seulement douteuse et se classe ``unknown`` jusqu'à une
 nouvelle sonde positive. La carte sert à **planifier** : elle ne remplace jamais la surveillance d'une marche.
 
+Blocs reconnus par leur identifiant (lot A du déplacement, listes minimales et extensibles, aucun modpack codé) :
+
+- **blocs partiels** (``PARTIAL_HEIGHTS``, suffixe ou nom du chemin de l'identifiant, quel que soit l'espace de noms) :
+  tapis, plaques de pression, lits (hauteur connue, au plus ``PARTIAL_STEP`` : franchis sans saut), dalles et couches
+  de neige (hauteur **inconnue** : F3 ne rend pas l'état ``type=bottom|top|double`` au lecteur ; une dalle peut être
+  basse, haute ou double). Une hauteur inconnue n'est jamais un pari : la case se classe ``unknown`` (marche accroupie,
+  surveillance de ``y``) ;
+- **blocs dangereux** (``HAZARD_BLOCKS``, identifiants complets) : jamais pris comme sol ni traversés (``hazard``) ;
+- tout autre identifiant, ou un bloc plein sans identifiant (preuve de marche), reste un **bloc plein**. Les feuillages
+  (``*_leaves``) sont des blocs pleins : obstacle au niveau du corps, sol acceptable dessus.
+
 Le module est pur : aucune capture, aucune entrée, aucune base de données.
 """
 
@@ -33,6 +44,47 @@ MIN_SEGMENT = 0.1  # longueur minimale du rayon dans une case pour la dire vide 
 ON_GROUND = 1e-3  # pieds à une hauteur entière : le joueur repose sur la case du dessous
 PARTIAL_STEP = 0.6  # hauteur franchie sans saut (constante vanilla) : lit 9/16, dalle 1/2, tapis 1/16
 FLOOR_TOLERANCE = 0.05
+
+
+# Chute bornée d'une marche (``step_segment``) : au plus ``MAX_DROP`` blocs, vers une colonne connue praticable dont
+# les cases de chute sont connues vides. Vanilla : dégâts de chute au-delà de 3 blocs (``ceil(chute - 3)``) ; 2 est la
+# valeur prudente retenue (marge pour une arrivée sur un bloc partiel ou une hauteur mal lue). **À qualifier en jeu.**
+MAX_DROP = 2
+
+# Blocs partiels : chemin de l'identifiant (sans espace de noms) -> (hauteur minimale, hauteur maximale) possibles de la
+# surface sur laquelle le joueur se tient. Clés commençant par « _ » : suffixes ; sinon nom exact.
+PARTIAL_HEIGHTS = {
+    "_carpet": (1 / 16, 1 / 16),
+    "_pressure_plate": (0.0, 1 / 16),  # aucune collision ; au plus son épaisseur
+    "_bed": (9 / 16, 9 / 16),  # qualifié en jeu (10.93)
+    "_slab": (0.5, 1.0),  # basse, haute ou double : état non lu par F3
+    "snow": (0.0, 7 / 8),  # couches de neige (1 à 8) : hauteur de collision (couches - 1) / 8
+}
+# Blocs dangereux (dégâts au contact ou piège) : identifiants complets, liste extensible.
+HAZARD_BLOCKS = frozenset({
+    "minecraft:magma_block", "minecraft:fire", "minecraft:soul_fire", "minecraft:campfire", "minecraft:soul_campfire",
+    "minecraft:cactus", "minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:pointed_dripstone",
+    "minecraft:wither_rose", "minecraft:lava", "minecraft:lava_cauldron", "minecraft:cobweb",
+})
+
+
+def partial_height(block_id):
+    """``(min, max)`` des hauteurs possibles d'un bloc partiel connu par son identifiant, ``None`` pour un bloc plein
+    (identifiant inconnu ou absent : toujours plein, échec fermé)."""
+    if not isinstance(block_id, str) or not block_id:
+        return None
+    path = block_id.rpartition(":")[2]
+    if path in PARTIAL_HEIGHTS and not path.startswith("_"):
+        return PARTIAL_HEIGHTS[path]
+    for suffix, heights in PARTIAL_HEIGHTS.items():
+        if suffix.startswith("_") and path.endswith(suffix):
+            return heights
+    return None
+
+
+def is_hazard(block_id):
+    """Vrai pour un bloc dangereux connu (``HAZARD_BLOCKS``)."""
+    return isinstance(block_id, str) and block_id in HAZARD_BLOCKS
 
 
 def floor_level(y):
@@ -148,7 +200,8 @@ class TerrainMap:
         return changed
 
     def observe(self, key, state, block, at, source):
-        """Intègre une observation d'une case ; rend ``new``, ``confirmed``, ``replaced`` ou ``doubtful``."""
+        """Intègre une observation d'une case ; rend ``new``, ``confirmed``, ``replaced``, ``doubtful`` ou ``kept``
+        (rayon passé au-dessus d'un bloc partiel connu)."""
         key = _key(key)
         new = Cell(state, block, at, source)
         old = self.cells.get(key)
@@ -161,6 +214,10 @@ class TerrainMap:
                            contradictions=0 if state == SOLID and source == "probe" else old.contradictions)
         elif state == SOLID:
             outcome, cell = "replaced", replace(new, contradictions=old.contradictions + 1)
+        elif partial_height(old.block) is not None and source == "probe":
+            # Un rayon passe au-dessus d'un bloc partiel connu (tapis, dalle basse) sans le toucher : attendu, aucune
+            # contradiction ; la case garde son bloc (une nouvelle sonde positive ou un cassage la change).
+            outcome, cell = "kept", old
         else:  # vide traversé contre bloc connu : jamais remplacé, seulement douteux
             outcome = "doubtful"
             cell = replace(old, contradictions=old.contradictions + 1)
@@ -231,17 +288,40 @@ class TerrainMap:
         return outcomes
 
     def classify(self, feet):
-        """État d'une case où poser les pieds : ``blocked`` (bloc dans le corps), ``hole`` (rien sous les pieds :
-        trou ou eau), ``walkable`` (sol plein et deux cases vides au-dessus), sinon ``unknown`` (case absente ou
-        douteuse)."""
+        """État d'une case où poser les pieds : ``hazard`` (bloc dangereux connu au sol, au corps ou à la tête),
+        ``blocked`` (bloc dans le corps), ``hole`` (rien sous les pieds : trou ou eau), ``walkable`` (sol plein et deux
+        cases vides au-dessus), sinon ``unknown`` (case absente ou douteuse).
+
+        Bloc partiel connu par son identifiant (``partial_height``) : dans la case du corps, il **est** le sol (joueur
+        à moins de ``PARTIAL_STEP`` au-dessus du plancher, franchi sans saut) ; la tête dépasse alors dans la case
+        ``y + 2``, qui doit être vide. Hauteur inconnue (dalle, neige) : ``unknown``. Comme sol (case ``y - 1``), un
+        bloc partiel ne porte pas les pieds à la hauteur ``y`` (sauf dalle haute, non lue) : ``unknown``. Limite : la
+        hauteur réelle d'une dalle (basse, haute, double) n'est pas lue par F3 ; elle est donc toujours traitée comme
+        inconnue (marche accroupie, surveillance de ``y``), jamais comme un pari."""
         x, y, z = _key(feet)
         floor, body, head = self.cells.get((x, y - 1, z)), self.cells.get((x, y, z)), self.cells.get((x, y + 1, z))
-        for cell in (body, head):
-            if cell is not None and cell.state == SOLID and cell.contradictions == 0:
+        if any(cell is not None and cell.state == SOLID and is_hazard(cell.block) for cell in (floor, body, head)):
+            return "hazard"  # même douteux : jamais un pari sur un bloc dangereux
+        if head is not None and head.state == SOLID and head.contradictions == 0:
+            return "blocked"
+        if body is not None and body.state == SOLID and body.contradictions == 0:
+            heights = partial_height(body.block)
+            if heights is None or heights[0] > PARTIAL_STEP:
                 return "blocked"
+            above = self.cells.get((x, y + 2, z))
+            if above is not None and above.state == SOLID and above.contradictions == 0:
+                return "blocked" if heights[0] > 0 else "unknown"
+            if is_hazard(getattr(above, "block", None)):
+                return "hazard"
+            if heights[1] > PARTIAL_STEP or head is None or head.contradictions or (
+                    heights[1] > 0 and (above is None or above.state != EMPTY or above.contradictions)):
+                return "unknown"
+            return "walkable" if head.state == EMPTY else "unknown"
         if floor is not None and floor.state == EMPTY:
             return "hole"
         if any(cell is None or cell.contradictions for cell in (floor, body, head)):
+            return "unknown"
+        if partial_height(floor.block) is not None:
             return "unknown"
         return "walkable" if floor.state == SOLID and body.state == EMPTY and head.state == EMPTY else "unknown"
 

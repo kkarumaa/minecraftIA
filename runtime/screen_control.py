@@ -45,6 +45,7 @@ from uuid import uuid4
 
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
+from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_source import DesktopApi
 from runtime.screen_tracker import ScreenTracker
@@ -58,7 +59,9 @@ from minecraftia.block_break import (
     BreakResult,
     FinalReading,
     check_break,
+    held_name,
     prove_break,
+    tool_change,
 )
 from minecraftia.block_place import PlaceAbsent, PlaceRefused, PlaceSettings, held_from_hotbar, place_block
 from minecraftia.block_tools import drops_with, tool_for_block
@@ -76,12 +79,14 @@ from minecraftia.engine import (
     inventory_view,
     same_evidence,
 )
+from minecraftia.explore import scan_plan
 from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_cells, hotbar_summary, plan_hold
 from minecraftia.interactions import sleep_blocker
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
 from minecraftia.navigation import Action, angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
+from minecraftia.route import drop_clear
 from minecraftia.screen_actions import (
     Decision,
     Effect,
@@ -155,7 +160,7 @@ from minecraftia.screen_target import (
 )
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_track import track_layout
-from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, choose_mode, heading
+from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, check_rise, choose_mode, heading
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import FocusLost, IdentityConfig, Uncertain
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
@@ -194,8 +199,10 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # simulation seulement ; ``walk_segment`` (déplacement, N2) : essayé en jeu par le moteur (execution-ecran.md 10.88).
 # ``select_hotbar`` (docs/monde-barre-rapide.md, lot C) : simulation seulement.
 # ``hold_item`` (lot D) : simulation seulement, de même.
+# ``scan_area`` (lot B du déplacement, balayage du regard sur place) : simulation seulement.
+# ``inspect_block`` (docs/monde-construire.md, B7) : simulation seulement, regard et lecture réduite.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
-                      "hold_item")
+                      "hold_item", "scan_area", "inspect_block")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -207,8 +214,14 @@ SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
 SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
-                               "step_segment", "select_hotbar", "hold_item", "break_block"})
+                               "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
+                               "inspect_block"})
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
+# Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
+# durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
+SCAN_CAPABILITIES = ("scan_area",)
+SCAN_MAX_SECONDS = 90.0
+SCAN_HITS_KEPT = 200
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
 SKY_BUDGET = 15.0  # s : durée totale bornée du regard levé de ``sleep`` (lever, lire le ciel, revenir), E8.4
@@ -246,6 +259,10 @@ SESSION_QUALIFICATION = {
     "hold_item": "simulation seulement (lot D) : à qualifier en direct (key.inventory du profil, INVENTORY_SETTLE, "
                  "prise et pose de la pile entière dans l'inventaire du joueur, Échap, HOLD_CLOSE_SETTLE, identité "
                  "des objets de la barre en vue de jeu, tags des jars)",
+    "inspect_block": "simulation seulement (B7) : à qualifier en direct (rotation vers le centre de la case, lecture "
+                     "réduite distincte, portée de F3, reducedDebugInfo)",
+    "scan_area": "simulation seulement (lot B du déplacement) : à qualifier en direct (regards par look_by, lecture "
+                 "réduite après chaque regard, fluide visé, durée d'un regard)",
     "hover": "survol et lecture de Coal qualifiés en direct (vanilla 1.20.6, échelle 4, section 10.26)",
     "learn": "simulation seulement (lot ID4) : à qualifier en direct (apprentissage borné par survol)",
 }
@@ -1066,6 +1083,11 @@ class ScreenControl:
         self.walk_calibration = DEFAULT_CALIBRATION
         self._tracker = None
         self.last_walk, self.last_sweep = None, None
+        # Balayage sur place (lot B) : dernier balayage et fluides visés lus (``{case: {"id", "scan"}}``, session
+        # seulement : la carte du terrain ne porte pas de fluide).
+        self.last_scan = None
+        self.fluid_hits = {}
+        self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
         self.placing = None
@@ -1159,7 +1181,8 @@ class ScreenControl:
         offered = self.observer.capabilities
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item")
-                          else "walk" in offered if name in WALK_CAPABILITIES else "close" in offered))
+                         else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
+                         else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -1285,6 +1308,9 @@ class ScreenControl:
         if getattr(action, "label", None) == "break_block":
             self._break_request(action)  # refus avant toute entrée ; les lectures et contrôles suivent à l'appui
             return
+        if getattr(action, "label", None) == "inspect_block":
+            self._inspect_request(action, before)
+            return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._internal_request(action)  # refus avant toute entrée ; la lecture complète du lot refuse le reste
             return
@@ -1319,8 +1345,14 @@ class ScreenControl:
         if getattr(action, "label", None) == "hold_item":
             self._hold_item(action, before)
             return
+        if getattr(action, "label", None) == "inspect_block":
+            self._inspect_block(action, before)
+            return
         if getattr(action, "label", None) == "step_segment":
             self._step(action, before)
+            return
+        if getattr(action, "label", None) == "scan_area":
+            self._scan_area(action, before)
             return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
@@ -1373,6 +1405,10 @@ class ScreenControl:
         prouve ensuite l'effet par une observation distincte (``verify_observed``)."""
         self._target_request(action, before)
         limits = self.aim_limits
+        # Bloc cassable (docs/monde-recolter.md) : aucun type de station à vérifier ; ``break_block`` vérifiera
+        # l'identifiant lu par F3. La copie rendue à ``aim_at_block`` porte le type attendu, l'observation du moteur
+        # n'est pas modifiée.
+        breakable = action.kind == "breakable"
 
         def look_to(yaw, pitch):
             return self.look_by(to=(yaw, pitch))
@@ -1383,13 +1419,15 @@ class ScreenControl:
 
         def observe():
             seen.append(self.observe())
-            return seen[-1]
+            return replace(seen[-1], target_type=action.kind) if breakable else seen[-1]
         try:
             aimed = aim_at_block(action.target, action.kind, before, observe=observe, look_to=look_to,
                                  tolerance=limits.tolerance, journal=journal)
         except TargetRefused as refusal:
             if refusal.code == "target_obstructed" and seen:
                 self._learn_obstruction(seen[-1].reading)
+            if breakable:  # le motif stable en tête du message : le but ``harvest`` le lit dans la réponse du moteur
+                raise TargetRefused(refusal.code, f"{refusal.code} : {refusal}") from refusal
             raise
 
         self._journal("verification", "target", "aimed",
@@ -1428,6 +1466,31 @@ class ScreenControl:
         check_place(action.target, action.item, before, self.placing, held=self.held_item(before),
                     terrain=self.terrain, settings=self.place_settings, block_tags=self.block_tags)
         self.calibration()
+
+    def _inspect_request(self, action, before):
+        """Refus avant toute entrée de ``inspect_block`` : non qualifiée, effet en attente, ``reducedDebugInfo``,
+        réglages de souris inconnus (``screen_inspect.check_inspect``)."""
+        if "inspect_block" not in self.internal:
+            raise InputRefused("not_qualified", "Aucune exécution qualifiée pour inspect_block (ScreenControl).")
+        if (self.suspended is not None or self.batch_pending is not None or self.stack_pending is not None):
+            raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        profile = self.observer.profile
+        reduced = bool(profile.reduced_debug_info.ok and profile.reduced_debug_info.value is True)
+        check_inspect(before, reduced_debug=reduced)
+        self.calibration()
+
+    def _inspect_block(self, action, before):
+        """Une rotation gardée vers le centre de la case (``look_by``) et une lecture réduite distincte ; le résultat
+        est gardé pour le champ additif ``inspect`` (``inspect_report``)."""
+        self._inspect_request(action, before)
+        self.last_inspect_report = None
+        self.last_inspect_report = inspect_block(
+            action.target, before, look_to=lambda yaw, pitch: self.look_by(to=(yaw, pitch)), track=self._place_track,
+            journal=lambda code, detail: self._journal("decision", "inspect_block", code, detail))
+
+    def inspect_report(self):
+        """Issue de la dernière revérification (champ additif ``inspect`` de la réponse), ou ``None``."""
+        return getattr(self, "last_inspect_report", None)
 
     def _place_track(self):
         """Lecture réduite de F3 après une rotation (lignes repérées de nouveau), avec les propriétés d'état du bloc
@@ -1554,7 +1617,7 @@ class ScreenControl:
         if name == "hold_item":
             self._hold_request(action)
             return None, ()
-        if name in WALK_CAPABILITIES:
+        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -1653,6 +1716,11 @@ class ScreenControl:
             return
         if action.label == "hold_item":
             self._hold_proven(after)
+            return
+        if action.label == "scan_area":
+            scan = self.last_scan
+            if scan is None or scan.get("status") not in ("done", "partial", "interrupted"):
+                raise Uncertain("Le balayage n'a pas été mené par cette session.")
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -1811,7 +1879,9 @@ class ScreenControl:
                           "max_hold_seconds": times.max_hold, "default_hold_seconds": times.default_seconds,
                           "timing": "temps appris (médiane), sinon délai prudent fixe (aucune table de duretés)",
                           "no_progress": "un appui au délai maximal sans changement n'est jamais relancé à l'identique",
-                          "server": "stabilisation allongée ; un bloc qui réapparaît rend incertain (reverted)"}}
+                          "server": "stabilisation allongée ; un bloc qui réapparaît rend incertain (reverted)",
+                          "solo": "un bloc du même identifiant revu après le cassage (chute de sable ou de gravier) : "
+                                  "cassé, motif refilled, recassable"}}
 
     def attach_break_memory(self, store):
         """Branche les temps de cassage appris sur la mémoire du monde (``BreakTimeStore``) ; sans effet sinon."""
@@ -1847,7 +1917,8 @@ class ScreenControl:
 
     def _break_preconditions(self, action, before):
         """Lectures et contrôles de ``break_block`` avant l'appui : ``(lecture réduite de départ, durée maximale,
-        clé de mesure, objet tenu, ``drop``, source du temps)``. ``InputRefused`` sans entrée sinon."""
+        clé de mesure, ``drop``, source du temps, objet tenu lu, nom de l'objet tenu)`` (nom : identifiant, ``empty``
+        ou ``unknown``, voir ``held_name``). ``InputRefused`` sans entrée sinon."""
         target, block = tuple(action.target), action.item
         read = self._break_read(before)
         observation, f3 = read.observation, read.f3
@@ -1894,7 +1965,7 @@ class ScreenControl:
             raise InputRefused("no_progress_known", "no_progress_known : un appui aussi long n'a rien cassé sur ce "
                                "bloc avec cet objet ; aucune relance à l'identique.")
         source = self.break_times.estimate(version, block, held_id)[1]
-        return start, budget, key, drop, source, held_known
+        return start, budget, key, drop, source, held_known, held_name(held_known, held)
 
     def _break(self, action, before):
         """``break_block`` : appui maintenu de la touche « Attaquer » effective par ``hold_during`` (garde de la
@@ -1906,7 +1977,7 @@ class ScreenControl:
         self.last_break = None
         code = self._break_request(action)
         self._break_reference(action, before)
-        start, budget, key, expected, source, held_known = self._break_preconditions(action, before)
+        start, budget, key, expected, source, held_known, held = self._break_preconditions(action, before)
         target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
         state = {"monitor": None}
         if not action.collect:
@@ -1930,16 +2001,29 @@ class ScreenControl:
         released = monitor.reason if monitor is not None and monitor.reason is not None else "unknown"
         duration = report.ended_at - started
         server = self._on_server()
+        # Bloc revu après un cassage vu : en solo **prouvé** (``pause_stops_time`` vrai), c'est la chute du bloc du
+        # dessus (sable, gravier) ; sur serveur ou mode inconnu, la règle prudente ``reverted`` reste (C9, lot A).
+        solo = getattr(getattr(self.observer, "day_clock", None), "pause_stops_time", None) is True
         self._journal("input", "break_block", released, f"Appui relâché ({released}) après {duration:.2f} s.",
                       at=report.ended_at)
         self._pause(limits.settle_for(server))
+        self._break_final_hand = None
         final = self._break_final(report.ended_at)
         if monitor is None:
             raise Uncertain("break_block : aucune lecture pendant l'appui, effet non prouvé : relire sans renvoyer.")
         result = prove_break(target, block, released, final, monitor=monitor, server=server, duration=duration,
-                             timing_source=source, drop=expected, limits=limits)
+                             timing_source=source, drop=expected, refill=solo, limits=limits)
+        result = self._break_tool_change(result, held)
+        learned = self.drop_knowledge.obtained(key) if held_known else None
+        if result.drop == "expected" and learned is not None and len(learned) == 1:
+            # objet obtenu appris pour (bloc, objet tenu) : plus probable que le bloc lui-même (pierre -> pavé)
+            result = replace(result, expected_drop=next(iter(learned)))
         self.last_break = result
-        if result.status == "broken":  # la case est prouvée vide : la carte l'apprend (ramassage dans la colonne)
+        if result.reason == "refilled":  # la case est de nouveau pleine : rien n'est inscrit vide sur la carte
+            self._journal("verification", "break_block", "refilled",
+                          f"Bloc revu en {list(target)} après le cassage, en solo : chute du bloc du dessus ; case non "
+                          "inscrite vide, bloc de nouveau cassable.")
+        elif result.status == "broken":  # la case est prouvée vide : la carte l'apprend (ramassage dans la colonne)
             try:
                 self.terrain.cleared(target, time.time())
             except Uncertain:
@@ -1980,8 +2064,28 @@ class ScreenControl:
             if (after is not None and after.usable and after.target_block.ok and after.target_id.ok
                     and after.target_block.value is not None and tuple(after.target_block.value) == block):
                 target_id = after.target_id.value
+        hotbar = getattr(read, "hotbar", None)
+        self._break_final_hand = None if hotbar is None else hotbar.main_hand
         return FinalReading(screen, f3.position.value if f3.position.ok else None, f3.yaw.value if f3.yaw.ok else None,
                             f3.pitch.value if f3.pitch.ok else None, block, target_id, known)
+
+    def _break_tool_change(self, result, held):
+        """Objet tenu avant l'appui (``held``) et après (main principale de la lecture complète finale, seulement si
+        lue ``ok``) : champs additifs ``held``, ``held_after`` et ``tool_broken`` du résultat (``tool_change``).
+        Journalise un outil cassé ou un autre changement d'objet tenu (sans conclusion). L'apprentissage n'en dépend
+        pas : le temps mesuré et le contexte de l'objet obtenu restent ceux de l'objet tenu **avant** l'appui."""
+        hand = getattr(self, "_break_final_hand", None)
+        known = hand is not None and hand.ok
+        after = held_name(known, hand.value if known else None)
+        broken = tool_change(held, after)
+        if broken:
+            self._journal("verification", "break_block", "tool_broken",
+                          f"Main vide après l'appui (avant : {held}) : outil cassé probable ; temps et objet obtenu "
+                          "appris pour l'objet tenu avant l'appui.")
+        elif broken is False and after != held:
+            self._journal("verification", "break_block", "held_changed",
+                          f"Objet tenu changé pendant l'appui ({held} -> {after}) : aucune conclusion.")
+        return replace(result, held=held, held_after=after, tool_broken=broken)
 
     def _break_proven(self, action, after):
         """Effet de ``break_block`` : ``broken`` et ``not_broken`` sont des effets connus (le bloc a disparu ou est
@@ -2010,7 +2114,10 @@ class ScreenControl:
                                       action.item, expected_drop=None if result is None else result.expected_drop,
                                       duration=0.0 if result is None else result.duration,
                                       timing_source="default" if result is None else result.timing_source,
-                                      drop="unknown" if result is None else result.drop)
+                                      drop="unknown" if result is None else result.drop,
+                                      held="unknown" if result is None else result.held,
+                                      held_after="unknown" if result is None else result.held_after,
+                                      tool_broken=None if result is None else result.tool_broken)
     # -- tenir un objet (docs/monde-barre-rapide.md, lot D) -------------------------------------------------
     # Suite bornée, chaque étape prouvée par une lecture distincte avant la suivante : (a) ``plan_hold`` sur la barre
     # lue en vue de jeu ; (b) au besoin, ``key.inventory`` puis lecture garée de l'inventaire ; (c) prise et pose de la
@@ -2287,13 +2394,27 @@ class ScreenControl:
             self._sweep(heading((position[0], position[2]), end))
 
     def _step(self, action, before):
-        """``step_segment`` : marche d'un bloc vers la colonne voisine (montée par saut ou descente), regard tourné vers
-        l'arrivée par ``look_by`` puis ``ScreenWalker.step`` ; preuve par lecture complète (``prove_step``)."""
+        """``step_segment`` : marche vers la colonne voisine (montée d'un bloc par saut, ou descente de 1 à
+        ``MAX_DROP`` blocs), regard tourné vers l'arrivée par ``look_by`` puis ``ScreenWalker.step`` ; preuve par
+        lecture complète (``prove_step``). Une chute de plus d'un bloc n'est tentée que si la carte de la session la
+        prouve (``route.drop_clear`` : arrivée praticable, cases de chute vides) ; sinon refus sans entrée
+        (``drop_too_high``, ``drop_unproven``)."""
         self._internal_request(action)
         self.last_walk, self.last_sweep = None, None
         position = before.reading.position
         end = (action.target[0], action.target[2])
         rise = round(action.target[1] - position[1])
+        try:
+            check_rise(rise)
+        except Uncertain as error:
+            raise InputRefused("drop_too_high" if rise < 0 else "walk_refused", str(error)) from error
+        if rise < -1:
+            start = (math.floor(position[0]), round(position[1]), math.floor(position[2]))
+            arrival = (math.floor(action.target[0]), round(action.target[1]), math.floor(action.target[2]))
+            why = drop_clear(self.terrain, start, arrival)
+            if why is not None:
+                raise InputRefused("drop_too_high" if why == "drop_too_high" else "drop_unproven",
+                                   f"{why}: chute de {-rise} blocs non prouvée par la carte.")
         look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH))
         if look.status != "aligned":
             if look.impulses == 0:
@@ -2346,6 +2467,86 @@ class ScreenControl:
                            "seconds": round(time.monotonic() - started, 3)}
         self._journal("verification", "walk_segment", "sweep",
                       f"Balayage à l'arrêt : {looks} regards, {cells} cases observées ({why}).")
+
+    def _scan_area(self, action, before):
+        """``scan_area`` : regard tourné vers chaque direction du plan (``explore.scan_plan`` depuis le lacet lu), par
+        ``look_by`` (même circuit que ``target``), puis une lecture réduite (sonde intégrée à la carte du terrain) et le
+        fluide visé de la lecture complète qui a prouvé le regard (``F3Reading.target_fluid``, jamais deviné). Aucune
+        touche de marche ; le monde n'est pas modifié. Un regard non prouvé ou la borne de durée arrête le balayage
+        proprement (``partial``) ; un arrêt d'urgence ou une perte de focus (``InputAborted``) remonte après
+        journalisation (``interrupted``)."""
+        self._internal_request(action)
+        self.scans += 1
+        number = self.scans
+        plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
+        started = time.monotonic()
+        state = {"scan": number, "status": "running", "step": action.quantity, "band": action.kind,
+                 "planned": len(plan), "looks": 0, "reads": 0, "cells": 0, "blocks": {}, "fluids": [],
+                 "reason": "done"}
+        self.last_scan = state
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+
+        def stop(status, reason):
+            state["status"], state["reason"] = status, reason
+
+        try:
+            for yaw, pitch in plan:
+                if time.monotonic() - started > SCAN_MAX_SECONDS:
+                    stop("partial", "time_bound")
+                    break
+                try:
+                    look = self.look_by(to=(yaw, pitch))
+                except InputAborted:
+                    raise
+                except (InputRefused, Uncertain) as error:
+                    stop("partial", f"look: {error}")
+                    break
+                if look.status != "aligned":
+                    stop("partial", f"look_{look.status}")
+                    break
+                state["looks"] += 1
+                self._scan_fluid(state, number)
+                self._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
+                try:
+                    reading = self._tracker.read()
+                except Uncertain:
+                    continue  # une sonde illisible ou incohérente n'apprend rien
+                state["reads"] += 1
+                if not reading.usable:
+                    continue
+                try:
+                    state["cells"] += len(self.terrain.record(reading, time.time(), eye_height=STANDING_EYE))
+                except Uncertain:
+                    continue
+                target, block = reading.target_block, reading.target_id
+                if target.ok and target.value is not None and block.ok and block.value:
+                    seen = state["blocks"]
+                    if len(seen) < SCAN_HITS_KEPT:
+                        seen.setdefault(block.value, []).append(list(target.value))
+            else:
+                stop("done", "done")
+        except InputAborted as error:
+            stop("interrupted", error.code)
+            raise
+        finally:
+            state["seconds"] = round(time.monotonic() - started, 3)
+            self._journal("verification", "scan_area", state["reason"],
+                          f"Balayage {state['status']} : {state['looks']} regards sur {state['planned']}, "
+                          f"{state['cells']} cases observées, {sum(len(v) for v in state['blocks'].values())} "
+                          f"blocs et {len(state['fluids'])} fluides vus.")
+
+    def _scan_fluid(self, state, number):
+        """Fluide visé lu sur la lecture complète qui a prouvé le dernier regard (``observer.last_read.f3``), seulement
+        s'il est validé (ligne lue, identifiant lu, case sur le rayon) : jamais « aucun fluide »."""
+        read = getattr(self.observer, "last_read", None)
+        fluid = getattr(getattr(read, "f3", None), "target_fluid", None)
+        if fluid is None or not fluid.ok or fluid.value is None:
+            return
+        cell, identifier = fluid.value
+        self.fluid_hits[tuple(cell)] = {"id": identifier, "scan": number}
+        if len(state["fluids"]) < SCAN_HITS_KEPT:
+            state["fluids"].append({"block": list(cell), "id": identifier})
 
     def read_smelt_status(self):
         """Lecture seule demandée par ``Engine.query`` : ``smelt_status`` en dictionnaire."""

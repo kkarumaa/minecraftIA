@@ -324,7 +324,7 @@ class SimGoalEnv(ScreenGoalEnv):
         return Inventory(sim.station[0], (), tuple(sim.player))
 
 
-def test_config():
+def find_config():
     config = Config.load(ROOT / "config.example.json")
     return dataclasses.replace(config, crafting_tables=(TABLE,), furnaces=(FURNACE,))
 
@@ -334,7 +334,7 @@ class Rig:
     sur les mêmes ``sim`` et ``database`` représente un redémarrage du serveur (le jeu, lui, continue)."""
 
     def __init__(self, database, clock, sim=None, *, config=None, **world):
-        self.config = config or test_config()
+        self.config = config or find_config()
         self.clock = clock
         self.sim = sim if sim is not None else StationSimulation(self.config, clock, **world)
         self.engine = Engine(self.config, self.sim)
@@ -348,3 +348,41 @@ class Rig:
 
 def json_request(op, **fields):
     return json.dumps({"version": 1, "op": op, **fields}) + "\n"
+
+
+class FindSimulation(StationSimulation):
+    """Lot B du déplacement : ``StationSimulation`` étendue d'un monde en voxels (``explore_fixtures.VoxelWorld``), de
+    la carte du terrain de la session et de la capacité interne ``scan_area`` (balayage simulé par lancer de rayon,
+    comme ``ScreenControl._scan_area`` : sondes sur la carte, fluides visés dans ``fluid_hits``) ; ``block_tags`` lit
+    les tags simulés ``tags`` (``{tag: ensemble d'identifiants}``)."""
+
+    internal_capabilities = StationSimulation.internal_capabilities + ("scan_area",)
+    internal = frozenset(internal_capabilities)
+
+    def __init__(self, config, clock, *, voxels=None, tags=None, **world):
+        from explore_fixtures import VoxelWorld
+        from minecraftia.terrain import TerrainMap
+
+        super().__init__(config, clock, **world)
+        self.voxels = voxels if voxels is not None else VoxelWorld().ground()
+        self.tags = dict(tags or {})
+        self.terrain = TerrainMap()
+        self.fluid_hits, self.last_scan, self.scans = {}, None, 0
+
+    def block_tags(self, block, tag):
+        members = self.tags.get(tag)
+        return None if members is None else block in members
+
+    def internal_action(self, action):
+        if action.label != "scan_area":
+            return super().internal_action(action)
+        from explore_fixtures import scan_duration, scan_into
+
+        self.scans += 1
+        looks, yaw, pitch, _ = scan_into(self.voxels, self.terrain, self.fluid_hits, self.reading.position,
+                                         self.reading.yaw, step=action.quantity, band=action.kind,
+                                         at=self.clock.now, number=self.scans)
+        self.clock.advance(scan_duration(looks))
+        self.reading = replace(self.reading, yaw=yaw, pitch=pitch)
+        self.last_scan = {"scan": self.scans, "status": "done", "looks": looks}
+        self.last_batch = Batch("scan_area", "done", data={"looks": looks})

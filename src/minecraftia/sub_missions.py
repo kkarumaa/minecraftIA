@@ -33,10 +33,12 @@ from .collect_drops import CollectDropsGoal, CollectSettings
 from .collect_run import CollectRun, announce_collect
 from .crafting_plan import PlanTooLarge, bill_of_materials
 from .engine import ITEM, Stopped
+from .explore import FindGoal, announce_find
 from .goals import (
     ASYNC_POLL,
     CHOICE_ALLOWANCE,
     DEFAULT_MAX_ACTIONS,
+    FindRun,
     GoalRun,
     SmeltGoal,
     agent_choice_decider,
@@ -44,6 +46,8 @@ from .goals import (
     goal_budget,
     parse_goal,
 )
+from .harvest import HarvestGoal
+from .harvest_run import HarvestRun, announce_harvest
 from .memory import SUB_MISSION_FINAL, SUB_MISSION_STATES
 from .place_plan import PlaceBlocksGoal, PlacePlanRun, announce_place, placed_from_record
 from .smelting import job_snapshot
@@ -178,7 +182,9 @@ class SubMissionMixin:
         previous = self.replay(request_id, request)
         if previous is not None:  # rejeu d'une réponse perdue : le suivi courant, rien n'est relancé
             return self.request_status(request_id)
-        night = self.mission(mission_id)["mission"].get("night")  # préférence lue au moment du ``delegate``
+        # préférence lue au moment du ``delegate`` ; sans mission (ramassage enchaîné à un ``execute`` direct,
+        # décision du joueur du 2026-12-18 : casser puis ramasser relève de l'agent local), aucune préférence
+        night = None if mission_id is None else self.mission(mission_id)["mission"].get("night")
         if self.active is not None:
             raise self.refusal("delegate")
         if self.goal_env_factory is None:
@@ -199,6 +205,23 @@ class SubMissionMixin:
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         if isinstance(parsed, PlaceBlocksGoal):  # plan de poses : ni livre de recettes, ni choix
             return self.delegate_place_plan(mission_id, request_id, request, goal, parsed)
+        if isinstance(parsed, HarvestGoal):  # récolte (docs/monde-recolter.md) : ni livre, ni choix, ni heure
+            settings = self.collect_settings or CollectSettings()
+            env = self.goal_env_factory(self.goal_performer)
+            if getattr(env, "breaking", None) is None:
+                raise GoalRefused("harvest : la session n'autorise aucun cassage (clé breaking absente).",
+                                  "breaking_not_permitted")
+            announce = announce_harvest(parsed, settings)
+            run = HarvestRun(parsed, env, settings=settings,
+                             max_actions=max(DEFAULT_MAX_ACTIONS, announce["actions_bound"]),
+                             max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, FindGoal):  # recherche d'une ressource (lot B du déplacement) : ni recettes ni choix
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_find(parsed)
+            run = FindRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS,
+                          max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         snapshot = remaining_cook = None
         if isinstance(parsed, SmeltGoal) and parsed.resume is not None:
             snapshot = self.resume_snapshot(parsed.resume)
@@ -338,7 +361,8 @@ class SubMissionMixin:
             result = record.get("result") or {}
         step = {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
                 "reason": result.get("reason", ""), "code": result.get("code", "")}
-        for key in ("place", "hotbar"):  # champs additifs du moteur (pose, refus structuré de la barre) s'ils existent
+        # Champs additifs du moteur s'ils existent : pose, refus structuré de la barre, cassage (``harvest``).
+        for key in ("place", "hotbar", "break"):
             if isinstance(result.get(key), dict):
                 step[key] = result[key]
         if isinstance(result.get("detail_code"), str):  # motif précis d'un refus du moteur (ajout)

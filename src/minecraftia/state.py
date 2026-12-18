@@ -247,6 +247,31 @@ def load_pause_stops_time(path):
     return parse_pause_stops_time(data)
 
 
+def parse_start_anywhere(data):
+    """Valide la clé facultative ``start_anywhere`` (DP7 du déplacement, docs/deplacement.md) : ``true`` permet de
+    démarrer en vue de jeu à toute position lue dans la zone (avec la marge de déplacement), l'origine restant le
+    centre du rayon ; absente ou ``false`` : le démarrage exige l'origine (comportement historique)."""
+    value = data.get("start_anywhere", False)
+    if type(value) is not bool:
+        raise Uncertain("start_anywhere doit être un booléen (true : démarrage à toute position lue dans la zone).")
+    return value
+
+
+def start_anywhere(config):
+    """Vrai si la configuration permet de démarrer hors de l'origine (DP7). Attribut hors des champs de ``Config`` :
+    ``asdict(config)`` (contexte de la manageuse, réconciliation des requêtes en attente) ne change pas. Une copie
+    par ``dataclasses.replace`` ne le garde pas (retour au comportement historique, plus strict)."""
+    return getattr(config, "_start_anywhere", False) is True
+
+
+def allow_start_anywhere(config, value=True):
+    """Pose l'option DP7 sur ``config`` (chargement, tests) et rend ``config``."""
+    if type(value) is not bool:
+        raise Uncertain("start_anywhere doit être un booléen.")
+    object.__setattr__(config, "_start_anywhere", value)
+    return config
+
+
 def _parse_breaking(data, zone, crafting_tables, furnaces, chests, bed):
     """``BreakPermissions`` de la clé facultative ``breaking`` (``None`` si absente). Import tardif : ``block_break``
     importe ce module. Les stations (coffres, lit, établis, fours) ne sont jamais cassables."""
@@ -350,7 +375,10 @@ class Config:
         from .collect_drops import parse_collect_drops
 
         parse_collect_drops(data)
-        return cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
+        # Et ``start_anywhere`` (DP7) : validée ici, portée hors des champs (``asdict(config)`` inchangé, dette E8.1).
+        anywhere = parse_start_anywhere(data)
+        config = cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)
+        return allow_start_anywhere(config, anywhere) if anywhere else config
 
 
 @dataclass(frozen=True)
