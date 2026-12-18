@@ -16,6 +16,7 @@ from .state import Reading, Uncertain, vector
 
 if TYPE_CHECKING:
     from .hotbar import HotbarReading
+    from .screen_vitals import VitalsReading
 
 DIMENSION = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 DAY_LENGTH = 24000
@@ -182,6 +183,9 @@ class WorldReading:
     # Lecture de la barre rapide (lot B de docs/monde-barre-rapide.md) ; None hors vue de jeu. Interne : exclue de
     # ``jsonable`` et de ``to_engine`` tant que le protocole ne l'expose pas.
     hotbar: "HotbarReading | None" = None
+    # Barres de survie (lot A de docs/monde-survie.md) ; None hors vue de jeu ou sans sprites. Interne : exclue de
+    # ``jsonable`` ; ``to_engine`` n'en publie que la forme additive ``metadata["vitals"]``.
+    vitals: "VitalsReading | None" = None
 
 
 @dataclass(frozen=True)
@@ -338,6 +342,13 @@ class ScreenObservation:
             "open_chest_partner": open_partner,
             "provenance": {name: [item.source.value, item.confidence] for name, item in sorted(used.items())},
         }
+        if interface is Interface.WORLD and world.vitals is not None:
+            # Barres de survie (lot A, additif v1) : présente seulement en vue de jeu quand au moins une barre est lue.
+            from .screen_vitals import vitals_dict  # import local : screen_vitals dépend de ce module
+
+            vitals = vitals_dict(world.vitals)
+            if vitals is not None:
+                metadata["vitals"] = vitals
         return Observation(session_id=self.session_id, tick=self.seq, reading=reading,
                            captured_at=self.captured_at, size=(width, height), target_type=target_type,
                            open_chest=open_chest, chest_slots=chest, player_slots=player,
@@ -558,7 +569,7 @@ def jsonable(value):
         # ``Field.candidates`` (lot ID3) n'apparaît que renseigné : la forme des lectures existantes ne change pas.
         return {f.name: jsonable(getattr(value, f.name)) for f in fields(value)
                 if not (f.name == "candidates" and isinstance(value, Field) and value.candidates is None)
-                and not (f.name == "hotbar" and isinstance(value, WorldReading))}
+                and not (f.name in ("hotbar", "vitals") and isinstance(value, WorldReading))}
     if isinstance(value, dict):
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

@@ -187,12 +187,21 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
     placing = load_placing(args.config, config.zone, stations)
     if placing is not None:  # absente : ``ScreenControl.placing`` reste ``None`` (capacité non offerte)
         control.placing = placing
+    # Survie (docs/monde-survie.md S5, S8) : permission ``fighting`` (absente : ``attack_entity`` non offert) et seuils
+    # ``survival`` des sous-missions (défauts si la clé manque), repris par ``Engine`` à sa création.
+    from minecraftia.state import load_fighting, load_survival
+
+    fighting = load_fighting(args.config)
+    if fighting is not None:
+        control.fighting = fighting
+    survival = load_survival(args.config)  # validée même quand le contrôleur de test ne la garde pas
     # E8.5 lot 1 : capacités internes de sous-mission (craft, smelt, collect) et livre de recettes de la session, lu
     # à la première utilisation (même source que la commande ``craft`` de ``screen-session``). Jamais au catalogue de la
     # manageuse : ``Engine.propose`` ne les accepte qu'avec ``internal=True``, que le protocole ne passe pas.
     if hasattr(control, "internal"):  # un contrôleur de test minimal n'a pas ces attributs
         control.internal = frozenset(INTERNAL_QUALIFIED)
         control.recipe_book = lambda: session_recipe_book(args.config, control)
+        control.survival_limits = survival
     return control, config, hwnd, reports
 
 

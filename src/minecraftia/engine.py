@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from .interactions import near, plan, verify
 from .navigation import ORIGIN_ERROR, POSITION_ERROR, Action, bed_distance, check_state, verify_motion
 from .state import FocusLost, Reading, Uncertain, start_anywhere, vector
+from .survival import SurvivalLimits, damage_between
 from .terrain import MAX_DROP, MIN_SEGMENT, PROBE_RANGE, STANDING_EYE, direction, floor_level, same_floor, traversed
 from .transaction import transact
 
@@ -140,7 +141,16 @@ INTERNAL_RULES = {
     # lecture réduite de F3. Aucune modification du monde ; résultat dans le champ additif ``inspect``.
     "inspect_block": ("Regarder le centre d'une case et la relire (lecture réduite de F3) : bloc plein et son "
                       "identifiant, case vide ou masquée. Ne modifie pas le monde.", {"target": BLOCK}),
+    # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
+    # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
+    "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
+        "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
+    "attack_entity": ("Frapper une fois l'entité visée, autorisée par la session (un seul clic court).", {
+        "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
 }
+# Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
+GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
+                      "attack_entity")
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
 WALK_ZONE_MARGIN = 0.5
@@ -186,6 +196,17 @@ INTERNAL_EVIDENCE = {
     "scan_area": ("Vue de jeu, position et angles lus, regard calibré ; nombre de regards borné (MAX_SCAN_LOOKS).",
                   "Lecture distincte : vue de jeu, joueur immobile (position inchangée) ; balayage journalisé par le "
                   "backend (regards, cases, blocs et fluides vus) ; un regard non prouvé arrête le balayage."),
+    "eat": ("Vue de jeu prouvée, faim lue sous 20, aliment de la liste prudente tenu en main principale (sinon "
+            "hold_item d'abord), key.use du profil résolu.",
+            "Lecture distincte après le maintien : faim lue en hausse et quantité tenue réduite de un (confirmé) ; "
+            "les deux inchangées prouvées : échec (failed, action_failed, rien en attente) ; sinon incertain. Détail "
+            "dans le champ « eat »."),
+    "attack_entity": ("Permission fighting de la session, vue de jeu prouvée, F3 complet (pas de reducedDebugInfo), "
+                      "entité visée lue sur F3 égale à entity, autorisée (jamais joueur, villageois, golem, animal "
+                      "apprivoisable).",
+                      "Un seul clic court de key.attack, puis lecture distincte : gone (plus visée), still_targeted ou "
+                      "uncertain, dans le champ « attack » ; ni dégâts ni mort prouvables, rien en attente, aucune "
+                      "relance automatique."),
 }
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
@@ -614,6 +635,10 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return Action("select_hotbar", quantity=args["slot"], seconds=0.0)
     if name == "inspect_block":
         return plan_inspect_block(config, reading, args["target"])
+    if name in ("eat", "attack_entity"):
+        if reading.screen != "jeu":
+            raise Uncertain("not_game_view : manger ou frapper exige la vue de jeu prouvée (aucun menu).")
+        return Action(name, item=args.get("item", args.get("entity")), seconds=0.0)
     if name == "hold_item":
         if reading.screen != "jeu":
             raise Uncertain("Tenir un objet exige la vue de jeu prouvée (aucun menu).")
@@ -794,6 +819,12 @@ def verify_observed(config, before, after, action):
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
+    elif action.label in ("eat", "attack_entity"):
+        # Ni le repas ni le clic ne déplacent le joueur : vue de jeu, position et caméra stables ; l'effet est jugé par
+        # le backend (``effect_proven``). Un recul (coup reçu) rend la preuve incertaine.
+        verify_motion(config, old, new, action)
+        if new.screen != "jeu":
+            raise Uncertain("La vue de jeu n'est plus prouvée après le repas ou le clic.")
     elif action.label == "hold_item":
         # L'inventaire éventuellement ouvert est refermé : vue de jeu, position inchangée ; la case choisie et l'objet
         # tenu sont prouvés par le backend (``effect_proven``).
@@ -854,11 +885,16 @@ class Engine:
         self.mission_checkpoints = {}
         self.opened = None  # ``(type, bloc)`` de l'établi ou du four ouvert **par le moteur** (E8.5 lot 1)
         self._proposed = None  # action de la proposition en cours, pour suivre ``opened``
+        # Survie (docs/monde-survie.md) : seuils de la session (``SurvivalLimits`` lus par ``state.load_survival`` ;
+        # ``None`` : valeurs par défaut) et baisse de santé du dernier ``propose`` (S6), lue par les sous-missions.
+        limits = getattr(backend, "survival_limits", None)  # posé par ``prepare_screen_control`` (clé ``survival``)
+        self.survival = limits if isinstance(limits, SurvivalLimits) else None
+        self.last_damage = None
 
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
         n'existent que pour lui) ; le catalogue de la manageuse n'en passe jamais."""
-        if name in ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block"):
+        if name in GAME_VIEW_INTERNAL:
             return internal and name in getattr(self.backend, "internal_capabilities", ())
         if name in INTERNAL_RULES or name in INTERNAL_READS:
             offered = getattr(self.backend, "internal_capabilities", ())
@@ -900,6 +936,9 @@ class Engine:
                                   if name == "hold_item"
                                   else "Relire sans rotation ; aucun effet sur le monde, jamais de renvoi."
                                   if name == "inspect_block"
+                                  else "Relire la faim et l'objet tenu ; jamais de renvoi." if name == "eat"
+                                  else "Rien en attente : relire l'entité visée ; jamais de relance automatique."
+                                  if name == "attack_entity"
                                   else "Relire sans clic l'effet du lot ; jamais de renvoi."),
                     "qualification": getattr(self.backend, "qualification", "backend_declared"),
                     "parameters": {"type": "object", "properties": specs,
@@ -1056,7 +1095,16 @@ class Engine:
             if self.pending is None:
                 self._leftover_seen = False
 
+    def _damage_taken(self):
+        """Baisse de santé lue entre la lecture qui précède l'action (``pending``) et celle qui la confirme
+        (``latest``), constantes connues des deux côtés (S6), ou ``None``."""
+        if self.pending is None or self.latest is None:
+            return None
+        return damage_between(self.pending[0], self.latest)
+
     def _propose(self, name, args, observation, *, before_execute=None, internal=False):
+        self.last_damage = None
+
         def authorize():
             if self.pending is not None:
                 raise Uncertain("Réconcilier l’effet incertain avant toute autre action.")
@@ -1128,10 +1176,23 @@ class Engine:
             inspected = getattr(self.backend, "inspect_report", None)
             if ran and ran[0].label == "inspect_block" and inspected is not None and (found := inspected()) is not None:
                 result = {**result, "inspect": found}  # champ additif : issue de la revérification (B7)
+            for label, key in (("eat", "eat"), ("attack_entity", "attack")):  # comptes rendus additifs (survie)
+                survived = getattr(self.backend, f"{key}_report", None)
+                if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
+                    result = {**result, key: found}
             return result
 
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
         if outcome.status == "confirmed":
+            damage = self._damage_taken()
+            if damage is not None:
+                # S6 : un dégât pendant l'action rend l'effet incertain ; il reste en attente et ``reconcile`` le
+                # prouve par relecture seule (sans regarder la santé). Jamais de renvoi.
+                self.last_damage = damage
+                drop = f"{damage['health_before']} -> {damage['health_after']} points"
+                return finish({"status": "uncertain", "code": "effect_unverified", "damage": damage,
+                               "reason": f"damage_taken : santé lue en baisse pendant l'action ({drop}) ; effet à "
+                                         "réconcilier, aucun renvoi."})
             self.pending = None
             if self._proposed is not None:
                 self._track_opened(self._proposed)
@@ -1185,4 +1246,8 @@ class Engine:
         report = getattr(self.backend, "break_report", None)
         if action.label == "break_block" and report is not None and (found := report()) is not None:
             result = with_break(result, found)  # champ additif : résultat du cassage réconcilié par relecture
+        for label, key in (("eat", "eat"), ("attack_entity", "attack")):  # comptes rendus additifs (survie)
+            survived = getattr(self.backend, f"{key}_report", None)
+            if action.label == label and survived is not None and (found := survived()) is not None:
+                result = {**result, key: found}
         return result

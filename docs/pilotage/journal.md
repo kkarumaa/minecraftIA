@@ -29,6 +29,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Procédure 10.103 à jouer sur `main` ; formes partielles et couleur de `true` à mesurer ; écart constaté : le schéma MCP ne listait pas `collect_drops` (corrigé par le chantier cassage dans `main`).
 - **Passation** — Jouer 10.103 avec l'accord du joueur, en commençant par l'apprentissage du dessin de la bûche (une ouverture de l'inventaire).
 
+## 2026-12-18 — Chantier « Survie » (E11) : conception et réalisation en simulation
+
+- **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier « Survie », lancé par la session de pilotage avec quatre autres chantiers ; deux lots délégués (Opus, même copie de travail, fichiers disjoints).
+- **Objectif de la session** — Livrer sans Minecraft ce que le moteur et la manageuse doivent savoir de la survie (monde neuf hors Paisible).
+- **Réalisé** — Conception [monde-survie.md](../monde-survie.md) (S1–S10, QS1–QS7). Lot A : `screen_vitals.py` (santé, faim, air, armure par sprites du jar), `ReaderConfig.vitals`, `WorldReading.vitals`, `metadata.vitals`, `context.observation.vitals`, chargement dans `runtime/screen_observer.py`. Lot B : `survival.py`, clés `survival`/`fighting` (`state.load_survival`, `load_fighting`), F3 `target_entity`, dégât ⇒ `uncertain` + `damage` (`Engine`), garde des buts et de `delegate_steps`, `eat` et `attack_entity` internes (`ScreenControl`). Intégration : `scripts/mc.py` pose `fighting` et `survival_limits`, repris par `Engine` ; README (section Survie).
+- **Vérifications** — Simulation seulement : sur `de508fe`, pytest 3175 réussis ; après fusion de `main` (`de00ac1` puis `c62b87a` : déplacement, constructions, cassage ; conflits résolus en gardant les deux côtés, `F3Reading.target_fluid` gardé en dernier champ), ruff propre, pytest 3443 réussis (23 ignorés, 1 échec propre au worktree : `test_client_profile`), compileall et pip check OK, `git diff --check` propre. Aucun essai en jeu (consigne du chantier).
+- **Décisions** — Décisions techniques S1–S10 (etat.md) ; ajouts à valider (QS5).
+- **Non terminé / blocages** — Essais en jeu à faire sur `main` dans un monde en Facile (QS1) ; `hostile_targeted`, fuite, passage au catalogue v1 ; dette consignée dans etat.md.
+- **Passation** — Faire trancher QS1–QS7, puis jouer la procédure d'essai de monde-survie.md.
+
 ## 2026-12-18 — Chantier « Casser, outils et récolte » (E10)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet du chantier ; deux lots délégués (Opus, worktrees) : A (outil cassé, sable et gravier, blocs de début de partie), B (but `harvest`).

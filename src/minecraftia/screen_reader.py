@@ -86,6 +86,7 @@ from .screen_pixels import spread_exceeds
 from .screen_policy import ClickConfirmation, ClickTarget, ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile
 from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
+from .screen_vitals import VitalsSprites, read_vitals
 from .state import Uncertain
 
 if TYPE_CHECKING:
@@ -205,9 +206,12 @@ class ReaderConfig:
     phase: PhaseSource | None = None  # cas simulés ; par défaut le ciel et le compteur sont recoupés
     max_open_gap: float = 5.0  # s entre le dernier regard sur le coffre et l'ouverture de son menu
     max_speed: float = 100.0  # blocs/s : au-delà, saut de position (téléportation) et nouvelle époque
+    # Sprites des barres de survie (lot A, docs/monde-survie.md) ; None : santé, faim, air et armure non lus.
+    vitals: VitalsSprites | None = None
 
     def __post_init__(self):
         if (not isinstance(self.font, GlyphFont) or not isinstance(self.policy, ScreenPolicy)
+                or self.vitals is not None and not isinstance(self.vitals, VitalsSprites)
                 or self.phase is not None and not callable(self.phase)
                 or type(self.max_open_gap) not in (int, float) or self.max_open_gap <= 0
                 or type(self.max_speed) not in (int, float) or self.max_speed <= 0):
@@ -673,8 +677,16 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
 
     # -- monde : F3, immobilité, barre rapide, phase ---------------------------------------------------
     stationary = stationary_field(f3_first, f3_last, first, last)
-    hud = hotbar = None
+    hud = hotbar = vitals = None
     if kind is Interface.WORLD and scale is not None:
+        if config.vitals is not None and len(config.vitals):
+            # Barres de survie (lot A) : lecture additive, ses problèmes restent dans ``vitals`` (jamais bloquants,
+            # aucun autre champ modifié) ; une erreur inattendue la rend simplement absente.
+            try:
+                vitals = read_vitals(last.frame, scale, captured_at=last.captured_at, sprites=config.vitals,
+                                     ink=(config.f3_style.color,))
+            except (Uncertain, ValueError):
+                vitals = None
         hud = read_hud(last.frame, scale, captured_at=last.captured_at, style=config.hud,
                        ink=(config.f3_style.color,))
         problems.extend(hud.problems)
@@ -731,7 +743,7 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     world = WorldReading(position=f3_last.position, yaw=f3_last.yaw, pitch=f3_last.pitch,
                          dimension=f3_last.dimension, target_block=f3_last.target_block,
                          target_type=f3_last.target_type, stationary=stationary, empty_hands=hands, phase=phase,
-                         day_tick=day_tick, target_chest_partner=partner, hotbar=hotbar)
+                         day_tick=day_tick, target_chest_partner=partner, hotbar=hotbar, vitals=vitals)
     observation = ScreenObservation(
         session_id=session_id, seq=last.seq, captured_at=first.captured_at,
         window=last.window, profile_fingerprint=profile.fingerprint, world=world, menu=menu,

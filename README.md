@@ -243,6 +243,17 @@ Aucune entrée n’est renvoyée automatiquement. Un effet absent, ambigu ou une
 
 **Récolter une série de blocs (simulation seulement).** Avec la même clé `breaking`, `delegate` accepte le but additif `{"kind": "harvest", "at": [x, y, z], "block": "minecraft:oak_log", "shape": "column" | "connected", "max_blocks": 8, "collect": true, "tool": true}` : un tronc (`column`, le bloc puis ceux du dessus tant que l’identifiant est le même) ou des blocs voisins (`connected`, voisins à 6 faces, du plus proche de l’œil au plus loin), au plus `max_blocks` (32 au plus), chacun visé puis cassé et prouvé un par un, sans déplacement ; un seul ramassage final prouve le gain de toute la série. La capacité `target` vise alors aussi un bloc cassable autorisé (sans la clé, rien ne change). Sans la clé, le but est refusé (`breaking_not_permitted`). Conception, décisions et mesures à faire en jeu : [docs/monde-recolter.md](docs/monde-recolter.md).
 
+## Survie : santé, faim, manger, frapper (simulation)
+
+**Simulation seulement : aucune entrée n’a encore été envoyée à Minecraft pour ces capacités.** En vue de jeu, la santé, la faim, l’air et l’armure sont lus en points (2 par cœur ou cuisse) par gabarits des sprites du client, et publiés par ajouts : `metadata.vitals` de l’observation et `context.observation.vitals` (dernière lecture et son âge). Une valeur douteuse reste inconnue (`null`), jamais devinée. Deux clés facultatives, validées au chargement et hors de `asdict(config)` :
+
+```json
+{"survival": {"min_health": 12, "min_food": 6},
+ "fighting": {"entities": ["minecraft:zombie", "minecraft:skeleton"], "deny": []}}
+```
+
+`survival` (défauts ci-dessus si absente) : sous ces seuils, une sous-mission rend la main (`low_health`, `low_food`) ; une baisse de santé pendant une action rend l’effet incertain (champ `damage`, motif `damage_taken`), à réconcilier sans renvoi. `fighting` (défaut : absente, aucun coup possible) : entités qu’`attack_entity` peut frapper d’**un seul clic** quand F3 les affiche visées (« Targeted Entity », absent avec `reducedDebugInfo`) ; joueurs, villageois, golems et animaux apprivoisables ne le sont jamais. `eat` et `attack_entity` sont des capacités internes des sous-missions. Conception, questions et procédure d’essai : [docs/monde-survie.md](docs/monde-survie.md).
+
 ## Abandonner une attente (`abandon`, réservé au joueur)
 
 Une requête restée incertaine (par exemple `open` émis puis processus terminé) bloque toute action du monde de mémoire tant que `request_reconcile` ne prouve pas l’effet dans la même fenêtre. Quand la fenêtre a disparu, le blocage serait définitif : le joueur peut alors **abandonner l’attente** depuis un terminal, jamais la manageuse.
