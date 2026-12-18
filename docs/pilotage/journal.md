@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-18 — Essai en jeu du ramassage de toutes les colonnes de chute
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`bab8367`), à la demande du joueur, après son abandon de l'attente `pb-220814#7`.
+- **Objectif de la session** — Rejouer en jeu la rangée de 5 bûches et l'arbre de 6 bûches avec le nouveau ramassage.
+- **Réalisé** — Aucun changement de code. Résultats dans [execution-ecran.md](../execution-ecran.md) (10.102, étape 12).
+- **Vérifications** — **Minecraft 1.20.6 vanilla, solo** : rangée de 5 bûches en `connected` : 5 sur 5, 5 appuis, gain prouvé 5 et appris, 3 colonnes de chute visitées puis la dernière sautée par l'indice ; la bulle de recette n'a plus arrêté la série. Arbre de 6 bûches : 6 cassées, gain 5, la sixième roulée à 5 blocs du tronc. Monde restauré (IDENTIQUE), Minecraft fermé, aucune attente en mémoire.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Une bûche roulée au-delà des 8 colonnes voisines reste au sol.
+- **Passation** — Écarts restants dans etat.md (sol visé sous un bloc cassé, bûche roulée loin, feuille gênante et hors de portée à jouer).
+
 ## 2026-12-18 — Récolte : ramassage de toutes les colonnes de chute ; cible masquée par une bulle
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`79ad1a2`), à la demande du joueur.
