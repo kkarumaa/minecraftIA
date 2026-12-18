@@ -263,13 +263,17 @@ class CollectRun(GoalRun):
             return None
 
     def _column_safe(self):
-        """La colonne du bloc d'origine est-elle **prouvée** sûre (bloc lu vide, sol plein dessous, dans la zone) ?
-        Inconnu, trou, eau, bloc plein : non, et le comportement d'avant (boîte de ramassage) reste."""
+        """Le bloc d'origine est-il **prouvé vide** (cassage confirmé ou lecture) et sa colonne ni obstruée ni sans sol
+        connu (``classify`` ni « blocked » ni « hole »), dans la zone ? Un sol ou une tête non observés (``unknown``)
+        sont admis : la marche se fait alors accroupie (``walk_segment``, retenue au bord) et refuse un trou ou un
+        obstacle connus. Bloc inconnu ou plein, trou, eau : non, et le comportement d'avant reste."""
         terrain = getattr(self.env, "terrain", None)
         if terrain is None:
             return False
         try:
-            return terrain.classify(self.goal.at) == "walkable" and self._in_zone(self.goal.at)
+            cell = terrain.get(self.goal.at)
+            return (cell is not None and cell.state == "empty" and cell.contradictions == 0
+                    and terrain.classify(self.goal.at) not in ("blocked", "hole") and self._in_zone(self.goal.at))
         except (Uncertain, AttributeError, TypeError):
             return False
 
@@ -444,8 +448,8 @@ class CollectRun(GoalRun):
         return now() if callable(now) else 0.0
 
     def _candidates(self, feet):
-        """Colonnes voisines sûres non visitées (carte : « walkable » à la hauteur du bloc ; zone de la session),
-        la plus proche d'abord, à égalité l'ordre fixe de ``search_columns``."""
+        """Colonnes voisines non visitées ni « blocked » ni « hole » sur la carte (donc « walkable » ou « unknown » : la
+        marche s'y fait accroupie), à la hauteur du bloc et dans la zone de la session, la plus proche d'abord, à égalité l'ordre fixe de ``search_columns``."""
         at, terrain = self.goal.at, self.env.terrain
         seen = {tuple(entry["column"]) for entry in self.searched}
         ordered = []
@@ -453,7 +457,7 @@ class CollectRun(GoalRun):
             if (x, z) in seen:
                 continue
             block = (x, at[1], z)
-            if terrain.classify(block) != "walkable" or not self._in_zone(block):
+            if terrain.classify(block) in ("blocked", "hole") or not self._in_zone(block):
                 continue
             ordered.append((math.hypot(feet[0] - (x + 0.5), feet[2] - (z + 0.5)), rank, [x, z]))
         return [column for _, _, column in sorted(ordered)]
@@ -524,8 +528,10 @@ class CollectRun(GoalRun):
             self.act(name, {"to": to})
         except _Stop as stop:
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
-                self.searched.append({"column": list(target), "reached": False})
-                return self._end_search("move_refused")
+                # Déplacement refusé ou obstacle : cette colonne est finie, la recherche passe à la suivante.
+                self.searched.append({"column": list(target), "reached": False, "refused": stop.reason})
+                self._target, self._target_moves = None, 0
+                return
             raise
 
     def _block_of(self, column):

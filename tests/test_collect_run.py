@@ -23,7 +23,7 @@ from minecraftia.collect_run import CollectRun, announce_collect
 from minecraftia.engine import Stopped
 from minecraftia.goals import Outcome
 from minecraftia.state import FocusLost, Uncertain, Zone
-from minecraftia.terrain import TerrainMap
+from minecraftia.terrain import Cell, TerrainMap
 from test_sub_missions import Fixture, delegate, statuses
 
 COBBLE, DIRT = "minecraft:cobblestone", "minecraft:dirt"
@@ -562,8 +562,9 @@ class RollEnv(PickupEnv):
 ROLLED = (104, 65, 98)  # roulé de 2 blocs : hors de portée depuis la colonne du bloc cassé (centre à 2,0 blocs)
 
 
-def make_empty(env, block):
-    env.terrain.observe(block, "empty", None, 0.0, "probe")
+def put(terrain, key, state, block=None):
+    """Case posée telle quelle sur la carte (``observe`` ne remplace pas une case connue sans la rendre douteuse)."""
+    terrain.cells[key] = Cell(state, block, 0.0, "probe")
 
 
 class SearchTests(unittest.TestCase):
@@ -633,11 +634,28 @@ class SearchTests(unittest.TestCase):
 
     def test_an_unsafe_neighbour_column_is_never_visited(self):
         env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
-        env.terrain.observe((AT[0], 64, AT[2] - 1), "empty", None, 0.0, "probe")  # trou au nord
+        put(env.terrain, (AT[0], 64, AT[2] - 1), "empty")  # trou au nord
         _, report = run_goal(env)
         visited = [tuple(entry["column"]) for entry in report.evidence["searched_columns"]]
         self.assertNotIn((AT[0], AT[2] - 1), visited)
         self.assertEqual(len(visited), 7)
+
+    def test_an_unknown_ground_neighbour_is_visited_carefully_and_so_is_an_unknown_origin_floor(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        env.terrain.cells.pop((AT[0], 64, AT[2]))  # sol sous le bloc cassé non observé
+        env.terrain.cells.pop((AT[0], 64, AT[2] - 1))  # sol de la colonne nord non observé
+        _, report = run_goal(env)
+        self.assertTrue(report.evidence["column_mode"], report.evidence)
+        visited = [tuple(entry["column"]) for entry in report.evidence["searched_columns"]]
+        self.assertIn((AT[0], AT[2] - 1), visited)
+        self.assertEqual(len(visited), 8)
+
+    def test_a_known_obstacle_neighbour_is_never_visited(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
+        put(env.terrain, (AT[0] + 1, 65, AT[2]), "solid", "minecraft:stone")  # mur à l'est
+        _, report = run_goal(env)
+        visited = [tuple(entry["column"]) for entry in report.evidence["searched_columns"]]
+        self.assertNotIn((AT[0] + 1, AT[2]), visited)
 
     def test_a_planned_full_read_gives_no_hint_so_no_menu_and_no_hotbar_read_during_the_search(self):
         env = RollEnv(player={i: (DIRT, 1) for i in range(9)}, drops=[(AT, COBBLE, 1, 99.0)])
@@ -658,8 +676,9 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(env.inputs(), ["walk_segment"])
 
     def test_an_unsafe_origin_column_keeps_the_previous_behaviour(self):
-        for label, prepare in (("plein", lambda t: t.observe(AT, "solid", "minecraft:stone", 0.0, "probe")),
-                               ("trou", lambda t: t.observe((AT[0], 64, AT[2]), "empty", None, 0.0, "probe")),
+        for label, prepare in (("plein", lambda t: put(t, AT, "solid", "minecraft:stone")),
+                               ("trou", lambda t: put(t, (AT[0], 64, AT[2]), "empty")),
+                               ("tête obstruée", lambda t: put(t, (AT[0], 66, AT[2]), "solid")),
                                ("inconnu", lambda t: t.cells.pop(AT))):
             with self.subTest(label):
                 env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
@@ -691,7 +710,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(env.inputs().count("walk_segment"), 3)
         self.assertEqual(env.reads.count("full"), 2)  # jamais de preuve finale après l'arrêt
 
-    def test_a_refused_search_move_ends_the_search_and_proves(self):
+    def test_a_refused_search_move_ends_only_that_column(self):
         env = RollEnv(drops=[(AT, COBBLE, 1, 99.0)])
         outcomes = []
         original = env.propose
@@ -705,7 +724,10 @@ class SearchTests(unittest.TestCase):
         env.propose = propose
         _, report = run_goal(env)
         self.assertEqual(report.reason, "drops_missing")
-        self.assertEqual(report.evidence["search"]["ended"], "move_refused")
+        columns = report.evidence["searched_columns"]
+        self.assertEqual((columns[0]["reached"], columns[0]["refused"]), (False, "engine_refused"))
+        self.assertGreater(len(columns), 1)  # la recherche continue avec la colonne suivante
+        self.assertTrue(any(entry["reached"] for entry in columns))
         self.assertEqual(env.reads[-1], "full")
 
     def test_a_learned_nothing_needs_the_whole_ring_to_have_been_visited(self):

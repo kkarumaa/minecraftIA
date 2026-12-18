@@ -556,6 +556,13 @@ class TestFailureAndCollect(BreakCase):
         self.engine.reconcile()
         self.assertEqual(self.world.presses, presses)  # aucun second appui
 
+    def test_a_proven_break_writes_the_cell_empty_on_the_terrain_map(self):
+        self.build()
+        self.control.terrain.observe(TARGET, "solid", BLOCK, 0.0, "probe")  # bloc plein connu avant le cassage
+        self.assertEqual(self.propose()["status"], "confirmed")
+        cell = self.control.terrain.get(TARGET)
+        self.assertEqual((cell.state, cell.contradictions), ("empty", 0))
+
     def test_a_broken_block_stays_confirmed(self):
         self.build()
         self.assertEqual(self.propose()["status"], "confirmed")

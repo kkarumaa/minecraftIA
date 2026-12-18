@@ -209,5 +209,15 @@ class TerrainMemoryTests(unittest.TestCase):
         self.assertEqual(len(reopened.load_terrain(*SCOPE)), 1)
 
 
+class ClearedTests(unittest.TestCase):
+    def test_a_proven_break_replaces_a_known_solid_block(self):
+        terrain = TerrainMap()
+        terrain.observe((1, 64, 1), SOLID, "minecraft:stone", 0.0, "probe")
+        self.assertEqual(terrain.observe((1, 64, 1), EMPTY, None, 1.0, "probe"), "doubtful")  # observe ne remplace pas
+        terrain.cleared((1, 64, 1), 2.0)
+        cell = terrain.get((1, 64, 1))
+        self.assertEqual((cell.state, cell.contradictions, cell.block), (EMPTY, 0, None))
+
+
 if __name__ == "__main__":
     unittest.main()

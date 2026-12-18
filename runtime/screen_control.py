@@ -1903,6 +1903,14 @@ class ScreenControl:
         result = prove_break(target, block, released, final, monitor=monitor, server=server, duration=duration,
                              timing_source=source, drop=expected, limits=limits)
         self.last_break = result
+        if result.status == "broken":  # la case est prouvée vide : la carte l'apprend (ramassage dans la colonne)
+            try:
+                self.terrain.cleared(target, time.time())
+            except Uncertain:
+                pass
+            else:
+                self._journal("verification", "break_block", "terrain",
+                              f"Case cassée inscrite vide sur la carte : {list(target)}.")
         if result.reason == "reverted":
             self.reverted_blocks.add(target)
         if result.status == "broken" and held_known:

@@ -168,6 +168,13 @@ class TerrainMap:
         self._changed.add(key)
         return outcome
 
+    def cleared(self, key, at):
+        """Case **prouvée vide** par un cassage confirmé : remplace toute connaissance antérieure (bloc plein connu,
+        doute) par « vide » ; ``observe`` ne le permettrait pas (un vide contre un bloc connu reste douteux)."""
+        key = _key(key)
+        self.cells[key] = Cell(EMPTY, None, at, "probe")
+        self._changed.add(key)
+
     def probe(self, eye, yaw, pitch, hit, block_id, at):
         """Une sonde : l'œil ``eye`` (position F3 + hauteur des yeux), le regard, le bloc visé ``hit`` et son
         identifiant. Le bloc visé doit être sur le rayon et dans la portée de F3 ; les cases traversées avant lui
