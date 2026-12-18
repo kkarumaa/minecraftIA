@@ -112,7 +112,8 @@ INTERNAL_RULES = {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
     # Marche d'un bloc (docs/deplacement.md, montées) : vers la colonne voisine (côté, pas diagonale), un bloc plus haut
     # (avant et saut) ou plus bas (avant seul). ``to`` : bloc des pieds à l'arrivée.
-    "step_segment": ("Monter ou descendre d'un bloc vers la colonne voisine (côté), pieds au bloc indiqué.", {
+    "step_segment": ("Monter d'un bloc ou descendre de 1 à 2 blocs vers la colonne voisine (côté), pieds au bloc "
+                     "indiqué.", {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3}}),
     # Barre rapide (docs/monde-barre-rapide.md, lot C) : une impulsion de ``key.hotbar.<slot + 1>`` du profil, vue de
     # jeu seulement. Interne : la manageuse ne pilote jamais les touches.
@@ -147,7 +148,8 @@ INTERNAL_EVIDENCE = {
                      "Lecture distincte : même hauteur, avance le long de la ligne sans la dépasser, écart latéral "
                      "borné, dans la zone ; arrivée ou arrêt prouvé par le backend (motif rendu)."),
     "step_segment": ("Vue de jeu, position et angles lus, pieds à une hauteur entière, arrivée dans la colonne "
-                     "voisine (côté), un bloc plus haut ou plus bas, dans la zone avec marge. De nuit, rapprocher du "
+                     "voisine (côté), un bloc plus haut ou 1 à 2 blocs plus bas (chute bornée), dans la zone "
+                     "avec marge. De nuit, rapprocher du "
                      "lit.",
                      "Lecture distincte : pieds à la hauteur d'arrivée dans la colonne visée, ou à la hauteur de "
                      "départ sans avoir quitté la colonne de départ (arrêt connu)."),
