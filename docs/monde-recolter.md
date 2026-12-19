@@ -102,7 +102,19 @@ Mesures en jeu du 2026-12-19 (1.20.6 vanilla, solo, monde plat de qualification,
 | Tronc de 10, après corrections | `tree` | bois | 79,8 s | 10 / 10 | 4, retiré |
 | 2 × 2 de 12 sous feuilles | `tree` | fer | 204,2 s | 48 / 48 | 8, retiré |
 
-Seconde accélération du 2026-12-19, **en simulation seulement** :
+Essais en jeu du 2026-12-19 (1.20.6 vanilla, solo, monde plat de qualification) :
+
+| Arbre | Outil | Durée | Résultat |
+| --- | --- | --- | --- |
+| 2 × 2 de 48 bûches sous feuilles | hache en fer | 81,8 s (204,2 s avant) | 48 ramassées, pilier retiré |
+| Tronc de 10 | hache en fer | 26,1 s | 10 ramassées, pilier retiré |
+| Tronc de 10 | hache en fer | 56,1 s | 10 ramassées mais 5 comptées : 26 s de recherche inutile |
+| Tronc de 10, lecture adoptée corrigée | hache en pierre | 32,0 s | 10 ramassées, dont une cherchée (3,7 s) |
+| 2 × 2, lecture adoptée corrigée | hache en fer | arrêt à 15 s | ligne du bloc visé illisible environ 2 s : `effect_unverified` |
+
+Trois défauts corrigés : la lecture adoptée était refusée par le moteur à chaque pas (champs repris antérieurs à l'observation ; `ScreenObservation.carried_since`) ; le gain se compare à l'inventaire d'avant le premier cassage, même si un menu a été lu depuis ; une ligne de bloc visé masquée pendant une visée est relue sans entrée (`_observe_target`). Le deuxième et le troisième correctif ne sont **pas rejoués en jeu** ; la cause du masquage n'est pas établie (bulle probable).
+
+Seconde accélération du 2026-12-19, essayée en partie (tableau ci-dessus) :
 
 - **Entrée dans le tronc** : dès les deux bûches du bas coupées, si le pilier est permis, le joueur se place dans la colonne du tronc. Les bûches suivantes tombent sur lui et le pilier part de là, en une seule montée quand le sommet a été vu.
 - **Lecture adoptée** (solo prouvé) : entre deux pas, la position, le regard et le bloc visé viennent d'une lecture réduite distincte, prise après l'entrée. La barre rapide et la santé datent alors de la dernière lecture complète, 2,5 s au plus (`COMPOSED_AGE`), refaite pendant chaque appui de plus de 0,45 s : une baisse de santé ou un outil cassé peut être vu un pas plus tard. Pendant cette lecture (environ 0,2 s), le focus et l'arrêt d'urgence ne sont pas relus.

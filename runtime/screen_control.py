@@ -83,6 +83,9 @@ from minecraftia.day_sync import decide_pause_enter
 from minecraftia.engine import (
     REUSE_AGE,
     RULES,
+    TARGET_FIELDS,
+    TARGET_RETRIES,
+    TARGET_RETRY_DELAY,
     Engine,
     Observation,
     Stopped,
@@ -1560,7 +1563,7 @@ class ScreenControl:
         def observe():
             # La lecture complète qui a prouvé la rotation montre aussi le bloc visé : une seule fois, puis relecture.
             state = None if seen else self._look_proof()
-            seen.append(self.observe() if state is None else state)
+            seen.append(self._observe_target() if state is None else state)
             return replace(seen[-1], target_type=action.kind) if breakable else seen[-1]
         try:
             aimed = aim_at_block(action.target, action.kind, before, observe=observe, look_to=look_to,
@@ -1574,6 +1577,21 @@ class ScreenControl:
 
         self._journal("verification", "target", "aimed",
                       f"Bloc visé relu par F3 après {aimed.impulses} mouvements et {aimed.adjustments} ajustements.")
+
+    def _observe_target(self):
+        """Lecture complète après un regard. Quand **seule** la ligne du bloc visé est illisible ou masquée (une bulle
+        la recouvre quelques secondes), elle est relue sans aucune entrée, au plus ``TARGET_RETRIES`` fois, comme après
+        une action du moteur (``Engine._observe_after``) ; tout autre défaut est levé tel quel."""
+        for attempt in range(TARGET_RETRIES + 1):
+            try:
+                return self.observe()
+            except Uncertain as error:
+                names = set(getattr(error, "names", None) or ())
+                if (not names or not names <= TARGET_FIELDS or attempt >= TARGET_RETRIES
+                        or getattr(error, "code", None) not in ("unreadable", "masked")):
+                    raise
+                self.guard()
+                self._pause(TARGET_RETRY_DELAY)
 
     # -- poser un bloc (docs/monde-poser.md) -------------------------------------------------------------------
 
@@ -2388,7 +2406,9 @@ class ScreenControl:
                                        "rien de visé (lecture réduite)")
         seen = {"position": reading.position, "yaw": reading.yaw, "pitch": reading.pitch, "target_block": block,
                 "target_type": kind}
+        carried = read.observation.carried_since
         observation = replace(read.observation, seq=reading.seq, captured_at=reading.captured_at,
+                              carried_since=read.observation.captured_at if carried is None else carried,
                               world=replace(read.observation.world, **seen))
         self.observer.adopt(replace(read, observation=observation, f3=replace(read.f3, seq=reading.seq, **seen)),
                             reading.captured_at)

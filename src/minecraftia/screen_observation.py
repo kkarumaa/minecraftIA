@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 DIMENSION = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 DAY_LENGTH = 24000
+CARRIED_FIELDS = ("interface", "dimension", "stationary", "empty_hands")  # repris par une lecture composée
 TICKS_PER_SECOND = 20
 MAX_PHASE_FRAME_GAP = 1.0  # s, hypothèse de continuité à qualifier
 DAY_END = 12000
@@ -199,6 +200,7 @@ class ScreenObservation:
     menu: MenuReading | None
     problems: tuple[Problem, ...] = ()
     interface: Field[Interface] = NOT_READ  # ajout au document : interface ouverte, y compris la vue de jeu
+    carried_since: float | None = None  # lecture composée (``ScreenControl._adopt``) : trame des champs repris
 
     def to_dict(self):
         return jsonable(self)
@@ -279,8 +281,11 @@ class ScreenObservation:
         if menu is not None:
             needed["menu.kind"] = menu.kind
         _require(needed)
-        stale = [name for name, item in needed.items()
-                 if item.captured_at is not None and item.captured_at < self.captured_at]
+        # Lecture composée : les champs repris datent de ``carried_since`` (âge borné par ``ScreenControl._adopt``) ;
+        # position, regard et bloc visé restent exigés de la trame de l'observation.
+        carried = self.captured_at if self.carried_since is None else min(self.captured_at, self.carried_since)
+        stale = [name for name, item in needed.items() if item.captured_at is not None
+                 and item.captured_at < (carried if name in CARRIED_FIELDS else self.captured_at)]
         if stale:
             raise ScreenUncertain("stale", "Un champ provient d'une trame antérieure à l'observation.", stale)
 

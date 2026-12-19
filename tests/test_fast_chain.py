@@ -17,12 +17,13 @@ from runtime.screen_control import COMPOSED_AGE, ScreenControl
 
 import screen_fixtures as fx
 from minecraftia.break_timing import BreakTimes
-from minecraftia.engine import Engine
+from minecraftia.engine import TARGET_RETRIES, Engine
 from minecraftia.foliage import LookPlan
+from minecraftia.harvest_run import _SeriesEnv
 from minecraftia.loot import LootPlan, spread
 from minecraftia.screen_adapter import ScreenAdapter
 from minecraftia.screen_f3 import F3Reading, F3State
-from minecraftia.screen_observation import Field, Interface, ScreenObservation, WorldReading
+from minecraftia.screen_observation import Field, Interface, ScreenObservation, ScreenUncertain, WorldReading
 from minecraftia.screen_reader import ScreenRead
 from minecraftia.screen_target import eye_position
 from minecraftia.screen_track import TrackReading
@@ -280,6 +281,20 @@ class AdoptTests(ChainCase):
         self.assertGreater(read.observation.seq, full.observation.seq)
         self.assertIs(read.hotbar, full.hotbar)
 
+    def test_the_engine_accepts_the_carried_fields_but_never_an_old_look(self):
+        self.control._adopt()
+        self.control._adopt()  # deux de suite : l'âge reste celui de la lecture complète
+        observation = replace(self.world.last_read.observation,
+                              window=fx.window(800, 600))
+        self.assertLess(observation.world.dimension.captured_at, observation.captured_at)
+        self.assertEqual(observation.carried_since, observation.world.dimension.captured_at)
+        self.assertEqual(observation.to_engine(now=self.clock()).reading.position, POSITION)
+        with self.assertRaisesRegex(Uncertain, "antérieure"):
+            replace(observation, carried_since=None).to_engine(now=self.clock())
+        old = replace(observation.world.yaw, captured_at=observation.carried_since)
+        with self.assertRaisesRegex(Uncertain, "antérieure"):
+            replace(observation, world=replace(observation.world, yaw=old)).to_engine(now=self.clock())
+
     def test_nothing_is_adopted_under_an_old_full_reading_a_menu_or_an_unreadable_one(self):
         self.clock.advance(COMPOSED_AGE + 0.1)
         self.assertIsNone(self.control._adopt())
@@ -309,6 +324,45 @@ class AdoptTests(ChainCase):
         ScreenAdapter.adopt(fake, "composée", 12.0)
         self.assertEqual(ScreenAdapter.report_since(fake, 11.0, 0.35), "composée")
         self.assertAlmostEqual(ScreenAdapter.full_age(fake), 2.1)  # l'âge reste celui de la vraie lecture
+
+
+class MaskedTargetTests(ChainCase):
+    """Essai du 2026-12-19 : la ligne du bloc visé illisible deux secondes arrêtait la série pendant une visée."""
+
+    def failing(self, count, names, code="unreadable"):
+        real, self.reads = self.control.observe, 0
+
+        def observe():
+            self.reads += 1
+            if self.reads <= count:
+                raise ScreenUncertain(code, "Champs non validés.", names)
+            return real()
+        self.control.observe = observe
+
+    def test_a_target_line_hidden_for_a_moment_is_read_again_without_any_input(self):
+        self.build()
+        self.failing(4, ["target_block", "target_type"])
+        self.assertEqual(self.control._observe_target().reading.position, POSITION)
+        self.assertEqual((self.reads, self.desktop.down), (5, set()))
+
+    def test_another_field_or_a_lasting_mask_is_an_error(self):
+        self.build()
+        self.failing(1, ["target_block", "position"])
+        self.assertRaises(Uncertain, self.control._observe_target)
+        self.assertEqual(self.reads, 1)
+        self.failing(1000, ["target_block"])
+        self.assertRaises(Uncertain, self.control._observe_target)
+        self.assertEqual(self.reads, TARGET_RETRIES + 1)
+
+
+class SeriesReferenceTests(unittest.TestCase):
+    def test_the_gain_is_counted_from_before_the_first_break(self):
+        first, later, env = object(), object(), SimpleNamespace()
+        env.known_inventory = lambda: later
+        self.assertIs(_SeriesEnv(env, [], first).known_inventory(), first)
+        self.assertIs(_SeriesEnv(env, []).known_inventory(), later)
+        env.known_inventory = lambda: None  # une action a pu changer l'inventaire : plus de référence
+        self.assertIsNone(_SeriesEnv(env, [], first).known_inventory())
 
 
 class LootTests(unittest.TestCase):

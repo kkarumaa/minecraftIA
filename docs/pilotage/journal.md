@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Essais en jeu de la récolte accélérée (inachevés)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`693fa6a`), accord du joueur (« Lancer l'essai »).
+- **Objectif de la session** — Mesurer le 2 × 2 et le tronc de 10.
+- **Réalisé** — Trois défauts vus en jeu et corrigés : lecture adoptée refusée par le moteur (`carried_since`), référence d'inventaire remplacée en cours de série (`_SeriesEnv.known_inventory`), visée arrêtée par une ligne masquée (`_observe_target`). Champ interne ajouté à `ScreenObservation` ; protocole et configuration inchangés.
+- **Vérifications** — **Minecraft 1.20.6 vanilla, solo, monde plat de qualification** : 2 × 2 de 48 bûches à la hache en fer en 81,8 s ; tronc de 10 à la hache en fer en 26,1 s puis 56,1 s (recherche inutile), à la hache en pierre en 32,0 s ; second 2 × 2 arrêté à 15 s (`effect_unverified`). Simulation : ruff propre, pytest 7083 tests (0 échec, 2 ignorés), compileall OK, pip check OK.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — L'attente `pb-121439#15` (une visée) bloque les actions du monde de qualification : la réconciliation est impossible depuis une autre session, l'abandon est réservé au joueur. Objectifs de 68 s (2 × 2) et 27 s (tronc, sauf hache en fer) non atteints en jeu. Monde de qualification **à restaurer**.
+- **Passation** — Après l'abandon par le joueur : rejouer le 2 × 2 et le tronc, trouver ce qui masque la ligne du bloc visé, restaurer le monde. Sous Git Bash, les commandes de chat qui commencent par `/` exigent `MSYS_NO_PATHCONV=1`.
+
 ## 2026-12-19 — Récolte d'arbre accélérée, seconde partie
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`32681d2`), demande du joueur : atteindre 27 s et 68 s en simulation avant tout essai.

@@ -103,11 +103,18 @@ class _SeriesEnv:
     """Environnement du ramassage final : celui du but, sauf ``learn_drop``, retenu pour que la série décide seule ce
     qui s'apprend (gain divisé par le nombre de blocs, jamais « rien » d'une série)."""
 
-    def __init__(self, env, sink):
-        self._env, self._sink = env, sink
+    def __init__(self, env, sink, reference=None):
+        self._env, self._sink, self._reference = env, sink, reference
 
     def __getattr__(self, name):
         return getattr(self._env, name)
+
+    def known_inventory(self):
+        """Référence du gain : l'inventaire d'**avant le premier cassage**. Une lecture faite depuis (``hold_item``
+        ouvre le menu) compte déjà des objets de la série ; elle prouve seulement que la suite n'est pas rompue."""
+        known = getattr(self._env, "known_inventory", None)
+        current = known() if callable(known) else None
+        return current if current is None or self._reference is None else self._reference
 
     def learn_drop(self, at, gain, *, nothing=False):
         self._sink.append({"at": list(at), "gain": dict(gain), "nothing": bool(nothing)})
@@ -138,6 +145,7 @@ class HarvestRun(GoalRun):
         self.learned = []  # appels ``learn_drop`` retenus du ramassage final
         self.learning = None
         self.collect_report = None
+        self.reference = None  # inventaire d'avant le premier cassage (``_SeriesEnv.known_inventory``)
         self.breaks = []  # champs ``break`` des cassages (résumés)
 
     # -- compte rendu -----------------------------------------------------------------------------------------
@@ -320,6 +328,9 @@ class HarvestRun(GoalRun):
                                                                  "held_after") if key in found})
         self.phase = "probe"
         if outcome.status == "confirmed" and (found is None or found.get("status") == "broken"):
+            if not series.broken:
+                known = getattr(self.env, "known_inventory", None)
+                self.reference = known() if callable(known) else None
             series.record_broken(candidate)
             if goal.tool and isinstance(found, dict) and found.get("tool_broken") is True:
                 self.tool_broken += 1
@@ -410,7 +421,8 @@ class HarvestRun(GoalRun):
             left = max(1, self.max_actions - self.actions)
             seconds = max(1.0, self.max_seconds - (self.env.now() - self.started))
             at, final = (self.drop_visits[0], False) if self.drop_visits else (series.lowest(), True)
-            self.collector = CollectRun(CollectDropsGoal(at, final=final), _SeriesEnv(self.env, self.learned),
+            self.collector = CollectRun(CollectDropsGoal(at, final=final),
+                                        _SeriesEnv(self.env, self.learned, self.reference),
                                         settings=self.settings, max_actions=left, max_seconds=seconds,
                                         poll=self.poll)
             if final:
