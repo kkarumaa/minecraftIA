@@ -272,6 +272,13 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(second.position.value, (12.345, 64.0, -7.25))
         self.assertGreater(second.seq, first.seq)
 
+    def test_the_first_property_of_the_target_is_read_only_when_asked(self):
+        for lead, text in ((False, None), (True, "facing: east")):
+            with self.subTest(lead=lead):
+                reading = ScreenTracker(_Observer(frame()), lead=lead).read()
+                self.assertTrue(reading.usable)
+                self.assertEqual(reading.lead, text)
+
     def test_unusable_band_forgets_the_calibration_and_recalibrates(self):
         observer = _Observer(frame())
         tracker = ScreenTracker(observer)

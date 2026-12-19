@@ -103,7 +103,7 @@ class TrackLayout:
 
 
 def track_layout(texts, size, scale, *, fmt: F3Format = DEFAULT_FORMAT, geometry: F3Geometry = DEFAULT_GEOMETRY,
-                 target_state=False):
+                 target_state=False, lead=False):
     """Bande déduite des lignes d'une lecture complète (``texts`` : ``{(côté, rang): texte}`` de ``scan_f3``).
 
     Exige ``XYZ``, ``Block`` et ``Facing``, chacun une seule fois dans la colonne de position. La ligne du bloc visé
@@ -131,6 +131,9 @@ def track_layout(texts, size, scale, *, fmt: F3Format = DEFAULT_FORMAT, geometry
         cells += [(entries[0][0], target_slot), (entries[0][0], target_slot + 1)]
     elif len(entries) > 1:
         raise Uncertain("Lecture réduite impossible : ligne du bloc visé en double.")
+    if lead and target_slot is not None:
+        slots.append(target_slot + 2)
+        cells.append((entries[0][0], target_slot + 2))
     row = None if target_slot is None else find_target_row(texts, size, scale, fmt)
     if row is not None:
         slots.append(row.anchor_slot)  # capturée avec la bande, lue seulement quand la ligne du bloc visé manque
@@ -165,6 +168,8 @@ class TrackReading:
     target_state: Field = NOT_READ  # propriétés du bloc visé (QP2b, interne ; absent de ``to_dict``)
     # Prouvé que plus rien n'est visé (``_nothing_targeted``) ; ``target_block`` reste inconnu pour les autres usages.
     nothing_targeted: bool = False
+    # Texte de la ligne qui suit l'identifiant (première propriété, ``distance: 7`` d'une feuille), si elle est lue.
+    lead: str | None = None
 
     @property
     def usable(self):
@@ -254,6 +259,7 @@ def read_track(frame, layout: TrackLayout, profile, *, captured_at, font, style,
     elif layout.target_slot is None or not target_block.ok or target_block.value is None:
         evidence = "bloc visé hors de la bande de lecture réduite"
         target_block = target_type = target_id = Field.unknown(Quality.UNREADABLE, captured_at, evidence)
+    lead = None
     target_state = NOT_READ if layout.state_rows is None else Field.unknown(
         Quality.UNREADABLE, captured_at, "identifiant du bloc visé non lu")
     if target_block.ok and target_block.value is not None and layout.target_slot is not None:
@@ -264,6 +270,7 @@ def read_track(frame, layout: TrackLayout, profile, *, captured_at, font, style,
         if match:
             target_id = Field.valid(match["id"], Source.SCREEN, LINE_CONFIDENCE, captured_at,
                                     "identifiant du bloc visé (lecture réduite)")
+            lead = scan.texts.get((side, slot + 2))
             if layout.state_rows is not None:
                 target_state = _band_state(scan, fmt, side, slot + 1, layout.state_rows, captured_at)
         else:
@@ -272,7 +279,7 @@ def read_track(frame, layout: TrackLayout, profile, *, captured_at, font, style,
         # Ligne sortie de la bande (F3 a changé de disposition), recouverte ou illisible : nouvel étalonnage requis.
         problems += (Problem("layout_changed", "track", "position ou orientation absente de la bande"),)
     return TrackReading(f3.position, f3.yaw, f3.pitch, target_block, target_type, target_id, captured_at, seq,
-                        problems, target_state, nothing_targeted=f3.position.ok and f3.yaw.ok and f3.pitch.ok
+                        problems, target_state, lead=lead, nothing_targeted=f3.position.ok and f3.yaw.ok and f3.pitch.ok
                         and not f3.target_block.ok and _nothing_targeted(frame, reader, layout, scan, captured_at))
 
 

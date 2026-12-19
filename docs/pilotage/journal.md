@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Récolte d'arbre accélérée
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`5f23cf9`), demande du joueur : diviser par trois les durées du tronc de 10 (79,8 s) et du 2 × 2 (204,2 s).
+- **Objectif de la session** — Supprimer les regards et lectures inutiles, plus de la moitié du temps mesuré.
+- **Réalisé** — Balayage groupé de cases (`runtime/screen_survey.py`, `scan_area` avec `targets`, interne) ; distance des feuilles (`src/minecraftia/foliage.py`) ; portée mesurée jusqu'à la face (`harvest.block_reach`, aussi pour `target` et `break_block`) ; regards plus rapides avec l'entrée brute (`RAW_STEP_COUNTS`), pour toutes les capacités ; pilier limité à la hauteur utile ; preuve du ramassage par la barre rapide pour `tree`. Protocole et configuration inchangés.
+- **Vérifications** — Simulation seulement : ruff propre, pytest 7057 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Huit arbres simulés, de 5 à 80 bûches, coupés en entier, pilier retiré ; durées estimées 40 s (tronc de 10) et 85 s (2 × 2). **Minecraft : rien de joué.**
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Objectif de 27 s et 68 s non atteint d'après l'estimation. À la hache en bois, le cassage seul du tronc de 10 prend environ 22 s.
+- **Passation** — Avec l'accord du joueur : rejouer le tronc de 10 et le 2 × 2, vérifier la lecture de `distance` sur de vraies feuilles et les regards rapides.
+
 ## 2026-12-19 — Pilier essayé en jeu et corrigé
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`aabf27a`), accord du joueur (« Lancer l'essai »).

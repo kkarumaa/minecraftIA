@@ -110,6 +110,7 @@ class CollectRun(GoalRun):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.settings = settings or CollectSettings()
         self.expected = None  # ``(objet, nombre)`` attendu d'une série : un gain moindre lance la recherche
+        self.hotbar_proof = False  # arbre : la barre seule conclut si elle montre tout le compte attendu
         self.before = None
         self.reference = False  # la lecture d'avant est la référence connue (aucun menu ouvert pour elle)
         self.hint = None
@@ -356,6 +357,7 @@ class CollectRun(GoalRun):
         """Attente **sans entrée** : ``pickup_delay`` avant la première lecture, ensuite des tranches courtes."""
         left = self.settings.pickup_timeout - self.waited
         if self.after_reads == 0:
+            self._gain_in_hotbar()
             # Le délai de ramassage court depuis la chute des objets, tombés avant le début du but : la marche compte.
             # Une lecture trop tôt ne conclut rien (gain incomplet : on attend et on relit jusqu'à ``pickup_timeout``).
             delay = self.settings.pickup_delay
@@ -369,6 +371,13 @@ class CollectRun(GoalRun):
         self.env.wait(seconds)
         self.waited += seconds
         self.phase = "read_after"
+
+    def _gain_in_hotbar(self):
+        """Butin attendu connu (arbre, ``expected`` et ``hotbar_proof``) : la barre rapide, lue sans menu ni
+        attente, conclut seulement si elle montre **tout** le compte ; sinon rien n'est conclu et le
+        parcours habituel suit."""
+        if self.hotbar_proof and self.expected is not None and self.goal.final and not self.search_done:
+            self._hint(complete=True)
 
     def _planned_source(self):
         """``hotbar`` si le rangement prévu met tout l'attendu dans la barre, sinon ``full``."""
@@ -402,6 +411,8 @@ class CollectRun(GoalRun):
         if self.after_source is None:
             self.after_source = self._planned_source()
         source = self.after_source
+        if source == "full" and self.after_reads == 0:
+            self._gain_in_hotbar()
         self.after_reads += 1
         try:
             self.after = self.read(lambda: env.read_player(source))
@@ -559,10 +570,11 @@ class CollectRun(GoalRun):
     def _block_of(self, column):
         return (column[0], self.goal.at[1], column[1])
 
-    def _hint(self):
+    def _hint(self, complete=False):
         """Indice bon marché entre deux pas : la barre rapide, **seulement** si le rangement prévu y met l'objet ; sans
         menu. Un gain complet est une preuve comme les lectures d'après (arrêt ``drops_collected``) ; un gain partiel
-        arrête la recherche (la lecture complète finale tranche). Rien (``False``) sinon."""
+        arrête la recherche (la lecture complète finale tranche). Rien (``False``) sinon. ``complete`` : ne conclure que
+        si le compte attendu y est en entier."""
         if self.expected is None and self._planned_source() != "hotbar":
             return False
         try:
@@ -573,6 +585,8 @@ class CollectRun(GoalRun):
             return False
         verdict = judge(self.before, reading, self.goal)
         self.hint = {**_cells(reading), "gain": dict(verdict.gain)}
+        if complete and verdict.gain.get(self.expected[0], 0) < self.expected[1]:
+            return False
         if self._short(verdict):
             return False  # il en manque encore : la recherche continue
         if verdict.reason == "drops_collected":

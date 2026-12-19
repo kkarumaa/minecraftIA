@@ -668,7 +668,10 @@ class TestRaisedLookInOneMovement(sc.LookCase):
         self.build()
         self.control.look_by(0.0, 12.0)
         self.assertEqual(self.impulses()[0], "0 et 89 counts")
-        self.assertEqual(len(self.moves()), 4)  # sous-pas de 24 counts au plus
+        self.assertEqual(len(self.moves()), 1)  # entrée brute : sous-pas de 96 counts au plus
+        self.build()
+        self.control.look_by(0.0, 12.0, input_limits=InputLimits())
+        self.assertEqual(len(self.moves()), 4)  # bornes de la session : 24 counts au plus
         self.build()
         self.control.look_by(0.0, 12.0, input_limits=InputLimits(move_step_counts=48))
         self.assertEqual(len(self.moves()), 2)

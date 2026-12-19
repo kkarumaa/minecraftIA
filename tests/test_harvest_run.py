@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from minecraftia.block_break import parse_breaking
 from minecraftia.collect_drops import CollectSettings
 from minecraftia.goals import Outcome, parse_goal, run_goal
-from minecraftia.harvest import HarvestGoal, eye_distance
+from minecraftia.harvest import HarvestGoal, block_reach
 from minecraftia.harvest_run import HarvestRun, announce_harvest
 from minecraftia.screen_target import aim_angles
 from minecraftia.state import Zone
@@ -26,8 +26,8 @@ from test_sub_missions import Fixture, delegate, statuses
 
 LOG, LEAVES, AXE = "minecraft:oak_log", "minecraft:oak_leaves", "minecraft:wooden_axe"
 ZONE = Zone((100.5, 65.0, 100.5), (93, 62, 93), (112, 76, 112), 20, 2)
-TRUNK = [(104, y, 100) for y in range(65, 70)]  # cinq bûches ; depuis (100,5 ; 65 ; 100,5), la 5e est hors de portée
-FAR_START = (100.5, 65.0, 100.5)
+TRUNK = [(104, y, 100) for y in range(65, 70)]  # cinq bûches ; depuis (100,2 ; 65 ; 100,5), la 5e est hors de portée
+FAR_START = (100.2, 65.0, 100.5)
 NEAR_START = (103.5, 65.0, 100.5)  # dans la boîte de ramassage de la base du tronc : ramassage pendant l'appui
 REACH = 4.5
 
@@ -108,7 +108,7 @@ class HarvestEnv(SeriesEnv):
 
     def aim(self, block, args):
         self.log.append(("target", args))
-        if eye_distance(self.position, block) > REACH:
+        if block_reach(self.position, block) > REACH:
             return Outcome("refused", "out_of_reach : bloc hors de portée.", "precondition")
         self.yaw, self.pitch = aim_angles(self.position, block, self.yaw)
         # ``None`` : le regard part dans le ciel (rien de visé) ; un obstacle cassé ne gêne plus
@@ -395,7 +395,7 @@ class ConnectedTests(unittest.TestCase):
         broken = [tuple(block) for block in report.evidence["broken"]]
         self.assertEqual(broken[0], logs[0])
         self.assertEqual(set(broken), set(logs))
-        distances = [eye_distance((102.5, 65.0, 100.5), block) for block in broken[1:]]
+        distances = [block_reach((102.5, 65.0, 100.5), block) for block in broken[1:]]
         self.assertEqual(broken[-1], (105, 65, 100))  # le plus loin en dernier
         self.assertLessEqual(distances[0], distances[-1])
         # Voisins vides connus par la carte : clos sans entrée.

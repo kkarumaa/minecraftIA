@@ -15,8 +15,8 @@ class ScreenTracker:
     """Lecture réduite pour un ``ScreenObserver`` (ou tout adaptateur qui expose ``source``, ``profile`` et
     ``config`` : ``ReaderConfig``)."""
 
-    def __init__(self, observer):
-        self.observer = observer
+    def __init__(self, observer, lead=False):
+        self.observer, self.lead = observer, lead  # ``lead`` : lire aussi la première propriété du bloc visé
         self.layout = None
         self.reader = None
         self.calibrations = 0
@@ -34,7 +34,8 @@ class ScreenTracker:
         scale = profile.gui_scale.value
         reader = f3_reader(config.font, scale, style=config.f3_style)
         scan = scan_f3(captured.frame, reader, config.f3_geometry, captured.captured_at)
-        self.layout = track_layout(scan.texts, size, scale, fmt=config.f3_format, geometry=config.f3_geometry)
+        self.layout = track_layout(scan.texts, size, scale, fmt=config.f3_format, geometry=config.f3_geometry,
+                                   lead=self.lead)
         self.reader = reader
         self.calibrations += 1
         return self.layout

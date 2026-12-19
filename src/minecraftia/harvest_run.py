@@ -410,6 +410,7 @@ class HarvestRun(GoalRun):
                                         poll=self.poll)
             if final:
                 self.collector.expected = self._expected()
+                self.collector.hotbar_proof = self.goal.shape == "tree"
         report = self.collector.step()
         self.actions = self.series_actions + self.collector.actions
         if report is None:

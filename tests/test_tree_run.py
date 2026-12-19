@@ -13,8 +13,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 from minecraftia.block_break import parse_breaking
 from minecraftia.block_place import ray_hit
 from minecraftia.collect_drops import CollectSettings
+from minecraftia.foliage import rules_out, survey_angles
 from minecraftia.goals import Outcome
-from minecraftia.harvest import HarvestGoal, eye_distance, parse_harvest_goal, unsafe
+from minecraftia.harvest import HarvestGoal, block_reach, parse_harvest_goal, unsafe
 from minecraftia.harvest_run import announce_harvest, runner
 from minecraftia.screen_target import aim_angles, eye_position, reachable_angles
 from minecraftia.state import Uncertain, Zone
@@ -47,15 +48,18 @@ def crown(tree, *, low, radius=2):
 
 
 class TreeEnv(HarvestEnv):
-    def __init__(self, blocks, *, leaves=True, **options):
+    def __init__(self, blocks, *, leaves=True, scan=True, **options):
         super().__init__(blocks=blocks, terrain_blocks={}, **options)
         for block in blocks:  # l'arbre n'est pas connu d'avance
             self.terrain.cells.pop(block, None)
         allowed = [LOG, LEAVES] if leaves else [LOG]
         self.breaking = parse_breaking({"breaking": {"blocks": allowed, "require_drop": False}}, ZONE, ())
         self.unsafe_breaks = []
+        self.scans, self.looks, self.leaves_read = 0 if scan else None, [], {}
 
     def propose(self, name, args):
+        if name == "scan_area":
+            return self.scan(args)
         if name == "walk_segment":  # une marche n'entre jamais dans un bloc
             x, z = args["to"]
             if any((x, y, z) in self.blocks for y in (65, 66)):
@@ -75,7 +79,7 @@ class TreeEnv(HarvestEnv):
 
     def aim(self, block, args):
         self.log.append(("target", args))
-        if eye_distance(self.position, block) > REACH:
+        if block_reach(self.position, block) > REACH:
             return Outcome("refused", "out_of_reach : bloc hors de portée.", "precondition")
         self.yaw, self.pitch = aim_angles(self.position, block, self.yaw)
         self.target = self.look()
@@ -90,6 +94,63 @@ class TreeEnv(HarvestEnv):
         name = self.blocks.get(self.target, STONE)
         self.terrain.probe(eye_position(self.position), self.yaw, self.pitch, self.target, name, self.clock)
         return self.target, name
+
+    # -- balayage de cases, comme ``runtime.screen_survey`` ----------------------------------------------------
+    def scan_offered(self):
+        return self.scans is not None
+
+    def true_distance(self, leaf):
+        """Propriété ``distance`` du jeu : pas jusqu'à la bûche la plus proche par des feuilles, 7 au plus."""
+        seen, ring = {leaf}, [leaf]
+        for distance in range(1, 7):
+            following = []
+            for x, y, z in ring:
+                for near in ((x + 1, y, z), (x - 1, y, z), (x, y + 1, z), (x, y - 1, z), (x, y, z + 1), (x, y, z - 1)):
+                    if self.blocks.get(near) == LOG:
+                        return distance
+                    if near not in seen and self.blocks.get(near) == LEAVES:
+                        seen.add(near)
+                        following.append(near)
+            ring = following
+        return 7
+
+    def leaf_distance(self, block):
+        return self.leaves_read.get(tuple(block))
+
+    def scan(self, args):
+        self.log.append(("scan_area", args))
+        self.scans += 1
+        waiting, learned = [tuple(cell) for cell in args["targets"]], set()
+        eye = eye_position(self.position)
+
+        def blocked(cell):
+            known = self.terrain.get(cell)
+            return known is not None and known.state == "solid"
+
+        def empty(cell):
+            known = self.terrain.get(cell)
+            return known is not None and known.state == "empty"
+        read = {}
+        while True:
+            waiting = [cell for cell in waiting if cell not in learned
+                       and not any(rules_out(d, leaf, cell, empty) for leaf, d in read.items())]
+            seen = [(cell, survey_angles(self.position, eye, cell, self.yaw, blocked)) for cell in waiting]
+            aims = [(max(abs((a[0] - self.yaw + 180) % 360 - 180), abs(a[1] - self.pitch)), cell, a)
+                    for cell, a in seen if a is not None]
+            if not aims:
+                return Outcome("confirmed")
+            turn, cell, (self.yaw, self.pitch) = min(aims)
+            self.looks.append(turn)
+            waiting.remove(cell)
+            self.target = self.look()
+            if self.target is None:
+                learned.update(self.terrain.clear_ray(eye, self.yaw, self.pitch, self.clock))
+                continue
+            name = self.blocks.get(self.target, STONE)
+            learned.update(self.terrain.probe(eye, self.yaw, self.pitch, self.target, name, self.clock))
+            if name == LEAVES:
+                read[self.target] = self.true_distance(self.target)
+                self.leaves_read[self.target] = (read[self.target], self.clock)
 
     def break_block(self, block, args):
         if unsafe(block, self.position) is not None:

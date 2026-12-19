@@ -1,0 +1,126 @@
+"""Balayage de cases choisies (``scan_area`` avec ``targets``) : une rotation et une lecture réduite par case, sans
+lecture complète entre elles. Aucun clic, aucune touche : seul le regard tourne. La lecture complète du moteur suit
+la fin.
+
+Chaque regard est prouvé par F3 (``ScreenControl.look_by(quick=...)``) et sert de sonde à la carte du terrain ; toutes
+les cases traversées sont apprises, donc les cases déjà renseignées par un regard précédent ne sont pas visées. La
+distance d'une feuille (``minecraftia.foliage``) écarte aussi les cases voisines où aucune bûche ne peut se cacher."""
+
+import time
+
+from runtime.screen_tracker import ScreenTracker
+
+from minecraftia.foliage import leaf_distance, rules_out, survey_angles
+from minecraftia.navigation import POSITION_ERROR, angle_difference
+from minecraftia.screen_input import InputRefused
+from minecraftia.screen_target import eye_position
+from minecraftia.state import Uncertain
+from minecraftia.terrain import EMPTY, SOLID, STANDING_EYE
+
+LEAVES_KEPT = 1024  # feuilles gardées au plus dans ``ScreenControl.leaf_distances``
+
+
+def _read(control, tracker):
+    """Lecture réduite ; étalonnée de nouveau une fois si la ligne du bloc visé n'est ni lue ni prouvée absente."""
+    reading = tracker.read()
+    if reading.usable and not reading.target_block.ok and not reading.nothing_targeted:
+        tracker.layout = None
+        reading = tracker.read()
+    return reading
+
+
+def _learn(control, reading, learned):
+    """Inscrit la sonde sur la carte ; rend le bloc touché (``None`` : rien, ou illisible)."""
+    now, terrain, (x, y, z) = time.time(), control.terrain, reading.position.value
+    if reading.nothing_targeted:
+        learned.update(terrain.clear_ray((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value, now))
+        return None
+    block, name = reading.target_block, reading.target_id
+    if not (block.ok and block.value is not None and name.ok and name.value):
+        return None
+    hit = tuple(block.value)
+    learned.update(terrain.probe((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value, hit, name.value,
+                                 now))
+    distance = leaf_distance(reading.lead)
+    if distance is not None:
+        control.leaf_distances.pop(hit, None)
+        control.leaf_distances[hit] = (distance, control.inputs.clock())
+        while len(control.leaf_distances) > LEAVES_KEPT:
+            del control.leaf_distances[next(iter(control.leaf_distances))]
+    return hit
+
+
+def survey(control, cells, before):
+    """Regarde chaque case de ``cells`` encore inconnue de ce balayage, la plus proche du regard d'abord. Rend le bilan
+    (``last_scan``). Une rotation non prouvée, un déplacement du joueur ou la borne de durée arrête le balayage."""
+    from runtime.screen_control import SURVEY_SECONDS, InputAborted  # import tardif : ce module y est importé
+
+    clock, terrain = control.inputs.clock, control.terrain
+    if control._surveyor is None:
+        control._surveyor = ScreenTracker(control.observer, lead=True)
+    tracker, started = control._surveyor, clock()
+    state = {"scan": control.scans, "status": "running", "band": "cells", "planned": len(cells), "looks": 0,
+             "cells": 0, "reason": "done"}
+    learned, waiting, distances = {}, list(cells), {}
+
+    def blocked(cell):
+        known = terrain.get(cell)
+        return known is not None and known.state == SOLID and known.contradictions == 0
+
+    def empty(cell):
+        known = terrain.get(cell)
+        return known is not None and known.state == EMPTY
+
+    try:
+        reading = _read(control, tracker)
+        if not reading.usable:
+            raise InputRefused("unreadable", "unreadable : position ou orientation illisible avant le balayage.")
+        start = tuple(reading.position.value)
+        eye = eye_position(start)
+        state["status"] = "done"
+        while waiting:
+            control.guard()
+            if clock() - started > SURVEY_SECONDS:
+                state["status"], state["reason"] = "partial", "time_bound"
+                break
+            yaw, pitch = reading.yaw.value, reading.pitch.value
+            waiting = [cell for cell in waiting if cell not in learned
+                       and not any(rules_out(distance, leaf, cell, empty) for leaf, distance in distances.items())]
+            aims = [(max(abs(angle_difference(angles[0], yaw)), abs(angles[1] - pitch)), cell, angles)
+                    for cell in waiting if (angles := survey_angles(start, eye, cell, yaw, blocked)) is not None]
+            if not aims:
+                break
+            _, cell, angles = min(aims)
+            waiting.remove(cell)
+            control._quick_reading = None
+            look = control.look_by(to=angles, start=control._turn_start(reading), quick=tracker)
+            if look.status != "aligned":
+                state["status"], state["reason"] = "partial", f"look_{look.status} ({look.reason})"
+                break
+            state["looks"] += 1
+            reading = control._quick_reading or reading
+            if not reading.target_block.ok and not reading.nothing_targeted:
+                reading = _read(control, tracker)
+            if not reading.usable or any(abs(a - b) > POSITION_ERROR
+                                         for a, b in zip(reading.position.value, start, strict=True)):
+                state["status"], state["reason"] = "partial", "moved"
+                break
+            try:
+                hit = _learn(control, reading, learned)
+            except Uncertain:
+                continue  # rayon et bloc discordants : la carte n'apprend rien
+            if hit in control.leaf_distances:
+                distances[hit] = control.leaf_distances[hit][0]
+    except InputAborted as error:
+        state["status"], state["reason"] = "interrupted", error.code
+        raise
+    except InputRefused:
+        raise
+    except Uncertain as error:
+        state["status"], state["reason"] = "partial", str(error)
+    finally:
+        state["cells"], state["seconds"] = len(learned), round(clock() - started, 3)
+        control._journal("verification", "scan_area", state["reason"],
+                         f"Cases regardées {state['status']} : {state['looks']} regards pour {state['planned']} cases, "
+                         f"{state['cells']} apprises, en {state['seconds']:.2f} s.")
+    return state

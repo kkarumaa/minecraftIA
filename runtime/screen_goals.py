@@ -185,6 +185,14 @@ class ScreenGoalEnv:
         """``(bloc visé, identifiant)`` d'une lecture réduite, sans entrée, ou ``None`` (``ScreenControl``)."""
         return self.control.target_identity()
 
+    def scan_offered(self):
+        """``scan_area`` offert au but : capacité interne permise par le moteur."""
+        return self.engine.permits("scan_area", internal=True)
+
+    def leaf_distance(self, block):
+        """``(distance, instant)`` lue sur la feuille ``block`` (propriété ``distance`` du jeu), ou ``None``."""
+        return self.control.leaf_distances.get(tuple(block))
+
     def prepare_next(self, block):
         """Bloc que le prochain ``break_block`` visera dès son cassage prouvé (regard seul), ou ``None``."""
         self.control.next_aim = None if block is None else tuple(block)

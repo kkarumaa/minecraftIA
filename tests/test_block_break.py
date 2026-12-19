@@ -122,7 +122,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
 
     def test_passes_and_returns_reach(self):
-        self.assertAlmostEqual(check(), (2.0 ** 2 + 1.12 ** 2) ** 0.5, places=2)
+        # face du bloc à 1,5 bloc sur les 2 blocs qui séparent l'œil du centre, plus la réserve
+        self.assertAlmostEqual(check(), (2.0 ** 2 + 1.12 ** 2) ** 0.5 * 1.5 / 2 + 0.1, places=2)
 
     def test_each_refusal(self):
         self.refused("not_game_view", screen="coffre")

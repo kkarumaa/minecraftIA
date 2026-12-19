@@ -1852,7 +1852,7 @@ class TestSingleMovement(LookCase):
         self.assertEqual((result.status, result.reason, result.impulses), ("aligned", "within_tolerance", 1))
         self.assertEqual(self.reads, 2)  # lecture initiale + une seule lecture après le mouvement
         self.assertEqual(self.impulses(), ["667 et 0 counts"])
-        self.assertEqual(len(self.moves()), 28)  # 667 counts en sous-pas de 24 counts, sans lecture entre eux
+        self.assertEqual(len(self.moves()), 7)  # 667 counts en sous-pas de 96 (entrée brute), sans lecture entre eux
         grabs_between = [e[0] for e in self.log]
         self.assertEqual(grabs_between.count("grab"), 1)  # une seule capture de confirmation, avant le premier sous-pas
         self.assertAlmostEqual(self.camera.yaw, 0.0, delta=0.5)
@@ -1917,20 +1917,49 @@ class TestSingleMovement(LookCase):
         self.assertEqual(result.impulses, 3)  # le mouvement et deux corrections, jamais un quatrième
         self.assertEqual(self.desktop.down, set())
 
+    def quick_tracker(self, frozen=None):
+        """Lecteur réduit de la caméra simulée : chaque lecture est une image distincte."""
+        from dataclasses import replace
+
+        def read():
+            self.clock.advance(0.01)
+            yaw, pitch = frozen or (self.camera.yaw, self.camera.pitch)
+            world = self.control.observer.last_read.observation.world
+            return SimpleNamespace(usable=True, position=world.position, yaw=replace(world.yaw, value=yaw),
+                                   pitch=replace(world.pitch, value=pitch), captured_at=self.clock())
+        return SimpleNamespace(read=read)
+
+    def test_quick_readings_prove_the_turn_without_any_full_reading(self):
+        self.build()
+        tracker = self.quick_tracker()
+        self.control.observer.observe_report()
+        start = self.control._turn_start(tracker.read())
+        before = self.reads
+        result, _ = self.turn(90.0, start=start, quick=tracker)
+        self.assertEqual((result.status, result.impulses), ("aligned", 1))
+        self.assertEqual(self.reads, before)
+
+    def test_quick_readings_that_never_turn_leave_the_look_unproven(self):
+        self.build(deliver=False)
+        tracker = self.quick_tracker()
+        self.control.observer.observe_report()
+        result, _ = self.turn(90.0, start=self.control._turn_start(tracker.read()), quick=tracker)
+        self.assertEqual((result.status, result.impulses), ("unverified", 1))
+
     def test_an_unproven_movement_is_uncertain_and_never_resent(self):
         self.build(deliver=False)
         result, _ = self.turn(90.0)
         self.assertEqual((result.status, result.impulses), ("unverified", 1))
-        self.assertEqual(len(self.moves()), 28)
+        self.assertEqual(len(self.moves()), 7)
 
     def test_focus_lost_between_two_sub_steps_stops_and_releases(self):
         self.build()
-        self.desktop.lost_focus_at = self.clock() + 0.1  # au milieu du mouvement (28 sous-pas de 10 ms)
+        self.desktop.lost_focus_at = self.clock() + 0.1  # pendant le mouvement (7 sous-pas de 10 ms)
         with self.assertRaises(InputAborted) as caught:
             self.turn(90.0)
         self.assertEqual(caught.exception.code, "focus_lost")
         self.assertTrue(caught.exception.emitted)
-        self.assertTrue(0 < len(self.moves()) < 28)
+        self.assertTrue(0 < len(self.moves()) < 7, len(self.moves()))
         self.assertEqual(self.desktop.down, set())
         self.assertEqual(self.control.inputs.holds.owned(), ())
         self.assertEqual(self.control.last_look.status, "interrupted")

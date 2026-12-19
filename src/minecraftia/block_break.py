@@ -14,7 +14,6 @@ import re
 from dataclasses import dataclass
 
 from .screen_f3 import F3_TARGET_RANGE
-from .screen_target import eye_position
 from .state import Uncertain
 
 GAME_VIEW = "jeu"
@@ -167,7 +166,7 @@ def permits(permissions, block_pos, block_id, block_tags=None):
 class BreakLimits:
     """Constantes de cassage ; toutes « à qualifier » en jeu (docs/monde-casser.md, mesures à faire)."""
 
-    reach: float = 4.5  # blocs, œil -> centre du bloc ; à qualifier (portée d'interaction réelle)
+    reach: float = 4.5  # blocs, œil -> face touchée du bloc (portée d'interaction en survie)
     aim_tolerance: float = 2.0  # degrés de lacet et de tangage tolérés pendant l'appui ; à qualifier
     position_tolerance: float = 0.05  # blocs de déplacement toléré depuis le départ ; à qualifier
     max_age: float = 0.25  # s, âge maximal d'une lecture pendant l'appui
@@ -230,8 +229,9 @@ def check_break(*, screen, reduced_debug, position, yaw, pitch, target_block, ta
     allowed, code = permits(permissions, target, block, block_tags)
     if not allowed:
         raise BreakRefused(code, f"Cassage refusé ({code}).")
-    center = (target[0] + 0.5, target[1] + 0.5, target[2] + 0.5)
-    reach = math.dist(eye_position(position), center)
+    from .harvest import block_reach
+
+    reach = block_reach(position, target)
     if reach > limits.reach:
         raise BreakRefused("out_of_reach", f"Bloc hors de portée ({reach:.2f} > {limits.reach}).")
     if permissions.require_drop:

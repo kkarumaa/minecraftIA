@@ -19,9 +19,20 @@ import math
 
 from .block_break import permits
 from .collect_drops import in_column
-from .engine import WALK_ZONE_MARGIN
+from .engine import MAX_SCAN_CELLS, WALK_ZONE_MARGIN
+from .foliage import NO_LOG, rules_out, steps_between
 from .goals import _Stop
-from .harvest import DEFAULT_REACH, MAX_HOLDS, eye_distance, neighbours, refusal_code, screen_candidate, unsafe
+from .harvest import (
+    DEFAULT_REACH,
+    MAX_HOLDS,
+    REACH_MARGIN,
+    block_reach,
+    eye_distance,
+    neighbours,
+    refusal_code,
+    screen_candidate,
+    unsafe,
+)
 from .harvest_run import AIM_TOLERANCE, HarvestRun, ray_crossed
 from .navigation import angle_difference
 from .route import next_move
@@ -40,6 +51,9 @@ MAX_PILLARS = 6  # piliers au plus par arbre
 MAX_PILLAR = 48  # blocs : hauteur d'un pilier
 PILLAR_RADIUS = 3  # blocs : colonnes essayées autour d'une bûche trop haute
 MAX_LOOKS = 8  # regards par pilier pour savoir si une case trop haute est une bûche
+SURVEY_BATCH = 16  # cases regardées au plus par balayage avant de reprendre la coupe
+SCOUT_HEIGHT = 12  # cases au plus regardées au-dessus d'une bûche haute, pour trouver le sommet du tronc
+LEAF_DELAY = 0.4  # s : mise à jour des distances des feuilles (un pas par tick, 7 au plus) après une coupe
 MAX_SLIPS = 2  # pas de pilier sans effet (prouvé) tolérés de suite
 FINAL = ("known_empty", "not_same_block", "not_permitted")  # motifs qu'un déplacement ne change pas
 
@@ -71,6 +85,8 @@ class TreeRun(HarvestRun):
         self.pillars, self.pillar, self.own = [], [], set()  # bilans ; cases encore posées ; toutes les cases posées
         self.pillar_stand, self.bad_pillars, self.climbing = None, set(), False
         self.looking, self.looked, self.looks, self.suspected = None, set(), 0, set()
+        self.surveying, self.surveyed, self.survey_off = [], set(), False
+        self.changed = 0.0  # instant du dernier changement de bûches (coupe, pose) : les distances des feuilles suivent
         self.capped, self.slips, self.clear, self.in_hand = None, 0, set(), None
 
     # -- outils -----------------------------------------------------------------------------------------------
@@ -203,12 +219,19 @@ class TreeRun(HarvestRun):
             return self._conclude()
         for block in [b for b in self.parked if self._here(feet) not in self.tried.get(b, ())] if self.climbing else ():
             self._requeue(block)  # nouvelle hauteur
+        if self._survey_due(feet):
+            self.phase = "survey"
+            return
         candidate = self._pick(feet)
         self.cutting = None
         if candidate is None:
             hidden = [block for block, (reason, extra) in self.parked.items()
                       if reason == "obstructed" and extra.get("soft") and tuple(extra["by"]) not in self.uncuttable]
             sterile = self.sterile_cuts >= STERILE_CUTS
+            if hidden and self._reread_leaves(hidden, feet):
+                self.phase = "survey"
+                return
+            hidden = self._worth_cutting(hidden)
             if hidden and not sterile:
                 candidate = min(hidden, key=lambda block: self._rank(block, feet, set(series.broken)))
                 del self.parked[candidate]
@@ -230,6 +253,128 @@ class TreeRun(HarvestRun):
             series.close(candidate, "not_same_block", source="f3", seen=seen)
             return
         self.candidate, self.phase = candidate, "break"
+
+    # -- balayage du regard -----------------------------------------------------------------------------------
+
+    def _survey_offered(self):
+        offered = getattr(self.env, "scan_offered", None)
+        return (not self.survey_off and getattr(self.env, "terrain", None) is not None and callable(offered)
+                and bool(offered()))
+
+    def _ruled_out(self, block):
+        """Vrai si une feuille déjà lue montre qu'aucune bûche ne peut être en ``block`` (``foliage.rules_out``)."""
+        read = getattr(self.env, "leaf_distance", None)
+        if not callable(read):
+            return False
+        x, y, z = block
+        for dx in range(-4, 5):
+            for dy in range(-4 + abs(dx), 5 - abs(dx)):
+                rest = 4 - abs(dx) - abs(dy)
+                for dz in range(-rest, rest + 1):
+                    leaf = (x + dx, y + dy, z + dz)
+                    found = read(leaf)
+                    if found is not None and rules_out(found[0], leaf, block, self._empty):
+                        return True
+        return False
+
+    def _unknown(self, feet):
+        """Cases dont on ignore si elles sont des bûches, à portée de vue de F3 : candidats, cases trop hautes, et
+        cases au-dessus des bûches hautes déjà lues (sommet du tronc)."""
+        here, (x, y, z) = self._here(feet), self._here(feet)
+        cells = [*self.series.frontier,
+                 *(b for b, (reason, _) in self.parked.items() if reason in ("out_of_reach", "unsafe_overhead"))]
+        for high in [b for b, (reason, _) in self.parked.items()
+                     if reason in ("out_of_reach", "unsafe_overhead") and self._known(b) == self.goal.block]:
+            for up in range(1, SCOUT_HEIGHT + 1):
+                above = (high[0], high[1] + up, high[2])
+                known = self._known(above)
+                if known is None and not self._empty(above):
+                    cells.append(above)
+                if known != self.goal.block:
+                    break
+        return [b for b in dict.fromkeys(cells)
+                if self._known(b) is None and not self._empty(b) and b not in self.own
+                and (b, here) not in self.surveyed and b not in ((x, y, z), (x, y + 1, z))
+                and self._danger(b, feet) != "unsafe_support" and eye_distance(feet, b) < PROBE_RANGE - 1
+                and permits(self.env.breaking, b, self.goal.block, getattr(self.env, "block_tags", None))[0]]
+
+    def _survey_due(self, feet):
+        """Balayer les cases inconnues plutôt que de les viser une par une, quand aucune bûche connue ou probable
+        (au-dessus d'une bûche coupée) n'est à couper d'ici."""
+        if not self._survey_offered():
+            return False
+        broken = set(self.series.broken)
+        for block in self.series.frontier:
+            likely = self._known(block) == self.goal.block or (block[0], block[1] - 1, block[2]) in broken
+            if likely and block not in self.own and self._screen(block, feet) is None \
+                    and self._known_screen(block, feet) is None:
+                return False
+        for block in [b for b in (*self.series.frontier, *self.parked) if self._known(b) is None]:
+            if not self._empty(block) and self._ruled_out(block):
+                self.parked.pop(block, None)
+                if block in self.series.frontier:
+                    self.series.frontier.remove(block)
+                self.series.close(block, "no_log_near", source="leaf_distance")
+        cells = sorted(self._unknown(feet), key=lambda b: self._rank(b, feet, broken))
+        self.surveying = cells[:SURVEY_BATCH]
+        return bool(self.surveying)
+
+    def _survey(self):
+        """Un balayage (``scan_area`` avec ``targets``) : une rotation et une lecture réduite par case, sans clic."""
+        self._check_stop()
+        feet, cells = self._feet().position, self.surveying
+        self.surveying, self.phase = [], "probe"
+        outcome = self._try("scan_area", {"targets": [list(block) for block in cells[:MAX_SCAN_CELLS]]})
+        if outcome.status != "confirmed":
+            self.survey_off = True  # visées une par une, comme sans cette capacité
+            return
+        here, broken = self._here(feet), set(self.series.broken)
+        for block in cells:
+            self.surveyed.add((block, here))
+            self.looked.add(block)
+            if self._known(block) == self.goal.block:
+                self.series.add(block)
+            elif (self._known(block) is None and not self._empty(block)
+                  and (block[0], block[1] - 1, block[2]) in broken):
+                self.suspected.add(block)  # suite possible du tronc, cachée par une feuille
+
+    def _reread_leaves(self, hidden, feet):
+        """Relit, une fois par changement, les feuilles qui cachent un candidat : leur distance décide de les couper."""
+        read = getattr(self.env, "leaf_distance", None)
+        if not self._survey_offered() or not callable(read):
+            return False
+        leaves = {tuple(self.parked[b][1]["by"]) for b in hidden if self._known(b) is None}
+        key = (self.changed, self._here(feet))
+        old = [leaf for leaf in leaves if (leaf, key) not in self.surveyed
+               and ((found := read(leaf)) is None or found[1] < self.changed + LEAF_DELAY)]
+        self.surveyed.update((leaf, key) for leaf in old)
+        self.surveying = sorted(old, key=lambda b: (eye_distance(feet, b), b))[:SURVEY_BATCH]
+        if self.surveying:
+            wait = self.changed + LEAF_DELAY - self.env.now()
+            if wait > 0:
+                self.env.wait(min(wait, LEAF_DELAY))  # le jeu met à jour les distances de proche en proche
+        return bool(self.surveying)
+
+    def _worth_cutting(self, hidden):
+        """Candidats cachés dont la feuille mérite d'être coupée : une bûche connue, ou une feuille dont la distance
+        annonce une bûche qu'aucune bûche connue n'explique. Feuille sans distance lue : coupée comme avant."""
+        read = getattr(self.env, "leaf_distance", None)
+        if not callable(read):
+            return hidden
+        logs = [b for b in (*self.parked, *self.series.frontier) if self._known(b) == self.goal.block]
+        logs += self.pillar
+        kept = []
+        for block in hidden:
+            leaf = tuple(self.parked[block][1]["by"])
+            found = read(leaf)
+            if self._known(block) == self.goal.block or block in self.suspected or found is None:
+                kept.append(block)
+            elif self._ruled_out(block) or found[0] >= NO_LOG:
+                del self.parked[block]
+                self.series.close(block, "no_log_near", source="leaf_distance")
+            elif not any(steps_between(leaf, log) <= found[0] for log in logs):
+                kept.append(block)
+        return kept
 
     def _identity(self, block):
         """Identifiant lu du bloc visé s'il est bien ``block`` (lecture réduite, sans entrée), sinon ``None``."""
@@ -279,6 +424,7 @@ class TreeRun(HarvestRun):
         super()._break()
         if len(self.series.broken) > count:
             self.sterile_cuts = self.looks = 0
+            self.changed = self.env.now()
             if self.capped == "no_blocks":  # la bûche coupée permet de monter encore
                 self.capped, self.slips = None, 0
             self._freed(candidate)
@@ -286,6 +432,7 @@ class TreeRun(HarvestRun):
     def _freed(self, block):
         for hidden in [b for b, (_, extra) in self.parked.items() if extra.get("by") == list(block)]:
             self._requeue(hidden)
+            self.surveyed = {entry for entry in self.surveyed if entry[0] != hidden}
 
     def _cut(self):
         """Casse l'obstacle visé, par le même ``break_block`` prouvé ; un refus le laisse et garde le candidat caché."""
@@ -326,7 +473,7 @@ class TreeRun(HarvestRun):
                 for z in range(block[2] - STAND_RADIUS, block[2] + STAND_RADIUS + 1):
                     place, centre = (x, level, z), (x + 0.5, float(level), z + 0.5)
                     if (place in self.bad_stands or place in self.tried.get(block, ())
-                            or eye_distance(centre, block) > self._reach - STAND_MARGIN
+                            or block_reach(centre, block) > self._reach - STAND_MARGIN
                             or unsafe(block, centre) is not None or not self._inside(centre)
                             or terrain.classify(place) not in ("walkable", "unknown")):
                         continue
@@ -496,6 +643,7 @@ class TreeRun(HarvestRun):
             self.phase = "climb" if self._straight_up((x, y + 1, z)) else "probe"
             self.pillar.append((x, y, z))
             self.own.add((x, y, z))
+            self.changed = self.env.now()
             self.pillars[-1]["height"] = max(self.pillars[-1]["height"], len(self.pillar))
             return
         code, self.slips = refusal_code(outcome.reason), self.slips + 1
@@ -505,12 +653,23 @@ class TreeRun(HarvestRun):
             self.capped, self.phase = code or "refused", "probe"
 
     def _straight_up(self, here):
-        """Monter encore avant de couper : une bûche connue au-dessus, rien d'ici là (un seul changement d'objet)."""
+        """Monter encore avant de couper : une bûche connue reste hors de portée d'ici, et rien ne gêne (un seul
+        changement d'objet, et pas un bloc de plus que nécessaire)."""
         x, y, z = here
+        feet = (x + 0.5, float(y), z + 0.5)
         return (len(self.pillar) + 1 < MAX_PILLAR and self._empty((x, y + 2, z))
                 and self._inside((x + 0.5, y + 1.0, z + 0.5))
-                and any((b[0], b[2]) == (x, z) and b[1] > y + 2 and self._known(b) == self.goal.block
-                        for b in self.parked))
+                and any(b[1] > y + 2 and self._known(b) == self.goal.block and self._beside(feet, b)
+                        and block_reach(feet, b) > self._reach for b in self._tall()))
+
+    def _tall(self):
+        """Bûches trop hautes déjà lues, et celles lues au-dessus d'elles dans la même colonne."""
+        found = []
+        for block in [b for b in self.parked if self._known(b) == self.goal.block]:
+            while self._known(block) == self.goal.block:
+                found.append(block)
+                block = (block[0], block[1] + 1, block[2])
+        return found
 
     def _overhead(self, over, feet):
         """Case au-dessus de la tête, inconnue ou pleine : la viser, puis la casser (bûche, feuille) ou s'arrêter."""
@@ -553,6 +712,7 @@ class TreeRun(HarvestRun):
         if outcome.status == "confirmed":
             self.slips = 0
             self.pillar.pop()
+            self.changed = self.env.now()
             return
         self.slips += 1
         if self.slips > MAX_SLIPS:
@@ -597,7 +757,8 @@ class TreeRun(HarvestRun):
     def _evidence(self):
         evidence = super()._evidence()
         ground = [self.goal.at[1], *(block[1] for block in self.series.broken)]
-        limit = min(ground) + 1.62 + self._reach  # centre le plus haut visable depuis le pied de l'arbre
+        # centre le plus haut visable depuis le pied de l'arbre
+        limit = min(ground) + 1.62 + self._reach + 0.5 - REACH_MARGIN - STAND_MARGIN
         left = [entry["block"] for entry in self.series.closed if entry["reason"] == "out_of_reach"]
         left += [list(block) for block, (reason, _) in self.parked.items() if reason == "out_of_reach"]
         evidence["tree"] = {"obstacles_cut": list(self.cuts), "stands": [dict(entry) for entry in self.stands],

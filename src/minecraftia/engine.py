@@ -111,6 +111,7 @@ DEFAULT_NAMES = tuple(name for name in RULES if name not in OPT_IN)
 # le catalogue (``Engine.propose(..., internal=True)``) mais jamais listées dans ``Engine.capabilities()`` (catalogue de
 # la manageuse) ni atteignables sans ``internal=True`` (le protocole JSON/MCP ne le passe jamais). Paramètres
 # ``optional`` : absents admis. ``craft`` compte des **fabrications** (``times``), pas des produits.
+MAX_SCAN_CELLS = 64  # cases au plus par balayage (``scan_area`` avec ``targets``)
 INTERNAL_RULES = {
     "craft": ("Fabriquer ``times`` fois une recette dans l'établi ouvert par le moteur.", {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "times": integer(1, 2304),
@@ -145,7 +146,9 @@ INTERNAL_RULES = {
     # les touches. ``step`` : degrés entre deux regards d'une rangée ; ``band`` : bande de tangage.
     "scan_area": ("Balayer le tour du regard sur place, une sonde F3 par regard inscrite sur la carte du terrain.", {
         "step": {**integer(15, 90), "optional": True},
-        "band": {"type": "string", "enum": ["level", "ground", "all"], "optional": True}}),
+        "band": {"type": "string", "enum": ["level", "ground", "all"], "optional": True},
+        # Cases précises à regarder, au lieu du tour complet (récolte d'arbre) : chacune une fois, sauf déjà apprise.
+        "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_SCAN_CELLS, "optional": True}}),
     # Revérification d'une case (docs/monde-construire.md, B7) : regarder le centre de la case et la relire par la
     # lecture réduite de F3. Aucune modification du monde ; résultat dans le champ additif ``inspect``.
     "inspect_block": ("Regarder le centre d'une case et la relire (lecture réduite de F3) : bloc plein et son "
@@ -488,6 +491,9 @@ def parameters(name, args):
             valid = type(value) is int and spec["minimum"] <= value <= spec["maximum"]
         elif spec["type"] == "boolean":
             valid = type(value) is bool
+        elif spec["type"] == "array" and spec["items"]["type"] == "array":  # suite de cases
+            valid = (isinstance(value, (list, tuple)) and 1 <= len(value) <= spec["maxItems"]
+                     and all(type(part) is int for cell in value for part in vector(cell, 3)))
         elif spec["type"] == "array" and spec["items"]["type"] == "string":
             valid = (isinstance(value, (list, tuple)) and len(value) <= spec["maxItems"]
                      and all(isinstance(part, str) and ITEM.fullmatch(part) for part in value))
@@ -575,6 +581,12 @@ def plan_scan_area(config, reading, args):
 
     if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
         raise Uncertain("Un balayage exige la vue de jeu avec position et angles lus.")
+    if "targets" in args:
+        x, y, z = reading.position
+        cells = tuple(dict.fromkeys(tuple(cell) for cell in args["targets"]))
+        if any(math.dist((x, y + STANDING_EYE, z), block_center(cell)) > INSPECT_RANGE for cell in cells):
+            raise Uncertain(f"Une case à regarder est à plus de {INSPECT_RANGE:g} blocs de l'œil (portée de F3).")
+        return Action("scan_area", target=cells, kind="cells", seconds=0.0)
     step, band = args.get("step", DEFAULT_YAW_STEP), args.get("band", "all")
     if len(scan_plan(reading.yaw, step, band)) > MAX_SCAN_LOOKS:
         raise Uncertain(f"Balayage de plus de {MAX_SCAN_LOOKS} regards : pas trop fin pour cette bande.")
@@ -654,8 +666,9 @@ def plan_break_block(state, args, breaking, block_tags):
 def plan_target_breakable(reading, target, breaking, reach=None):
     """Visée d'un bloc **cassable** (ajout, docs/monde-recolter.md) : bloc non déclaré, permis par la partie spatiale
     des permissions de cassage (zone, ``area`` ou ``radius``, jamais une station), œil à au plus ``reach`` (portée du
-    cassage) du centre. Le type n'est pas vérifié à la visée : ``break_block`` vérifie l'identifiant lu ensuite."""
-    from .harvest import BLOCK_KIND, DEFAULT_REACH, eye_distance, place_permitted
+    cassage) de la face visée. Le type n'est pas vérifié à la visée : ``break_block`` vérifie l'identifiant lu
+    ensuite."""
+    from .harvest import BLOCK_KIND, DEFAULT_REACH, block_reach, place_permitted
 
     if reading.screen != "jeu" or reading.position is None:
         raise Uncertain("Ce bloc ne peut pas être approché ou visé dans ce contexte.")
@@ -663,7 +676,7 @@ def plan_target_breakable(reading, target, breaking, reach=None):
     if not allowed:
         raise Uncertain(f"not_permitted : bloc non cassable dans cette session ({code}).")
     reach = DEFAULT_REACH if reach is None else reach
-    distance = eye_distance(reading.position, target)
+    distance = block_reach(reading.position, target)
     if distance > reach:
         raise Uncertain(f"out_of_reach : bloc hors de portée ({distance:.2f} > {reach}).")
     return Action("target", target=target, kind=BLOCK_KIND)

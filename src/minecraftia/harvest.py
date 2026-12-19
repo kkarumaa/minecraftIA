@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from .engine import ITEM
 from .screen_target import eye_position
 from .state import Uncertain
+from .terrain import _box_entry
 
 SHAPES = ("column", "connected", "tree")
 DEFAULT_MAX_BLOCKS = 8
@@ -28,7 +29,8 @@ DEFAULT_TREE_BLOCKS, MAX_TREE_BLOCKS = 64, 160  # ``tree`` : défaut et borne du
 TREE_PROBES = 32  # ``tree`` : sondes en plus (cases voisines d'une cime vide ou en feuilles)
 PROBES_PER_BLOCK = 3  # sondes (visées tentées) au plus par bloc demandé
 MAX_HOLDS = 4  # ``hold_item`` au plus par série (premier outil, puis outil cassé en cours de série)
-DEFAULT_REACH = 4.5  # blocs, œil -> centre (``block_break.BreakLimits.reach``, à qualifier)
+DEFAULT_REACH = 4.5  # blocs, œil -> face touchée (``block_break.BreakLimits.reach``)
+REACH_MARGIN = 0.1  # bloc gardé en réserve (visée à 0,5 degré près)
 GOAL_KEYS = {"kind", "at", "block", "shape", "max_blocks", "collect", "tool"}
 # Côtés d'un bloc (``connected`` : voisins à 6 faces).
 FACES = ((0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0))
@@ -130,6 +132,17 @@ def neighbours(block, shape):
 def eye_distance(feet, block):
     """Distance de l'œil (pieds + hauteur des yeux) au centre de ``block``."""
     return math.dist(eye_position(feet), tuple(value + 0.5 for value in block))
+
+
+def block_reach(feet, block):
+    """Portée à comparer à celle du jeu : de l'œil au point où le regard vers le centre **entre** dans ``block`` (le jeu
+    mesure jusqu'à la face touchée, pas jusqu'au centre), plus ``REACH_MARGIN``."""
+    eye = eye_position(feet)
+    length = eye_distance(feet, block)
+    if not length:
+        return REACH_MARGIN
+    ray = tuple((value + 0.5 - origin) / length for value, origin in zip(block, eye, strict=True))
+    return (_box_entry(eye, ray, tuple(block)) or 0.0) + REACH_MARGIN
 
 
 def player_columns(feet):
@@ -292,7 +305,7 @@ def screen_candidate(block, feet, *, permissions, block_tags=None, block_id, ter
     allowed, code = permits(permissions, block, block_id, block_tags)
     if not allowed:
         return "not_permitted", {"code": code}
-    distance = eye_distance(feet, block)
+    distance = block_reach(feet, block)
     if distance > reach:
         return "out_of_reach", {"distance": round(distance, 2), "reach": reach}
     return None
@@ -327,6 +340,6 @@ def series_learning(broken_count, keys, gain, nothing=False):
 
 
 __all__ = ["BLOCK_KIND", "CANDIDATE_REFUSALS", "DEFAULT_MAX_BLOCKS", "HarvestGoal", "HarvestPlan", "MAX_BLOCKS",
-           "MAX_HOLDS", "PROBES_PER_BLOCK", "SHAPES", "UNVERIFIED", "eye_distance", "neighbours",
+           "MAX_HOLDS", "PROBES_PER_BLOCK", "SHAPES", "UNVERIFIED", "block_reach", "eye_distance", "neighbours",
            "parse_harvest_goal", "place_permitted", "player_columns", "refusal_code", "screen_candidate",
            "series_learning", "unsafe"]

@@ -49,6 +49,7 @@ from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
 from runtime.screen_source import DesktopApi
+from runtime.screen_survey import survey
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 
@@ -204,6 +205,9 @@ MONITOR_START_TIMEOUT = 10.0  # s, démarrage d'un processus spawn
 JOURNAL_MAX = 1000  # entrées conservées en mémoire pour la consultation (les plus anciennes sont oubliées)
 MAX_REREADS = 3  # relectures au plus après une entrée d'entretien (deux absences concordantes suffisent à suspendre)
 REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence mesurée ; à qualifier)
+RAW_STEP_COUNTS = 96  # counts de souris par sous-pas d'un regard quand l'entrée brute est active (24 sinon)
+QUICK_PROOF = 0.3  # s au plus pour prouver une rotation par lectures réduites
+SURVEY_SECONDS = 12.0  # s au plus pour un balayage de cases (``scan_area`` avec ``targets``)
 TURN_PROOF = 0.08  # s de lectures réduites après l'appui avant de tourner vers le bloc suivant (solo, à qualifier)
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
@@ -1146,6 +1150,8 @@ class ScreenControl:
         # Balayage sur place (lot B) : dernier balayage et fluides visés lus (``{case: {"id", "scan"}}``, session
         # seulement : la carte du terrain ne porte pas de fluide).
         self.last_scan = None
+        self.leaf_distances = {}  # feuille -> (``distance`` lue, instant) : ``runtime.screen_survey``
+        self._surveyor = self._quick_reading = None
         self.fluid_hits = {}
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
@@ -2287,6 +2293,37 @@ class ScreenControl:
         world = replace(read.observation.world, position=reading.position, yaw=reading.yaw, pitch=reading.pitch)
         return replace(read, observation=replace(read.observation, world=world, captured_at=reading.captured_at))
 
+    def _quick_proof(self, tracker, pending):
+        """Lecture réduite distincte, postérieure à la fin du mouvement, dont l'orientation est celle prédite ou ne
+        change plus (deux lectures de suite, ``look_settle`` s après la fin) ; gardée dans ``_quick_reading`` et rendue
+        sous la forme de ``_turn_start``. ``None`` au-delà de ``QUICK_PROOF`` s ou si elle est illisible."""
+        clock, last = self.inputs.clock, None
+        until = clock() + QUICK_PROOF
+        while clock() < until:
+            self.guard()
+            try:
+                reading = tracker.read()
+            except Uncertain:
+                return None
+            if pending is None or reading.captured_at is not None and reading.captured_at > pending.not_before:
+                if not reading.usable:
+                    return None
+                pose = reading.yaw.value, reading.pitch.value
+                wanted = pose if pending is None else (pending.yaw + pending.dx * pending.yaw_gain,
+                                                       pending.pitch + pending.dy * pending.pitch_gain)
+                near = (abs(angle_difference(wanted[0], pose[0])) <= self.aim_limits.tolerance
+                        and abs(wanted[1] - pose[1]) <= self.aim_limits.tolerance)
+                if near or pose == last and reading.captured_at > pending.not_before + self.look_settle:
+                    self._quick_reading = reading
+                    proof = self._turn_start(reading)
+                    if proof is None or pending is None:
+                        return proof
+                    # Image distincte, prise après la fin du mouvement (``captured_at``) : elle suit la décision.
+                    return replace(proof, observation=replace(proof.observation, seq=pending.after_seq + 1))
+                last = pose
+            self._pause(0.004)
+        return None
+
     def _break_turn(self, block, before, ended_at):
         """Regard vers ``block`` (candidat suivant, déjà contrôlé par le but) dès le cassage prouvé. La lecture complète
         qui prouve la rotation confirme aussi la vue de jeu et la main ; l'appui suivant repasse par ``target`` et
@@ -3150,6 +3187,9 @@ class ScreenControl:
         journalisation (``interrupted``)."""
         self._internal_request(action)
         self.scans += 1
+        if action.kind == "cells":
+            self.last_scan = survey(self, action.target, before)
+            return
         number = self.scans
         plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
         started = time.monotonic()
@@ -4343,7 +4383,7 @@ class ScreenControl:
         self.aim = usable_calibration(self.observer.profile, stored)
         return self.aim
 
-    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None, start=None):
+    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None, start=None, quick=None):
         """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés **en un seul mouvement
         continu** de souris relative (« Regard en un mouvement ») : le mouvement est calculé par le gain de la
         calibration (lacet par le chemin court), émis en sous-pas rapprochés **sans lecture entre eux**, puis prouvé
@@ -4365,9 +4405,19 @@ class ScreenControl:
         relative (``dyaw`` et ``dpitch`` sont alors ignorés) ; même boucle, mêmes preuves.
 
         ``start`` (facultatif) : lecture de départ déjà établie (``_turn_start``), à la place d'une capture ; la preuve
-        reste une lecture complète neuve."""
+        reste une lecture complète neuve.
+
+        ``quick`` (facultatif) : suiveur (``ScreenTracker``) dont les lectures **réduites** prouvent la rotation, au
+        lieu d'une lecture complète (``_quick_proof``). Réservé aux regards qui n'engagent aucun clic, ou suivis d'une
+        lecture complète avant l'entrée suivante ; exige ``start``.
+
+        Entrée brute de la souris (``rawMouseInput``) : les counts ne subissent aucune accélération, les sous-pas sont
+        portés à ``RAW_STEP_COUNTS``."""
         limits = self.aim_limits if limits is None else limits
-        input_limits = self.limits if input_limits is None else input_limits
+        if input_limits is None:
+            raw, input_limits = self.observer.profile.raw_mouse_input, self.limits
+            if raw.ok and raw.value is True and input_limits.move_step_counts < RAW_STEP_COUNTS:
+                input_limits = replace(input_limits, move_step_counts=RAW_STEP_COUNTS)
         if to is not None:
             if (not isinstance(to, tuple) or len(to) != 2
                     or any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in to)):
@@ -4387,7 +4437,7 @@ class ScreenControl:
             return self._looked(LookResult(status, reason, impulses, orientation, remaining, tuple(rotations),
                                            calibration.source.value))
         while True:
-            if pending is not None:
+            if pending is not None and quick is None:
                 # Attendre au moins jusqu'à l'instant exigé par la preuve (fin de l'entrée + stabilisation) : une
                 # trame capturée avant ne prouve rien (constaté en direct : relecture quelques ms trop tôt, l'horloge
                 # monotone de Windows avançant par pas de 15,6 ms).
@@ -4400,7 +4450,7 @@ class ScreenControl:
             read = (start or self._fresh_report()) if first else None
             first = False
             if read is None:
-                read = self._read_for_maintenance()
+                read = self._read_for_maintenance() if quick is None else self._quick_proof(quick, pending)
             if read is None:
                 return result("refused" if pending is None else "unverified", "read_failed")
             if pending is not None:
@@ -4452,7 +4502,8 @@ class ScreenControl:
             if decision.reason != "measure":
                 corrections += main_done
                 main_done = True
-            pending = after_look_input(decision.expectation, ended_at=report.ended_at, settle=self.look_settle)
+            pending = after_look_input(decision.expectation, ended_at=report.ended_at,
+                                       settle=self.look_settle if quick is None else 0.0)
             self._journal("input", "look", decision.reason, f"{decision.dx} et {decision.dy} counts",
                           at=report.ended_at)
 

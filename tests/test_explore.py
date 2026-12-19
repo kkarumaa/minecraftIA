@@ -216,6 +216,15 @@ class EngineScanTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(eng.propose("scan_area", args, eng.observe(), internal=True)["status"], "refused")
         self.assertEqual(backend.scans, [])
+        x, y, z = (math.floor(v) for v in eng.observe().reading.position)
+        for cells in ([], [[x, y + 1]], [[x, y, z + 40]], [[x, y, z]] * 65, [[0.5, y, z]]):
+            with self.subTest(cells=cells[:2]):
+                self.assertEqual(eng.propose("scan_area", {"targets": cells}, eng.observe(), internal=True)["status"],
+                                 "refused")
+        self.assertEqual(backend.scans, [])
+        result = eng.propose("scan_area", {"targets": [[x, y + 1, z + 2]]}, eng.observe(), internal=True)
+        self.assertEqual((result["status"], backend.scans), ("confirmed", [(None, "cells")]), result)
+        backend.scans.clear()
         result = eng.propose("scan_area", {"step": 45, "band": "ground"}, eng.observe(), internal=True)
         self.assertEqual(result["status"], "confirmed", result)
         self.assertEqual(backend.scans, [(45, "ground")])
@@ -250,6 +259,70 @@ class ScanTracker:
         target = (100, 64, 103) if pitch > 20 else None
         return SimpleNamespace(usable=self.usable, position=ok((100.5, 65.0, 100.5)), yaw=ok(yaw), pitch=ok(pitch),
                                target_block=ok(target), target_id=ok("minecraft:grass_block" if target else None))
+
+
+class SurveyTests(StationCase):
+    """``scan_area`` avec ``targets`` (``runtime.screen_survey``) : une rotation et une lecture réduite par case."""
+
+    def setUp(self):
+        self.build(tables=())
+        self.control.internal = frozenset({"scan_area"})
+        self.looks, self.lead, self.hits, self.shift = [], None, {}, 0.0
+        self.control.look_by = self.look
+        self.control._surveyor = self
+
+    layout = None
+
+    def look(self, to, start=None, quick=None):
+        self.assertIs(quick, self.control._surveyor)
+        self.looks.append(to)
+        self.control._quick_reading = self.read()
+        return LookResult("aligned", "", 1, to)
+
+    def read(self):
+        def ok(value):
+            return SimpleNamespace(ok=value is not None, value=value)
+        yaw, pitch = self.looks[-1] if self.looks else (0.0, 0.0)
+        hit = self.hits.get(len(self.looks))
+        position = self.control.observer.last_read.observation.world.position.value
+        position = (position[0] + self.shift, *position[1:])
+        return SimpleNamespace(usable=True, position=ok(position), yaw=ok(yaw), pitch=ok(pitch), target_block=ok(hit),
+                               target_id=ok("minecraft:oak_leaves" if hit else None), nothing_targeted=hit is None,
+                               lead=self.lead, captured_at=self.control.inputs.clock())
+
+    def cells(self, *offsets):
+        x, y, z = (math.floor(v) for v in self.engine.observe().reading.position)
+        return tuple((x + dx, y + dy, z + dz) for dx, dy, dz in offsets)
+
+    def survey(self, *cells):
+        self.control.execute(Action("scan_area", target=cells, kind="cells"), self.engine.observe())
+        return self.control.last_scan
+
+    def test_cells_learnt_by_a_previous_look_are_not_aimed_at(self):
+        far, near = self.cells((0, 1, 4), (0, 1, 2))
+        self.assertEqual(self.survey(far, near)["status"], "done")
+        self.assertLessEqual(len(self.looks), 2)
+        self.assertTrue(all(self.control.terrain.get(cell).state == "empty" for cell in (far, near)))
+        self.assertFalse(self.desktop.down)
+
+    def test_a_leaf_without_any_log_around_rules_out_the_cells_around_it(self):
+        leaf, side, above = self.cells((0, 1, 3), (1, 1, 3), (0, 2, 3))
+        self.hits, self.lead = {1: leaf}, "distance: 7"
+        scan = self.survey(leaf, side, above)
+        self.assertEqual((scan["status"], scan["looks"]), ("done", 1))
+        self.assertEqual(self.control.leaf_distances[leaf][0], 7)
+
+    def test_a_moved_player_or_an_unproven_look_ends_the_survey(self):
+        cells = self.cells((0, 1, 3), (3, 1, 0))
+        self.control.look_by = lambda **_: LookResult("unverified", "f3", 1)
+        self.assertEqual(self.survey(*cells)["status"], "partial")
+
+        def pushed(**options):
+            self.shift = 0.5
+            return self.look(**options)
+        self.control.look_by = pushed
+        scan = self.survey(*cells)
+        self.assertEqual((scan["status"], scan["reason"], scan["looks"]), ("partial", "moved", 1))
 
 
 class ScreenScanTests(StationCase):
