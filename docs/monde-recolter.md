@@ -21,8 +21,8 @@ Entrée (`criteria.goal` de `delegate`, ajout additif au protocole v1, comme `co
 | --- | --- |
 | `at` | premier bloc (entiers), centre dans la zone de la session |
 | `block` | identifiant attendu de **chaque** bloc de la série (`minecraft:` ajouté si absent) |
-| `shape` | `column` (défaut) : `at`, puis le bloc au-dessus, tant que c'est le même identifiant ; `connected` : voisins à 6 faces du même identifiant, du plus proche de l'œil au plus loin (à égalité, le plus bas, puis l'ordre de découverte) |
-| `max_blocks` | 1 à **32** (borne dure), défaut 8 |
+| `shape` | `column` (défaut) : `at`, puis le bloc au-dessus, tant que c'est le même identifiant ; `connected` : voisins à 6 faces du même identifiant, du plus proche de l'œil au plus loin (à égalité, le plus bas, puis l'ordre de découverte) ; `tree` : [arbre de forme quelconque](#arbres-de-forme-quelconque-shape--tree) |
+| `max_blocks` | 1 à **32** (borne dure), défaut 8 ; en `tree`, 1 à 160, défaut 64 |
 | `collect` | défaut vrai : ramassage final et preuve unique par l'inventaire |
 | `tool` | défaut vrai : `hold_item {for_block}` avant le premier cassage et après un outil cassé |
 
@@ -58,6 +58,19 @@ Réponse immédiate de `delegate` : la même que pour les autres buts (`in_progr
 - `max_blocks` cassages (32 au plus), `3 × max_blocks` sondes (visées tentées ; un candidat clos sans entrée ne compte pas), `MAX_HOLDS` = 4 prises d'outil.
 - **Chevauchement** (solo prouvé) : le candidat suivant est choisi avant l'appui. Dès que deux lectures réduites au moins, sur 0,08 s après le relâchement, montrent la case cassée sans mouvement, la caméra tourne vers lui ; la lecture complète qui suit prouve la vue, la main et la visée. Seule la caméra est anticipée : aucun appui ne part avant cette lecture. Sinon : stabilisation et lecture complète avant de tourner. La rotation part de la dernière lecture réduite, sans lecture complète. En jeu, avant cette dernière économie : 19,64 à 19,99 s pour 6 bûches.
 - `announce_harvest` : `actions_bound` = 2 × sondes + prises d'outil + borne du ramassage (`announce_collect`) ; délai = marge + `ACTION_SECONDS` (6 s) par visée et prise d'outil + `BREAK_SECONDS` (12 s, **à qualifier** : délai prudent de 6 s, référence, stabilisation) par cassage + délai du ramassage. `max_actions` du but = au moins cette borne ; `max_seconds` = `goal_budget(délai)`.
+
+## Arbres de forme quelconque (`shape` : `tree`)
+
+`column` reste la voie rapide d'un tronc droit. `tree` (`tree_run.TreeRun`, ajout additif, **simulation seulement**) coupe acacias, branches, troncs 2 × 2 et cimes sous les feuilles, sans coder aucune espèce :
+
+- **Voisins** : côtés, arêtes et coins au même niveau et au-dessus, plus le bloc juste en dessous. `max_blocks` : 64 par défaut, 160 au plus.
+- **Feuilles et lianes** (tag `minecraft:leaves`, sinon suffixe `_leaves` ; `minecraft:vine`) : cassées seulement si elles cachent un candidat, s'il ne reste aucun candidat dégagé **et** si `breaking.blocks` les permet (par exemple `#minecraft:leaves`). Tout autre obstacle reste intact. Après 12 obstacles cassés de suite sans nouvelle bûche (`STERILE_CUTS`, à qualifier), la série s'arrête (`no_more_seen`). Ces cassages usent l'outil tenu ; rien n'est appris sur l'objet obtenu (`obstacles_cut`).
+- **Carte** : chaque visée donne l'identifiant du bloc touché (lecture réduite, sans entrée). Un candidat derrière un bloc plein connu n'est pas visé pour rien.
+- **Déplacement** : s'il ne reste que des candidats hors de portée, cachés ou non sûrs d'ici, marche vers la place au sol, au même niveau, qui en rend le plus visables ; 12 places au plus, jamais deux fois la même.
+- **Ramassage** : colonnes de chute ramenées au niveau du sol, une visite par groupe de colonnes voisines, 9 au plus.
+- **Limite** : aucune montée. Les bûches à plus de 6 blocs au-dessus du sol restent en place (`evidence.tree.too_high`). `evidence.tree` rend aussi `obstacles_cut`, `stands` et `logs_left`.
+
+Simulation par lancer de rayon (bûches restantes / visées / feuilles cassées) : chêne droit 0 / 50 / 19, bouleau 0 / 40 / 11, chêne noir 2 × 2 de 6 de haut 0 / 70 / 0, acacia 0 / 65 / 4, cerisier 0 / 81 / 11, sapin 2 × 2 de 11 de haut 20 / 70 / 0 (trop haut). Beaucoup plus lent que `column` : durée en jeu à mesurer.
 
 ## Interfaces
 

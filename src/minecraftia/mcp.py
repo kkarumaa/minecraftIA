@@ -51,7 +51,7 @@ GOAL = {"type": "object", "properties": {
     "resource": {"type": "string", "minLength": 1, "maxLength": 128}, "radius": integer(1, 1000),
     "seconds": integer(60, 600),
     "at": BLOCK, "final": {"type": "boolean"}, "block": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
-    "shape": {"enum": ["column", "connected"]}, "max_blocks": integer(1, 32), "collect": {"type": "boolean"},
+    "shape": {"enum": ["column", "connected", "tree"]}, "max_blocks": integer(1, 160), "collect": {"type": "boolean"},
     "tool": {"type": "boolean"},
     "placements": {"type": "array", "items": PLACEMENT, "minItems": 1, "maxItems": 64}},
     "required": ["kind"], "additionalProperties": False}

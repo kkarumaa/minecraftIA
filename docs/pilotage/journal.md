@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Récolte d'arbres de toutes formes (`shape` : `tree`)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`4260a35`), à la demande du joueur (« il faudrait pouvoir gérer tous les cas »).
+- **Objectif de la session** — Récolter les arbres autres qu'un tronc droit.
+- **Réalisé** — `src/minecraftia/tree_run.py` (`TreeRun`) : voisins en diagonale, feuilles gênantes cassées si la session le permet, déplacement autour du tronc, ramassage par groupes de colonnes. `ScreenControl.target_identity` : identifiant du bloc visé, sans entrée. But et schéma MCP étendus par ajout (`tree`, 160 blocs au plus) ; `column` et `connected` inchangés. Détail : [monde-recolter.md](../monde-recolter.md).
+- **Vérifications** — Simulation seulement : ruff propre, pytest 6996 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Chêne droit, chêne à branches, bouleau, chêne noir 2 × 2, acacia et cerisier abattus en entier. **Minecraft : rien de joué.**
+- **Décisions** — Les feuilles exigent une permission explicite dans `breaking.blocks`.
+- **Non terminé / blocages** — Bûches à plus de 6 blocs du sol (grands sapins, jungle) : montée à concevoir, choix du joueur attendu. Places cherchées au seul niveau des pieds. Racines de palétuvier non traitées.
+- **Passation** — Qualifier `tree` en jeu (acacia et chêne noir dans le monde de qualification), puis la montée.
+
 ## 2026-12-19 — Chevauchement mesuré en jeu, puis une lecture complète de moins
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`ebcb83a`), à la demande du joueur.

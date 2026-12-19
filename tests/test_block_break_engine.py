@@ -370,6 +370,13 @@ class TestBreaking(BreakCase):
         self.control.look_by = look_by
         self.control.next_aim = (TARGET[0], TARGET[1] + 1, TARGET[2])
 
+    def test_the_identity_of_the_target_is_read_without_any_input(self):
+        self.build()
+        self.assertEqual(self.control.target_identity(), (TARGET, BLOCK))
+        self.assertEqual(self.events(), [])
+        self.world.tracker_error, self.world.pressed_at, self.world.tracker_calls = Uncertain("illisible"), 0.0, 9
+        self.assertIsNone(self.control.target_identity())
+
     def test_the_camera_turns_to_the_next_block_once_the_break_is_proven(self):
         self.overlap()
         result = self.propose()

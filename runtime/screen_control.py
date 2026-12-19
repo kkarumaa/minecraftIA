@@ -2042,6 +2042,25 @@ class ScreenControl:
                                "(zone protégée ou latence du serveur) : plus de relance dans cette session.")
         return resolve_binding(self.observer.profile, "key.attack")
 
+    def target_identity(self):
+        """``(bloc visé, identifiant)`` lus par une lecture réduite, sans entrée, ou ``None`` si rien n'est prouvé. La
+        lecture enrichit la carte du terrain (cases traversées, bloc visé) comme celles de la marche."""
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        try:
+            reading = self._tracker.read()
+        except Uncertain:
+            return None
+        if not reading.usable:
+            return None
+        if self.terrain is not None:
+            try:
+                self.terrain.record(reading, time.time(), eye_height=STANDING_EYE)
+            except Uncertain as error:  # rayon et bloc visé discordants (arrondis) : la carte n'apprend rien
+                self._journal("verification", "target", "terrain_skipped", str(error))
+        block, name = reading.target_block, reading.target_id
+        return (tuple(block.value), name.value) if block.ok and block.value and name.ok and name.value else None
+
     def _break_read(self, before):
         """Lecture complète récente (celle de ``before`` si elle est assez récente, sinon une lecture neuve : aucune
         entrée)."""

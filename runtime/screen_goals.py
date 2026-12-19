@@ -180,6 +180,10 @@ class ScreenGoalEnv:
         limits = getattr(self.control, "break_limits", None)
         return getattr(limits, "reach", None)
 
+    def target_identity(self):
+        """``(bloc visé, identifiant)`` d'une lecture réduite, sans entrée, ou ``None`` (``ScreenControl``)."""
+        return self.control.target_identity()
+
     def prepare_next(self, block):
         """Bloc que le prochain ``break_block`` visera dès son cassage prouvé (regard seul), ou ``None``."""
         self.control.next_aim = None if block is None else tuple(block)

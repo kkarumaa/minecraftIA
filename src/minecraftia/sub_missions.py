@@ -47,7 +47,7 @@ from .goals import (
     parse_goal,
 )
 from .harvest import HarvestGoal
-from .harvest_run import HarvestRun, announce_harvest
+from .harvest_run import announce_harvest, runner
 from .memory import SUB_MISSION_FINAL, SUB_MISSION_STATES
 from .place_plan import PlaceBlocksGoal, PlacePlanRun, announce_place, placed_from_record
 from .smelting import job_snapshot
@@ -212,7 +212,7 @@ class SubMissionMixin:
                 raise GoalRefused("harvest : la session n'autorise aucun cassage (clé breaking absente).",
                                   "breaking_not_permitted")
             announce = announce_harvest(parsed, settings)
-            run = HarvestRun(parsed, env, settings=settings,
+            run = runner(parsed)(parsed, env, settings=settings,
                              max_actions=max(DEFAULT_MAX_ACTIONS, announce["actions_bound"]),
                              max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)

@@ -1860,9 +1860,9 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
 
             run = CollectRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         elif isinstance(parsed, HarvestGoal):  # récolte (docs/monde-recolter.md) : import tardif, sans cycle
-            from .harvest_run import HarvestRun
+            from .harvest_run import runner
 
-            run = HarvestRun(parsed, env, max_seconds=max_seconds, poll=poll)
+            run = runner(parsed)(parsed, env, max_seconds=max_seconds, poll=poll)
         elif isinstance(parsed, FindGoal):
             run = FindRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         elif type(parsed).__name__ == "PlaceBlocksGoal":  # plan de poses (docs/monde-poser.md)

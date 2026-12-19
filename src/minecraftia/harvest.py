@@ -21,15 +21,19 @@ from .engine import ITEM
 from .screen_target import eye_position
 from .state import Uncertain
 
-SHAPES = ("column", "connected")
+SHAPES = ("column", "connected", "tree")
 DEFAULT_MAX_BLOCKS = 8
 MAX_BLOCKS = 32  # borne dure de la série
+DEFAULT_TREE_BLOCKS, MAX_TREE_BLOCKS = 64, 160  # ``tree`` : défaut et borne dure (grand jungle 2 × 2)
+TREE_PROBES = 32  # ``tree`` : sondes en plus (cases voisines d'une cime vide ou en feuilles)
 PROBES_PER_BLOCK = 3  # sondes (visées tentées) au plus par bloc demandé
 MAX_HOLDS = 4  # ``hold_item`` au plus par série (premier outil, puis outil cassé en cours de série)
 DEFAULT_REACH = 4.5  # blocs, œil -> centre (``block_break.BreakLimits.reach``, à qualifier)
 GOAL_KEYS = {"kind", "at", "block", "shape", "max_blocks", "collect", "tool"}
 # Côtés d'un bloc (``connected`` : voisins à 6 faces).
 FACES = ((0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0))
+# ``tree`` : les 26 voisins sauf ceux du dessous, dont seul le bloc juste en dessous compte (branche qui retombe).
+AROUND = tuple((dx, dy, dz) for dy in (1, 0) for dx in (0, -1, 1) for dz in (0, -1, 1) if (dx, dy, dz) != (0, 0, 0))
 PLAYER_HALF_WIDTH = 0.3  # demi-largeur de la boîte du joueur (0,6 bloc)
 # Motifs de clôture d'un candidat dont le type n'a pas été vérifié : il reste « connu, non cassé ».
 UNVERIFIED = ("out_of_reach", "obstructed", "unsafe_support", "unsafe_overhead", "not_permitted", "aim_refused",
@@ -50,7 +54,8 @@ _CODE = re.compile(r"([a-z][a-z0-9_]*) :")
 @dataclass(frozen=True)
 class HarvestGoal:
     """But ``harvest`` : ``at`` (premier bloc), ``block`` (identifiant attendu de chaque bloc de la série), ``shape``
-    (``column`` : ``at`` puis au-dessus ; ``connected`` : voisins à 6 faces), ``max_blocks`` (1 à ``MAX_BLOCKS``),
+    (``column`` : ``at`` puis au-dessus ; ``connected`` : voisins à 6 faces ; ``tree`` :
+    arbre de forme quelconque, ``tree_run``), ``max_blocks`` (1 à ``MAX_BLOCKS``, ``MAX_TREE_BLOCKS`` en ``tree``),
     ``collect`` (ramassage final et preuve d'inventaire unique), ``tool`` (meilleur outil tenu avant le premier
     cassage et après un outil cassé)."""
 
@@ -63,7 +68,7 @@ class HarvestGoal:
 
     @property
     def max_probes(self):
-        return PROBES_PER_BLOCK * self.max_blocks
+        return PROBES_PER_BLOCK * self.max_blocks + (TREE_PROBES if self.shape == "tree" else 0)
 
 
 def _block_id(value):
@@ -90,10 +95,11 @@ def parse_harvest_goal(goal, config):
     block = _block_id(goal.get("block"))
     shape = goal.get("shape", "column")
     if shape not in SHAPES:
-        raise Uncertain("shape : column ou connected attendu.")
-    max_blocks = goal.get("max_blocks", DEFAULT_MAX_BLOCKS)
-    if type(max_blocks) is not int or not 1 <= max_blocks <= MAX_BLOCKS:
-        raise Uncertain(f"max_blocks : entier de 1 à {MAX_BLOCKS} attendu.")
+        raise Uncertain("shape : column, connected ou tree attendu.")
+    default, bound = (DEFAULT_TREE_BLOCKS, MAX_TREE_BLOCKS) if shape == "tree" else (DEFAULT_MAX_BLOCKS, MAX_BLOCKS)
+    max_blocks = goal.get("max_blocks", default)
+    if type(max_blocks) is not int or not 1 <= max_blocks <= bound:
+        raise Uncertain(f"max_blocks : entier de 1 à {bound} attendu.")
     flags = {}
     for key in ("collect", "tool"):
         value = goal.get(key, True)
@@ -111,11 +117,13 @@ def parse_harvest_goal(goal, config):
 # ---------------------------------------------------------------------------------------------------
 
 def neighbours(block, shape):
-    """Candidats découverts par le cassage de ``block`` : le bloc au-dessus (``column``) ou les 6 voisins
-    (``connected``)."""
+    """Candidats découverts par le cassage de ``block`` : le bloc au-dessus (``column``), les 6 voisins (``connected``)
+    ou les voisins par côtés, arêtes et coins, sans ceux du dessous sauf le bloc juste en dessous (``tree``)."""
     x, y, z = block
     if shape == "column":
         return [(x, y + 1, z)]
+    if shape == "tree":
+        return [(x + dx, y + dy, z + dz) for dx, dy, dz in (*AROUND, (0, -1, 0))]
     return [(x + dx, y + dy, z + dz) for dx, dy, dz in FACES]
 
 

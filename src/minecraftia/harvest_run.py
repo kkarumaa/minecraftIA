@@ -61,6 +61,15 @@ def ray_crossed(reading, candidate, hit):
     return distance(reaches[1]) > distance(enters[1]) + BEHIND_MARGIN
 
 
+def runner(goal):
+    """Exécuteur de ``goal`` : ``TreeRun`` pour ``shape`` ``tree`` (import tardif, sans cycle), sinon ``HarvestRun``."""
+    if goal.shape != "tree":
+        return HarvestRun
+    from .tree_run import TreeRun
+
+    return TreeRun
+
+
 def announce_harvest(goal, settings=None):
     """Délai annoncé à la manageuse pour un but ``harvest`` (calculé par le code, **sans lecture du jeu**) : bornes
     des visées et des prises d'outil (``ACTION_SECONDS``), des cassages (``BREAK_SECONDS``), plus le ramassage final
@@ -68,14 +77,15 @@ def announce_harvest(goal, settings=None):
     probes = goal.max_probes
     holds = MAX_HOLDS if goal.tool else 0
     actions = 2 * probes + holds
-    seconds = ACTION_SECONDS * (probes + holds) + BREAK_SECONDS * probes
+    seconds = ACTION_SECONDS * (probes + holds) + BREAK_SECONDS * (
+        2 * goal.max_blocks if goal.shape == "tree" else probes)  # ``tree`` : bûches et feuilles gênantes
     if goal.collect:
         settings = settings or CollectSettings()
         collect = announce_collect(CollectDropsGoal(goal.at), settings)
         actions += collect["actions_bound"]
         seconds += collect["deadline_seconds"] - ANNOUNCE_OVERHEAD
         if goal.shape != "column":  # colonnes de chute en plus, sans preuve (ramassages non finaux)
-            visits = min(MAX_DROP_COLUMNS, goal.max_blocks) - 1
+            visits = min(runner(goal).max_drop_columns or MAX_DROP_COLUMNS, goal.max_blocks) - 1
             extra = announce_collect(CollectDropsGoal(goal.at, final=False), settings)
             actions += visits * extra["actions_bound"]
             seconds += visits * (extra["deadline_seconds"] - ANNOUNCE_OVERHEAD)
@@ -102,6 +112,8 @@ class HarvestRun(GoalRun):
     """Machine à états d'un but ``harvest``. Phases : ``start``, ``hold`` (meilleur outil), ``probe`` (contrôles et
     visée d'un candidat), ``break`` (cassage du candidat visé), ``collect`` (ramassage final, pas à pas). Chaque
     ``advance()`` fait **un seul pas borné**."""
+
+    max_drop_columns = None  # ``None`` : ``MAX_DROP_COLUMNS``
 
     def __init__(self, goal, env, *, settings=None, max_actions=None, max_seconds=1800.0, poll=1.0, **_ignored):
         if max_actions is None:
@@ -353,7 +365,7 @@ class HarvestRun(GoalRun):
             others.remove(block)
             route.append(block)
             x, z = block[0] + 0.5, block[2] + 0.5
-        keep = MAX_DROP_COLUMNS - 1
+        keep = (self.max_drop_columns or MAX_DROP_COLUMNS) - 1
         return route[:keep], [[block[0], block[2]] for block in route[keep:]]
 
     def _hint_complete(self, gain):
@@ -436,4 +448,4 @@ class HarvestRun(GoalRun):
         self.learning.update(learned=True, per_block=gain)
 
 
-__all__ = ["BREAK_SECONDS", "HarvestRun", "announce_harvest"]
+__all__ = ["BREAK_SECONDS", "HarvestRun", "announce_harvest", "runner"]
