@@ -163,6 +163,7 @@ from minecraftia.screen_input import (
 from minecraftia.screen_observation import TICKS_PER_SECOND, Interface, jsonable
 from minecraftia.screen_phase import RAISED_PITCH
 from minecraftia.screen_profile import is_mouse_code
+from minecraftia.screen_reader import ScreenRead
 from minecraftia.screen_target import (
     PITCH_LIMIT,
     TargetRefused,
@@ -1163,6 +1164,7 @@ class ScreenControl:
         self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
         # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
         self.next_aim = None  # bloc à viser dès le cassage prouvé (``harvest``, voir ``_break_turn``)
+        self._turn_reading = None  # lecture réduite qui a prouvé le cassage avant de tourner (``_break_track``)
         self.break_turned = False  # le dernier ``break_block`` a tourné la vue après sa preuve (``Engine.confirm``)
         self.proven_menu = None  # (lecture, vue) du menu après une prise partielle prouvée (``run_split``)
         self.last_inventory = None  # dernière ``PlayerReading`` complète valide (référence d'une série de ramassages)
@@ -2201,8 +2203,8 @@ class ScreenControl:
         """Preuve du cassage par lectures **réduites** postérieures à l'appui, pour tourner sans attendre la lecture
         complète (accord du joueur, 2026-12-19 ; solo prouvé et cassage vu par le moniteur seulement) : au moins deux
         lectures distinctes sur ``TURN_PROOF`` s, toutes utilisables, immobiles et montrant autre chose que ``target``.
-        Rend la dernière en ``FinalReading`` ; ``None`` au moindre doute : la
-        preuve complète habituelle s'applique."""
+        Rend la dernière en ``FinalReading`` (gardée dans ``_turn_reading``) ; ``None`` au moindre doute : la preuve
+        complète habituelle s'applique."""
         clock, count, seq = self.inputs.clock, 0, None
         while True:
             try:
@@ -2229,8 +2231,19 @@ class ScreenControl:
                     or abs(reading.pitch.value - monitor.start_pitch) > limits.aim_tolerance):
                 return None
             if count >= 2 and reading.captured_at >= ended_at + TURN_PROOF:
+                self._turn_reading = reading
                 return FinalReading(GAME_VIEW, tuple(reading.position.value), reading.yaw.value, reading.pitch.value,
                                     seen, reading.target_id.value if reading.target_id.ok else None, True)
+
+    def _turn_start(self, reading):
+        """Départ du regard sans nouvelle capture complète : la dernière lecture complète (F3 ouvert, vue de jeu), dont
+        position, angles et instant sont remplacés par ceux de la lecture réduite ``reading``, postérieure à l'appui et
+        prouvée immobile. ``None`` (lecture complète neuve) sans lecture complète en vue de jeu."""
+        read = self.observer.last_read
+        if not isinstance(read, ScreenRead) or not self._game_view(read):
+            return None
+        world = replace(read.observation.world, position=reading.position, yaw=reading.yaw, pitch=reading.pitch)
+        return replace(read, observation=replace(read.observation, world=world, captured_at=reading.captured_at))
 
     def _break_turn(self, block, before, ended_at):
         """Regard vers ``block`` (candidat suivant, déjà contrôlé par le but) dès le cassage prouvé. La lecture complète
@@ -2242,7 +2255,7 @@ class ScreenControl:
         if block is not None and abs(pitch) <= PITCH_LIMIT:
             self.break_turned = True
             try:
-                look = self.look_by(to=(yaw, pitch))
+                look = self.look_by(to=(yaw, pitch), start=self._turn_start(self._turn_reading))
                 self._journal("decision", "break_block", "turned", f"Regard vers le bloc suivant : {look.status}.")
             except (Stopped, InputAborted):
                 raise
@@ -4288,7 +4301,7 @@ class ScreenControl:
         self.aim = usable_calibration(self.observer.profile, stored)
         return self.aim
 
-    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None):
+    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None, start=None):
         """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés **en un seul mouvement
         continu** de souris relative (« Regard en un mouvement ») : le mouvement est calculé par le gain de la
         calibration (lacet par le chemin court), émis en sous-pas rapprochés **sans lecture entre eux**, puis prouvé
@@ -4307,7 +4320,10 @@ class ScreenControl:
         avec les bornes de session : durée, maintien, focus, arrêt).
 
         ``to`` (facultatif, E8.5 lot 3) : orientation **absolue** ``(lacet, tangage)`` visée à la place de la rotation
-        relative (``dyaw`` et ``dpitch`` sont alors ignorés) ; même boucle, mêmes preuves."""
+        relative (``dyaw`` et ``dpitch`` sont alors ignorés) ; même boucle, mêmes preuves.
+
+        ``start`` (facultatif) : lecture de départ déjà établie (``_turn_start``), à la place d'une capture ; la preuve
+        reste une lecture complète neuve."""
         limits = self.aim_limits if limits is None else limits
         input_limits = self.limits if input_limits is None else input_limits
         if to is not None:
@@ -4338,7 +4354,8 @@ class ScreenControl:
                 if clock is not None:
                     delay = max(delay, pending.not_before - clock() + NOT_BEFORE_MARGIN)
                 self._pause(delay)
-            read = self._fresh_report() if first else None  # départ seulement : la preuve est une lecture neuve
+            # départ seulement : la preuve est une lecture neuve
+            read = (start or self._fresh_report()) if first else None
             first = False
             if read is None:
                 read = self._read_for_maintenance()

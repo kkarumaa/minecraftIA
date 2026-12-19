@@ -56,7 +56,7 @@ Réponse immédiate de `delegate` : la même que pour les autres buts (`in_progr
 ## Bornes et délai annoncé
 
 - `max_blocks` cassages (32 au plus), `3 × max_blocks` sondes (visées tentées ; un candidat clos sans entrée ne compte pas), `MAX_HOLDS` = 4 prises d'outil.
-- **Chevauchement** (solo prouvé) : le candidat suivant est choisi avant l'appui. Dès que deux lectures réduites au moins, sur 0,08 s après le relâchement, montrent la case cassée sans mouvement, la caméra tourne vers lui ; la lecture complète qui suit prouve la vue, la main et la visée. Seule la caméra est anticipée : aucun appui ne part avant cette lecture. Sinon : stabilisation et lecture complète avant de tourner. Durée en jeu à mesurer.
+- **Chevauchement** (solo prouvé) : le candidat suivant est choisi avant l'appui. Dès que deux lectures réduites au moins, sur 0,08 s après le relâchement, montrent la case cassée sans mouvement, la caméra tourne vers lui ; la lecture complète qui suit prouve la vue, la main et la visée. Seule la caméra est anticipée : aucun appui ne part avant cette lecture. Sinon : stabilisation et lecture complète avant de tourner. La rotation part de la dernière lecture réduite, sans lecture complète. En jeu, avant cette dernière économie : 19,64 à 19,99 s pour 6 bûches.
 - `announce_harvest` : `actions_bound` = 2 × sondes + prises d'outil + borne du ramassage (`announce_collect`) ; délai = marge + `ACTION_SECONDS` (6 s) par visée et prise d'outil + `BREAK_SECONDS` (12 s, **à qualifier** : délai prudent de 6 s, référence, stabilisation) par cassage + délai du ramassage. `max_actions` du but = au moins cette borne ; `max_seconds` = `goal_budget(délai)`.
 
 ## Interfaces

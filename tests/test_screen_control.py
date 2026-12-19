@@ -1574,6 +1574,31 @@ class TestLook(LookCase):
         self.assertAlmostEqual(self.camera.pitch, 28.0, delta=0.5)
         self.assertEqual(self.desktop.down, set())
 
+    def test_a_given_start_saves_the_first_full_reading_but_not_the_proof(self):
+        counts = []
+        for given in (False, True):
+            self.build()
+            adapter = self.control.observer
+            full = adapter.observe_report()
+            self.clock.advance(2.0)  # comme après un appui : la lecture complète d'avant est trop vieille
+            world, at = full.observation.world, self.clock()
+            reduced = SimpleNamespace(position=world.position, yaw=world.yaw, pitch=world.pitch, captured_at=at)
+            start = self.control._turn_start(reduced) if given else None
+            if given:
+                self.assertEqual((start.observation.captured_at, start.observation.seq), (at, full.observation.seq))
+            reads, read = [], adapter.observe_report
+            adapter.observe_report = lambda *a, read=read, reads=reads, **k: reads.append(1) or read(*a, **k)
+            result = self.control.look_by(3.0, -2.0, start=start)
+            self.assertEqual(result.status, "aligned")
+            self.assertGreater(adapter.last_read.observation.seq, full.observation.seq)
+            counts.append(len(reads))
+        self.assertEqual(counts[1], counts[0] - 1)
+        self.assertGreaterEqual(counts[1], 1)
+
+    def test_no_start_is_built_without_a_full_reading_of_the_game_view(self):
+        self.build()
+        self.assertIsNone(self.control._turn_start(SimpleNamespace()))
+
     def test_a_large_turn_with_an_estimated_gain_measures_first_then_moves_once_on_the_measured_gain(self):
         self.build()
         result = self.control.look_by(30.0, 0.0)

@@ -362,7 +362,7 @@ class TestBreaking(BreakCase):
         self.build(**world)
         self.looks = []
 
-        def look_by(to):
+        def look_by(to, start=None):
             self.looks.append((to, set(self.desktop.down)))
             # la vue tourne vraiment : le moteur relit d'autres angles (essai en jeu du 2026-12-19)
             self.simulation.reading = replace(self.simulation.reading, yaw=to[0], pitch=to[1])
@@ -384,7 +384,7 @@ class TestBreaking(BreakCase):
         self.overlap()
         turn = self.control.look_by
 
-        def look_by(to):
+        def look_by(to, start=None):
             x, y, z = self.simulation.reading.position
             self.simulation.reading = replace(self.simulation.reading, position=(x + 1.0, y, z))
             return turn(to)
@@ -418,7 +418,7 @@ class TestBreaking(BreakCase):
     def test_a_view_lost_after_the_turn_is_uncertain(self):
         self.overlap()
 
-        def look_by(to):
+        def look_by(to, start=None):
             self.world.view = Interface.UNKNOWN
             return SimpleNamespace(status="unverified", impulses=1, reason="")
         self.control.look_by = look_by

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Chevauchement mesuré en jeu, puis une lecture complète de moins
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`ebcb83a`), à la demande du joueur.
+- **Objectif de la session** — Mesurer le chevauchement du cassage et de la visée.
+- **Réalisé** — Attente `pb-005650#3` abandonnée (`mc.py abandon`) : confirmation saisie par l'agent sur demande explicite du joueur, pour cette attente seulement. Après la mesure, la lecture complète faite avant la rotation est supprimée : `_turn_start` part de la lecture réduite qui a prouvé le cassage (`look_by(start=...)`) ; la preuve de la rotation reste une lecture complète neuve.
+- **Vérifications** — **Minecraft 1.20.6 vanilla, solo, monde plat de qualification**, arbre de 6 bûches, `ebcb83a` : 19,99 s, 19,64 s et 19,69 s, 6 cassées et 6 ramassées à chaque fois. Moyenne 19,77 s contre 19,87 s avant : gain de 0,1 s seulement, car deux lectures complètes restaient entre deux bûches. Simulation, avec la correction : ruff propre, pytest 6985 tests (0 échec, 2 ignorés), compileall OK. **Correction non mesurée en jeu** : Minecraft a été fermé proprement avant la seconde mesure. Monde restauré IDENTIQUE.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Mesure de la correction ; aucune attente en mémoire.
+- **Passation** — Rejouer l'arbre trois fois ; gain attendu d'environ 0,1 s par bûche suivie d'une rotation.
+
 ## 2026-12-19 — Chevauchement du cassage et de la visée suivante
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`1f1b0b2`), accord du joueur pour assouplir la règle de la caméra et pour l'essai.
