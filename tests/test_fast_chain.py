@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from runtime.screen_control import COMPOSED_AGE, ScreenControl
+from runtime.screen_control import COMPOSED_AGE, InputAborted, ScreenControl
 
 import screen_fixtures as fx
 from minecraftia.break_timing import BreakTimes
@@ -23,11 +23,14 @@ from minecraftia.engine import TARGET_RETRIES, Engine
 from minecraftia.foliage import LookPlan
 from minecraftia.harvest_run import _SeriesEnv
 from minecraftia.loot import LootPlan, spread
+from minecraftia.navigation import angle_difference
 from minecraftia.screen_adapter import ScreenAdapter
+from minecraftia.screen_aim import AimCalibration, AxisGain, GainSource, calibration_key
 from minecraftia.screen_f3 import F3Reading, F3State
+from minecraftia.screen_input import InputPlan, InputRefused, InputStep, StepKind, plan_smooth_look
 from minecraftia.screen_observation import Field, Interface, ScreenObservation, ScreenUncertain, WorldReading
 from minecraftia.screen_reader import ScreenRead
-from minecraftia.screen_target import eye_position
+from minecraftia.screen_target import eye_position, reachable_angles
 from minecraftia.screen_track import TrackReading
 from minecraftia.simulation import Simulation
 from minecraftia.state import Uncertain
@@ -56,9 +59,9 @@ def screen_read(tick, at, position, yaw, pitch, seen, hotbar):
             "target_type": ok(None, at), "dimension": ok("minecraft:overworld", at)}
     world = WorldReading(**look, stationary=ok(True, at), empty_hands=ok(False, at), phase=ok("jour", at),
                          hotbar=hotbar)
-    observation = ScreenObservation("session", tick, at, None, "profil", world, None,
+    observation = ScreenObservation("session", tick, at, SimpleNamespace(minimized=False), "profil", world, None,
                                     interface=Field.valid(Interface.WORLD, look["yaw"].source, 1.0, at))
-    f3 = F3Reading(next(iter(F3State)), **look, captured_at=at, seq=tick)
+    f3 = F3Reading(F3State.OPEN, **look, captured_at=at, seq=tick)
     return ScreenRead(observation, None, f3, None, None, None, False, None, hotbar=hotbar)
 
 
@@ -199,6 +202,119 @@ class BreakChainTests(ChainCase):
         self.assertEqual(result["status"], "confirmed", result)
         self.assertNotEqual(result["break"]["held_after"], "minecraft:axe")
         self.assertEqual(self.control.break_times.count(self.key), count)
+
+
+class HeldTurnTests(ChainCase):
+    """Regard vers la bûche suivante émis « Attaquer » tenu, dans l'attente du jeu après un cassage (vrai
+    ``look_by``, vraie émission des mouvements)."""
+
+    GAIN = 0.15  # degrés par count
+
+    def build(self, *, known=BLOCK, held=True, following=NEXT, **world):
+        super().build(**world)
+        del self.control.look_by
+        self.world.yaw, self.world.pitch = reachable_angles(POSITION, TARGET, 0.0)
+        gain = AxisGain(self.GAIN, GainSource.MEASURED, (self.GAIN,))
+        self.control.aim = AimCalibration(calibration_key(self.world.profile), gain, gain)
+        self.moves, self.gone_at, self.on_move = [], None, lambda: None
+        world_input = self.world.on_input
+
+        def on_input(event):
+            world_input(event)
+            if event[0] == "move":
+                self.moves.append((self.clock(), bool(self.desktop.down)))
+                self.world.yaw += event[1] * self.GAIN
+                self.world.pitch += event[2] * self.GAIN
+                self.on_move()
+        self.desktop.on_input = on_input
+        self.control.next_aim, self.control.turn_held = following, held
+        if known is not None:
+            self.control.terrain.observe(following, "solid", known, 0.0, "probe")
+
+    def release_time(self):
+        return self.inputs.last_input_end
+
+    def aimed(self):
+        yaw, pitch = reachable_angles(POSITION, self.control.next_aim, 0.0)
+        return abs(angle_difference(yaw, self.world.yaw)) <= 0.5 and abs(pitch - self.world.pitch) <= 0.5
+
+    def test_the_turn_to_a_known_log_ends_before_the_game_can_mine_again(self):
+        self.build()
+        start = self.clock()
+        result = self.propose()
+        self.assertEqual((result["status"], result["break"]["status"]), ("confirmed", "broken"), result)
+        self.assertTrue(self.moves and all(held for _, held in self.moves), self.moves)
+        self.assertTrue(self.aimed())
+        self.assertEqual((self.world.presses, self.desktop.down), (1, set()))
+        mined = self.world.pressed_total - self.world.break_after  # appui au-delà du cassage : sous les 5 ticks
+        self.assertLess(mined, 0.25)
+        self.assertGreater(self.world.last_read.observation.captured_at, self.moves[-1][0])  # preuve postérieure
+        self.assertLess(start, self.moves[0][0])
+
+    def test_an_unknown_other_or_unannounced_block_is_only_looked_at_after_the_release(self):
+        for options in ({"known": None}, {"known": OTHER}, {"held": False}):
+            with self.subTest(options):
+                self.build(**options)
+                self.assertEqual(self.propose()["status"], "confirmed")
+                self.assertTrue(self.moves and not any(held for _, held in self.moves), self.moves)
+                self.assertTrue(self.aimed())
+
+    def test_a_server_never_turns_while_holding(self):
+        self.build(solo=False)
+        self.assertEqual(self.propose()["status"], "confirmed")
+        self.assertFalse(any(held for _, held in self.moves))
+
+    def test_a_turn_too_long_for_the_delay_waits_for_the_release(self):
+        self.build()
+        self.world.yaw = self.world.pitch = 0.0  # 135 degrés à tourner : dix sous-pas
+        self.assertEqual(self.propose()["status"], "confirmed")
+        self.assertTrue(self.moves and not any(held for _, held in self.moves))
+
+    def test_a_turn_cut_by_the_delay_is_finished_after_the_release(self):
+        self.build()
+        self.on_move = lambda: self.desktop.down and self.clock.advance(0.2)  # le premier sous-pas prend tout le délai
+        self.assertEqual(self.propose()["status"], "confirmed")
+        self.assertEqual([held for _, held in self.moves][:2], [True, False])
+        self.assertTrue(self.aimed())
+        self.assertEqual((self.world.presses, self.desktop.down), (1, set()))
+
+    def test_a_stop_or_a_lost_focus_during_the_turn_releases_at_once(self):
+        for name in ("stop_at", "lost_focus_at"):
+            with self.subTest(name):
+                self.build()
+                self.on_move = lambda name=name: setattr(self.desktop, name, self.clock())
+                self.assertNotEqual(self.propose()["status"], "confirmed")
+                self.assertEqual((len(self.moves), self.desktop.down), (1, set()))
+
+    def test_a_block_seen_again_before_the_turn_never_turns_while_holding(self):
+        self.build()
+        read, seen = self.world.read_reduced, []
+
+        def read_reduced():
+            reading = read()
+            if reading.nothing_targeted and self.desktop.down:
+                seen.append(reading)
+                if len(seen) > 1:  # la deuxième lecture remontre le bloc
+                    return replace(reading, target_block=ok(TARGET, reading.captured_at), nothing_targeted=False,
+                                   target_id=ok(BLOCK, reading.captured_at))
+            return reading
+        self.world.read_reduced = read_reduced
+        self.propose()
+        self.assertFalse(any(held for _, held in self.moves))
+
+    def test_only_mouse_moves_are_admitted_and_only_during_a_hold(self):
+        self.build()
+        plan = plan_smooth_look(10, 0, profile=self.world.profile)
+        with self.assertRaises(InputRefused):
+            self.inputs.move_held(plan, until=self.clock() + 1.0)
+        press = InputPlan((InputStep(StepKind.KEY_DOWN, code=30), InputStep(StepKind.KEY_UP, code=30)), 0.5)
+
+        def step():
+            self.inputs.move_held(press, until=self.clock() + 1.0)
+        with self.assertRaises(InputAborted):
+            self.inputs.hold_during((31,), step, max_seconds=1.0)
+        self.assertNotIn(("key", 30, True), self.desktop.events)
+        self.assertEqual(self.desktop.down, set())
 
 
 class FastPillarWorld(PillarWorld):

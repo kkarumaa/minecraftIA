@@ -162,7 +162,7 @@ class TreeEnv(HarvestEnv):
             self.target = self.look()
         return outcome
 
-    def prepare_next(self, block):
+    def prepare_next(self, block, held=False):
         self.next_aim = block
 
 

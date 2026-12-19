@@ -214,6 +214,8 @@ SURVEY_SECONDS = 12.0  # s au plus pour un balayage de cases (``scan_area`` avec
 COMPOSED_AGE = 2.5  # s : âge maximal de la vraie lecture complète sous une lecture réduite adoptée (``_adopt``)
 LONG_BREAK = 0.45  # s : appui assez long pour une lecture complète pendant l'appui et une preuve avant relâchement
 TURN_PROOF = 0.08  # s de lectures réduites après l'appui avant de tourner vers le bloc suivant (solo, à qualifier)
+HELD_TURN = 0.2  # s après le cassage vu : fin au plus tard d'un regard « Attaquer » tenu (attente du jeu : 0,25 s)
+HELD_TURN_COST = (1.25, 0.02)  # durée réelle d'un mouvement : facteur de sa durée déclarée, puis s en plus (mesurés)
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
@@ -781,6 +783,7 @@ class ScreenInputs:
         self._fine = time.perf_counter if real else clock
         self._local = Holds()
         self._busy = threading.Lock()
+        self._holding = None  # ``(état, fenêtre, codes)`` pendant l'appel de ``step`` d'un maintien surveillé
         self.last_input_end = None  # horloge ``clock`` à la fin du dernier plan ou maintien (émis ou non)
 
     @property
@@ -883,6 +886,24 @@ class ScreenInputs:
             self.last_input_end = self.clock()
             self._busy.release()
 
+    def move_held(self, plan, *, until):
+        """Mouvement **relatif de la souris seulement**, émis depuis ``step`` d'un maintien surveillé, entrées tenues :
+        même validation de plan et même garde (fenêtre, focus, arrêt) avant chaque sous-pas. ``until`` (horloge
+        ``clock``) : plus aucun sous-pas dès cet instant. Rend ``(entier, fin)`` ; hors d'un maintien : refus."""
+        if self._holding is None:
+            raise InputRefused("not_holding", "Mouvement tenu demandé hors d'un maintien surveillé.")
+        validate_plan(plan, self.limits)
+        if any(step.kind is not StepKind.MOVE_REL for step in plan.steps):
+            raise InputRefused("invalid_plan", "Pendant un maintien, seul un mouvement relatif est admis.")
+        state, target, holds = self._holding
+        for step in plan.steps:
+            if self.clock() >= until:
+                return False, self.clock()
+            self._guard(state, target)
+            self._step(step, target, state, holds)
+        state.phase = "step"
+        return True, self.clock()
+
     def _send_code(self, code, pressed):
         """Touche du clavier ou bouton de souris (``key.attack`` peut être l'un ou l'autre) selon le code."""
         if is_mouse_code(code):
@@ -916,7 +937,11 @@ class ScreenInputs:
                 if self.clock() - state.started_at > max_seconds + OVERRUN:
                     raise InputRefused("plan_timeout", "Le maintien surveillé a dépassé sa durée.")
                 state.phase = "step"
-                keep = step()
+                self._holding = state, target, holds
+                try:
+                    keep = step()
+                finally:
+                    self._holding = None
                 if keep is None:
                     break
                 keep = set(keep)
@@ -1181,6 +1206,7 @@ class ScreenControl:
         # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
         # Cases posées et prouvées par ``pillar_up`` (seules cassables sous le joueur) ; dernier pas de pilier prouvé.
         self.pillar, self.last_pillar = {}, None
+        self.turn_held = False  # ce regard peut partir « Attaquer » encore tenu (arbre seulement, ``_held_turn``)
         self.next_aim = None  # bloc à viser dès le cassage prouvé (``harvest``, voir ``_break_turn``)
         self._turn_reading = None  # lecture réduite qui a prouvé le cassage avant de tourner (``_break_track``)
         self.break_turned = False  # le dernier ``break_block`` a tourné la vue après sa preuve (``Engine.confirm``)
@@ -2201,7 +2227,7 @@ class ScreenControl:
         self._break_reference(action, before)
         start, budget, key, expected, source, held_known, held = self._break_preconditions(action, before)
         target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
-        state = {"monitor": None, "read": False, "gone": None, "proof": None}
+        state = {"monitor": None, "read": False, "gone": None, "proof": None, "turn": None}
         # Temps appris assez long : une lecture complète pendant l'appui (elle ne retarde rien) tient à jour la barre et
         # la santé, et la preuve commence avant le relâchement.
         learned_time = self.break_times.learned(key)
@@ -2222,6 +2248,8 @@ class ScreenControl:
                 final = self._gone_reading(reading, target, monitor)
                 if final is None or now - state["gone"] >= TURN_PROOF:
                     state["proof"] = final
+                    if final is not None:
+                        state["turn"] = self._held_turn(block, final, monitor)
                     return None
                 return {code}
             if monitor.step(reading, now) is None:
@@ -2267,7 +2295,7 @@ class ScreenControl:
         if turn:
             self.last_break = result  # cassage déjà jugé : une interruption du regard ne le remet pas en cause
             self._break_turn(None if final.target_block == following else following, before, report.ended_at,
-                             fresh_hand=state["read"])
+                             fresh_hand=state["read"], held=state["turn"])
         result = self._break_tool_change(result, held)
         # Main différente lue pendant l'appui : l'outil a été perdu avant la fin, ce temps n'est pas le sien.
         changed = state["read"] and result.held_after not in (held, "unknown")
@@ -2301,6 +2329,42 @@ class ScreenControl:
             self.break_times.record_no_progress(key, budget)
         self._journal("verification", "break_block", result.reason, f"{result.status} ({released}), "
                       f"{result.readings} lectures, source du temps {source}.")
+
+    def _held_turn(self, block, final, monitor):
+        """Mouvement vers le bloc suivant émis **« Attaquer » encore tenu** (accord du joueur, 2026-12-19) : le jeu
+        n'entame aucun bloc pendant les 5 ticks qui suivent un cassage, et ne les compte que touche tenue. Seulement si
+        le but l'a permis (``turn_held``, arbre), si la case suivante est inscrite sur la carte comme une bûche de
+        l'arbre (même identifiant que ``block``, sans contradiction), si aucun mouvement de mesure n'est dû et si le
+        mouvement finit avant ``HELD_TURN`` s. Le maintien s'arrête aussitôt après ; la rotation est prouvée relâchée
+        (``_break_turn``). Rend ``(attente de preuve ou ``None`` si partiel, fin)`` ; ``None`` : rien n'a été émis, le
+        regard se fait après le relâchement."""
+        following = self.next_aim
+        if not self.turn_held or following is None or final.target_block == following:
+            return None
+        cell = None if self.terrain is None else self.terrain.get(following)
+        if cell is None or cell.state != SOLID or cell.block != block or cell.contradictions:
+            return None
+        start = self._turn_start(self._turn_reading)
+        if start is None or self._mouse_needs_prime(start):
+            return None
+        yaw, pitch = reachable_angles(final.position, following, final.yaw)
+        if abs(pitch) > PITCH_LIMIT:
+            return None
+        try:
+            decision = decide_move(start, self.observer.profile, self.calibration(), (wrap_yaw(yaw), pitch),
+                                   now=self.observer.clock(), limits=self.aim_limits,
+                                   input_limits=self._look_limits(), measure=True)
+        except InputRefused:
+            return None
+        if not decision.act or decision.reason != "turn":
+            return None
+        until, (factor, extra) = monitor.broken_at + HELD_TURN, HELD_TURN_COST
+        if self.inputs.clock() + decision.plan.analysis.duration * factor + extra > until:
+            return None
+        whole, ended_at = self.inputs.move_held(decision.plan, until=until)
+        self._journal("input", "look", "held_turn" if whole else "held_turn_cut",
+                      f"{decision.dx} et {decision.dy} counts, « Attaquer » tenu.", at=ended_at)
+        return decision.expectation if whole else None, ended_at
 
     def _break_track(self, ended_at, target, monitor):
         """Preuve du cassage par lectures **réduites** postérieures à l'appui, pour tourner sans attendre la lecture
@@ -2445,7 +2509,7 @@ class ScreenControl:
             self._pause(0.004)
         return None
 
-    def _break_turn(self, block, before, ended_at, fresh_hand=False):
+    def _break_turn(self, block, before, ended_at, fresh_hand=False, held=None):
         """Regard vers ``block`` (candidat suivant, déjà contrôlé par le but) dès le cassage prouvé. La lecture complète
         qui prouve la rotation confirme aussi la vue de jeu et la main ; l'appui suivant repasse par ``target`` et
         ``break_block``. Un regard refusé ou imparfait n'est pas un échec du cassage. ``block`` ``None`` : le
@@ -2453,7 +2517,10 @@ class ScreenControl:
 
         Enchaînement rapide (``_quick_tracker``) : des lectures réduites prouvent la rotation et servent de départ au
         pas suivant (``_adopt``), sans lecture complète. La main rendue est celle lue pendant l'appui (``fresh_hand``),
-        sinon inconnue : un outil cassé par ce bloc est vu à l'appui suivant."""
+        sinon inconnue : un outil cassé par ce bloc est vu à l'appui suivant.
+
+        ``held`` : résultat de ``_held_turn``. Le mouvement est déjà émis : il reste à le prouver (et à le corriger) ;
+        interrompu en route, le regard repart d'une lecture neuve."""
         tracker = self._quick_tracker()
         self._quick_reading = None
         options = {} if tracker is None else {"quick": tracker}
@@ -2462,7 +2529,13 @@ class ScreenControl:
         if block is not None and abs(pitch) <= PITCH_LIMIT:
             self.break_turned = True
             try:
-                look = self.look_by(to=(yaw, pitch), start=self._turn_start(self._turn_reading), **options)
+                if held is None:
+                    options["start"] = self._turn_start(self._turn_reading)
+                elif held[0] is not None:
+                    options["moved"] = held
+                else:
+                    self._pause(self.look_settle)
+                look = self.look_by(to=(yaw, pitch), **options)
                 self._journal("decision", "break_block", "turned", f"Regard vers le bloc suivant : {look.status}.")
             except (Stopped, InputAborted):
                 raise
@@ -4515,7 +4588,8 @@ class ScreenControl:
         self.aim = usable_calibration(self.observer.profile, stored)
         return self.aim
 
-    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None, start=None, quick=None):
+    def look_by(self, dyaw=0.0, dpitch=0.0, *, limits=None, input_limits=None, to=None, start=None, quick=None,
+                moved=None):
         """Tourne la caméra de ``dyaw`` (droite positive) et ``dpitch`` (bas positif) degrés **en un seul mouvement
         continu** de souris relative (« Regard en un mouvement ») : le mouvement est calculé par le gain de la
         calibration (lacet par le chemin court), émis en sous-pas rapprochés **sans lecture entre eux**, puis prouvé
@@ -4543,13 +4617,14 @@ class ScreenControl:
         lieu d'une lecture complète (``_quick_proof``). Réservé aux regards qui n'engagent aucun clic, ou suivis d'une
         lecture complète avant l'entrée suivante ; exige ``start``.
 
+        ``moved`` (facultatif) : ``(preuve attendue, fin)`` du mouvement principal vers ``to``, déjà émis pendant un
+        maintien (``_held_turn``) : la boucle commence par le prouver, puis corrige au besoin.
+
         Entrée brute de la souris (``rawMouseInput``) : les counts ne subissent aucune accélération, les sous-pas sont
         portés à ``RAW_STEP_COUNTS``."""
         limits = self.aim_limits if limits is None else limits
         if input_limits is None:
-            raw, input_limits = self.observer.profile.raw_mouse_input, self.limits
-            if raw.ok and raw.value is True and input_limits.move_step_counts < RAW_STEP_COUNTS:
-                input_limits = replace(input_limits, move_step_counts=RAW_STEP_COUNTS)
+            input_limits = self._look_limits()
         if to is not None:
             if (not isinstance(to, tuple) or len(to) != 2
                     or any(type(v) not in (int, float) or v != v or abs(v) > 360 for v in to)):
@@ -4564,6 +4639,9 @@ class ScreenControl:
         pending, impulses, rotations, rereads = None, 0, [], 0
         main_done, corrections, first = False, 0, True
         target = None if to is None else (wrap_yaw(float(to[0])), float(to[1]))
+        if moved is not None:
+            pending, impulses, main_done, first = after_look_input(
+                moved[0], ended_at=moved[1], settle=self.look_settle if quick is None else 0.0), 1, True, False
 
         def result(status, reason, orientation=None, remaining=None):
             return self._looked(LookResult(status, reason, impulses, orientation, remaining, tuple(rotations),
@@ -4638,6 +4716,13 @@ class ScreenControl:
                                        settle=self.look_settle if quick is None else 0.0)
             self._journal("input", "look", decision.reason, f"{decision.dx} et {decision.dy} counts",
                           at=report.ended_at)
+
+    def _look_limits(self):
+        """Bornes d'entrée d'un regard : sous-pas de ``RAW_STEP_COUNTS`` quand l'entrée brute est active."""
+        raw, limits = self.observer.profile.raw_mouse_input, self.limits
+        if raw.ok and raw.value is True and limits.move_step_counts < RAW_STEP_COUNTS:
+            return replace(limits, move_step_counts=RAW_STEP_COUNTS)
+        return limits
 
     def _mouse_needs_prime(self, read):
         """Vrai si ``prime_mouse`` et qu'aucune rotation n'a été reçue depuis le début de la session ou depuis la

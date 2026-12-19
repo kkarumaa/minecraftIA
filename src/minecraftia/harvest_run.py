@@ -125,6 +125,7 @@ class HarvestRun(GoalRun):
     visée d'un candidat), ``break`` (cassage du candidat visé), ``collect`` (ramassage final, pas à pas). Chaque
     ``advance()`` fait **un seul pas borné**."""
 
+    turn_held = False  # le regard vers la bûche suivante peut partir « Attaquer » encore tenu
     max_drop_columns = None  # ``None`` : ``MAX_DROP_COLUMNS``
 
     def __init__(self, goal, env, *, settings=None, max_actions=None, max_seconds=1800.0, poll=1.0, **_ignored):
@@ -315,7 +316,8 @@ class HarvestRun(GoalRun):
             args["collect"] = True
         prepare = getattr(self.env, "prepare_next", None)
         if callable(prepare):  # le regard part vers le candidat suivant dès ce cassage prouvé
-            prepare(self._following(candidate))
+            following = self._following(candidate)
+            prepare(following, held=True) if self.turn_held and following is not None else prepare(following)
         try:
             outcome = self._try("break_block", args)
         finally:

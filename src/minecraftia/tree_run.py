@@ -72,6 +72,7 @@ class TreeRun(HarvestRun):
     """Phases de ``HarvestRun``, plus ``cut`` (feuille visée, à casser) et ``move`` (marche vers une place)."""
 
     max_drop_columns = 9
+    turn_held = True  # accord du joueur, 2026-12-19 : bûches de l'arbre déjà lues seulement (``_held_turn``)
 
     def __init__(self, goal, env, **options):
         super().__init__(goal, env, **options)

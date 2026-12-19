@@ -193,8 +193,10 @@ class ScreenGoalEnv:
         """``(distance, instant)`` lue sur la feuille ``block`` (propriété ``distance`` du jeu), ou ``None``."""
         return self.control.leaf_distances.get(tuple(block))
 
-    def prepare_next(self, block):
-        """Bloc que le prochain ``break_block`` visera dès son cassage prouvé (regard seul), ou ``None``."""
+    def prepare_next(self, block, held=False):
+        """Bloc que le prochain ``break_block`` visera dès son cassage prouvé (regard seul), ou ``None``. ``held`` : ce
+        regard peut partir « Attaquer » encore tenu (``ScreenControl._held_turn``)."""
+        self.control.turn_held = held and block is not None
         self.control.next_aim = None if block is None else tuple(block)
 
     def break_key(self, at):

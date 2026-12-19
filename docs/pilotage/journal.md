@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Regard vers la bûche suivante « Attaquer » tenu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`c318d2d`), accord du joueur (« Développer la rotation »).
+- **Objectif de la session** — Utiliser l'attente du jeu après un cassage (5 ticks) pour tourner le regard.
+- **Réalisé** — `ScreenInputs.move_held` (mouvement de souris seul, pendant un maintien surveillé), `ScreenControl._held_turn`, `look_by(moved=…)`, `turn_held` de `TreeRun`. Protocole et configuration inchangés. Conditions et bornes : [monde-recolter.md](../monde-recolter.md).
+- **Vérifications** — Simulation seulement : ruff propre, pytest 7102 tests (0 échec, 2 ignorés), compileall OK, pip check OK. **Minecraft : rien de joué.**
+- **Décisions** — Assouplissement de « relâcher avant l'entrée suivante », limité aux bûches de l'arbre déjà lues.
+- **Non terminé / blocages** — Gain attendu d'après les journaux réels : 3,2 s sur le 2 × 2 et 0,3 s sur le tronc, moins que les 5 s et 1 s annoncés. Objectifs de 68 s et 27 s probablement encore manqués.
+- **Passation** — Avec l'accord du joueur : rejouer les deux arbres ; vérifier l'attente de 5 ticks touche tenue et qu'aucun autre bloc n'est entamé.
+
 ## 2026-12-19 — Récolte accélérée rejouée en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`d1d949d`), accord du joueur (« fais le toi même »).
