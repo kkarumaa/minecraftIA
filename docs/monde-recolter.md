@@ -66,7 +66,7 @@ Réponse immédiate de `delegate` : la même que pour les autres buts (`in_progr
 - **Voisins** : côtés, arêtes et coins au même niveau et au-dessus, plus le bloc juste en dessous. `max_blocks` : 64 par défaut, 160 au plus.
 - **Feuilles et lianes** (tag `minecraft:leaves`, sinon suffixe `_leaves` ; `minecraft:vine`) : cassées seulement si elles cachent un candidat, s'il ne reste aucun candidat dégagé **et** si `breaking.blocks` les permet (par exemple `#minecraft:leaves`). Tout autre obstacle reste intact. Après 12 obstacles cassés de suite sans nouvelle bûche (`STERILE_CUTS`, à qualifier), la série s'arrête (`no_more_seen`). Ces cassages usent l'outil tenu ; rien n'est appris sur l'objet obtenu (`obstacles_cut`).
 - **Carte** : chaque visée donne l'identifiant du bloc touché (lecture réduite, sans entrée). Un candidat derrière un bloc plein connu n'est pas visé pour rien.
-- **Déplacement** : s'il ne reste que des candidats hors de portée, cachés ou non sûrs d'ici, marche vers la place au sol, au même niveau, qui en rend le plus visables ; 12 places au plus, jamais deux fois la même.
+- **Déplacement** : s'il ne reste que des candidats hors de portée, cachés ou non sûrs d'ici, marche vers la place au sol, à la hauteur connue du sol, qui en rend le plus visables ; 12 places au plus, jamais deux fois la même.
 - **Ramassage** : colonnes de chute ramenées au niveau du sol, une visite par groupe de colonnes voisines, 9 au plus.
 - **Bûches manquantes** (toutes les formes) : quand le bloc se rend lui-même et qu'il en manque, le dernier ramassage cherche dans les 8 colonnes voisines (même recherche bornée que pour un gain nul). S'il en manque encore : `succeeded` avec `evidence.missing_count`.
 - **Cases vides** : un regard prouvé sans bloc visé marque vides toutes les cases traversées (20 blocs) ; la visée suivante est celle qui renseigne le plus de cases.
@@ -145,7 +145,28 @@ Durées estimées (médianes ; coûts et dispersion des objets calés sur les es
 
 Première accélération du 2026-12-19, **en simulation seulement** (durées estimées à partir des temps mesurés en jeu) : balayage groupé, distance des feuilles, portée jusqu'à la face, regard en sous-pas de 96 counts quand l'entrée brute de la souris est active, preuve par la barre rapide. Estimation : tronc de 10 environ 40 s, 2 × 2 de 12 environ 85 s. Objectif du joueur : diviser par trois (environ 27 s et 68 s), non atteint. Sur le tronc de 10 à la hache en bois, le seul temps de cassage imposé par le jeu (10 bûches et 3 blocs de pilier) est d'environ 22 s.
 
-À qualifier : cette accélération, arbres naturels (branches, acacia, jungle), terrain en pente, serveur (latence du saut et de la pose), recherche des bûches manquantes en `column`.
+À qualifier : arbres naturels et terrain en pente (simulation seulement, ci-dessous), serveur (latence du saut et de la pose), recherche des bûches manquantes en `column`.
+
+### Arbres naturels et pentes
+
+**En simulation seulement (2026-12-19).** Formes de onze espèces écrites de mémoire d'après les générateurs du jeu (`tests/natural_trees.py`), donc à confronter au jeu. La carte du terrain part vide, sauf sous le joueur.
+
+- **Places et piliers** (`relief.standing_place`) : cherchés à la hauteur connue du sol de chaque colonne, jusqu'à 3 blocs au-dessus ou au-dessous des pieds ; jamais sur une feuille ou une bûche. L'entrée dans le tronc accepte le même écart.
+- **Regard vers le sol** (`relief.GroundLooks`) : quand un trajet est refusé, les cases inconnues autour du trajet sont balayées (`scan_area`, 24 cases au plus, 12 balayages par but), puis le trajet est retenté. Sur sol plat, aucun regard de plus.
+- **Trajets courts** (`relief.close_by`) : jamais plus loin de la place qu'au départ, à 4 blocs près.
+- **Ramassage** : un objet posé plus bas que les pieds n'est plus cru ramassé ; les marches vers une même place ne comptent que pour un déplacement de recherche (20 s au plus au total, inchangé).
+- **Distance des feuilles** : une absence de bûche à plus d'un pas n'est conclue que si une feuille lue relie les deux cases. Avant, une case inconnue suffisait et de vraies branches étaient écartées.
+
+| Simulation : 11 espèces, 12 arbres chacune | Bûches laissées | Coupées mais non ramassées |
+| --- | --- | --- |
+| Plat | 3 / 2996 | 11 |
+| Pente douce (1 bloc tous les 2) | 2 / 2996 | 21 |
+| Pente raide (1 bloc par bloc) | 2 / 2996 | 61 |
+| Bosses et creux d'un bloc | 4 / 2996 | 71 |
+
+518 arbres sur 528 coupés en entier ; aucun pilier laissé, aucun bloc porteur cassé. Coût estimé sur les arbres déjà mesurés : 0 à 0,7 s, jusqu'à 3,6 s pour un sapin de 12.
+
+Limites connues : une bûche isolée derrière une feuille qui n'annonce aucune bûche (distance 7), ou une branche haute cachée par une feuille qu'une autre bûche explique, peut rester sans être signalée ; racines de palétuvier non gérées.
 
 ## Interfaces
 

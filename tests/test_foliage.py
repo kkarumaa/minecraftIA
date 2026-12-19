@@ -30,8 +30,8 @@ class DistanceTests(unittest.TestCase):
         self.assertFalse(rules_out(6, LEAF, (2, 72, 0)))  # au-delà de deux pas : seulement une distance de 7
 
     def test_nothing_is_concluded_across_air(self):
-        self.assertFalse(rules_out(7, LEAF, (2, 70, 0), empty=lambda cell: True))
-        self.assertTrue(rules_out(7, LEAF, (1, 70, 0), empty=lambda cell: True))  # contact direct
+        self.assertFalse(rules_out(7, LEAF, (2, 70, 0), clear=lambda cell: True))
+        self.assertTrue(rules_out(7, LEAF, (1, 70, 0), clear=lambda cell: True))  # contact direct
 
 
 class AngleTests(unittest.TestCase):

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from .collect_drops import PICKUP_REACH_H
+from .collect_drops import ITEM_HEIGHT, PICKUP_REACH_H, PICKUP_REACH_V
 
 SPAWN_SPREAD = 0.25  # bloc : écart de l'apparition au centre de la case (règle du jeu, à qualifier)
 SPEED = 0.1  # bloc par tick : vitesse horizontale de départ au plus, sur chaque axe
@@ -33,10 +33,11 @@ def spread(height):
 
 
 class LootPlan:
-    """``blocks`` : blocs cassés ; ``level`` : hauteur des pieds. ``visit`` retire ce qu'une place a pu ramasser."""
+    """``blocks`` : blocs cassés ; ``level`` : hauteur des pieds. ``visit`` retire ce qu'une place a pu ramasser.
+    ``floor((x, z))`` (pente) : hauteur du sol d'une colonne ; un objet posé plus bas que les pieds n'est pas pris."""
 
-    def __init__(self, blocks, level):
-        self.elsewhere = None
+    def __init__(self, blocks, level, floor=None):
+        self.elsewhere, self.level, self.floor = None, level, floor
         self.weights, self.columns = {}, sorted({(x, z) for x, _, z in blocks})
         for x, y, z in blocks:
             reach = spread(max(0, y - level))
@@ -48,12 +49,24 @@ class LootPlan:
                            math.floor((z + 0.5 - reach + (j + 0.5) * step) / CELL))
                     self.weights[key] = self.weights.get(key, 0.0) + 1.0 / count ** 2
 
-    def _near(self, point, key):
-        return (abs((key[0] + 0.5) * CELL - point[0]) <= PICKUP_REACH_H
-                and abs((key[1] + 0.5) * CELL - point[1]) <= PICKUP_REACH_H)
+    def _levels(self):
+        """Hauteur du sol sous chaque case de la carte ; lue à chaque appel, la carte du terrain progresse."""
+        if self.floor is None:
+            return {}
+        columns = {(math.floor(i * CELL), math.floor(j * CELL)) for i, j in self.weights}
+        return {column: self.floor(column) for column in columns}
 
-    def visit(self, point):
-        self.weights = {key: weight for key, weight in self.weights.items() if not self._near(point, key)}
+    def _near(self, point, key, feet=None, levels=None):
+        if (abs((key[0] + 0.5) * CELL - point[0]) > PICKUP_REACH_H
+                or abs((key[1] + 0.5) * CELL - point[1]) > PICKUP_REACH_H):
+            return False
+        return not levels or levels[(math.floor(key[0] * CELL), math.floor(key[1] * CELL))] + ITEM_HEIGHT \
+            >= feet - PICKUP_REACH_V
+
+    def visit(self, point, feet=None):
+        levels = {} if feet is None else self._levels()
+        self.weights = {key: weight for key, weight in self.weights.items()
+                        if not self._near(point, key, feet, levels)}
 
     def next(self, feet, missing, allowed):
         """Colonne ``[x, z]`` où se tenir, ou ``None`` si aucun déplacement ne vaut la peine. ``missing`` : objets qui
@@ -64,12 +77,12 @@ class LootPlan:
         if self.elsewhere is None:
             self.elsewhere = ELSEWHERE * total
         total += self.elsewhere  # plus les places probables sont visitées, moins un objet manquant est trouvable
-        best = None
+        best, levels = None, self._levels()
         for x, z in sorted({(cx + dx, cz + dz) for cx, cz in self.columns
                             for dx in range(-STATION_RADIUS, STATION_RADIUS + 1)
                             for dz in range(-STATION_RADIUS, STATION_RADIUS + 1)}):
-            point = (x + 0.5, z + 0.5)
-            hoped = missing * sum(w for key, w in self.weights.items() if self._near(point, key)) / total
+            point, stand = (x + 0.5, z + 0.5), self.floor((x, z)) if levels else None
+            hoped = missing * sum(w for key, w in self.weights.items() if self._near(point, key, stand, levels)) / total
             if hoped < WORTH or not allowed((x, z)):
                 continue
             key = -hoped / (0.8 + 0.5 * math.hypot(point[0] - feet[0], point[1] - feet[2]))

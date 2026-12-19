@@ -15,7 +15,8 @@ from minecraftia.navigation import POSITION_ERROR
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_target import eye_position
 from minecraftia.state import Uncertain
-from minecraftia.terrain import EMPTY, SOLID, STANDING_EYE
+from minecraftia.terrain import SOLID, STANDING_EYE
+from minecraftia.tree_run import is_soft
 
 LEAVES_KEPT = 1024  # feuilles gardées au plus dans ``ScreenControl.leaf_distances``
 
@@ -74,9 +75,9 @@ def survey(control, cells, before):
         known = terrain.get(cell)
         return known is not None and known.state == SOLID and known.contradictions == 0
 
-    def empty(cell):
+    def no_leaf(cell):  # seule une feuille lue relie une bûche ; une case inconnue peut être vide
         known = terrain.get(cell)
-        return known is not None and known.state == EMPTY
+        return known is None or known.state != SOLID or not is_soft(known.block, control.block_tags)
 
     try:
         reading = _read(control, tracker)
@@ -93,7 +94,7 @@ def survey(control, cells, before):
                 break
             yaw, pitch = reading.yaw.value, reading.pitch.value
             chosen = plan.next(yaw, pitch, lambda cell: cell in learned or any(
-                rules_out(distance, leaf, cell, empty) for leaf, distance in distances.items()))
+                rules_out(distance, leaf, cell, no_leaf) for leaf, distance in distances.items()))
             if chosen is None:
                 break
             angles = chosen[1]

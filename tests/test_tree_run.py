@@ -127,14 +127,14 @@ class TreeEnv(HarvestEnv):
             known = self.terrain.get(cell)
             return known is not None and known.state == "solid"
 
-        def empty(cell):
+        def no_leaf(cell):
             known = self.terrain.get(cell)
-            return known is not None and known.state == "empty"
+            return known is None or known.state != "solid" or known.block != LEAVES
         read = {}
         plan = LookPlan(self.position, eye, [tuple(cell) for cell in args["targets"]], blocked)
         while True:
             chosen = plan.next(self.yaw, self.pitch, lambda cell: cell in learned or any(
-                rules_out(d, leaf, cell, empty) for leaf, d in read.items()))
+                rules_out(d, leaf, cell, no_leaf) for leaf, d in read.items()))
             if chosen is None:
                 return Outcome("confirmed")
             _, (self.yaw, self.pitch), turn = chosen

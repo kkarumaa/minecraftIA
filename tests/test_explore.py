@@ -312,6 +312,12 @@ class SurveyTests(StationCase):
         self.assertEqual((scan["status"], scan["looks"]), ("done", 1))
         self.assertEqual(self.control.leaf_distances[leaf][0], 7)
 
+    def test_a_cell_two_steps_away_is_looked_at_when_nothing_proves_a_leaf_in_between(self):
+        leaf, far = self.cells((0, 1, 3), (2, 1, 3))
+        self.hits, self.lead = {1: leaf}, "distance: 7"
+        scan = self.survey(leaf, far)
+        self.assertEqual((scan["status"], scan["looks"]), ("done", 2))
+
     def test_a_moved_player_or_an_unproven_look_ends_the_survey(self):
         cells = self.cells((0, 1, 3), (3, 1, 0))
         self.control.look_by = lambda **_: LookResult("unverified", "f3", 1)

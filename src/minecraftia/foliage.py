@@ -30,10 +30,11 @@ def steps_between(a, b):
     return sum(abs(p - q) for p, q in zip(a, b, strict=True))
 
 
-def rules_out(distance, leaf, cell, empty=lambda block: False):
+def rules_out(distance, leaf, cell, clear=lambda block: False):
     """Vrai si une feuille ``leaf`` de ``distance`` connue montre que ``cell`` n'est pas une bûche : une bûche à ``n``
     pas lui donnerait une distance d'au plus ``n``. Au-delà d'un pas, le chemin doit pouvoir passer par une feuille :
-    rien n'est conclu si toutes les cases entre les deux sont vides (``empty``)."""
+    rien n'est conclu si aucune des cases entre les deux ne peut en être une (``clear(case)`` : vide, autre bloc, ou
+    case jamais lue, qui peut être vide)."""
     steps = steps_between(leaf, cell)
     if steps < 1 or steps >= distance:
         return False
@@ -44,7 +45,7 @@ def rules_out(distance, leaf, cell, empty=lambda block: False):
     between = [tuple(value + (step if axis == i else 0) for i, value in enumerate(leaf))
                for axis, step in ((axis, (cell[axis] > leaf[axis]) - (cell[axis] < leaf[axis])) for axis in range(3))
                if step]
-    return not all(empty(block) for block in between)
+    return not all(clear(block) for block in between)
 
 
 def survey_angles(position, eye, cell, yaw, blocked):

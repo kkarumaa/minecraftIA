@@ -49,6 +49,7 @@ from .goals import (
     GoalRun,
     _Stop,
 )
+from .relief import close_by, standing_place
 from .route import next_move
 from .stack_sizes import known_limit
 from .state import Uncertain
@@ -113,6 +114,7 @@ class CollectRun(GoalRun):
         self.settings = settings or CollectSettings()
         self.expected = None  # ``(objet, nombre)`` attendu d'une série : un gain moindre lance la recherche
         self.loot, self.since = None, None  # arbre : carte des chutes (``LootPlan``) ; heure de la dernière chute
+        self.ground = None  # arbre : ``GroundLooks``, regards vers le sol quand un trajet est refusé (pente)
         self.hotbar_proof = False  # arbre : la barre seule conclut si elle montre tout le compte attendu
         self.before = None
         self.reference = False  # la lecture d'avant est la référence connue (aucun menu ouvert pour elle)
@@ -330,6 +332,8 @@ class CollectRun(GoalRun):
                                      steps=_offered(env, "step_offered"), arrive=self._arrived)
                 args = {"to": to}
         except Uncertain as error:
+            if self._look_down(start, goal.at):
+                return
             if self.column and in_pickup_box(start, goal.at):  # déjà dans la boîte : la colonne n'est qu'un mieux
                 self.arrival = pickup_column(start)
                 self.phase = "wait"
@@ -340,6 +344,8 @@ class CollectRun(GoalRun):
             self.act(name, args)
         except _Stop as stop:
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                if self.ground is not None and self._look_down(self.read(env.observe).reading.position, goal.at):
+                    return
                 raise _Stop("blocked", "not_in_position", needed=name, **stop.evidence) from stop
             raise
         after = self.read(env.observe).reading
@@ -508,7 +514,7 @@ class CollectRun(GoalRun):
             got = 0 if self.hint is None else self.hint["gain"].get(self.expected[0], 0)
             found = self.loot.next(feet, self.expected[1] - got, lambda column: (
                 column not in seen
-                and terrain.classify((column[0], at[1], column[1])) not in ("blocked", "hole", "hazard")
+                and terrain.classify(self._block_of(column)) not in ("blocked", "hole", "hazard")
                 and self._in_zone((column[0], at[1], column[1]))))
             return [] if found is None else [found]
         ordered = []
@@ -550,7 +556,7 @@ class CollectRun(GoalRun):
             raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
         feet = reading.position
         if self.loot is not None:
-            self.loot.visit((feet[0], feet[2]))
+            self.loot.visit((feet[0], feet[2]), feet[1])
         if self._target is not None and in_column(feet, self._block_of(self._target)):
             self.searched.append({"column": list(self._target), "reached": True})
             self._target, self._target_moves = None, 0
@@ -575,20 +581,27 @@ class CollectRun(GoalRun):
         goal_block = self._block_of(target)
         zone = getattr(env.config, "zone", None)
         contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+        if self.ground is not None:
+            contains = close_by(feet, goal_block, contains)
         try:
             name, to = next_move(env.terrain, feet, goal_block, contains=contains, reach=0.0,
                                  steps=_offered(env, "step_offered"),
                                  arrive=lambda point: in_column(point, goal_block))
         except Uncertain:  # aucun itinéraire sûr vers cette colonne : la suivante
+            if self._look_down(feet, goal_block):
+                return
             self.searched.append({"column": list(target), "reached": False})
             self._target, self._target_moves = None, 0
             return
-        self.search_moves += 1
+        if self.ground is None or self._target_moves == 0:  # pente : les marches vers une place ne comptent qu'une fois
+            self.search_moves += 1
         self._target_moves += 1
         try:
             self.act(name, {"to": to})
         except _Stop as stop:
             if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                if self.ground is not None and self._look_down(self.read(env.observe).reading.position, goal_block):
+                    return
                 # Déplacement refusé ou obstacle : cette colonne est finie, la recherche passe à la suivante.
                 self.searched.append({"column": list(target), "reached": False, "refused": stop.reason})
                 self._target, self._target_moves = None, 0
@@ -596,7 +609,24 @@ class CollectRun(GoalRun):
             raise
 
     def _block_of(self, column):
-        return (column[0], self.goal.at[1], column[1])
+        """Case où se tenir dans la colonne ; arbre : à la hauteur connue du sol (pente), sinon celle du but."""
+        block = (column[0], self.goal.at[1], column[1])
+        return block if self.ground is None else standing_place(self.env.terrain, *column, block[1]) or block
+
+    def _look_down(self, feet, place):
+        """Arbre, trajet refusé : regarde le sol inconnu jusqu'à ``place`` ; vrai si le trajet est à réessayer."""
+        if self.ground is None or feet is None or not _offered(self.env, "scan_offered"):
+            return False
+        cells = self.ground.cells(self.env.terrain, feet, place)
+        if not cells:
+            return False
+        try:
+            self.act("scan_area", {"targets": [list(cell) for cell in cells]})
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                return False
+            raise
+        return True
 
     def _hint(self, complete=False):
         """Indice bon marché entre deux pas : la barre rapide, **seulement** si le rangement prévu y met l'objet ; sans

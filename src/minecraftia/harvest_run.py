@@ -427,11 +427,12 @@ class HarvestRun(GoalRun):
                                         _SeriesEnv(self.env, self.learned, self.reference),
                                         settings=self.settings, max_actions=left, max_seconds=seconds,
                                         poll=self.poll)
+            self.collector.ground = getattr(self, "ground", None)
             if final:
                 self.collector.expected = self._expected()
                 self.collector.hotbar_proof = self.goal.shape == "tree"
                 if self.collector.hotbar_proof and self.collector.expected is not None:
-                    self.collector.loot = LootPlan(series.broken, at[1])
+                    self.collector.loot = LootPlan(series.broken, at[1], lambda c: self.collector._block_of(c)[1])
                     self.collector.since = self._last_drop()
         report = self.collector.step()
         self.actions = self.series_actions + self.collector.actions

@@ -35,6 +35,7 @@ from .harvest import (
 )
 from .harvest_run import AIM_TOLERANCE, HarvestRun, ray_crossed
 from .navigation import angle_difference
+from .relief import RISE, GroundLooks, close_by, standing_place
 from .route import next_move
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
@@ -91,6 +92,7 @@ class TreeRun(HarvestRun):
         self.surveying, self.surveyed, self.survey_off = [], set(), False
         self.changed = 0.0  # instant du dernier changement de bûches (coupe, pose) : les distances des feuilles suivent
         self.capped, self.slips, self.clear, self.in_hand = None, 0, set(), None
+        self.ground = GroundLooks()  # regards vers le sol quand un trajet est refusé (pente, trou)
         self.entry, self.rising = None, 0  # entrée dans la colonne du tronc ; pas montés depuis la dernière coupe
 
     # -- outils -----------------------------------------------------------------------------------------------
@@ -149,6 +151,16 @@ class TreeRun(HarvestRun):
     def _empty(self, block):
         cell = self.env.terrain.get(block) if getattr(self.env, "terrain", None) is not None else None
         return cell is not None and cell.state == "empty" and cell.contradictions == 0
+
+    def _no_leaf(self, block):
+        """Vrai sauf si ``block`` est une feuille lue : une case inconnue peut être vide, elle ne relie rien."""
+        return not is_soft(self._known(block), getattr(self.env, "block_tags", None))
+
+    def _floor(self, x, z, feet):
+        """Place où se tenir dans la colonne, à la hauteur connue du sol (pente), sinon à celle des pieds."""
+        tags = getattr(self.env, "block_tags", None)
+        return standing_place(self.env.terrain, x, z, round(feet[1]),
+                              avoid=lambda name: name == self.goal.block or is_soft(name, tags))
 
     def _ray_covers(self, block, feet, unknown):
         """Nombre de cases ``unknown`` qu'un regard vers ``block`` ferait connaître s'il ne rencontre rien."""
@@ -279,7 +291,7 @@ class TreeRun(HarvestRun):
 
     def _enter_trunk(self, feet):
         place = self._entering(self.series.broken)
-        if place is None or place[1] != round(feet[1]):
+        if place is None or abs(place[1] - round(feet[1])) > RISE:
             return False
         x, y, z = place
         if self.entry is None and self._survey_offered():
@@ -318,7 +330,7 @@ class TreeRun(HarvestRun):
                 for dz in range(-rest, rest + 1):
                     leaf = (x + dx, y + dy, z + dz)
                     found = read(leaf)
-                    if found is not None and rules_out(found[0], leaf, block, self._empty):
+                    if found is not None and rules_out(found[0], leaf, block, self._no_leaf):
                         return True
         return False
 
@@ -380,8 +392,25 @@ class TreeRun(HarvestRun):
             if self._known(block) == self.goal.block:
                 self.series.add(block)
             elif (self._known(block) is None and not self._empty(block)
-                  and (block[0], block[1] - 1, block[2]) in broken):
-                self.suspected.add(block)  # suite possible du tronc, cachée par une feuille
+                  and ((block[0], block[1] - 1, block[2]) in broken or self._announced(block, feet))):
+                self.suspected.add(block)  # suite possible du tronc ou d'une branche, cachée par une feuille
+
+    def _explained(self, leaf, distance, logs):
+        return any(steps_between(leaf, log) <= distance for log in logs)
+
+    def _announced(self, block, feet):
+        """Vrai si la feuille qui cache ``block`` annonce une bûche qu'aucune bûche connue n'explique, et que
+        ``block`` peut être celle-là. Distance lue trop tôt après une coupe : les bûches coupées l'expliquent aussi."""
+        read, leaf = getattr(self.env, "leaf_distance", None), self._known_screen(block, feet)
+        found = read(leaf) if callable(read) and leaf is not None else None
+        if found is None or found[0] >= NO_LOG or steps_between(leaf, block) > found[0] or self._ruled_out(block):
+            return False
+        logs = self._logs() + (self.series.broken if found[1] < self.changed + LEAF_DELAY else [])
+        return not self._explained(leaf, found[0], logs)
+
+    def _logs(self):
+        """Bûches lues et encore en place, pilier compris."""
+        return [b for b in (*self.parked, *self.series.frontier) if self._known(b) == self.goal.block] + self.pillar
 
     def _reread_leaves(self, hidden, feet):
         """Relit, une fois par changement, les feuilles qui cachent un candidat : leur distance décide de les couper."""
@@ -406,9 +435,7 @@ class TreeRun(HarvestRun):
         read = getattr(self.env, "leaf_distance", None)
         if not callable(read):
             return hidden
-        logs = [b for b in (*self.parked, *self.series.frontier) if self._known(b) == self.goal.block]
-        logs += self.pillar
-        kept = []
+        logs, kept = self._logs(), []
         for block in hidden:
             leaf = tuple(self.parked[block][1]["by"])
             found = read(leaf)
@@ -417,7 +444,7 @@ class TreeRun(HarvestRun):
             elif self._ruled_out(block) or found[0] >= NO_LOG:
                 del self.parked[block]
                 self.series.close(block, "no_log_near", source="leaf_distance")
-            elif not any(steps_between(leaf, log) <= found[0] for log in logs):
+            elif not self._explained(leaf, found[0], logs):
                 kept.append(block)
         return kept
 
@@ -512,15 +539,17 @@ class TreeRun(HarvestRun):
         offered = getattr(self.env, "walk_offered", None)
         if terrain is None or not callable(offered) or not offered() or len(self.stands) >= MAX_STANDS:
             return False
-        level, scores = round(feet[1]), {}
+        scores, floors = {}, {}
         for block in self.parked:
             for x in range(block[0] - STAND_RADIUS, block[0] + STAND_RADIUS + 1):
                 for z in range(block[2] - STAND_RADIUS, block[2] + STAND_RADIUS + 1):
-                    place, centre = (x, level, z), (x + 0.5, float(level), z + 0.5)
+                    place = floors[(x, z)] if (x, z) in floors else floors.setdefault((x, z), self._floor(x, z, feet))
+                    if place is None:
+                        continue
+                    centre = (x + 0.5, float(place[1]), z + 0.5)
                     if (place in self.bad_stands or place in self.tried.get(block, ())
                             or block_reach(centre, block) > self._reach - STAND_MARGIN
-                            or unsafe(block, centre) is not None or not self._inside(centre)
-                            or terrain.classify(place) not in ("walkable", "unknown")):
+                            or unsafe(block, centre) is not None or not self._inside(centre)):
                         continue
                     known, total = scores.get(place, (0, 0))
                     scores[place] = (known + (self._known(block) == self.goal.block), total + 1)
@@ -554,10 +583,10 @@ class TreeRun(HarvestRun):
         try:
             if self.stand_moves >= MAX_STAND_MOVES:
                 raise Uncertain("place non atteinte")
-            name, to = next_move(self.env.terrain, feet, place, contains=self._inside, reach=0.0,
+            name, to = next_move(self.env.terrain, feet, place, contains=close_by(feet, place, self._inside), reach=0.0,
                                  steps=bool(callable(steps) and steps()), arrive=lambda point: in_column(point, place))
         except Uncertain as error:
-            return self._give_up(place, str(error))
+            return self._look_down(feet, place) or self._give_up(place, str(error))
         self.stand_moves += 1
         try:
             self.act(name, {"to": to})
@@ -565,7 +594,15 @@ class TreeRun(HarvestRun):
             if stop.status != "blocked" or stop.evidence.get("engine_reason") is None or stop.reason in (
                     "stopped", "focus_lost"):
                 raise
-            self._give_up(place, stop.evidence["engine_reason"])
+            self._look_down(self._feet().position, place) or self._give_up(place, stop.evidence["engine_reason"])
+
+    def _look_down(self, feet, place):
+        """Trajet refusé : regarder le sol inconnu jusqu'à la place, puis réessayer ; ``False`` s'il n'y a plus rien à
+        apprendre ou si la place n'est pas au niveau du sol."""
+        if not self._survey_offered() or self.env.terrain.classify(place) in ("blocked", "hole", "hazard"):
+            return False
+        cells = self.ground.cells(self.env.terrain, feet, place)
+        return bool(cells) and self._try("scan_area", {"targets": [list(cell) for cell in cells]}).status == "confirmed"
 
     def _give_up(self, place, why):
         self.bad_stands.add(place)
@@ -644,15 +681,17 @@ class TreeRun(HarvestRun):
         wanted = self._too_high(feet)
         if self.looking is not None:
             return True
-        level, trunk = round(feet[1]), {(b[0], b[2]) for b in self.series.broken}
+        trunk = {(b[0], b[2]) for b in self.series.broken}
         columns = trunk | {(b[0] + dx, b[2] + dz) for b in wanted for dx in range(-PILLAR_RADIUS, PILLAR_RADIUS + 1)
                            for dz in range(-PILLAR_RADIUS, PILLAR_RADIUS + 1)}
         scores = {}
         for x, z in columns:
-            place, centre = (x, level, z), (x + 0.5, float(level), z + 0.5)
+            place = self._floor(x, z, feet)
+            if place is None:
+                continue
+            centre = (x + 0.5, float(place[1]), z + 0.5)
             count = sum(self._beside(centre, block) for block in wanted)
-            if (count and place not in self.bad_pillars and self._inside(centre)
-                    and terrain.classify(place) in ("walkable", "unknown")):
+            if count and place not in self.bad_pillars and self._inside(centre):
                 scores[place] = (-count, (x, z) not in trunk, sum(math.hypot(b[0] - x, b[2] - z) for b in wanted),
                                  math.hypot(centre[0] - feet[0], centre[2] - feet[2]), place)
         if not scores:
