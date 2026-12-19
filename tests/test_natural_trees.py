@@ -65,6 +65,38 @@ class NaturalTreeTests(unittest.TestCase):
         self.assertEqual(soil, [])
 
 
+class FirstEncounterTests(unittest.TestCase):
+    """Essai du 2026-12-19 : la première bûche d'une espèce est illisible dans la barre, son dessin n'étant appris
+    que dans l'inventaire ouvert ; le moteur marchait 10 à 24 s à la recherche de bûches déjà ramassées."""
+
+    def walks(self, env):
+        last = max(i for i, (name, _) in enumerate(env.log) if name == "break_block")
+        return [args for name, args in env.log[last:] if name in ("walk_segment", "step_segment")]
+
+    def searched(self, report):
+        return report.evidence["collect"]["evidence"].get("searched_columns") or []
+
+    def test_an_unreadable_new_slot_opens_the_inventory_before_any_walk(self):
+        known, plain = cut("spruce", 3, "flat")
+        env, report = cut("spruce", 3, "flat", known_items=set())
+        self.assertEqual((report.status, env.logs_left()), ("succeeded", []), report.evidence)
+        self.assertEqual(report.produced, plain.produced)
+        self.assertEqual(self.walks(env), self.walks(known))
+        self.assertEqual(env.reads.count("full"), known.reads.count("full") + 1)
+
+    def test_missing_logs_are_still_searched_with_the_true_count(self):
+        searches = 0
+        for seed in range(12):
+            _, plain = cut("cherry", seed, "bumps")
+            _, report = cut("cherry", seed, "bumps", known_items=set())
+            with self.subTest(seed=seed):
+                self.assertEqual(report.status, "succeeded", report.evidence)
+                self.assertEqual(self.searched(report), self.searched(plain))
+                self.assertEqual(report.produced, plain.produced)
+                searches += bool(self.searched(plain))
+        self.assertGreater(searches, 0)
+
+
 class ReliefTests(unittest.TestCase):
     def test_the_standing_place_follows_the_known_ground(self):
         terrain = TerrainMap()

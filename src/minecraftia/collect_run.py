@@ -116,6 +116,8 @@ class CollectRun(GoalRun):
         self.loot, self.since = None, None  # arbre : carte des chutes (``LootPlan``) ; heure de la dernière chute
         self.ground = None  # arbre : ``GroundLooks``, regards vers le sol quand un trajet est refusé (pente)
         self.hotbar_proof = False  # arbre : la barre seule conclut si elle montre tout le compte attendu
+        self.veiled = False  # la barre montre une case remplie depuis le départ, mais illisible
+        self.unveiled = False  # l'inventaire a été ouvert pour elle : une seule fois par but
         self.before = None
         self.reference = False  # la lecture d'avant est la référence connue (aucun menu ouvert pour elle)
         self.hint = None
@@ -391,7 +393,8 @@ class CollectRun(GoalRun):
         self.phase = "wait" if again else "read_after"
         if self._quick_series() and not again and self.column and self.arrival is not None \
                 and self.hint is not None and self.settings.search_moves > 0 and self.after_reads == 0:
-            self.phase = "search"  # la barre montre ce qui manque : le chercher, le menu ne tranche qu'à la fin
+            # La barre montre ce qui manque : le chercher, le menu ne tranche qu'à la fin.
+            self.phase = "read_after" if self._unveil() else "search"
 
     def _gain_in_hotbar(self):
         """Butin attendu connu (arbre, ``expected`` et ``hotbar_proof``) : la barre rapide, lue sans menu ni
@@ -399,6 +402,16 @@ class CollectRun(GoalRun):
         parcours habituel suit."""
         if self._quick_series() and not self.search_done:
             self._hint(complete=True)
+
+    def _unveil(self):
+        """Vrai, une seule fois, si les objets sont peut-être déjà là : une case vide au départ (ou qui portait l'objet
+        attendu) est occupée mais illisible. Cas d'un objet jamais vu, dont le dessin s'apprend dans l'inventaire ouvert
+        (essai du 2026-12-19 : 10 à 24 s à chercher des bûches déjà ramassées). L'inventaire complet tranche alors
+        avant toute marche."""
+        if not self.veiled or self.unveiled or not self._quick_series():
+            return False
+        self.unveiled, self.after_source = True, "full"
+        return True
 
     def _quick_series(self):
         """Butin attendu connu et prouvable par la barre rapide (arbre) : ni attente fixe ni menu entre deux pas."""
@@ -436,7 +449,7 @@ class CollectRun(GoalRun):
         if self.after_source is None:
             self.after_source = self._planned_source()
         source = self.after_source
-        if source == "full" and self.after_reads == 0:
+        if source == "full" and self.after_reads == 0 and not self.unveiled:
             self._gain_in_hotbar()
         self.after_reads += 1
         try:
@@ -511,7 +524,8 @@ class CollectRun(GoalRun):
         at, terrain = self.goal.at, self.env.terrain
         seen = {tuple(entry["column"]) for entry in self.searched}
         if self.loot is not None:
-            got = 0 if self.hint is None else self.hint["gain"].get(self.expected[0], 0)
+            got = max(0 if found is None else found.get(self.expected[0], 0) for found in (
+                None if self.hint is None else self.hint["gain"], None if self.verdict is None else self.verdict.gain))
             found = self.loot.next(feet, self.expected[1] - got, lambda column: (
                 column not in seen
                 and terrain.classify(self._block_of(column)) not in ("blocked", "hole", "hazard")
@@ -562,6 +576,9 @@ class CollectRun(GoalRun):
             self._target, self._target_moves = None, 0
             if self._hint():
                 return self._end_search("gain_hint")
+            if self._unveil():
+                self.phase = "read_after"
+                return
         if self.search_moves >= self.settings.search_moves:
             return self._end_search("moves_exhausted")
         if self._clock() - self.search_started >= self.settings.search_seconds:
@@ -643,6 +660,8 @@ class CollectRun(GoalRun):
             return False
         verdict = judge(self.before, reading, self.goal)
         self.hint = {**_cells(reading), "gain": dict(verdict.gain)}
+        self.veiled = any(new is False and (old is None or old and self.expected and old[0] == self.expected[0])
+                          for old, new in zip(self.before.slots, reading.slots[:len(HOTBAR)], strict=False))
         if complete and verdict.gain.get(self.expected[0], 0) < self.expected[1]:
             return False
         if self._short(verdict):

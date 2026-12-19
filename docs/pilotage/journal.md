@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Ramassage : plus de recherche inutile à la première bûche d'une espèce
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`1447bfa`), accord du joueur (« Accélérer le ramassage »).
+- **Objectif de la session** — Réduire les 12 à 26 s de ramassage de trois arbres.
+- **Réalisé** — Cause corrigée par rapport à l'entrée précédente : les bûches n'étaient pas à l'écart, elles étaient déjà ramassées mais illisibles dans la barre rapide (dessin jamais appris). `collect_run._unveil` ouvre l'inventaire une fois avant toute marche ; la recherche éventuelle part du compte exact.
+- **Vérifications** — Simulation seulement : détail dans [monde-recolter.md](../monde-recolter.md#arbres-naturels-et-pentes) ; ruff propre, pytest 7222 tests (0 échec, 2 ignorés), compileall OK, pip check OK.
+- **Décisions** — Si des bûches manquent vraiment, l'inventaire est lu deux fois (avant la recherche, puis à la fin) pour une espèce jamais vue ; une seule fois sinon.
+- **Non terminé / blocages** — Gain à mesurer en jeu avec une espèce dont le dessin n'est pas encore appris (jungle, cerisier).
+- **Passation** — Avec l'accord du joueur : jouer jungle et cerisier sur la copie du monde de qualification.
+
 ## 2026-12-19 — Arbres naturels et pentes : essais en jeu terminés
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`30b9ef9`), accord du joueur (« Abandonner et reprendre »).

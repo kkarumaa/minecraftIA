@@ -187,7 +187,7 @@ Défauts trouvés :
 - **Sommet d'un sapin de 8 laissé en place sans être signalé** : la case a été écartée par la distance d'une feuille. Cause probable, non prouvée : une feuille à distance 7 écartait tout à 4 pas, alors que le feuillage d'un sapin est troué entre ses étages. La case au-dessus d'une bûche coupée n'est plus écartée au-delà de 2 pas. Le cas d'un sapin de 8 n'est pas retombé depuis, et la simulation ne le reproduit pas.
 - **Non corrigé** : un départ refusé une fois sur dix-neuf (`observation_unavailable`, main illisible, aucune entrée envoyée) ; il a suffi de rejouer.
 
-Le temps perdu vient surtout du ramassage des bûches roulées sous le feuillage (10 s pour le bouleau sur plat, 24 s pour le chêne noir).
+**Temps perdu au ramassage** (12 s pour le bouleau sur plat, 23 s pour le sapin de 8, 26 s pour le chêne noir) : aucune bûche ne manquait. La barre rapide ne reconnaît un objet que si son dessin a été appris dans l'inventaire ouvert ; la première bûche d'une espèce y est donc illisible, et le moteur cherchait des bûches déjà ramassées. Désormais, quand une case vide au départ est occupée mais illisible, l'inventaire est ouvert **avant toute marche**, une seule fois par récolte : il tranche, et le dessin est appris pour la suite. S'il manque vraiment des bûches, la recherche part du compte exact. Simulation (528 arbres, espèce jamais vue) : déplacements après la dernière coupe de 7 396 à 2 246 (2 206 quand l'espèce est connue), autant de bûches ramassées. Pas encore rejoué en jeu.
 
 Limites connues : une bûche isolée derrière une feuille qui n'annonce aucune bûche (distance 7), ou une branche haute cachée par une feuille qu'une autre bûche explique, peut rester sans être signalée ; racines de palétuvier non gérées.
 

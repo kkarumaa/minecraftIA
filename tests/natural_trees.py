@@ -3,6 +3,7 @@ et monde à relief (``NaturalEnv``) où la carte du terrain part vide, sauf sous
 
 import math
 import random
+from dataclasses import replace
 
 from minecraftia.block_break import parse_breaking
 from minecraftia.goals import Outcome
@@ -260,12 +261,12 @@ class NaturalEnv(PillarEnv):
     """``PillarEnv`` sur un relief ``ground(x, z)`` (hauteur des pieds), carte du terrain inconnue au départ. Une marche
     s'arrête avant un bloc ou un vide, comme accroupi, et l'apprend ; ``step_segment`` monte d'un bloc ou descend."""
 
-    def __init__(self, blocks, *, ground=flat, start=(-3, 0), **options):
+    def __init__(self, blocks, *, ground=flat, start=(-3, 0), known_items=None, **options):
         x, z = BASE[0] + start[0], BASE[2] + start[1]
         while any((x + dx, ground(x, z) + up, z + dz) in blocks for up in (0, 1) for dx in (-1, 0, 1)
                   for dz in (-1, 0, 1)):  # un joueur ne se tient pas dans une feuille
             x, z = x + (start[0] > 0) - (start[0] < 0), z + (start[1] > 0) - (start[1] < 0)
-        self.ground = ground
+        self.ground, self.known_items = ground, known_items
         super().__init__({b: name for b, name in blocks.items() if b[1] >= ground(b[0], b[2])},
                          position=(x + 0.5, float(ground(x, z)), z + 0.5), **options)
         self.config.zone = Zone((100.5, 65.0, 100.5), (70, 40, 70), (135, 120, 135), 60, 2)
@@ -375,6 +376,18 @@ class NaturalEnv(PillarEnv):
         if args["block"] == VINE and outcome.status == "confirmed":
             del self.drops[before:]
         return outcome
+
+    def read_player(self, source):
+        """``known_items`` (``None`` : tous) : objets dont le dessin est appris ; un autre reste illisible dans la barre
+        rapide tant que l'inventaire n'a pas été lu avec lui."""
+        reading = super().read_player(source)
+        if self.known_items is None:
+            return reading
+        if source == "full":
+            self.known_items |= {cell[0] for cell in reading.slots if cell}
+            return reading
+        return replace(reading, slots=tuple(False if cell and cell[0] not in self.known_items else cell
+                                            for cell in reading.slots))
 
     def logs_left(self):
         return sorted(block for block, name in self.blocks.items() if name == LOG)
