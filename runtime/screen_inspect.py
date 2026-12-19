@@ -14,7 +14,7 @@ import math
 from minecraftia.engine import INSPECT_RANGE, inspect_outcome
 from minecraftia.navigation import POSITION_ERROR, angle_difference
 from minecraftia.screen_input import InputRefused
-from minecraftia.screen_target import PITCH_LIMIT, aim_angles
+from minecraftia.screen_target import PITCH_LIMIT, reachable_angles
 from minecraftia.state import Uncertain
 
 AIM_TOLERANCE = 0.5  # degrés par axe : regard « sur le centre » ; à qualifier avec la précision des angles de F3
@@ -42,7 +42,7 @@ def inspect_block(target, before, *, look_to, track, journal=None, tolerance=AIM
     target = tuple(target)
     reading = before.reading
     start = tuple(reading.position)
-    yaw, pitch = aim_angles(start, target, reading.yaw)
+    yaw, pitch = reachable_angles(start, target, reading.yaw)
     if abs(pitch) > PITCH_LIMIT:
         raise InspectRefused("pitch_limit", f"La case est trop près de la verticale du regard ({pitch:.1f} degrés).")
     result = look_to(yaw, pitch)

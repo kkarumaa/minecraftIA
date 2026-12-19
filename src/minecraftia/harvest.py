@@ -269,9 +269,11 @@ class HarvestPlan:
         return min(self.broken, key=lambda block: (block[1], self.broken.index(block)))
 
 
-def screen_candidate(block, feet, *, permissions, block_tags=None, block_id, terrain=None, reach=DEFAULT_REACH):
+def screen_candidate(block, feet, *, permissions, block_tags=None, block_id, terrain=None, reach=DEFAULT_REACH,
+                     overhead=False):
     """Contrôles **sans entrée** d'un candidat : ``None`` s'il peut être sondé, sinon ``(motif, détails)``. Ordre :
-    carte du terrain (case connue vide, ou bloc connu d'un autre identifiant), sûreté, permission, portée."""
+    carte du terrain (case connue vide, ou bloc connu d'un autre identifiant), sûreté, permission, portée.
+    ``overhead`` (pilier) : un bloc au-dessus de la tête est admis, celui qui porte le joueur jamais."""
     if terrain is not None:
         try:
             cell = terrain.get(block)
@@ -283,7 +285,7 @@ def screen_candidate(block, feet, *, permissions, block_tags=None, block_id, ter
             if cell.state == "solid" and cell.block not in (None, block_id):
                 return "not_same_block", {"source": "terrain", "seen": cell.block}
     danger = unsafe(block, feet)
-    if danger is not None:
+    if danger is not None and not (overhead and danger == "unsafe_overhead" and block[1] >= math.floor(feet[1]) + 2):
         return danger, {}
     from .block_break import permits
 

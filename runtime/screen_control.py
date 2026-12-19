@@ -47,6 +47,7 @@ from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
+from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
 from runtime.screen_source import DesktopApi
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
@@ -169,6 +170,7 @@ from minecraftia.screen_target import (
     TargetRefused,
     aim_angles,
     aim_at_block,
+    reachable_angles,
 )
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_track import track_layout
@@ -234,7 +236,10 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # offert qu'avec une permission ``fighting`` (``ScreenControl.fighting``). ``fight_entity`` (lot C, combat enchaîné) :
 # simulation seulement, même permission.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
-                      "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity")
+                      "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
+                      "pillar_up", "pillar_down")
+# Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
+PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
 # réduite est alors une sonde du terrain devant le joueur, 10.86).
 WALK_PITCH = 35.0
@@ -247,7 +252,7 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-                               "inspect_block"})
+                               "inspect_block", "pillar_up", "pillar_down"})
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -1163,6 +1168,8 @@ class ScreenControl:
         self._tags_value = None
         self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
         # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
+        # Cases posées et prouvées par ``pillar_up`` (seules cassables sous le joueur) ; dernier pas de pilier prouvé.
+        self.pillar, self.last_pillar = {}, None
         self.next_aim = None  # bloc à viser dès le cassage prouvé (``harvest``, voir ``_break_turn``)
         self._turn_reading = None  # lecture réduite qui a prouvé le cassage avant de tourner (``_break_track``)
         self.break_turned = False  # le dernier ``break_block`` a tourné la vue après sa preuve (``Engine.confirm``)
@@ -1251,6 +1258,8 @@ class ScreenControl:
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item", "eat")
                           else self._attack_offered() if name in ("attack_entity", "fight_entity")
+                          else "walk" in offered and self.placing is not None and self.breaking is not None
+                          if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
@@ -1463,6 +1472,12 @@ class ScreenControl:
         if getattr(action, "label", None) == "scan_area":
             self._scan_area(action, before)
             return
+        if getattr(action, "label", None) in PILLAR_CAPABILITIES:
+            self._internal_request(action)
+            if self.stack_pending is not None or self.placing is None or self.breaking is None:
+                raise InputRefused("not_permitted", "not_permitted : pilier sans permission ou effet en attente.")
+            (pillar_up if action.label == "pillar_up" else pillar_down)(self, action, before)
+            return
         if getattr(action, "label", None) in INTERNAL_QUALIFIED:
             self._execute_internal(action)
             return
@@ -1502,7 +1517,8 @@ class ScreenControl:
             raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
         if action.target is None or action.kind is None:
             raise InputRefused("invalid_plan", "Visée sans bloc déclaré ni type attendu.")
-        _, pitch = aim_angles(before.reading.position, action.target, before.reading.yaw)
+        angles = reachable_angles if action.kind == "breakable" else aim_angles
+        _, pitch = angles(before.reading.position, action.target, before.reading.yaw)
         if abs(pitch) > PITCH_LIMIT:
             raise TargetRefused("pitch_limit", f"Le bloc est trop près de la verticale du regard ({pitch:.1f}°).")
         self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
@@ -1738,7 +1754,7 @@ class ScreenControl:
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
-        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES:
+        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES + PILLAR_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -1856,6 +1872,9 @@ class ScreenControl:
             scan = self.last_scan
             if scan is None or scan.get("status") not in ("done", "partial", "interrupted"):
                 raise Uncertain("Le balayage n'a pas été mené par cette session.")
+            return
+        if action.label in PILLAR_CAPABILITIES:
+            pillar_proven(self, action, after)
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -2270,7 +2289,7 @@ class ScreenControl:
         ``break_block``. Un regard refusé ou imparfait n'est pas un échec du cassage. ``block`` ``None`` : le
         suivant est déjà visé, seule la lecture complète est faite."""
         reading = before.reading
-        yaw, pitch = (0.0, 0.0) if block is None else aim_angles(reading.position, block, reading.yaw)
+        yaw, pitch = (0.0, 0.0) if block is None else reachable_angles(reading.position, block, reading.yaw)
         if block is not None and abs(pitch) <= PITCH_LIMIT:
             self.break_turned = True
             try:

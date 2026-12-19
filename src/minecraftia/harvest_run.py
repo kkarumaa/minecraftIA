@@ -42,6 +42,7 @@ from .state import Uncertain
 # laissait les objets des colonnes autres que celle du bloc cassé le plus bas).
 MAX_DROP_COLUMNS = 4
 BREAK_SECONDS = 12.0  # s : borne prudente d'un cassage (délai prudent de 6 s, référence, stabilisation) ; à qualifier
+PILLAR_SECONDS = 3.0  # s : borne prudente d'un pas de pilier ou d'un changement d'objet ; à qualifier
 AIM_TOLERANCE = 2.0  # degrés : regard sur le centre du candidat (obstacle reconnu après une visée refusée)
 BEHIND_MARGIN = 1e-3  # bloc : écart d'entrée du rayon au-delà duquel le bloc touché est derrière le candidat
 
@@ -89,6 +90,9 @@ def announce_harvest(goal, settings=None):
             extra = announce_collect(CollectDropsGoal(goal.at, final=False), settings)
             actions += visits * extra["actions_bound"]
             seconds += visits * (extra["deadline_seconds"] - ANNOUNCE_OVERHEAD)
+    if goal.shape == "tree":  # pilier : montée, descente et changements d'objet, au plus par bûche
+        actions += 4 * goal.max_blocks
+        seconds += 4 * goal.max_blocks * PILLAR_SECONDS
     deadline = round(ANNOUNCE_OVERHEAD + seconds, 1)
     return {"deadline_seconds": deadline, "next_poll_seconds": round(min(30.0, max(2.0, deadline / 8)), 1),
             "actions_bound": actions, "cook_seconds": 0.0}

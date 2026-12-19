@@ -17,6 +17,7 @@ from runtime.screen_inventory import read_player
 from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
 from minecraftia.goals import Inventory, Outcome
+from minecraftia.pillar import item_refusal
 from minecraftia.screen_input import InputRefused
 from minecraftia.smelting import job_restore
 from minecraftia.state import Uncertain
@@ -222,6 +223,11 @@ class ScreenGoalEnv:
     def step_offered(self):
         """``step_segment`` (marche d'un bloc) offert au but : capacité interne permise par le moteur."""
         return self.engine.permits("step_segment", internal=True)
+
+    def pillar_offered(self, item):
+        """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
+        return (all(self.engine.permits(name, internal=True) for name in ("pillar_up", "pillar_down"))
+                and item_refusal(item, None, self.control.placing, self.block_tags) is None)
 
     def propose(self, name, args):
         """Un pas proposé au moteur sur une observation neuve ; jamais renvoyé. ``batch`` : détail du lot du backend."""

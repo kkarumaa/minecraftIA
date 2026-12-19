@@ -150,6 +150,11 @@ INTERNAL_RULES = {
     # lecture réduite de F3. Aucune modification du monde ; résultat dans le champ additif ``inspect``.
     "inspect_block": ("Regarder le centre d'une case et la relire (lecture réduite de F3) : bloc plein et son "
                       "identifiant, case vide ou masquée. Ne modifie pas le monde.", {"target": BLOCK}),
+    # Pilier (docs/monde-recolter.md, « Grands arbres ») : monter d'un bloc posé sous soi, redescendre en cassant ce
+    # même bloc. Internes ; le backend refuse tout bloc qu'il n'a pas lui-même posé.
+    "pillar_up": ("Sauter et poser sous soi le bloc tenu, pour monter d'un bloc.", {
+        "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
+    "pillar_down": ("Casser le bloc du pilier posé par la session sous le joueur, pour descendre d'un bloc.", {}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -167,7 +172,7 @@ INTERNAL_RULES = {
 }
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
-                      "attack_entity", "fight_entity")
+                      "attack_entity", "fight_entity", "pillar_up", "pillar_down")
 # Recul (lot C) : un coup reçu déplace le joueur. Combat : la stabilité de position n'est jamais exigée (vue de jeu,
 # même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs, à qualifier). Autres actions restées en attente à cause
 # d'un dégât (S6) : ``reconcile`` applique la même tolérance, puis la preuve propre du backend.
@@ -196,6 +201,12 @@ INTERNAL_EVIDENCE = {
                      "lit.",
                      "Lecture distincte : pieds à la hauteur d'arrivée dans la colonne visée, ou à la hauteur de "
                      "départ sans avoir quitté la colonne de départ (arrêt connu)."),
+    "pillar_up": ("Vue de jeu, pieds à une hauteur entière au centre d'une colonne, bloc tenu permis par placing, rien "
+                  "de connu au-dessus, arrivée dans la zone avec marge.",
+                  "Lecture distincte : pieds un bloc plus haut dans la même colonne, bloc posé lu sous eux."),
+    "pillar_down": ("Vue de jeu, bloc sous les pieds posé et prouvé par le pilier de cette session, bloc plein en "
+                    "dessous.",
+                    "Lecture distincte : pieds un bloc plus bas dans la même colonne."),
     "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
@@ -515,6 +526,19 @@ def plan_walk_segment(config, reading, to):
     return Action("walk_segment", target=end, seconds=0.0)
 
 
+def plan_pillar(config, reading, name, item=None):
+    """Préconditions d'un pas de pilier ; ``Action`` dont ``target`` est la position d'arrivée des pieds."""
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
+        raise Uncertain("Un pas de pilier exige la vue de jeu avec position et angles lus.")
+    x, y, z = reading.position
+    if abs(y - round(y)) > POSITION_ERROR:
+        raise Uncertain("Un pas de pilier part de pieds à une hauteur entière.")
+    end = (x, round(y) + (1.0 if name == "pillar_up" else -1.0), z)
+    if not config.zone.contains(end, WALK_ZONE_MARGIN if name == "pillar_up" else 0.0):
+        raise Uncertain("L'arrivée du pas de pilier sort de la zone autorisée.")
+    return Action(name, target=end, item=item, seconds=0.0)
+
+
 def plan_step_segment(config, reading, to):
     """Préconditions d'une marche (``step_segment``) ; ``Action`` dont ``target`` est l'arrivée ``(x, y, z)`` (centre de
     la colonne, pieds au bloc ``to[1]``). Montée d'un bloc au plus ; descente de 1 à ``MAX_DROP`` blocs (chute bornée,
@@ -658,6 +682,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
         return plan_step_segment(config, reading, args["to"])
+    if name in ("pillar_up", "pillar_down"):
+        return plan_pillar(config, reading, name, args.get("item"))
     if name == "scan_area":
         return plan_scan_area(config, reading, args)
     if name == "break_block":
@@ -870,6 +896,9 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         verify_walk(old, new, action.target)
     elif action.label == "step_segment":
         verify_step(old, new, action.target)
+    elif action.label in ("pillar_up", "pillar_down"):  # regard baissé par le pas lui-même : caméra non comparée
+        if new.screen != "jeu" or new.position is None or math.dist(new.position, action.target) > POSITION_ERROR:
+            raise Uncertain("Le pas de pilier n'est pas confirmé : position ou vue différentes de celles attendues.")
     elif action.label == "scan_area":
         # Seul le regard a tourné : vue de jeu et position inchangée ; le balayage lui-même est journalisé par le
         # backend (``effect_proven``). Le monde n'est pas modifié.
@@ -1003,7 +1032,8 @@ class Engine:
                 entries.append({
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
-                    "reconcile": ("Relire la position ; jamais de renvoi." if name in ("walk_segment", "step_segment")
+                    "reconcile": ("Relire la position ; jamais de renvoi." if name in (
+                        "walk_segment", "step_segment", "pillar_up", "pillar_down")
                                   else "Relire la position ; le balayage ne modifie rien, jamais de renvoi."
                                   if name == "scan_area"
                                   else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Pilier pour les grands arbres
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`5efea54`), accord du joueur (« Mettre le pilier »).
+- **Objectif de la session** — Couper les bûches à plus de 6 blocs du sol, sans rien laisser derrière.
+- **Réalisé** — Capacités internes `pillar_up` et `pillar_down` (`src/minecraftia/pillar.py`, `runtime/screen_pillar.py`, `engine.py`, `screen_control.py`) ; `TreeRun` choisit la place, monte sur les bûches coupées, coupe, puis redescend (`tree_run.py`). Visée d'un bloc cassable à la verticale ramenée à 88° (`reachable_angles`). `STERILE_CUTS` n'empêche plus un pilier. Protocole et configuration : aucun changement de format. Détail : [monde-recolter.md](../monde-recolter.md).
+- **Vérifications** — Simulation seulement : ruff propre, pytest 7032 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Saut, pose et chute testés avec la physique du jeu simulée ; arbres de 10 à 20 blocs de haut (jusqu'à 80 bûches) coupés en entier. **Minecraft : rien de joué.**
+- **Décisions** — Exception à `unsafe_support` limitée aux blocs posés et prouvés par la session.
+- **Non terminé / blocages** — `tree` et pilier à qualifier en jeu ; pilier refusé si le joueur est à plus de 0,30 bloc du centre de la colonne ; racines de palétuvier non traitées.
+- **Passation** — Avec l'accord du joueur : un arbre haut dans le monde de qualification, `placing.blocks` avec la bûche, `breaking.blocks` avec la bûche et `#minecraft:leaves`.
+
 ## 2026-12-19 — Récolte d'arbres de toutes formes (`shape` : `tree`)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`4260a35`), à la demande du joueur (« il faudrait pouvoir gérer tous les cas »).

@@ -232,6 +232,12 @@ class TerrainMap:
         self.cells[key] = Cell(EMPTY, None, at, "probe")
         self._changed.add(key)
 
+    def placed(self, key, block, at):
+        """Case **prouvée pleine** par une pose ou lue sous les pieds : remplace ce qui en était connu."""
+        key = _key(key)
+        self.cells[key] = Cell(SOLID, block, at, "probe")
+        self._changed.add(key)
+
     def probe(self, eye, yaw, pitch, hit, block_id, at):
         """Une sonde : l'œil ``eye`` (position F3 + hauteur des yeux), le regard, le bloc visé ``hit`` et son
         identifiant. Le bloc visé doit être sur le rayon et dans la portée de F3 ; les cases traversées avant lui

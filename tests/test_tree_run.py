@@ -16,8 +16,8 @@ from minecraftia.collect_drops import CollectSettings
 from minecraftia.goals import Outcome
 from minecraftia.harvest import HarvestGoal, eye_distance, parse_harvest_goal, unsafe
 from minecraftia.harvest_run import announce_harvest, runner
-from minecraftia.screen_target import aim_angles, eye_position
-from minecraftia.state import Uncertain
+from minecraftia.screen_target import aim_angles, eye_position, reachable_angles
+from minecraftia.state import Uncertain, Zone
 from minecraftia.tree_run import TreeRun, is_soft
 from test_harvest_run import LEAVES, LOG, REACH, ZONE, HarvestEnv
 
@@ -101,6 +101,97 @@ class TreeEnv(HarvestEnv):
         return outcome
 
 
+class PillarEnv(TreeEnv):
+    """``TreeEnv`` où le pilier est offert : saut et pose sous soi, chute d'un bloc quand le sien est cassé."""
+
+    def __init__(self, blocks, *, top=110, slips=(), break_up=None, **options):
+        super().__init__(blocks, tools=1, **options)
+        self.config.zone = Zone((100.5, 65.0, 100.5), (93, 62, 93), (112, top, 112), 60, 2)
+        self.breaking = parse_breaking({"breaking": {"blocks": [LOG, LEAVES], "require_drop": False}},
+                                       self.config.zone, ())
+        self.pillar, self.slips, self.break_up, self.ups, self.highest = [], list(slips), break_up, 0, 0
+
+    def pillar_offered(self, item):
+        return item == LOG
+
+    def stock(self):
+        return sum(cell[1] for cell in self.player if cell is not None and cell[0] == LOG)
+
+    def feet(self):
+        return int(self.position[0]), int(self.position[1]), int(self.position[2])
+
+    def propose(self, name, args):
+        x, y, z = self.feet()
+        if name == "hold_item" and "item" in args:
+            self.check_stop()
+            self.log.append((name, args))
+            if not self.stock():
+                return Outcome("refused", "not_available : Objet non tenable.", "precondition")
+            self.held = args["item"]
+            return Outcome("confirmed")
+        if name == "inspect_block":
+            self.log.append((name, args))
+            self.yaw, self.pitch = reachable_angles(self.position, tuple(args["target"]), self.yaw)
+            self.target = self.look()
+            return Outcome("confirmed")
+        if name == "pillar_up":
+            return self.up(x, y, z, args)
+        if name == "pillar_down":
+            self.check_stop()
+            self.log.append((name, args))
+            assert self.pillar and self.pillar[-1] == (x, y - 1, z), "bloc étranger sous le joueur"
+            block = self.pillar.pop()
+            del self.blocks[block]
+            self.terrain.cleared(block, self.clock)
+            self.position = (self.position[0], y - 1.0, self.position[2])
+            self.drops.append({"at": (x, y - 1, z), "item": LOG, "count": 1, "ready": self.clock, "taken": False})
+            self.fall()
+            return Outcome("confirmed")
+        return super().propose(name, args)
+
+    def up(self, x, y, z, args):
+        self.check_stop()
+        self.log.append(("pillar_up", args))
+        self.ups += 1
+        if self.held != args["item"] or not self.stock():
+            return Outcome("refused", "item_not_held : l'objet du pilier n'est pas tenu.", "precondition")
+        if self.ups == self.break_up:
+            return Outcome("uncertain", "Pilier : montée d'un bloc non prouvée.", "effect_unverified")
+        if self.ups in self.slips or (x, y + 2, z) in self.blocks:
+            return Outcome("failed", "place_absent : aucun bloc posé sous le joueur.", "action_failed")
+        slot = next(i for i, cell in enumerate(self.player) if cell is not None and cell[0] == LOG)
+        left = self.player[slot][1] - 1
+        self.player[slot] = (LOG, left) if left else None
+        self.blocks[(x, y, z)] = LOG
+        self.terrain.placed((x, y, z), LOG, self.clock)
+        self.pillar.append((x, y, z))
+        self.highest = max(self.highest, len(self.pillar))
+        self.position = (self.position[0], y + 1.0, self.position[2])
+        return Outcome("confirmed")
+
+    def aim(self, block, args):
+        outcome = super().aim(block, args)
+        if outcome.status == "confirmed" or block[0] != self.feet()[0] or block[2] != self.feet()[2]:
+            return outcome
+        self.yaw, self.pitch = reachable_angles(self.position, block, self.yaw)
+        self.target = self.look()
+        return Outcome("confirmed") if self.target == block else outcome
+
+    def break_block(self, block, args):
+        assert block not in self.pillar, "un bloc du pilier ne se casse que par pillar_down"
+        support = unsafe(block, self.position) == "unsafe_support"
+        before, self.unsafe_breaks = self.unsafe_breaks, []
+        outcome = super().break_block(block, args)
+        self.unsafe_breaks = before + [block] * support
+        self.fall()
+        return outcome
+
+    def fall(self):
+        for drop in self.drops:
+            drop["at"] = self.landing(drop["at"])
+        self.pickups()
+
+
 class TreeTests(unittest.TestCase):
     def harvest(self, blocks, env=None, **goal):
         self.env = env or TreeEnv(blocks, tools=1)
@@ -163,6 +254,53 @@ class TreeTests(unittest.TestCase):
         report = self.harvest(blocks, TreeEnv(blocks, tools=1, uncertain_at=[(104, 66, 100)]))
         self.assertEqual(report.status, "uncertain")
         self.assertEqual(len([name for name in self.env.inputs() if name == "break_block"]), 2)
+
+
+class PillarTests(unittest.TestCase):
+    left, harvest = TreeTests.left, TreeTests.harvest
+
+    def climb(self, blocks, max_blocks=160, **options):
+        return self.harvest(blocks, PillarEnv(blocks, **options), max_blocks=max_blocks)
+
+    def check(self, report):
+        self.assertEqual((report.status, self.left()), ("succeeded", []), report.evidence)
+        self.assertEqual(report.evidence["tree"]["pillar_left"], [])
+        self.assertEqual(self.env.position[1], 65.0)
+
+    def test_tall_trees_are_cut_to_the_top_and_nothing_is_left(self):
+        x, y, z = BASE
+        jungle = {**trunk(18), **logs((x + 1, y + 13, z), (x + 2, y + 14, z), (x, y + 10, z - 1), (x, y + 11, z - 2))}
+        for name, blocks in (("bouleau", trunk(10)), ("sapin", crown(trunk(12), low=68)),
+                             ("jungle", crown(jungle, low=79)), ("sapin 2 x 2", trunk(20, 2))):
+            with self.subTest(name):
+                self.check(self.climb(blocks))
+                self.assertGreater(self.env.highest, 0)
+
+    def test_a_low_tree_needs_no_pillar(self):
+        for blocks in (trunk(5), trunk(6), crown(trunk(5), low=68)):
+            self.check(self.climb(blocks))
+            self.assertEqual(self.env.ups, 0)
+
+    def test_the_pillar_stops_at_the_zone_and_comes_down(self):
+        report = self.climb(trunk(20), top=72)
+        self.assertEqual((report.status, self.env.pillar, self.env.position[1]), ("succeeded", [], 65.0))
+        self.assertIn([104, 72, 100], report.evidence["remaining"])
+
+    def test_the_block_limit_still_comes_down(self):
+        report = self.climb(trunk(20), max_blocks=9)
+        self.assertEqual((report.status, len(report.evidence["broken"]), self.env.pillar), ("succeeded", 9, []))
+
+    def test_a_jump_without_effect_is_tried_once_more_then_given_up(self):
+        self.check(self.climb(trunk(10), slips=(1,)))
+        report = self.climb(trunk(10), slips=range(1, 99))
+        self.assertEqual((report.status, self.env.pillar), ("succeeded", []))
+        self.assertEqual(report.evidence["tree"]["pillars"][0]["stopped_by"], "place_absent")
+
+    def test_an_uncertain_jump_stops_everything_and_reports_the_pillar(self):
+        report = self.climb(trunk(12), break_up=3)
+        self.assertEqual((report.status, self.env.ups), ("uncertain", 3))
+        self.assertEqual(self.env.inputs()[-1], "pillar_up")
+        self.assertEqual(len(report.evidence["tree"]["pillar_left"]), 2)
 
 
 class RulesTests(unittest.TestCase):

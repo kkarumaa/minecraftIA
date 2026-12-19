@@ -22,6 +22,7 @@ from .state import Uncertain
 
 EYE_HEIGHT = 1.62  # m : hauteur des yeux d'un joueur debout au-dessus de la position F3 (pieds) ; à mesurer en jeu
 TARGET_ADJUSTMENTS = 2  # ajustements au plus, après la première visée
+STEEP_LIMIT = 88.0  # degrés : visée d'un bloc cassable de sa propre colonne
 PITCH_LIMIT = 89.0  # degrés : butée verticale du regard (``AimLimits.pitch_limit``)
 
 
@@ -59,6 +60,18 @@ def aim_angles(position, block, yaw=None):
     return aimed, -math.degrees(math.atan2(dy, horizontal))
 
 
+def reachable_angles(position, block, yaw=None):
+    """``aim_angles`` ramené à ``STEEP_LIMIT`` pour un bloc de la colonne même du joueur (au-dessus de la tête ou
+    sous les pieds) : à cet écart de la verticale, le regard reste dans la case. Les autres blocs
+    gardent leurs angles."""
+    aimed, pitch = aim_angles(position, block, yaw)
+    if (math.floor(position[0]), math.floor(position[2])) == (block[0], block[2]) and abs(pitch) > STEEP_LIMIT:
+        pitch = math.copysign(STEEP_LIMIT, pitch)
+        if yaw is not None:
+            aimed = yaw
+    return aimed, pitch
+
+
 def _refuse(code, detail, journal):
     if journal is not None:
         journal(code, detail)
@@ -81,10 +94,11 @@ def aim_at_block(block, kind, before, *, observe, look_to, tolerance, adjustment
     - bloc visé conforme mais type différent : ``target_type_mismatch`` ;
     - position changée de plus de ``POSITION_ERROR`` ou vue de jeu quittée : ``moved`` / ``not_in_world``."""
     block, start = tuple(block), tuple(before.reading.position)
+    angles = reachable_angles if kind == "breakable" else aim_angles
     impulses, observation = 0, before
     for attempt in range(adjustments + 1):
         reading = observation.reading
-        yaw, pitch = aim_angles(reading.position, block, reading.yaw)
+        yaw, pitch = angles(reading.position, block, reading.yaw)
         if abs(pitch) > PITCH_LIMIT:
             raise _refuse("pitch_limit", f"Le bloc est trop près de la verticale du regard ({pitch:.1f} degrés).",
                           journal)
@@ -108,7 +122,7 @@ def aim_at_block(block, kind, before, *, observe, look_to, tolerance, adjustment
                 raise _refuse("target_type_mismatch",
                               f"Le bloc visé est de type {observation.target_type}, pas {kind}.", journal)
             return Aimed(attempt, impulses, (yaw, pitch))
-        yaw, pitch = aim_angles(reading.position, block, reading.yaw)
+        yaw, pitch = angles(reading.position, block, reading.yaw)
         if (abs(angle_difference(yaw, reading.yaw)) <= tolerance and abs(pitch - reading.pitch) <= tolerance):
             raise _refuse("target_obstructed",
                           "Un autre bloc est visé alors que le regard est sur le centre du bloc demandé : "
@@ -117,4 +131,4 @@ def aim_at_block(block, kind, before, *, observe, look_to, tolerance, adjustment
 
 
 __all__ = ["EYE_HEIGHT", "PITCH_LIMIT", "TARGET_ADJUSTMENTS", "Aimed", "TargetRefused", "aim_angles", "aim_at_block",
-           "eye_position"]
+           "eye_position", "reachable_angles"]
