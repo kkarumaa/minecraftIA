@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Chevauchement du cassage et de la visée suivante
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`1f1b0b2`), accord du joueur pour assouplir la règle de la caméra et pour l'essai.
+- **Objectif de la session** — Réduire le temps entre deux bûches (environ 0,55 s).
+- **Réalisé** — `HarvestRun` choisit le candidat suivant avant l'appui (`_following`, `prepare_next`). Après le relâchement, `ScreenControl._break_track` exige au moins deux lectures réduites distinctes sur 0,08 s (`TURN_PROOF`), immobiles et sans le bloc cassé ; `_break_turn` tourne alors vers le suivant, et la lecture complète du regard sert aux deux preuves. `Engine.confirm` ne compare plus la caméra si le backend a annoncé cette rotation (`break_turned`) ; la position reste exigée. Serveur, mode inconnu, suivant inconnu ou doute : séquence précédente.
+- **Vérifications** — Simulation : ruff propre, pytest 6983 tests (0 échec, 2 ignorés), compileall OK, pip check OK. **Minecraft 1.20.6 vanilla, solo** : un essai avant la correction du moteur ; cassage prouvé et caméra alignée sur la bûche suivante, puis arrêt `effect_unverified`, car le moteur exigeait encore une caméra immobile. Corrigé, avec une vue simulée qui tourne vraiment. **Durée non mesurée.**
+- **Décisions** — « Prouver avant d'enchaîner » assouplie pour la caméra seule (etat.md).
+- **Non terminé / blocages** — Attente `pb-005650#3` (`break_block`) à abandonner par le joueur (`mc.py abandon`) : réconciliation refusée depuis une autre session, la caméra ayant changé. Monde de qualification à restaurer.
+- **Passation** — Après l'abandon, rejouer l'arbre de 6 bûches trois fois et comparer à 19,85 s.
+
 ## 2026-12-19 — Récolte d'un arbre en moins de 20 s, mesurée en jeu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`51308bb`), essai autorisé par le joueur.

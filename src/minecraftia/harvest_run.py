@@ -18,6 +18,7 @@ Garanties :
 
 from __future__ import annotations
 
+import copy
 import math
 
 from .block_place import ray_hit
@@ -287,7 +288,14 @@ class HarvestRun(GoalRun):
             # Référence d'inventaire lue avant le premier appui et conservée à travers la série ; aucun ramassage
             # enchaîné par la session (le pas interne n'appelle pas ``chain_collect``) : un seul, à la fin.
             args["collect"] = True
-        outcome = self._try("break_block", args)
+        prepare = getattr(self.env, "prepare_next", None)
+        if callable(prepare):  # le regard part vers le candidat suivant dès ce cassage prouvé
+            prepare(self._following(candidate))
+        try:
+            outcome = self._try("break_block", args)
+        finally:
+            if callable(prepare):
+                prepare(None)
         found = outcome.data.get("break") if isinstance(outcome.data, dict) else None
         if isinstance(found, dict):
             self.breaks.append({key: found.get(key) for key in ("position", "status", "reason", "released",
@@ -311,6 +319,21 @@ class HarvestRun(GoalRun):
                 series.end(code)
         if goal.shape == "column":
             series.end(series.closed[-1]["reason"])
+
+    def _following(self, candidate):
+        """Candidat qui suivra ``candidate`` une fois cassé, après les mêmes contrôles que ``_probe`` (copie de la
+        série, rien n'est changé) ; ``None`` si la série s'arrêterait là."""
+        feet, series = self._feet().position, copy.deepcopy(self.series)
+        series.record_broken(candidate)
+        while (block := series.next(feet)) is not None:
+            if screen_candidate(block, feet, permissions=self.env.breaking,
+                                block_tags=getattr(self.env, "block_tags", None), block_id=self.goal.block,
+                                terrain=getattr(self.env, "terrain", None),
+                                reach=getattr(self.env, "break_reach", None) or DEFAULT_REACH) is None:
+                return block
+            if self.goal.shape == "column":
+                return None
+        return None
 
     def _drop_columns(self, feet):
         """Blocs d'origine des ramassages **non finaux** : le bloc cassé le plus bas de chaque colonne (x, z) autre

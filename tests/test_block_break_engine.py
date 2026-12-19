@@ -357,6 +357,74 @@ class TestBreaking(BreakCase):
         self.assertEqual(result["status"], "confirmed", result)
         self.assertEqual(result["break"]["status"], "broken")
 
+    def overlap(self, **world):
+        """Cassage avec un bloc suivant annoncé ; ``looks`` : (orientation, reste-t-il un bouton tenu)."""
+        self.build(**world)
+        self.looks = []
+
+        def look_by(to):
+            self.looks.append((to, set(self.desktop.down)))
+            # la vue tourne vraiment : le moteur relit d'autres angles (essai en jeu du 2026-12-19)
+            self.simulation.reading = replace(self.simulation.reading, yaw=to[0], pitch=to[1])
+            return SimpleNamespace(status="aligned", impulses=1, reason="")
+        self.control.look_by = look_by
+        self.control.next_aim = (TARGET[0], TARGET[1] + 1, TARGET[2])
+
+    def test_the_camera_turns_to_the_next_block_once_the_break_is_proven(self):
+        self.overlap()
+        result = self.propose()
+        self.assertEqual((result["status"], result["break"]["status"]), ("confirmed", "broken"), result)
+        self.assertEqual(len(self.looks), 1)
+        self.assertEqual(self.looks[0][1], set())  # appui relâché avant de tourner
+        self.assertNotIn(self.control.break_limits.settle, self.world.sleeps)
+        self.assertEqual(self.world.presses, 1)
+        self.assertEqual(result["break"]["held_after"], "minecraft:axe")
+
+    def test_a_player_moved_during_the_turn_is_uncertain(self):
+        self.overlap()
+        turn = self.control.look_by
+
+        def look_by(to):
+            x, y, z = self.simulation.reading.position
+            self.simulation.reading = replace(self.simulation.reading, position=(x + 1.0, y, z))
+            return turn(to)
+        self.control.look_by = look_by
+        self.assertEqual(self.propose()["status"], "uncertain")
+
+    def test_a_camera_moved_without_an_announced_turn_stays_uncertain(self):
+        self.build()
+        read = self.world.observe_report
+
+        def observe_report(*args, **kwargs):
+            self.simulation.reading = replace(self.simulation.reading, pitch=30.0)
+            return read(*args, **kwargs)
+        self.world.observe_report = observe_report
+        self.assertEqual(self.propose()["status"], "uncertain")
+
+    def test_no_early_turn_on_a_server_or_when_the_block_comes_back(self):
+        self.overlap()
+        self.world.day_clock = SimpleNamespace(pause_stops_time=False)
+        self.assertEqual(self.propose()["status"], "confirmed")
+        self.assertEqual(self.looks, [])
+        self.overlap(revert=True)
+        self.propose()
+        self.assertEqual(self.looks, [])
+
+    def test_an_intact_block_never_turns_the_camera(self):
+        self.overlap(never=True)
+        self.assertEqual(self.propose()["status"], "failed")
+        self.assertEqual(self.looks, [])
+
+    def test_a_view_lost_after_the_turn_is_uncertain(self):
+        self.overlap()
+
+        def look_by(to):
+            self.world.view = Interface.UNKNOWN
+            return SimpleNamespace(status="unverified", impulses=1, reason="")
+        self.control.look_by = look_by
+        self.assertEqual(self.propose()["status"], "uncertain")
+        self.assertEqual(self.world.presses, 1)
+
     def test_a_server_waits_longer_before_the_proof(self):
         self.build()
         self.world.day_clock = SimpleNamespace(pause_stops_time=False)

@@ -243,6 +243,17 @@ class TrunkTests(unittest.TestCase):
         self.assertIn(list(TRUNK[2]), report.evidence["remaining"])
 
 
+class FollowingTests(unittest.TestCase):
+    def test_each_break_announces_the_next_reachable_log_then_clears_it(self):
+        env = HarvestEnv(tools=1)
+        announced = []
+        env.prepare_next = announced.append
+        _, report = harvest(env)
+        self.assertEqual(report.evidence["broken"], [list(block) for block in TRUNK[:4]])
+        # la 5e bûche est hors de portée : rien n'est annoncé pendant le dernier cassage
+        self.assertEqual(announced, [TRUNK[1], None, TRUNK[2], None, TRUNK[3], None, None, None])
+
+
 class ToolTests(unittest.TestCase):
     def test_the_tool_is_taken_then_breaks_during_the_series_and_is_asked_again(self):
         env = HarvestEnv(position=(102.5, 65.0, 100.5), tools=1, uses=2)

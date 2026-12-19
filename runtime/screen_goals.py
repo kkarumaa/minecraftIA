@@ -180,6 +180,10 @@ class ScreenGoalEnv:
         limits = getattr(self.control, "break_limits", None)
         return getattr(limits, "reach", None)
 
+    def prepare_next(self, block):
+        """Bloc que le prochain ``break_block`` visera dès son cassage prouvé (regard seul), ou ``None``."""
+        self.control.next_aim = None if block is None else tuple(block)
+
     def break_key(self, at):
         """Clé (version, bloc, objet tenu) du cassage confirmé en ``at`` (``ScreenControl.break_contexts``), ou
         ``None`` : sert à n'apprendre l'objet obtenu d'une série que si tous ses blocs partagent la même clé."""

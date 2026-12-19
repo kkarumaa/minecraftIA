@@ -812,10 +812,11 @@ def verify_recoil(before, after, action):
         raise Uncertain("La pose n'est pas confirmée : bloc visé différent de celui attendu.")
 
 
-def verify_observed(config, before, after, action, *, recoil=False):
+def verify_observed(config, before, after, action, *, recoil=False, turned=False):
     """Effet observé de ``action``. ``recoil`` (réconciliation d'une action restée en attente à cause d'un dégât, S6) :
     pour ``RECOIL_RECONCILE``, la stabilité de position n'est plus exigée (``verify_recoil``) ; ``attack_entity`` et
-    ``fight_entity`` la tolèrent toujours."""
+    ``fight_entity`` la tolèrent toujours. ``turned`` (``break_block`` seulement) : le backend a lui-même tourné la vue
+    vers le bloc suivant après la preuve du cassage ; la caméra n'est plus comparée, la position reste exigée."""
     old, new = before.reading, after.reading
     old_meta, new_meta = before.metadata or {}, after.metadata or {}
     if (before.size != after.size or new_meta.get("focused") is False
@@ -876,9 +877,12 @@ def verify_observed(config, before, after, action, *, recoil=False):
                 math.dist(old.position, new.position) > POSITION_ERROR):
             raise Uncertain("Le joueur a bougé ou la vue de jeu n'est plus prouvée après le balayage.")
     elif action.label == "break_block":
-        # Le joueur ne bouge pas, la caméra non plus, et la vue de jeu reste : le cassage lui-même est prouvé par le
-        # backend (``effect_proven``, lecture complète distincte postérieure à l'appui).
-        verify_motion(config, old, new, action)
+        # Le joueur ne bouge pas, la caméra non plus (sauf ``turned``), et la vue de jeu reste : le cassage lui-même est
+        # prouvé par le backend (``effect_proven``, lecture distincte postérieure à l'appui).
+        if not turned:
+            verify_motion(config, old, new, action)
+        elif old.position is None or new.position is None or math.dist(old.position, new.position) > POSITION_ERROR:
+            raise Uncertain("La position a changé ou n'est plus lue après le cassage et le regard suivant.")
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le cassage.")
     elif action.label == "select_hotbar":
@@ -1119,7 +1123,8 @@ class Engine:
         after = self._observe_after(action)
         if after.tick <= before.tick or after.captured_at < before.captured_at:
             raise Uncertain("Aucune observation distincte après l’action.")
-        verify_observed(self.config, before, after, action, recoil=recoil)
+        verify_observed(self.config, before, after, action, recoil=recoil,
+                        turned=getattr(self.backend, "break_turned", False) is True)
         if action.label == "place_block":
             proof = getattr(self.backend, "effect_proven", None)
             if proof is None:

@@ -201,6 +201,7 @@ MONITOR_START_TIMEOUT = 10.0  # s, démarrage d'un processus spawn
 JOURNAL_MAX = 1000  # entrées conservées en mémoire pour la consultation (les plus anciennes sont oubliées)
 MAX_REREADS = 3  # relectures au plus après une entrée d'entretien (deux absences concordantes suffisent à suspendre)
 REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence mesurée ; à qualifier)
+TURN_PROOF = 0.08  # s de lectures réduites après l'appui avant de tourner vers le bloc suivant (solo, à qualifier)
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
@@ -1161,6 +1162,8 @@ class ScreenControl:
         self._tags_value = None
         self.tag_source = tags  # source unique des tags (cassage, barre rapide) : appelable sans argument rendant des
         # ``BlockTags`` ; ``None`` : jars du client (``tag_files.cached``)
+        self.next_aim = None  # bloc à viser dès le cassage prouvé (``harvest``, voir ``_break_turn``)
+        self.break_turned = False  # le dernier ``break_block`` a tourné la vue après sa preuve (``Engine.confirm``)
         self.proven_menu = None  # (lecture, vue) du menu après une prise partielle prouvée (``run_split``)
         self.last_inventory = None  # dernière ``PlayerReading`` complète valide (référence d'une série de ramassages)
         self.last_break = None  # ``BreakResult`` du dernier appui (``None`` : aucun, ou refus avant toute entrée)
@@ -2116,7 +2119,7 @@ class ScreenControl:
         (``prove_break``).
         Jamais de second appui. L'effet est jugé par ``effect_proven`` ; ``broken`` mémorise le temps appris, un délai
         atteint sans changement mémorise l'absence de progrès."""
-        self.last_break = None
+        self.last_break, self.break_turned = None, False
         code = self._break_request(action)
         self._break_reference(action, before)
         start, budget, key, expected, source, held_known, held = self._break_preconditions(action, before)
@@ -2148,13 +2151,21 @@ class ScreenControl:
         solo = getattr(getattr(self.observer, "day_clock", None), "pause_stops_time", None) is True
         self._journal("input", "break_block", released, f"Appui relâché ({released}) après {duration:.2f} s.",
                       at=report.ended_at)
-        self._pause(limits.settle_for(server))
         self._break_final_hand = None
-        final = self._break_final(report.ended_at)
+        following = self.next_aim if solo and released == "broken" else None
+        final = None if following is None else self._break_track(report.ended_at, target, monitor)
+        turn = final is not None
+        if not turn:
+            spent = 0.0 if following is None else clock() - report.ended_at
+            self._pause(limits.settle_for(server) - spent)
+            final = self._break_final(report.ended_at)
         if monitor is None:
             raise Uncertain("break_block : aucune lecture pendant l'appui, effet non prouvé : relire sans renvoyer.")
         result = prove_break(target, block, released, final, monitor=monitor, server=server, duration=duration,
                              timing_source=source, drop=expected, refill=solo, limits=limits)
+        if turn:
+            self.last_break = result  # cassage déjà jugé : une interruption du regard ne le remet pas en cause
+            self._break_turn(None if final.target_block == following else following, before, report.ended_at)
         result = self._break_tool_change(result, held)
         learned = self.drop_knowledge.obtained(key) if held_known else None
         if result.drop == "expected" and learned is not None and len(learned) == 1:
@@ -2185,6 +2196,65 @@ class ScreenControl:
             self.break_times.record_no_progress(key, budget)
         self._journal("verification", "break_block", result.reason, f"{result.status} ({released}), "
                       f"{result.readings} lectures, source du temps {source}.")
+
+    def _break_track(self, ended_at, target, monitor):
+        """Preuve du cassage par lectures **réduites** postérieures à l'appui, pour tourner sans attendre la lecture
+        complète (accord du joueur, 2026-12-19 ; solo prouvé et cassage vu par le moniteur seulement) : au moins deux
+        lectures distinctes sur ``TURN_PROOF`` s, toutes utilisables, immobiles et montrant autre chose que ``target``.
+        Rend la dernière en ``FinalReading`` ; ``None`` au moindre doute : la
+        preuve complète habituelle s'applique."""
+        clock, count, seq = self.inputs.clock, 0, None
+        while True:
+            try:
+                self.inputs.desktop.check_stop()
+            except ControlError as error:
+                raise Stopped(str(error)) from error
+            try:
+                reading = self._tracker.read()
+            except Uncertain:
+                return None
+            if reading.captured_at is None or reading.captured_at <= ended_at or reading.seq == seq:
+                if clock() - ended_at > 2 * TURN_PROOF:
+                    return None
+                self._pause(0.005)
+                continue
+            seq, count = reading.seq, count + 1
+            known = reading.target_block
+            if not reading.usable or not (known.ok or reading.nothing_targeted):
+                return None
+            seen = tuple(known.value) if known.ok and known.value is not None else None
+            limits = self.break_limits
+            if (seen == target or math.dist(reading.position.value, monitor.start_position) > limits.position_tolerance
+                    or abs(angle_difference(reading.yaw.value, monitor.start_yaw)) > limits.aim_tolerance
+                    or abs(reading.pitch.value - monitor.start_pitch) > limits.aim_tolerance):
+                return None
+            if count >= 2 and reading.captured_at >= ended_at + TURN_PROOF:
+                return FinalReading(GAME_VIEW, tuple(reading.position.value), reading.yaw.value, reading.pitch.value,
+                                    seen, reading.target_id.value if reading.target_id.ok else None, True)
+
+    def _break_turn(self, block, before, ended_at):
+        """Regard vers ``block`` (candidat suivant, déjà contrôlé par le but) dès le cassage prouvé. La lecture complète
+        qui prouve la rotation confirme aussi la vue de jeu et la main ; l'appui suivant repasse par ``target`` et
+        ``break_block``. Un regard refusé ou imparfait n'est pas un échec du cassage. ``block`` ``None`` : le
+        suivant est déjà visé, seule la lecture complète est faite."""
+        reading = before.reading
+        yaw, pitch = (0.0, 0.0) if block is None else aim_angles(reading.position, block, reading.yaw)
+        if block is not None and abs(pitch) <= PITCH_LIMIT:
+            self.break_turned = True
+            try:
+                look = self.look_by(to=(yaw, pitch))
+                self._journal("decision", "break_block", "turned", f"Regard vers le bloc suivant : {look.status}.")
+            except (Stopped, InputAborted):
+                raise
+            except (InputRefused, Uncertain) as error:
+                self._journal("decision", "break_block", "turn_refused", str(error), act=False)
+        read = self.observer.last_read
+        if read is None or read.observation.captured_at <= ended_at:
+            read = self._read_for_maintenance(not_before=ended_at)
+        if not self._game_view(read):
+            raise Uncertain("break_block : vue de jeu non relue après le regard : relire sans renvoyer.")
+        hotbar = getattr(read, "hotbar", None)
+        self._break_final_hand = None if hotbar is None else hotbar.main_hand
 
     def _break_final(self, ended_at):
         """``FinalReading`` d'une lecture complète distincte (postérieure à la fin de l'appui) ; ``None`` si illisible.
