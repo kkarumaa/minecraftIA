@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Jungle et cerisier joués en jeu, ramassage confirmé
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`339859c`), accord du joueur (« Lancer l'essai »).
+- **Objectif de la session** — Mesurer en jeu le ramassage corrigé, sur deux espèces jamais jouées.
+- **Réalisé** — Jungle 26,5 s (9 / 9), cerisier 30,1 s (10 / 10), aucune bûche laissée. Cerisier : barre rapide illisible, inventaire ouvert, aucune recherche ; ramassage en 3,9 s. Aucun code modifié.
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo, plat, un essai par espèce : [monde-recolter.md](../monde-recolter.md#arbres-naturels-et-pentes). Suite automatisée non relancée (documentation seule).
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — La jungle n'éprouve pas la correction (bûches déjà lisibles). Géants, chêne des marais et acacia en pente non joués ; serveurs non essayés.
+- **Passation** — Monde de qualification restauré (identique), Minecraft fermé. Piste de vitesse du cerisier : les déplacements (10,3 s sur 30,1 s).
+
 ## 2026-12-19 — Ramassage : plus de recherche inutile à la première bûche d'une espèce
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`1447bfa`), accord du joueur (« Accélérer le ramassage »).

@@ -180,6 +180,8 @@ Première accélération du 2026-12-19, **en simulation seulement** (durées est
 | Chêne | montant, travers | 20,9 s, 18,1 s | 6 / 6 chacun | 0 |
 | Bouleau | montant | 20,6 s | 6 / 6 | 0 |
 | Sapin | travers | 24,0 s | 6 / 6 | 0 |
+| Jungle (après correction du ramassage, pilier de 2) | plat | 26,5 s | 9 / 9 | 0 |
+| Cerisier (après correction du ramassage) | plat | 30,1 s | 10 / 10 | 0 |
 
 Défauts trouvés :
 
@@ -187,7 +189,7 @@ Défauts trouvés :
 - **Sommet d'un sapin de 8 laissé en place sans être signalé** : la case a été écartée par la distance d'une feuille. Cause probable, non prouvée : une feuille à distance 7 écartait tout à 4 pas, alors que le feuillage d'un sapin est troué entre ses étages. La case au-dessus d'une bûche coupée n'est plus écartée au-delà de 2 pas. Le cas d'un sapin de 8 n'est pas retombé depuis, et la simulation ne le reproduit pas.
 - **Non corrigé** : un départ refusé une fois sur dix-neuf (`observation_unavailable`, main illisible, aucune entrée envoyée) ; il a suffi de rejouer.
 
-**Temps perdu au ramassage** (12 s pour le bouleau sur plat, 23 s pour le sapin de 8, 26 s pour le chêne noir) : aucune bûche ne manquait. La barre rapide ne reconnaît un objet que si son dessin a été appris dans l'inventaire ouvert ; la première bûche d'une espèce y est donc illisible, et le moteur cherchait des bûches déjà ramassées. Désormais, quand une case vide au départ est occupée mais illisible, l'inventaire est ouvert **avant toute marche**, une seule fois par récolte : il tranche, et le dessin est appris pour la suite. S'il manque vraiment des bûches, la recherche part du compte exact. Simulation (528 arbres, espèce jamais vue) : déplacements après la dernière coupe de 7 396 à 2 246 (2 206 quand l'espèce est connue), autant de bûches ramassées. Pas encore rejoué en jeu.
+**Temps perdu au ramassage** (12 s pour le bouleau sur plat, 23 s pour le sapin de 8, 26 s pour le chêne noir) : aucune bûche ne manquait. La barre rapide ne reconnaît un objet que si son dessin a été appris dans l'inventaire ouvert ; la première bûche d'une espèce y est donc illisible, et le moteur cherchait des bûches déjà ramassées. Désormais, quand une case vide au départ est occupée mais illisible, l'inventaire est ouvert **avant toute marche**, une seule fois par récolte : il tranche, et le dessin est appris pour la suite. S'il manque vraiment des bûches, la recherche part du compte exact. Simulation (528 arbres, espèce jamais vue) : déplacements après la dernière coupe de 7 396 à 2 246 (2 206 quand l'espèce est connue), autant de bûches ramassées. En jeu, sur `339859c` : le cerisier est arrivé au ramassage avec une case illisible ; un déplacement (2,1 s), puis l'inventaire ouvert (1,8 s), 10 bûches comptées, aucune recherche, soit 3,9 s. Les bûches de la jungle étaient déjà lisibles à la fin de la coupe : aucune attente, mais cet arbre n'éprouve pas la correction.
 
 Limites connues : une bûche isolée derrière une feuille qui n'annonce aucune bûche (distance 7), ou une branche haute cachée par une feuille qu'une autre bûche explique, peut rester sans être signalée ; racines de palétuvier non gérées.
 
