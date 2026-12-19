@@ -71,6 +71,14 @@ class PlanningTests(unittest.TestCase):
         flat(terrain, range(-1, 2), range(0, 9), holes={(0, 7)})
         self.assertEqual(choose_mode(terrain, (0.5, 64.0, 0.5), (0.5, 6.5)), SNEAKING)
 
+    def test_a_known_wall_beyond_the_end_stops_the_glide(self):
+        terrain = TerrainMap()
+        flat(terrain, range(-1, 2), range(0, 7))
+        self.assertEqual(choose_mode(terrain, (0.5, 64.0, 0.5), (0.5, 6.5)), SNEAKING)
+        for z in (7, 8):
+            terrain.observe((0, 64, z), "solid", "minecraft:oak_log", 0.0, "probe")
+        self.assertEqual(choose_mode(terrain, (0.5, 64.0, 0.5), (0.5, 6.5)), STANDING)
+
     def test_unwalkable_cells_on_the_path_are_refused(self):
         terrain = TerrainMap()
         flat(terrain, range(-1, 2), range(0, 9), holes={(0, 4)})

@@ -11,7 +11,7 @@ import math
 import re
 
 from .screen_target import STEEP_LIMIT, reachable_angles
-from .terrain import MIN_SEGMENT, _box_entry, traversed
+from .terrain import MIN_SEGMENT, _box_entry, direction, traversed
 
 NO_LOG = 7  # ``distance`` maximale : aucune bûche reliée à moins de 7 pas
 NO_LOG_RADIUS = 4  # pas autour d'une feuille à ``NO_LOG`` où aucune bûche n'est cherchée
@@ -72,4 +72,53 @@ def survey_angles(position, eye, cell, yaw, blocked):
     return None
 
 
-__all__ = ["NO_LOG", "leaf_distance", "rules_out", "steps_between", "survey_angles"]
+TURN_SPEED = 1440.0  # degrés/s d'un regard à l'entrée brute (estimation, pour comparer deux regards)
+LOOK_COST = 0.05  # s : preuve d'un regard
+
+
+class LookPlan:
+    """Ordre des regards d'un balayage : à chaque tour, celui qui renseigne le plus de cases par seconde. Les angles et
+    les cases traversées sont calculés une fois par case (l'œil ne bouge pas) ; un regard arrêté plus tôt que prévu
+    apprend moins, rien n'est supposé."""
+
+    def __init__(self, position, eye, cells, blocked):
+        self.position, self.eye, self.blocked = position, eye, blocked
+        self.waiting, self.cells, self.seen, self.tried = list(cells), frozenset(cells), {}, {}
+
+    def _look(self, cell, yaw):
+        angles, covered, path = self.seen.get(cell, (None, (), ()))
+        if angles is not None and not any(self.blocked(block) for block in path):
+            return angles, covered
+        angles, covered, path = survey_angles(self.position, self.eye, cell, yaw, self.blocked), [cell], []
+        if angles is not None:
+            before = True
+            for block, inside in traversed(self.eye, direction(*angles), 20.0):
+                before = before and block != cell
+                if self.blocked(block):
+                    break
+                if before:
+                    path.append(block)
+                if inside >= MIN_SEGMENT and block in self.cells:
+                    covered.append(block)
+        self.seen[cell] = angles, covered, path
+        return angles, covered
+
+    def next(self, yaw, pitch, done):
+        """``(case, angles, rotation en degrés)`` du regard suivant, ou ``None``. ``done(case)`` : déjà renseignée."""
+        self.waiting = [cell for cell in self.waiting if len(self.tried.get(cell, ())) < 2 and not done(cell)]
+        left, best = set(self.waiting), None
+        for cell in self.waiting:
+            angles, covered = self._look(cell, yaw)
+            if angles is None or angles in self.tried.get(cell, ()):
+                continue
+            turn = max(abs((angles[0] - yaw + 180.0) % 360.0 - 180.0), abs(angles[1] - pitch))
+            key = (-len(left.intersection(covered)) / (turn / TURN_SPEED + LOOK_COST), turn, cell)
+            if best is None or key < best[0]:
+                best = key, cell, angles, turn
+        if best is None:
+            return None
+        self.tried.setdefault(best[1], []).append(best[2])  # masquée par un bloc découvert : une autre face ensuite
+        return best[1:]
+
+
+__all__ = ["LookPlan", "NO_LOG", "leaf_distance", "rules_out", "steps_between", "survey_angles"]

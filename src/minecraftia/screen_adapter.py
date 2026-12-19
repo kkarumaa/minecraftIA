@@ -165,7 +165,8 @@ class ScreenAdapter:
         read, burst = self.last_read, self.last_burst
         if read is None or burst is None or since is None:
             return None
-        first = burst[0].captured_at
+        adopted = getattr(self, "adopted_at", None)
+        first = burst[0].captured_at if adopted is None else adopted
         return read if first > since and 0 <= self.clock() - first <= max_age else None
 
     def observe_since(self, since, max_age):
@@ -177,6 +178,15 @@ class ScreenAdapter:
             return None
         return self._with_sky(read.observation.to_engine(now=self.clock(), max_age=MAX_AGE,
                                                          thumbnails=self._thumbnails(read)))
+
+    def adopt(self, read, captured_at):
+        """Publie ``read``, dernière lecture complète dont les champs de F3 viennent d'une lecture **réduite** distincte
+        prise à ``captured_at`` (``ScreenControl._adopt``). Mémoires et rafale de la vraie lecture inchangées."""
+        self.last_read, self.adopted_at = read, captured_at
+
+    def full_age(self):
+        """Âge (s) de la dernière vraie lecture complète, ou ``None``."""
+        return None if self.last_burst is None else self.clock() - self.last_burst[0].captured_at
 
     def observe_parked(self):
         """Comme ``observe``, mais gare d'abord le curseur (via ``parker``) si des cases en dépendent."""
@@ -370,6 +380,7 @@ class ScreenAdapter:
             read = replace(read, observation=observation, memory=replace(read.memory, phase=PhaseMemory()),
                            problems=problems)
         self.memory = read.memory
+        self.adopted_at = None
         self.last_burst = (first, last)  # lecture aboutie seulement : ``observe_since`` la date par cette rafale
         return read
 

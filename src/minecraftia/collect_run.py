@@ -56,6 +56,8 @@ from .state import Uncertain
 MAX_APPROACH_STEPS = 8  # pas d'approche au plus (``walk_segment`` ou ``step_segment``)
 MAX_AFTER_READS = 6  # lectures d'après au plus (barre, puis inventaire complet, puis reprises)
 MAX_SEARCH_TARGET_MOVES = 3  # déplacements au plus vers une même colonne voisine avant de l'abandonner
+QUICK_DELAY = 0.6  # s après la dernière chute : 10 ticks avant qu'un objet soit ramassable, et un peu de marge
+HOTBAR_SLICE = 0.15  # s entre deux lectures de la barre rapide quand elle peut conclure seule
 MIN_PICKUP_SETTLE = 0.10  # s (2 ticks) d'attente au moins après l'arrivée, même si ``pickup_delay`` est déjà écoulé
 POLL_SLICE = 0.5  # s entre deux lectures d'après après la première attente
 CAUSES = ("hole_or_water", "despawned", "picked_up_by_another_player", "inventory_full_meanwhile",
@@ -110,6 +112,7 @@ class CollectRun(GoalRun):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.settings = settings or CollectSettings()
         self.expected = None  # ``(objet, nombre)`` attendu d'une série : un gain moindre lance la recherche
+        self.loot, self.since = None, None  # arbre : carte des chutes (``LootPlan``) ; heure de la dernière chute
         self.hotbar_proof = False  # arbre : la barre seule conclut si elle montre tout le compte attendu
         self.before = None
         self.reference = False  # la lecture d'avant est la référence connue (aucun menu ouvert pour elle)
@@ -259,6 +262,7 @@ class CollectRun(GoalRun):
         distance = math.hypot(reading.position[0] - (goal.at[0] + 0.5), reading.position[2] - (goal.at[2] + 0.5))
         if distance > self.settings.max_distance:
             raise _Stop("blocked", "too_far", distance=round(distance, 2), max_distance=self.settings.max_distance)
+        self._gain_in_hotbar()  # tout est peut-être déjà ramassé : aucun déplacement
         self.phase = "approach"
 
     def _stack_limit(self, item):
@@ -355,14 +359,20 @@ class CollectRun(GoalRun):
 
     def _wait(self):
         """Attente **sans entrée** : ``pickup_delay`` avant la première lecture, ensuite des tranches courtes."""
-        left = self.settings.pickup_timeout - self.waited
+        left, again = self.settings.pickup_timeout - self.waited, False
         if self.after_reads == 0:
             self._gain_in_hotbar()
             # Le délai de ramassage court depuis la chute des objets, tombés avant le début du but : la marche compte.
             # Une lecture trop tôt ne conclut rien (gain incomplet : on attend et on relit jusqu'à ``pickup_timeout``).
             delay = self.settings.pickup_delay
-            spent = 0.0 if self.started_clock is None else max(0.0, self._clock() - self.started_clock)
+            since = self.started_clock if self.since is None else self.since
+            spent = 0.0 if since is None else max(0.0, self._clock() - since)
+            if self._quick_series():
+                delay = min(delay, QUICK_DELAY)  # la barre se relit : seul le délai de ramassage du jeu compte
             seconds = max(min(MIN_PICKUP_SETTLE, delay), delay - spent)
+            if self._quick_series() and self.waited < delay:
+                seconds = min(seconds, HOTBAR_SLICE)  # la barre se relit sans menu : tranches courtes
+                again = True
         else:
             seconds = min(POLL_SLICE, left)
         seconds = max(0.0, seconds)
@@ -370,14 +380,21 @@ class CollectRun(GoalRun):
         self.steps.append({"n": self.actions, "name": "wait", "seconds": round(seconds, 3)})
         self.env.wait(seconds)
         self.waited += seconds
-        self.phase = "read_after"
+        self.phase = "wait" if again else "read_after"
+        if self._quick_series() and not again and self.column and self.arrival is not None \
+                and self.hint is not None and self.settings.search_moves > 0 and self.after_reads == 0:
+            self.phase = "search"  # la barre montre ce qui manque : le chercher, le menu ne tranche qu'à la fin
 
     def _gain_in_hotbar(self):
         """Butin attendu connu (arbre, ``expected`` et ``hotbar_proof``) : la barre rapide, lue sans menu ni
         attente, conclut seulement si elle montre **tout** le compte ; sinon rien n'est conclu et le
         parcours habituel suit."""
-        if self.hotbar_proof and self.expected is not None and self.goal.final and not self.search_done:
+        if self._quick_series() and not self.search_done:
             self._hint(complete=True)
+
+    def _quick_series(self):
+        """Butin attendu connu et prouvable par la barre rapide (arbre) : ni attente fixe ni menu entre deux pas."""
+        return self.hotbar_proof and self.expected is not None and self.goal.final
 
     def _planned_source(self):
         """``hotbar`` si le rangement prévu met tout l'attendu dans la barre, sinon ``full``."""
@@ -485,6 +502,13 @@ class CollectRun(GoalRun):
         à égalité l'ordre fixe de ``search_columns``."""
         at, terrain = self.goal.at, self.env.terrain
         seen = {tuple(entry["column"]) for entry in self.searched}
+        if self.loot is not None:
+            got = 0 if self.hint is None else self.hint["gain"].get(self.expected[0], 0)
+            found = self.loot.next(feet, self.expected[1] - got, lambda column: (
+                column not in seen
+                and terrain.classify((column[0], at[1], column[1])) not in ("blocked", "hole", "hazard")
+                and self._in_zone((column[0], at[1], column[1]))))
+            return [] if found is None else [found]
         ordered = []
         for rank, (x, z) in enumerate(search_columns(at)):
             if (x, z) in seen:
@@ -509,7 +533,7 @@ class CollectRun(GoalRun):
         if self.search_started is None:
             self.search_started = self._clock()
             self.search_state = "running"
-            left = self.settings.pickup_timeout - self.waited
+            left = 0.0 if self._quick_series() else self.settings.pickup_timeout - self.waited
             if left > 1e-9:  # fin de la première attente, sans lecture
                 self.steps.append({"n": self.actions, "name": "wait", "seconds": round(left, 3)})
                 self.waits += 1
@@ -523,6 +547,8 @@ class CollectRun(GoalRun):
         if reading.position is None:
             raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
         feet = reading.position
+        if self.loot is not None:
+            self.loot.visit((feet[0], feet[2]))
         if self._target is not None and in_column(feet, self._block_of(self._target)):
             self.searched.append({"column": list(self._target), "reached": True})
             self._target, self._target_moves = None, 0

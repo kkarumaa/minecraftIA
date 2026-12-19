@@ -102,7 +102,18 @@ Mesures en jeu du 2026-12-19 (1.20.6 vanilla, solo, monde plat de qualification,
 | Tronc de 10, après corrections | `tree` | bois | 79,8 s | 10 / 10 | 4, retiré |
 | 2 × 2 de 12 sous feuilles | `tree` | fer | 204,2 s | 48 / 48 | 8, retiré |
 
-Accélération du 2026-12-19, **en simulation seulement** (durées estimées à partir des temps mesurés en jeu) : balayage groupé, distance des feuilles, portée jusqu'à la face, regard en sous-pas de 96 counts quand l'entrée brute de la souris est active, preuve par la barre rapide. Estimation : tronc de 10 environ 40 s, 2 × 2 de 12 environ 85 s. Objectif du joueur : diviser par trois (environ 27 s et 68 s), non atteint. Sur le tronc de 10 à la hache en bois, le seul temps de cassage imposé par le jeu (10 bûches et 3 blocs de pilier) est d'environ 22 s.
+Seconde accélération du 2026-12-19, **en simulation seulement** :
+
+- **Entrée dans le tronc** : dès les deux bûches du bas coupées, si le pilier est permis, le joueur se place dans la colonne du tronc. Les bûches suivantes tombent sur lui et le pilier part de là, en une seule montée quand le sommet a été vu.
+- **Lecture adoptée** (solo prouvé) : entre deux pas, la position, le regard et le bloc visé viennent d'une lecture réduite distincte, prise après l'entrée. La barre rapide et la santé datent alors de la dernière lecture complète, 2,5 s au plus (`COMPOSED_AGE`), refaite pendant chaque appui de plus de 0,45 s : une baisse de santé ou un outil cassé peut être vu un pas plus tard. Pendant cette lecture (environ 0,2 s), le focus et l'arrêt d'urgence ne sont pas relus.
+- **Preuve avant le relâchement** : après un long appui, les lectures qui prouvent le cassage sont faites bouton tenu (0,08 s ; 0,15 s pendant la descente du pilier). Le jeu attend 5 ticks avant d'entamer un autre bloc (règle du jeu citée de mémoire, à qualifier).
+- **Balayage** : chaque regard est choisi pour renseigner le plus de cases par seconde (`foliage.LookPlan`).
+- **Ramassage d'un arbre** : la barre rapide est lue avant tout déplacement ; s'il manque des bûches, `loot.LootPlan` choisit les places où elles ont le plus de chances d'être tombées et arrête la recherche quand elle n'en vaut plus la peine. Le menu n'est ouvert qu'à la fin, s'il en manque encore.
+- **Marche debout contre un mur** : admise pour toutes les marches quand un bloc plein connu suit l'arrivée (`choose_mode`).
+
+Durées estimées (médianes ; coûts et dispersion des objets calés sur les essais du 2026-12-19) : 2 × 2 de 48 bûches, hache en fer, 65 s (objectif 68) ; tronc de 10, 36 s à la hache en bois (objectif 27), 27 s à la hache en pierre. Le modèle rend 185 s pour l'essai 2 × 2 mesuré à 203 s et 64 s pour le tronc mesuré à 79 s : le temps réel sera sans doute plus long. Plancher du tronc à la hache en bois : 13 cassages de 1,75 s, soit environ 23 s sans aucun autre geste.
+
+Première accélération du 2026-12-19, **en simulation seulement** (durées estimées à partir des temps mesurés en jeu) : balayage groupé, distance des feuilles, portée jusqu'à la face, regard en sous-pas de 96 counts quand l'entrée brute de la souris est active, preuve par la barre rapide. Estimation : tronc de 10 environ 40 s, 2 × 2 de 12 environ 85 s. Objectif du joueur : diviser par trois (environ 27 s et 68 s), non atteint. Sur le tronc de 10 à la hache en bois, le seul temps de cassage imposé par le jeu (10 bûches et 3 blocs de pilier) est d'environ 22 s.
 
 À qualifier : cette accélération, arbres naturels (branches, acacia, jungle), terrain en pente, serveur (latence du saut et de la pose), recherche des bûches manquantes en `column`.
 

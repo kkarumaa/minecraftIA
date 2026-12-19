@@ -162,7 +162,7 @@ from minecraftia.screen_input import (
     resolve_binding,
     validate_plan,
 )
-from minecraftia.screen_observation import TICKS_PER_SECOND, Interface, jsonable
+from minecraftia.screen_observation import TICKS_PER_SECOND, Field, Interface, Source, jsonable
 from minecraftia.screen_phase import RAISED_PITCH
 from minecraftia.screen_profile import is_mouse_code
 from minecraftia.screen_reader import ScreenRead
@@ -208,6 +208,8 @@ REREAD_DELAY = 0.2  # s entre deux relectures de preuve (au-delà de la latence 
 RAW_STEP_COUNTS = 96  # counts de souris par sous-pas d'un regard quand l'entrée brute est active (24 sinon)
 QUICK_PROOF = 0.3  # s au plus pour prouver une rotation par lectures réduites
 SURVEY_SECONDS = 12.0  # s au plus pour un balayage de cases (``scan_area`` avec ``targets``)
+COMPOSED_AGE = 2.5  # s : âge maximal de la vraie lecture complète sous une lecture réduite adoptée (``_adopt``)
+LONG_BREAK = 0.45  # s : appui assez long pour une lecture complète pendant l'appui et une preuve avant relâchement
 TURN_PROOF = 0.08  # s de lectures réduites après l'appui avant de tourner vers le bloc suivant (solo, à qualifier)
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
@@ -1542,7 +1544,14 @@ class ScreenControl:
         breakable = action.kind == "breakable"
 
         def look_to(yaw, pitch):
-            return self.look_by(to=(yaw, pitch))
+            tracker = self._quick_tracker() if breakable else None
+            if tracker is None:
+                return self.look_by(to=(yaw, pitch))
+            self._quick_reading = None
+            look = self.look_by(to=(yaw, pitch), start=self._fresh_report(), quick=tracker)
+            if look.status == "aligned":
+                self._adopt(self._quick_reading)
+            return look
 
         def journal(code, detail):
             self._journal("decision", "target", code, detail)
@@ -2174,7 +2183,12 @@ class ScreenControl:
         self._break_reference(action, before)
         start, budget, key, expected, source, held_known, held = self._break_preconditions(action, before)
         target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
-        state = {"monitor": None}
+        state = {"monitor": None, "read": False, "gone": None, "proof": None}
+        # Temps appris assez long : une lecture complète pendant l'appui (elle ne retarde rien) tient à jour la barre et
+        # la santé, et la preuve commence avant le relâchement.
+        learned_time = self.break_times.learned(key)
+        quick = self._quick_tracker() is not None
+        long = quick and learned_time is not None and learned_time >= LONG_BREAK
         if not action.collect:
             self.last_inventory = None  # un objet peut être ramassé pendant l'appui : aucune référence n'y survit
 
@@ -2183,7 +2197,24 @@ class ScreenControl:
             now = clock()
             if state["monitor"] is None:
                 state["monitor"] = BreakMonitor(target, block, start, now, budget=budget, limits=limits)
-            return None if state["monitor"].step(reading, now) is not None else {code}
+            monitor = state["monitor"]
+            if state["gone"] is not None:
+                # Bloc vu cassé, bouton encore tenu : le jeu attend 5 ticks avant d'entamer un autre bloc. La preuve
+                # occupe cette attente, qui serait sinon reportée sur l'appui suivant.
+                final = self._gone_reading(reading, target, monitor)
+                if final is None or now - state["gone"] >= TURN_PROOF:
+                    state["proof"] = final
+                    return None
+                return {code}
+            if monitor.step(reading, now) is None:
+                if long and not state["read"] and monitor.first_seen is not None:
+                    state["read"] = True
+                    self._read_for_maintenance()
+                return {code}
+            if monitor.reason == "broken" and long and now - monitor.started_at >= LONG_BREAK:
+                state["gone"] = now
+                return {code}
+            return None
         started = clock()
         try:
             report = self.inputs.hold_during((code,), step, max_seconds=budget + limits.blind_max + 0.5,
@@ -2203,7 +2234,9 @@ class ScreenControl:
                       at=report.ended_at)
         self._break_final_hand = None
         following = self.next_aim if solo and released == "broken" else None
-        final = None if following is None else self._break_track(report.ended_at, target, monitor)
+        final = state["proof"]
+        if final is None and (following is not None or quick and solo and released == "broken"):
+            final = self._break_track(report.ended_at, target, monitor)
         turn = final is not None
         if not turn:
             spent = 0.0 if following is None else clock() - report.ended_at
@@ -2215,8 +2248,12 @@ class ScreenControl:
                              timing_source=source, drop=expected, refill=solo, limits=limits)
         if turn:
             self.last_break = result  # cassage déjà jugé : une interruption du regard ne le remet pas en cause
-            self._break_turn(None if final.target_block == following else following, before, report.ended_at)
+            self._break_turn(None if final.target_block == following else following, before, report.ended_at,
+                             fresh_hand=state["read"])
         result = self._break_tool_change(result, held)
+        # Main différente lue pendant l'appui : l'outil a été perdu avant la fin, ce temps n'est pas le sien.
+        changed = state["read"] and result.held_after not in (held, "unknown")
+        held_known = held_known and not changed
         learned = self.drop_knowledge.obtained(key) if held_known else None
         if result.drop == "expected" and learned is not None and len(learned) == 1:
             # objet obtenu appris pour (bloc, objet tenu) : plus probable que le bloc lui-même (pierre -> pavé)
@@ -2240,7 +2277,7 @@ class ScreenControl:
             self.break_contexts[target] = {"key": key, "block": block}
             while len(self.break_contexts) > 16:
                 del self.break_contexts[next(iter(self.break_contexts))]
-        if result.status == "broken" and result.measured_seconds is not None:
+        if result.status == "broken" and result.measured_seconds is not None and not changed:
             self.break_times.record(key, result.measured_seconds)
         elif result.status == "not_broken" and released == "timeout":
             self.break_times.record_no_progress(key, budget)
@@ -2269,19 +2306,26 @@ class ScreenControl:
                 self._pause(0.005)
                 continue
             seq, count = reading.seq, count + 1
-            known = reading.target_block
-            if not reading.usable or not (known.ok or reading.nothing_targeted):
-                return None
-            seen = tuple(known.value) if known.ok and known.value is not None else None
-            limits = self.break_limits
-            if (seen == target or math.dist(reading.position.value, monitor.start_position) > limits.position_tolerance
-                    or abs(angle_difference(reading.yaw.value, monitor.start_yaw)) > limits.aim_tolerance
-                    or abs(reading.pitch.value - monitor.start_pitch) > limits.aim_tolerance):
+            final = self._gone_reading(reading, target, monitor)
+            if final is None:
                 return None
             if count >= 2 and reading.captured_at >= ended_at + TURN_PROOF:
-                self._turn_reading = reading
-                return FinalReading(GAME_VIEW, tuple(reading.position.value), reading.yaw.value, reading.pitch.value,
-                                    seen, reading.target_id.value if reading.target_id.ok else None, True)
+                return final
+
+    def _gone_reading(self, reading, target, monitor):
+        """``FinalReading`` d'une lecture réduite utilisable, immobile et montrant autre chose que ``target`` (gardée
+        dans ``_turn_reading``) ; ``None`` sinon."""
+        known = reading.target_block
+        if not reading.usable or not (known.ok or reading.nothing_targeted):
+            return None
+        seen, limits = tuple(known.value) if known.ok and known.value is not None else None, self.break_limits
+        if (seen == target or math.dist(reading.position.value, monitor.start_position) > limits.position_tolerance
+                or abs(angle_difference(reading.yaw.value, monitor.start_yaw)) > limits.aim_tolerance
+                or abs(reading.pitch.value - monitor.start_pitch) > limits.aim_tolerance):
+            return None
+        self._turn_reading = reading
+        return FinalReading(GAME_VIEW, tuple(reading.position.value), reading.yaw.value, reading.pitch.value,
+                            seen, reading.target_id.value if reading.target_id.ok else None, True)
 
     def _turn_start(self, reading):
         """Départ du regard sans nouvelle capture complète : la dernière lecture complète (F3 ouvert, vue de jeu), dont
@@ -2292,6 +2336,63 @@ class ScreenControl:
             return None
         world = replace(read.observation.world, position=reading.position, yaw=reading.yaw, pitch=reading.pitch)
         return replace(read, observation=replace(read.observation, world=world, captured_at=reading.captured_at))
+
+    def _quick_tracker(self):
+        """Suiveur si les lectures réduites peuvent remplacer les lectures complètes d'un enchaînement (``_adopt``) :
+        monde solo prouvé, dernière lecture complète en vue de jeu et de moins de ``COMPOSED_AGE`` s ; sinon
+        ``None`` (comportement habituel)."""
+        solo = getattr(getattr(self.observer, "day_clock", None), "pause_stops_time", None) is True
+        age = getattr(self.observer, "full_age", None)
+        read = self.observer.last_read
+        if not solo or not callable(age) or not isinstance(read, ScreenRead) or not self._game_view(read):
+            return None
+        age = age()
+        if age is None or not 0 <= age <= COMPOSED_AGE:
+            return None
+        if self._tracker is None:
+            self._tracker = ScreenTracker(self.observer)
+        return self._tracker
+
+    def _quick_options(self):
+        """Options de ``look_by`` pour un regard prouvé par lectures réduites, quand elles sont permises."""
+        tracker = self._quick_tracker()
+        self._quick_reading = None
+        return {} if tracker is None else {"quick": tracker}
+
+    def _adopt(self, reading=None):
+        """Publie une lecture réduite distincte, postérieure à la dernière entrée, comme lecture de départ du pas
+        suivant : position, angles et bloc visé viennent d'elle ; barre rapide, santé et heure de la dernière lecture
+        complète (``COMPOSED_AGE`` s au plus, relue pendant chaque appui long). Rend cette lecture réduite ; ``None``
+        au moindre doute : une lecture complète suit, comme sans elle."""
+        tracker = self._quick_tracker()
+        if tracker is None:
+            return None
+        since, read = self.inputs.last_input_end, self.observer.last_read
+        for _ in range(3):
+            if (reading is not None and reading.captured_at is not None
+                    and (since is None or reading.captured_at > since)):
+                if not reading.usable:
+                    return None
+                if reading.nothing_targeted or reading.target_block.ok and reading.target_type.ok:
+                    break
+                tracker.layout = None  # ligne du bloc visé déplacée ou recouverte : nouvel étalonnage
+            try:
+                reading = tracker.read()
+            except Uncertain:
+                return None
+        else:
+            return None
+        block, kind = reading.target_block, reading.target_type
+        if reading.nothing_targeted:
+            block = kind = Field.valid(None, Source.SCREEN, reading.position.confidence, reading.captured_at,
+                                       "rien de visé (lecture réduite)")
+        seen = {"position": reading.position, "yaw": reading.yaw, "pitch": reading.pitch, "target_block": block,
+                "target_type": kind}
+        observation = replace(read.observation, seq=reading.seq, captured_at=reading.captured_at,
+                              world=replace(read.observation.world, **seen))
+        self.observer.adopt(replace(read, observation=observation, f3=replace(read.f3, seq=reading.seq, **seen)),
+                            reading.captured_at)
+        return reading
 
     def _quick_proof(self, tracker, pending):
         """Lecture réduite distincte, postérieure à la fin du mouvement, dont l'orientation est celle prédite ou ne
@@ -2324,22 +2425,33 @@ class ScreenControl:
             self._pause(0.004)
         return None
 
-    def _break_turn(self, block, before, ended_at):
+    def _break_turn(self, block, before, ended_at, fresh_hand=False):
         """Regard vers ``block`` (candidat suivant, déjà contrôlé par le but) dès le cassage prouvé. La lecture complète
         qui prouve la rotation confirme aussi la vue de jeu et la main ; l'appui suivant repasse par ``target`` et
         ``break_block``. Un regard refusé ou imparfait n'est pas un échec du cassage. ``block`` ``None`` : le
-        suivant est déjà visé, seule la lecture complète est faite."""
+        suivant est déjà visé, seule la lecture complète est faite.
+
+        Enchaînement rapide (``_quick_tracker``) : des lectures réduites prouvent la rotation et servent de départ au
+        pas suivant (``_adopt``), sans lecture complète. La main rendue est celle lue pendant l'appui (``fresh_hand``),
+        sinon inconnue : un outil cassé par ce bloc est vu à l'appui suivant."""
+        tracker = self._quick_tracker()
+        self._quick_reading = None
+        options = {} if tracker is None else {"quick": tracker}
         reading = before.reading
         yaw, pitch = (0.0, 0.0) if block is None else reachable_angles(reading.position, block, reading.yaw)
         if block is not None and abs(pitch) <= PITCH_LIMIT:
             self.break_turned = True
             try:
-                look = self.look_by(to=(yaw, pitch), start=self._turn_start(self._turn_reading))
+                look = self.look_by(to=(yaw, pitch), start=self._turn_start(self._turn_reading), **options)
                 self._journal("decision", "break_block", "turned", f"Regard vers le bloc suivant : {look.status}.")
             except (Stopped, InputAborted):
                 raise
             except (InputRefused, Uncertain) as error:
                 self._journal("decision", "break_block", "turn_refused", str(error), act=False)
+        if tracker is not None and self._adopt(self._quick_reading) is not None:
+            hotbar = getattr(self.observer.last_read, "hotbar", None)
+            self._break_final_hand = hotbar.main_hand if fresh_hand and hotbar is not None else None
+            return
         read = self.observer.last_read
         if read is None or read.observation.captured_at <= ended_at:
             read = self._read_for_maintenance(not_before=ended_at)
@@ -3080,7 +3192,7 @@ class ScreenControl:
             if not str(error).startswith("unknown_ground"):
                 raise InputRefused("route_unsupported", str(error)) from error
             mode = SNEAKING  # terrain inconnu : accroupi (le jeu retient au bord), jamais de pari debout
-        look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH))
+        look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH), **self._quick_options())
         if look.status != "aligned":
             if look.impulses == 0:
                 raise InputRefused(f"look_{look.status}", f"Regard vers le tronçon : {look.reason}.")
@@ -3125,7 +3237,7 @@ class ScreenControl:
             if why is not None:
                 raise InputRefused("drop_too_high" if why == "drop_too_high" else "drop_unproven",
                                    f"{why}: chute de {-rise} blocs non prouvée par la carte.")
-        look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH))
+        look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH), **self._quick_options())
         if look.status != "aligned":
             if look.impulses == 0:
                 raise InputRefused(f"look_{look.status}", f"Regard vers la marche : {look.reason}.")

@@ -140,7 +140,8 @@ def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=
             if state == wanted:
                 raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
     beyond = _sweep(x0, z0, ux, uz, length, length + calibration.glide + margin)
-    if all(terrain.classify((cx, feet, cz)) == "walkable" for cx, cz in beyond):
+    # au-delà de l'arrivée, un mur connu arrête la glissade aussi sûrement qu'un sol praticable la porte
+    if all(terrain.classify((cx, feet, cz)) in ("walkable", "blocked") for cx, cz in beyond):
         return STANDING
     return SNEAKING
 

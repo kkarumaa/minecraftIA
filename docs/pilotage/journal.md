@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Récolte d'arbre accélérée, seconde partie
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`32681d2`), demande du joueur : atteindre 27 s et 68 s en simulation avant tout essai.
+- **Objectif de la session** — Caler l'estimation sur les essais mesurés, puis supprimer les temps morts.
+- **Réalisé** — Lecture réduite adoptée entre deux pas (`ScreenControl._adopt`, `ScreenAdapter.adopt`), lecture complète et preuve pendant l'appui, entrée dans le tronc et montée unique (`tree_run.py`), ordre des regards (`foliage.LookPlan`), ramassage guidé (`src/minecraftia/loot.py`), marche debout contre un mur connu (`screen_walk.choose_mode`, toutes les marches). Protocole et configuration inchangés. Détail : [monde-recolter.md](../monde-recolter.md).
+- **Vérifications** — Simulation seulement : ruff propre, pytest 7079 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Durées estimées (médianes) : 2 × 2 de 48 bûches 65 s ; tronc de 10 36 s à la hache en bois, 27 s à la hache en pierre. **Minecraft : rien de joué.**
+- **Décisions** — Aucun essai en jeu avant l'objectif en simulation (joueur).
+- **Non terminé / blocages** — Tronc de 10 à la hache en bois : objectif non atteint et hors de portée (23 s de cassage seul, 3 blocs de pilier compris). L'estimation est optimiste de 10 à 20 % sur les essais connus.
+- **Passation** — Avec l'accord du joueur : rejouer les deux arbres ; vérifier la main et la santé relues pendant l'appui, l'attente de 5 ticks du jeu et les places de `LootPlan`.
+
 ## 2026-12-19 — Récolte d'arbre accélérée
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`5f23cf9`), demande du joueur : diviser par trois les durées du tronc de 10 (79,8 s) et du 2 × 2 (204,2 s).

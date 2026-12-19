@@ -51,8 +51,10 @@ MAX_PILLARS = 6  # piliers au plus par arbre
 MAX_PILLAR = 48  # blocs : hauteur d'un pilier
 PILLAR_RADIUS = 3  # blocs : colonnes essayées autour d'une bûche trop haute
 MAX_LOOKS = 8  # regards par pilier pour savoir si une case trop haute est une bûche
-SURVEY_BATCH = 16  # cases regardées au plus par balayage avant de reprendre la coupe
+SURVEY_BATCH = 48  # cases regardées au plus par balayage avant de reprendre la coupe
 SCOUT_HEIGHT = 12  # cases au plus regardées au-dessus d'une bûche haute, pour trouver le sommet du tronc
+ENTRY_SCOUT = 7  # première bûche hors de portée depuis le pied du tronc : regards vers le sommet avant d'y entrer
+BLIND_RISE = 2  # pas montés d'affilée vers une bûche dont le dessus n'est pas connu
 LEAF_DELAY = 0.4  # s : mise à jour des distances des feuilles (un pas par tick, 7 au plus) après une coupe
 MAX_SLIPS = 2  # pas de pilier sans effet (prouvé) tolérés de suite
 FINAL = ("known_empty", "not_same_block", "not_permitted")  # motifs qu'un déplacement ne change pas
@@ -88,6 +90,7 @@ class TreeRun(HarvestRun):
         self.surveying, self.surveyed, self.survey_off = [], set(), False
         self.changed = 0.0  # instant du dernier changement de bûches (coupe, pose) : les distances des feuilles suivent
         self.capped, self.slips, self.clear, self.in_hand = None, 0, set(), None
+        self.entry, self.rising = None, 0  # entrée dans la colonne du tronc ; pas montés depuis la dernière coupe
 
     # -- outils -----------------------------------------------------------------------------------------------
 
@@ -128,6 +131,8 @@ class TreeRun(HarvestRun):
             self.series.frontier.append(block)
 
     def _following(self, candidate):
+        if self._entering({candidate, *self.series.broken}):
+            return None  # le pas suivant n'est pas une coupe
         feet = self._feet().position
         after = {candidate, *self.series.broken}
         options = [block for block in (*self.series.frontier, *neighbours(candidate, "tree"))
@@ -219,6 +224,8 @@ class TreeRun(HarvestRun):
             return self._conclude()
         for block in [b for b in self.parked if self._here(feet) not in self.tried.get(b, ())] if self.climbing else ():
             self._requeue(block)  # nouvelle hauteur
+        if self._enter_trunk(feet):
+            return
         if self._survey_due(feet):
             self.phase = "survey"
             return
@@ -253,6 +260,43 @@ class TreeRun(HarvestRun):
             series.close(candidate, "not_same_block", source="f3", seen=seen)
             return
         self.candidate, self.phase = candidate, "break"
+
+    # -- entrée dans le tronc ---------------------------------------------------------------------------------
+
+    def _entering(self, broken):
+        """Place (pied du tronc) à rejoindre dès que les deux bûches du bas sont coupées et que le tronc continue : les
+        bûches suivantes tombent alors sur le joueur, et un pilier éventuel part de là. Une fois par arbre, si le
+        pilier est offert ; sinon ``None``."""
+        x, y, z = self.goal.at
+        offered, walk = getattr(self.env, "pillar_offered", None), getattr(self.env, "walk_offered", None)
+        if (self.entry == "done" or self.climbing or getattr(self.env, "terrain", None) is None
+                or not {(x, y, z), (x, y + 1, z)} <= set(broken) or self._empty((x, y + 2, z))
+                or not callable(offered) or not offered(self.goal.block) or not callable(walk) or not walk()
+                or not self._inside((x + 0.5, float(y), z + 0.5))):
+            return None
+        return x, y, z
+
+    def _enter_trunk(self, feet):
+        place = self._entering(self.series.broken)
+        if place is None or place[1] != round(feet[1]):
+            return False
+        x, y, z = place
+        if self.entry is None and self._survey_offered():
+            self.entry = "looked"
+            # sol et passage derrière le tronc (marche debout si tout est praticable), et sommet du tronc
+            ux, uz = x + 0.5 - feet[0], z + 0.5 - feet[2]
+            bx, bz = (x + (1 if ux > 0 else -1), z) if abs(ux) >= abs(uz) else (x, z + (1 if uz > 0 else -1))
+            cells = [(x, y - 1, z), (bx, y - 1, bz), (bx, y, bz), (bx, y + 1, bz),
+                     *((x, y + up, z) for up in range(ENTRY_SCOUT, ENTRY_SCOUT + 4))]
+            self.surveying = [b for b in cells if self._known(b) is None and not self._empty(b)]
+            if self.surveying:
+                self.phase = "survey"
+                return True
+        self.entry = "done"
+        self.stand = self.pillar_stand = place
+        self.stands.append({"column": [x, z], "reached": False, "pillar": True})
+        self.stand_moves, self.phase = 0, "move"
+        return True
 
     # -- balayage du regard -----------------------------------------------------------------------------------
 
@@ -301,8 +345,8 @@ class TreeRun(HarvestRun):
     def _survey_due(self, feet):
         """Balayer les cases inconnues plutôt que de les viser une par une, quand aucune bûche connue ou probable
         (au-dessus d'une bûche coupée) n'est à couper d'ici."""
-        if not self._survey_offered():
-            return False
+        if not self._survey_offered() or not self.series.broken and self.goal.at in self.series.frontier:
+            return False  # première bûche : donnée par le but, elle est visée directement
         broken = set(self.series.broken)
         for block in self.series.frontier:
             likely = self._known(block) == self.goal.block or (block[0], block[1] - 1, block[2]) in broken
@@ -423,7 +467,7 @@ class TreeRun(HarvestRun):
         candidate, count = self.candidate, len(self.series.broken)
         super()._break()
         if len(self.series.broken) > count:
-            self.sterile_cuts = self.looks = 0
+            self.sterile_cuts = self.looks = self.rising = 0
             self.changed = self.env.now()
             if self.capped == "no_blocks":  # la bûche coupée permet de monter encore
                 self.capped, self.slips = None, 0
@@ -639,7 +683,7 @@ class TreeRun(HarvestRun):
             return
         outcome = self._try("pillar_up", {"item": item})
         if outcome.status == "confirmed":
-            self.slips = 0
+            self.slips, self.rising = 0, self.rising + 1
             self.phase = "climb" if self._straight_up((x, y + 1, z)) else "probe"
             self.pillar.append((x, y, z))
             self.own.add((x, y, z))
@@ -657,10 +701,19 @@ class TreeRun(HarvestRun):
         changement d'objet, et pas un bloc de plus que nécessaire)."""
         x, y, z = here
         feet = (x + 0.5, float(y), z + 0.5)
-        return (len(self.pillar) + 1 < MAX_PILLAR and self._empty((x, y + 2, z))
-                and self._inside((x + 0.5, y + 1.0, z + 0.5))
-                and any(b[1] > y + 2 and self._known(b) == self.goal.block and self._beside(feet, b)
-                        and block_reach(feet, b) > self._reach for b in self._tall()))
+        if (len(self.pillar) + 1 >= MAX_PILLAR or not self._empty((x, y + 2, z))
+                or not self._inside((x + 0.5, y + 1.0, z + 0.5))):
+            return False
+        tall = [b for b in self._tall() if b[1] > y + 2 and self._beside(feet, b)]
+        if any(block_reach(feet, b) > self._reach for b in tall):
+            return True
+        own = max((b[1] for b in tall if (b[0], b[2]) == (x, z)), default=None)
+        return own is not None and self.rising < BLIND_RISE + self._wide(x, z) and not self._empty((x, own + 1, z)) \
+            and self._known((x, own + 1, z)) is None  # tronc plein dont le sommet est caché : il continue souvent
+
+    def _wide(self, x, z):
+        """Vrai pour un tronc 2 x 2 : toujours haut, une montée de plus avant de reprendre l'outil."""
+        return len({(b[0], b[2]) for b in self.series.broken if max(abs(b[0] - x), abs(b[2] - z)) <= 1}) >= 4
 
     def _tall(self):
         """Bûches trop hautes déjà lues, et celles lues au-dessus d'elles dans la même colonne."""
@@ -731,6 +784,8 @@ class TreeRun(HarvestRun):
     def _drop_columns(self, feet):
         """Colonnes de chute ramenées au niveau du sol du joueur ; une colonne voisine d'une autre déjà retenue est dans
         sa boîte de ramassage : elle n'est pas visitée."""
+        if self._expected() is not None:  # la carte des chutes choisit les places (``LootPlan``)
+            return [], []
         level, (bx, _, bz) = round(feet[1]), self.series.lowest()
         kept, skipped = [(bx, bz)], []
         for x, z in sorted({(b[0], b[2]) for b in self.series.broken} - {(bx, bz)},
@@ -747,6 +802,9 @@ class TreeRun(HarvestRun):
             route.append((column[0], level, column[1]))
             x, z = column[0] + 0.5, column[1] + 0.5
         return route, skipped
+
+    def _last_drop(self):
+        return self.changed
 
     def _learn(self, report):
         if self.cuts:  # pousses, bâtons ou pommes mêlés aux bûches : rien à attribuer

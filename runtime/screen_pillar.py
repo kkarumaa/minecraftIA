@@ -30,6 +30,8 @@ from minecraftia.screen_observation import Interface
 from minecraftia.state import Uncertain
 from minecraftia.terrain import SOLID
 
+FALL_HOLD = 0.15  # s : appui gardé pendant la chute, sous les 5 ticks d'attente du jeu ; à qualifier
+LONG_HOLD = 0.45  # s : appui assez long pour cela et pour une lecture complète pendant l'appui
 DOWN_TURNS = (0.0, 90.0, 180.0)  # lacets essayés, en degrés, quand F3 est illisible vers le bas
 
 
@@ -43,7 +45,8 @@ def _prepare(control, before):
     position = tuple(before.reading.position)
     _refuse(stance_refusal(position))
     for turn in DOWN_TURNS:  # un décor clair peut cacher une ligne de F3 sous ce lacet : le suivant change le fond
-        look = control.look_by(to=((before.reading.yaw + turn + 180.0) % 360.0 - 180.0, LOOK_DOWN))
+        look = control.look_by(to=((before.reading.yaw + turn + 180.0) % 360.0 - 180.0, LOOK_DOWN),
+                               **control._quick_options())
         if look.status == "unverified":
             raise Uncertain(f"Regard vers le bas non prouvé ({look.reason}) : relire.")
         if look.status != "aligned":
@@ -51,9 +54,11 @@ def _prepare(control, before):
                                f"look_{look.status} : regard vers le bas refusé ({look.reason}).")
         if control._tracker is None:
             control._tracker = ScreenTracker(control.observer)
-        control._tracker.layout = None
         try:
-            reading = control._tracker.read()
+            reading = control._tracker.read() if control._quick_tracker() is not None else None
+            if reading is None or not reading.usable or not reading.target_id.ok:
+                control._tracker.layout = None
+                reading = control._tracker.read()
             break
         except Uncertain as error:
             if turn == DOWN_TURNS[-1]:
@@ -68,9 +73,12 @@ def _prepare(control, before):
     return position, under, name.value
 
 
-def _final(control):
+def _final(control, quick=True):
     """``(position, bloc visé, identifiant)`` après le pas : lecture complète distincte en vue de jeu, puis lecture
-    réduite pour l'identifiant."""
+    réduite pour l'identifiant. Enchaînement rapide (``ScreenControl._adopt``) : une lecture réduite distincte."""
+    reading = control._adopt() if quick else None
+    if reading is not None and reading.target_block.ok and reading.target_id.ok:
+        return tuple(reading.position.value), tuple(reading.target_block.value), reading.target_id.value
     read = control.observer.observe_report()
     interface, position = read.observation.interface, read.f3.position
     if not (interface.ok and interface.value is Interface.WORLD and position.ok):
@@ -115,7 +123,7 @@ def pillar_up(control, action, before):
     control.last_input = control.inputs.hold_during(tuple(codes.values()), step, max_seconds=UP_SECONDS + 0.5,
                                                     label="pillar_up")
     reason = state["monitor"].reason
-    position, seen, name = _final(control)
+    position, seen, name = _final(control, quick=held.count > 1)  # pile épuisée : la barre doit être relue
     control._journal("input", "pillar_up", reason, f"Saut et pose relâchés ({reason}).",
                      at=control.last_input.ended_at)
     if _at(position, start, 0) and seen == under and name == floor:
@@ -150,20 +158,29 @@ def pillar_down(control, action, before):
     held = control.held_item(before)
     budget = control.break_times.hold_budget(version, item, "unknown" if held is None else held.item)
     attack, clock = resolve_binding(control.observer.profile, "key.attack"), control.inputs.clock
-    state = {"good": None, "reason": "timeout"}
+    state = {"good": None, "reason": "timeout", "read": control._quick_tracker() is None, "gone": None}
+    learned = control.break_times.learned((version, item, "unknown" if held is None else held.item))
+    long = not state["read"] and learned is not None and learned >= LONG_HOLD
     began = clock()
 
     def step():
         reading, now = control._tracker.read(), clock()
         if state["good"] is None:
             state["good"] = now
+        if state["gone"] is not None:  # chute : le jeu attend 5 ticks avant d'entamer un autre bloc
+            return None if now - state["gone"] >= FALL_HOLD else {attack}
+        if long and not state["read"] and now - began >= 0.05:
+            state["read"] = True
+            control._read_for_maintenance()  # lecture complète pendant l'appui : barre et santé à jour
+            state["good"] = clock()
+            return {attack}
         if reading.usable:
             state["good"] = now
             block = reading.target_block
             gone = reading.nothing_targeted or (block.ok and (block.value is None or tuple(block.value) != seen))
             if gone or reading.position.value[1] < start[1] - 0.05:
-                state["reason"] = "broken"
-                return None
+                state["reason"], state["gone"] = "broken", now
+                return {attack} if long and now - began >= LONG_HOLD else None
         elif now - state["good"] > BLIND_MAX:
             state["reason"] = "unreadable"
             return None

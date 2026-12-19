@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from minecraftia.block_break import parse_breaking
 from minecraftia.block_place import ray_hit
 from minecraftia.collect_drops import CollectSettings
-from minecraftia.foliage import rules_out, survey_angles
+from minecraftia.foliage import LookPlan, rules_out
 from minecraftia.goals import Outcome
 from minecraftia.harvest import HarvestGoal, block_reach, parse_harvest_goal, unsafe
 from minecraftia.harvest_run import announce_harvest, runner
@@ -54,7 +54,7 @@ class TreeEnv(HarvestEnv):
             self.terrain.cells.pop(block, None)
         allowed = [LOG, LEAVES] if leaves else [LOG]
         self.breaking = parse_breaking({"breaking": {"blocks": allowed, "require_drop": False}}, ZONE, ())
-        self.unsafe_breaks = []
+        self.unsafe_breaks, self.next_aim, self.turned = [], None, False
         self.scans, self.looks, self.leaves_read = 0 if scan else None, [], {}
 
     def propose(self, name, args):
@@ -120,7 +120,7 @@ class TreeEnv(HarvestEnv):
     def scan(self, args):
         self.log.append(("scan_area", args))
         self.scans += 1
-        waiting, learned = [tuple(cell) for cell in args["targets"]], set()
+        learned = set()
         eye = eye_position(self.position)
 
         def blocked(cell):
@@ -131,17 +131,14 @@ class TreeEnv(HarvestEnv):
             known = self.terrain.get(cell)
             return known is not None and known.state == "empty"
         read = {}
+        plan = LookPlan(self.position, eye, [tuple(cell) for cell in args["targets"]], blocked)
         while True:
-            waiting = [cell for cell in waiting if cell not in learned
-                       and not any(rules_out(d, leaf, cell, empty) for leaf, d in read.items())]
-            seen = [(cell, survey_angles(self.position, eye, cell, self.yaw, blocked)) for cell in waiting]
-            aims = [(max(abs((a[0] - self.yaw + 180) % 360 - 180), abs(a[1] - self.pitch)), cell, a)
-                    for cell, a in seen if a is not None]
-            if not aims:
+            chosen = plan.next(self.yaw, self.pitch, lambda cell: cell in learned or any(
+                rules_out(d, leaf, cell, empty) for leaf, d in read.items()))
+            if chosen is None:
                 return Outcome("confirmed")
-            turn, cell, (self.yaw, self.pitch) = min(aims)
+            _, (self.yaw, self.pitch), turn = chosen
             self.looks.append(turn)
-            waiting.remove(cell)
             self.target = self.look()
             if self.target is None:
                 learned.update(self.terrain.clear_ray(eye, self.yaw, self.pitch, self.clock))
@@ -159,8 +156,14 @@ class TreeEnv(HarvestEnv):
         if outcome.status == "confirmed":
             if args["block"] == LEAVES:
                 self.drops.pop()
+            if self.next_aim is not None:
+                self.yaw, self.pitch = reachable_angles(self.position, self.next_aim, self.yaw)
+                self.turned = True
             self.target = self.look()
         return outcome
+
+    def prepare_next(self, block):
+        self.next_aim = block
 
 
 class PillarEnv(TreeEnv):
@@ -316,6 +319,33 @@ class TreeTests(unittest.TestCase):
         report = self.harvest(blocks, TreeEnv(blocks, tools=1, uncertain_at=[(104, 66, 100)]))
         self.assertEqual(report.status, "uncertain")
         self.assertEqual(len([name for name in self.env.inputs() if name == "break_block"]), 2)
+
+
+class TrunkEntryTests(unittest.TestCase):
+    """Entrée dans la colonne du tronc dès les deux bûches du bas coupées, puis une seule montée."""
+
+    harvest, left = TreeTests.harvest, TreeTests.left
+
+    def names(self):
+        return [(name, args.get("target") or args.get("to") or args.get("item")) for name, args in self.env.log]
+
+    def test_the_player_stands_in_the_trunk_before_the_third_log_and_climbs_once(self):
+        tree = trunk(10)
+        report = self.harvest(tree, PillarEnv(tree))
+        self.assertEqual((report.status, self.left()), ("succeeded", []), report.evidence)
+        names, x, y, z = self.names(), *BASE
+        walk = next(i for i, (name, _) in enumerate(names) if name == "walk_segment")
+        self.assertEqual([to for name, to in names[:walk] if name == "break_block"], [[x, y, z], [x, y + 1, z]])
+        self.assertEqual(names[walk][1], [x, z])
+        self.assertEqual([entry["height"] for entry in report.evidence["tree"]["pillars"]], [3])
+        self.assertEqual(names.count(("hold_item", LOG)), 1)  # une seule montée : un seul aller-retour d'outil
+
+    def test_without_a_pillar_the_trunk_is_cut_from_the_side_as_before(self):
+        tree = trunk(5)
+        report = self.harvest(tree)
+        self.assertEqual((report.status, self.left()), ("succeeded", []), report.evidence)
+        names = [name for name, _ in self.names()]
+        self.assertGreater(names[:names.index("walk_segment")].count("break_block"), 2)
 
 
 class PillarTests(unittest.TestCase):

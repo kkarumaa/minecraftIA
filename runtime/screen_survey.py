@@ -10,8 +10,8 @@ import time
 
 from runtime.screen_tracker import ScreenTracker
 
-from minecraftia.foliage import leaf_distance, rules_out, survey_angles
-from minecraftia.navigation import POSITION_ERROR, angle_difference
+from minecraftia.foliage import LookPlan, leaf_distance, rules_out
+from minecraftia.navigation import POSITION_ERROR
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_target import eye_position
 from minecraftia.state import Uncertain
@@ -51,7 +51,7 @@ def _learn(control, reading, learned):
 
 
 def survey(control, cells, before):
-    """Regarde chaque case de ``cells`` encore inconnue de ce balayage, la plus proche du regard d'abord. Rend le bilan
+    """Regarde chaque case de ``cells`` encore inconnue de ce balayage (ordre : ``foliage.LookPlan``). Rend le bilan
     (``last_scan``). Une rotation non prouvée, un déplacement du joueur ou la borne de durée arrête le balayage."""
     from runtime.screen_control import SURVEY_SECONDS, InputAborted  # import tardif : ce module y est importé
 
@@ -61,7 +61,7 @@ def survey(control, cells, before):
     tracker, started = control._surveyor, clock()
     state = {"scan": control.scans, "status": "running", "band": "cells", "planned": len(cells), "looks": 0,
              "cells": 0, "reason": "done"}
-    learned, waiting, distances = {}, list(cells), {}
+    learned, distances = {}, {}
 
     def blocked(cell):
         known = terrain.get(cell)
@@ -78,20 +78,18 @@ def survey(control, cells, before):
         start = tuple(reading.position.value)
         eye = eye_position(start)
         state["status"] = "done"
-        while waiting:
+        plan = LookPlan(start, eye, cells, blocked)
+        while True:
             control.guard()
             if clock() - started > SURVEY_SECONDS:
                 state["status"], state["reason"] = "partial", "time_bound"
                 break
             yaw, pitch = reading.yaw.value, reading.pitch.value
-            waiting = [cell for cell in waiting if cell not in learned
-                       and not any(rules_out(distance, leaf, cell, empty) for leaf, distance in distances.items())]
-            aims = [(max(abs(angle_difference(angles[0], yaw)), abs(angles[1] - pitch)), cell, angles)
-                    for cell in waiting if (angles := survey_angles(start, eye, cell, yaw, blocked)) is not None]
-            if not aims:
+            chosen = plan.next(yaw, pitch, lambda cell: cell in learned or any(
+                rules_out(distance, leaf, cell, empty) for leaf, distance in distances.items()))
+            if chosen is None:
                 break
-            _, cell, angles = min(aims)
-            waiting.remove(cell)
+            angles = chosen[1]
             control._quick_reading = None
             look = control.look_by(to=angles, start=control._turn_start(reading), quick=tracker)
             if look.status != "aligned":
@@ -118,6 +116,8 @@ def survey(control, cells, before):
         raise
     except Uncertain as error:
         state["status"], state["reason"] = "partial", str(error)
+    else:
+        control._adopt()  # lecture réduite postérieure au dernier regard : départ du pas suivant
     finally:
         state["cells"], state["seconds"] = len(learned), round(clock() - started, 3)
         control._journal("verification", "scan_area", state["reason"],

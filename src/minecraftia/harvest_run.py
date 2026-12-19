@@ -34,6 +34,7 @@ from .harvest import (
     screen_candidate,
     series_learning,
 )
+from .loot import LootPlan
 from .navigation import angle_difference
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
@@ -380,6 +381,10 @@ class HarvestRun(GoalRun):
             return False
         return sum(gain.values()) >= len(self.series.broken)
 
+    def _last_drop(self):
+        """Heure de la dernière chute d'objet, si elle est connue."""
+        return None
+
     def _expected(self):
         """``(objet, nombre)`` attendu du ramassage final : le bloc lui-même, une fois par cassage, si chaque cassage
         devait rendre son butin ; sinon ``None``. Un bloc qui rend autre chose n'est pas compté (``_short``)."""
@@ -411,6 +416,9 @@ class HarvestRun(GoalRun):
             if final:
                 self.collector.expected = self._expected()
                 self.collector.hotbar_proof = self.goal.shape == "tree"
+                if self.collector.hotbar_proof and self.collector.expected is not None:
+                    self.collector.loot = LootPlan(series.broken, at[1])
+                    self.collector.since = self._last_drop()
         report = self.collector.step()
         self.actions = self.series_actions + self.collector.actions
         if report is None:
