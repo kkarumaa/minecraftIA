@@ -2075,6 +2075,10 @@ class ScreenControl:
         if self.terrain is not None:
             try:
                 self.terrain.record(reading, time.time(), eye_height=STANDING_EYE)
+                if reading.nothing_targeted:
+                    x, y, z = reading.position.value
+                    self.terrain.clear_ray((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value,
+                                           time.time())
             except Uncertain as error:  # rayon et bloc visé discordants (arrondis) : la carte n'apprend rien
                 self._journal("verification", "target", "terrain_skipped", str(error))
         block, name = reading.target_block, reading.target_id

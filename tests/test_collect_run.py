@@ -694,6 +694,30 @@ class SearchTests(unittest.TestCase):
         self.assertEqual((report.status, report.reason), ("succeeded", "drops_partial"))
         self.assertEqual(env.inputs(), ["walk_segment"])
 
+    def series(self, env, expected, **settings):
+        goal = CollectDropsGoal(AT, COBBLE, 1)
+        run = CollectRun(goal, env, settings=CollectSettings(**settings))
+        run.expected = expected
+        return run.run()
+
+    def test_a_series_searches_for_the_items_still_missing(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 0.0), (ROLLED, COBBLE, 1, 0.0)])
+        report = self.series(env, (COBBLE, 2))
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_collected"), report.evidence)
+        self.assertEqual(report.evidence["gain"], {COBBLE: 2})
+        self.assertEqual(report.evidence["search"]["ended"], "found")
+
+    def test_a_series_counts_what_the_search_did_not_find(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        report = self.series(env, (COBBLE, 2))
+        self.assertEqual((report.status, report.reason), ("succeeded", "drops_partial"), report.evidence)
+        self.assertEqual((report.evidence["missing_count"], report.evidence["search"]["moves"]), (1, 8))
+
+    def test_a_block_that_gives_another_item_is_not_counted(self):
+        env = RollEnv(drops=[(AT, COBBLE, 1, 0.0)])
+        report = self.series(env, ("minecraft:stone", 2))
+        self.assertEqual((report.reason, env.inputs()), ("drops_collected", ["walk_segment"]), report.evidence)
+
     def test_an_unsafe_origin_column_keeps_the_previous_behaviour(self):
         for label, prepare in (("plein", lambda t: put(t, AT, "solid", "minecraft:stone")),
                                ("trou", lambda t: put(t, (AT[0], 64, AT[2]), "empty")),

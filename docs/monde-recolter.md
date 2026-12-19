@@ -61,30 +61,45 @@ Réponse immédiate de `delegate` : la même que pour les autres buts (`in_progr
 
 ## Arbres de forme quelconque (`shape` : `tree`)
 
-`column` reste la voie rapide d'un tronc droit. `tree` (`tree_run.TreeRun`, ajout additif, **simulation seulement**) coupe acacias, branches, troncs 2 × 2 et cimes sous les feuilles, sans coder aucune espèce :
+`column` reste la voie rapide d'un tronc droit. `tree` (`tree_run.TreeRun`, ajout additif ; en jeu : troncs droits et 2 × 2 sous feuilles, le reste en simulation) coupe acacias, branches, troncs 2 × 2 et cimes sous les feuilles, sans coder aucune espèce :
 
 - **Voisins** : côtés, arêtes et coins au même niveau et au-dessus, plus le bloc juste en dessous. `max_blocks` : 64 par défaut, 160 au plus.
 - **Feuilles et lianes** (tag `minecraft:leaves`, sinon suffixe `_leaves` ; `minecraft:vine`) : cassées seulement si elles cachent un candidat, s'il ne reste aucun candidat dégagé **et** si `breaking.blocks` les permet (par exemple `#minecraft:leaves`). Tout autre obstacle reste intact. Après 12 obstacles cassés de suite sans nouvelle bûche (`STERILE_CUTS`, à qualifier), la série s'arrête (`no_more_seen`). Ces cassages usent l'outil tenu ; rien n'est appris sur l'objet obtenu (`obstacles_cut`).
 - **Carte** : chaque visée donne l'identifiant du bloc touché (lecture réduite, sans entrée). Un candidat derrière un bloc plein connu n'est pas visé pour rien.
 - **Déplacement** : s'il ne reste que des candidats hors de portée, cachés ou non sûrs d'ici, marche vers la place au sol, au même niveau, qui en rend le plus visables ; 12 places au plus, jamais deux fois la même.
 - **Ramassage** : colonnes de chute ramenées au niveau du sol, une visite par groupe de colonnes voisines, 9 au plus.
+- **Bûches manquantes** (toutes les formes) : quand le bloc se rend lui-même et qu'il en manque, le dernier ramassage cherche dans les 8 colonnes voisines (même recherche bornée que pour un gain nul). S'il en manque encore : `succeeded` avec `evidence.missing_count`.
+- **Cases vides** : un regard prouvé sans bloc visé marque vides toutes les cases traversées (20 blocs) ; la visée suivante est celle qui renseigne le plus de cases.
 - **Bûches trop hautes** : un pilier (section suivante) si la session permet de poser ce type de bûche, sinon elles restent en place (`evidence.tree.too_high`). `evidence.tree` rend aussi `obstacles_cut`, `stands`, `logs_left`, `pillars` et `pillar_left`.
 
-Simulation par lancer de rayon (bûches restantes / visées / feuilles cassées) : chêne droit 0 / 50 / 19, bouleau 0 / 40 / 11, chêne noir 2 × 2 de 6 de haut 0 / 70 / 0, acacia 0 / 65 / 4, cerisier 0 / 81 / 11, sapin 2 × 2 de 11 de haut, sans pilier, 20 / 70 / 0. Beaucoup plus lent que `column` : durée en jeu à mesurer.
+Simulation par lancer de rayon (bûches restantes / visées / feuilles cassées) : chêne droit 0 / 50 / 19, bouleau 0 / 40 / 11, chêne noir 2 × 2 de 6 de haut 0 / 70 / 0, acacia 0 / 65 / 4, cerisier 0 / 81 / 11, sapin 2 × 2 de 11 de haut, sans pilier, 20 / 70 / 0. Plus lent que `column` (mesures ci-dessous).
 
 ### Grands arbres : le pilier
 
-Accord du joueur du 2026-12-19, **simulation seulement**. Le joueur monte sur les bûches qu'il vient de couper, puis redescend en les recassant : aucun bloc à prévoir, rien ne reste en place.
+Accord du joueur du 2026-12-19, **qualifié en 1.20.6 vanilla, solo** (plat, piliers de 4 et 8 blocs). Le joueur monte sur les bûches qu'il vient de couper, puis redescend en les recassant : aucun bloc à prévoir, rien ne reste en place.
 
 - **Conditions** : `placing.blocks` contient la bûche récoltée, `breaking` est présent, et une bûche trop haute est lue (au plus 8 regards de vérification par série sans nouvelle bûche). Sinon, pas de pilier.
 - **Place** : de préférence celle du tronc coupé. Rien n'y gêne la montée et les bûches coupées au-dessus tombent sur le joueur, qui les repose.
 - **Monter** (`pillar_up`, interne) : regard à 88° vers le bas, « sauter » et « utiliser » tenus ensemble, saut relâché dès le décollage. Le jeu réessaie la pose tous les 4 ticks et les pieds restent au moins 5 ticks assez haut : un bloc est posé, jamais deux. Preuve par lecture distincte : pieds un bloc plus haut, même colonne, bloc attendu sous eux. Retour au départ sans bloc : `place_absent`, rien en attente, un seul nouvel essai.
+- **Monter encore avant de couper** : tant qu'une bûche connue est plus haut dans la colonne et que la case à franchir est vide ; l'outil n'est repris qu'une fois.
+- **Fond illisible** : si une ligne de F3 se perd dans un décor clair vers le bas, le pas tourne de 90° puis 180° avant de renoncer.
 - **Couper** : bûches et feuilles au-dessus de la tête comprises (`unsafe_overhead` levé pendant le pilier, à partir de la case au-dessus de la tête).
 - **Descendre** (`pillar_down`, interne) : casse le bloc sous les pieds et prouve la chute d'un bloc. **Seule exception à `unsafe_support`**, limitée aux blocs que `pillar_up` a posés et prouvés dans cette session (`ScreenControl.pillar`) et dont l'identifiant est relu ; tout autre bloc est refusé (`not_own_pillar`).
 - **Bornes** : 48 blocs de haut, 6 piliers par arbre, zone de la session. `max_blocks` atteint, plafond ou plus de bûches : le joueur redescend d'abord.
 - **Arrêt, perte de focus ou effet incertain** : tout est relâché et le but s'arrête en haut ; les blocs restants sont dans `evidence.tree.pillar_left`. `reconcile` relit le pas interrompu.
 
-Simulation (bûches / hauteur du pilier) : bouleau de 10 (10 / 4), sapin de 12 sous feuilles (12 / 6), jungle de 18 avec branches (22 / 12), sapin 2 × 2 de 20 (80 / 14), tous coupés en entier et pilier retiré. À qualifier en jeu : saut et pose selon la latence, centrage dans la colonne après la marche, chute des bûches sur le joueur.
+Simulation (bûches / hauteur du pilier) : bouleau de 10 (10 / 4), sapin de 12 sous feuilles (12 / 6), jungle de 18 avec branches (22 / 12), sapin 2 × 2 de 20 (80 / 14), tous coupés en entier et pilier retiré.
+
+Mesures en jeu du 2026-12-19 (1.20.6 vanilla, solo, monde plat de qualification, ramassage compris) :
+
+| Arbre construit | Forme | Outil | Durée | Coupées / ramassées | Pilier |
+| --- | --- | --- | --- | --- | --- |
+| Tronc de 6 | `column` | bois | 19,01 s, 19,06 s, 19,04 s | 6/6, 6/6, 6/5 | aucun |
+| Tronc de 10, avant corrections | `tree` | bois | 102,5 s | 10 / 9 | 4, retiré |
+| Tronc de 10, après corrections | `tree` | bois | 79,8 s | 10 / 10 | 4, retiré |
+| 2 × 2 de 12 sous feuilles | `tree` | fer | 204,2 s | 48 / 48 | 8, retiré |
+
+À qualifier : arbres naturels (branches, acacia, jungle), terrain en pente, serveur (latence du saut et de la pose), recherche des bûches manquantes en `column`.
 
 ## Interfaces
 

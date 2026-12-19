@@ -109,6 +109,7 @@ class CollectRun(GoalRun):
     def __init__(self, goal, env, *, settings=None, max_actions=80, max_seconds=1800.0, poll=1.0, **_ignored):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.settings = settings or CollectSettings()
+        self.expected = None  # ``(objet, nombre)`` attendu d'une série : un gain moindre lance la recherche
         self.before = None
         self.reference = False  # la lecture d'avant est la référence connue (aucun menu ouvert pour elle)
         self.hint = None
@@ -419,7 +420,11 @@ class CollectRun(GoalRun):
         verdict = self.verdict = judge(self.before, self.after, self.goal)
         if self.after.source != "full":
             self._forget()
-        if verdict.status == "succeeded" and verdict.reason == "drops_collected":
+        short = self._short(verdict)
+        if short and (self.search_done or source != "hotbar" and not self._search_possible(verdict)):
+            raise _Stop("succeeded", "drops_partial", produced=verdict.produced(self.goal), drop_fate="collected",
+                        missing_count=short)
+        if not short and verdict.status == "succeeded" and verdict.reason == "drops_collected":
             raise _Stop("succeeded", "drops_collected", produced=verdict.produced(self.goal), drop_fate="collected")
         if self.search_done:  # preuve finale après la recherche : la dernière lecture tranche, sans autre attente
             self._missing(verdict, searched=True)
@@ -446,12 +451,18 @@ class CollectRun(GoalRun):
 
     # -- recherche bornée (essai 10.97) -----------------------------------------------------------------------
 
+    def _short(self, verdict):
+        """Nombre d'objets manquants d'après ``expected`` quand le gain est prouvé mais incomplet, sinon 0."""
+        item, count = self.expected or (None, 0)
+        got = verdict.gain.get(item, 0)
+        return max(0, count - got) if got else 0
+
     def _search_possible(self, verdict):
         """Recherche des colonnes voisines : but final, colonne d'origine sûre, **aucun gain** (un gain partiel garde
         l'attente d'avant), réglage non nul."""
         return bool(self.column and self.goal.final and self.settings.search_moves > 0 and not self.search_done
-                    and self.arrival is not None and verdict.reason == "drops_missing"
-                    and not any(verdict.gain.values()))
+                    and self.arrival is not None and (self._short(verdict) or verdict.reason == "drops_missing"
+                                                      and not any(verdict.gain.values())))
 
     def _clock(self):
         now = getattr(self.env, "now", None)
@@ -552,7 +563,7 @@ class CollectRun(GoalRun):
         """Indice bon marché entre deux pas : la barre rapide, **seulement** si le rangement prévu y met l'objet ; sans
         menu. Un gain complet est une preuve comme les lectures d'après (arrêt ``drops_collected``) ; un gain partiel
         arrête la recherche (la lecture complète finale tranche). Rien (``False``) sinon."""
-        if self._planned_source() != "hotbar":
+        if self.expected is None and self._planned_source() != "hotbar":
             return False
         try:
             reading = self.read(lambda: self.env.read_player("hotbar"))
@@ -562,6 +573,8 @@ class CollectRun(GoalRun):
             return False
         verdict = judge(self.before, reading, self.goal)
         self.hint = {**_cells(reading), "gain": dict(verdict.gain)}
+        if self._short(verdict):
+            return False  # il en manque encore : la recherche continue
         if verdict.reason == "drops_collected":
             self.after, self.verdict = reading, verdict
             self._forget()

@@ -26,6 +26,7 @@ from minecraftia.screen_input import resolve_binding
 from minecraftia.screen_observation import Interface
 from minecraftia.screen_track import TrackReading
 from minecraftia.simulation import Simulation
+from minecraftia.state import Uncertain
 from minecraftia.terrain import SOLID
 from test_block_break_engine import (
     CONFIG,
@@ -276,6 +277,35 @@ class DownTests(PillarCase):
         self.assertIn("not_broken", result["reason"])
         self.assertEqual(self.control.pillar, {CELL: LOG})
         self.settled()
+
+    def test_an_unreadable_background_is_left_by_turning(self):
+        self.build()
+        self.up()
+        read, look, yaws = self.control._tracker.read, self.control.look_by, []
+
+        def look_by(*, to, **options):
+            yaws.append(to[0])
+            return look(to=to, **options)
+
+        def hidden():
+            if len(yaws) < 2:
+                raise Uncertain("Lecture réduite impossible : ligne block de F3 absente.")
+            return read()
+        self.control.look_by, self.control._tracker.read = look_by, hidden
+        self.assertEqual(self.propose("pillar_down")["status"], "confirmed")
+        self.assertEqual(len(yaws), 2)
+        self.assertAlmostEqual(abs(yaws[1] - yaws[0]), 90.0)
+
+    def test_a_background_unreadable_everywhere_is_refused_without_a_press(self):
+        self.build()
+        self.up()
+        count = len(self.presses())
+
+        def hidden():
+            raise Uncertain("Lecture réduite impossible.")
+        self.control._tracker.read = hidden
+        self.assertIn("unreadable", self.propose("pillar_down")["reason"])
+        self.assertEqual((len(self.presses()), self.control.pillar), (count, {CELL: LOG}))
 
     def test_the_own_block_is_broken_even_outside_the_breaking_list(self):
         self.build(break_blocks=("minecraft:birch_log",))

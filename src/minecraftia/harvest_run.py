@@ -380,6 +380,13 @@ class HarvestRun(GoalRun):
             return False
         return sum(gain.values()) >= len(self.series.broken)
 
+    def _expected(self):
+        """``(objet, nombre)`` attendu du ramassage final : le bloc lui-même, une fois par cassage, si chaque cassage
+        devait rendre son butin ; sinon ``None``. Un bloc qui rend autre chose n'est pas compté (``_short``)."""
+        sure = len(self.breaks) >= len(self.series.broken) and all(
+            entry.get("drop") == "expected" for entry in self.breaks if entry.get("status") == "broken")
+        return (self.goal.block, len(self.series.broken)) if sure else None
+
     def _collect(self):
         """Fin de la série : rien de cassé, ou pas de ramassage, conclut ; sinon le ramassage, un pas par ``advance``.
         D'abord un ramassage **non final** (approche, attente, indice par la barre, aucun menu, aucune preuve) par
@@ -401,6 +408,8 @@ class HarvestRun(GoalRun):
             self.collector = CollectRun(CollectDropsGoal(at, final=final), _SeriesEnv(self.env, self.learned),
                                         settings=self.settings, max_actions=left, max_seconds=seconds,
                                         poll=self.poll)
+            if final:
+                self.collector.expected = self._expected()
         report = self.collector.step()
         self.actions = self.series_actions + self.collector.actions
         if report is None:
@@ -422,7 +431,8 @@ class HarvestRun(GoalRun):
         self.collect_report = report
         self._learn(report)
         if report.status == "succeeded":
-            raise _Stop("succeeded", "harvested", produced=report.produced, collect_reason=report.reason)
+            lost = {k: v for k, v in report.evidence.items() if k == "missing_count" and v}
+            raise _Stop("succeeded", "harvested", produced=report.produced, collect_reason=report.reason, **lost)
         raise _Stop(report.status, report.reason, produced=report.produced, missing=report.missing)
 
     def _learn(self, report):

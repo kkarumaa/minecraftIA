@@ -40,6 +40,13 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(terrain.get((0, 64, 0)).state, EMPTY)
         self.assertEqual(terrain.classify((0, 64, 0)), "walkable")
 
+    def test_a_look_that_meets_nothing_proves_the_crossed_cells_empty(self):
+        terrain = TerrainMap()
+        terrain.clear_ray(EYE, 0, -90, 10.0)
+        self.assertEqual([terrain.get((0, y, 0)).state for y in (66, 70, 84)], [EMPTY] * 3)
+        self.assertIsNone(terrain.get((0, 87, 0)))  # au-delà de la portée de F3
+        self.assertIsNone(terrain.get((0, 64, 0)))
+
     def test_oblique_probe_proves_the_ground_ahead(self):
         terrain = TerrainMap()
         terrain.probe(EYE, 0, 45, (0, 63, 2), "minecraft:grass_block", 10.0)

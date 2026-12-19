@@ -62,7 +62,7 @@ Simulation seulement.
 | R20 | Compte rendu. | `evidence.column_mode`, `evidence.searched_columns` (`[{column: [x, z], reached}]`, dans l'ordre visité), `evidence.search` (`moves`, `max_moves`, `max_seconds`, `ended` : `found`, `gain_hint`, `moves_exhausted`, `time_exhausted`, `no_safe_column`, `walk_unavailable`) ; cause possible `item_rolled_beyond_search` en tête de `possible_causes`. |
 | R21 | Apprentissage. | « Rien obtenu » (QB3b) n'est appris qu'à une preuve non ambiguë **et** sans recherche, ou après la visite réussie des 8 colonnes : une recherche partielle laisse la possibilité d'un objet roulé plus loin. |
 
-Limites connues (à qualifier en jeu) : la portée de la recherche est le voisinage immédiat (un objet roulé de plus d'un bloc et demi du bord de la colonne voisine reste hors de portée) ; sans carte du terrain ni colonne prouvée, rien ne change ; un but non final ne cherche pas (la fluidité d'une série prime, la recherche se fait au dernier ramassage).
+Limites connues (à qualifier en jeu) : la portée de la recherche est le voisinage immédiat (un objet roulé de plus d'un bloc et demi du bord de la colonne voisine reste hors de portée) ; sans carte du terrain ni colonne prouvée, rien ne change ; un gain partiel ne lance la recherche que pour une récolte (nombre attendu connu) ; un but non final ne cherche pas (la fluidité d'une série prime, la recherche se fait au dernier ramassage).
 
 ## Interface du but
 

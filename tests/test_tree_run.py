@@ -85,9 +85,10 @@ class TreeEnv(HarvestEnv):
 
     def target_identity(self):
         if self.target is None:
+            self.terrain.clear_ray(eye_position(self.position), self.yaw, self.pitch, self.clock)
             return None
         name = self.blocks.get(self.target, STONE)
-        self.terrain.observe(self.target, "solid", name, self.clock, "probe")
+        self.terrain.probe(eye_position(self.position), self.yaw, self.pitch, self.target, name, self.clock)
         return self.target, name
 
     def break_block(self, block, args):

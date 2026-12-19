@@ -30,6 +30,8 @@ from minecraftia.screen_observation import Interface
 from minecraftia.state import Uncertain
 from minecraftia.terrain import SOLID
 
+DOWN_TURNS = (0.0, 90.0, 180.0)  # lacets essayés, en degrés, quand F3 est illisible vers le bas
+
 
 def _refuse(found):
     if found is not None:
@@ -40,18 +42,22 @@ def _prepare(control, before):
     """Regard vers le bas, puis lecture réduite : ``(pieds, bloc sous les pieds, identifiant lu)``."""
     position = tuple(before.reading.position)
     _refuse(stance_refusal(position))
-    look = control.look_by(to=(before.reading.yaw, LOOK_DOWN))
-    if look.status == "unverified":
-        raise Uncertain(f"Regard vers le bas non prouvé ({look.reason}) : relire.")
-    if look.status != "aligned":
-        raise InputRefused(f"look_{look.status}", f"look_{look.status} : regard vers le bas refusé ({look.reason}).")
-    if control._tracker is None:
-        control._tracker = ScreenTracker(control.observer)
-    control._tracker.layout = None
-    try:
-        reading = control._tracker.read()
-    except Uncertain as error:
-        raise InputRefused("unreadable", f"unreadable : {error}") from error
+    for turn in DOWN_TURNS:  # un décor clair peut cacher une ligne de F3 sous ce lacet : le suivant change le fond
+        look = control.look_by(to=((before.reading.yaw + turn + 180.0) % 360.0 - 180.0, LOOK_DOWN))
+        if look.status == "unverified":
+            raise Uncertain(f"Regard vers le bas non prouvé ({look.reason}) : relire.")
+        if look.status != "aligned":
+            raise InputRefused(f"look_{look.status}",
+                               f"look_{look.status} : regard vers le bas refusé ({look.reason}).")
+        if control._tracker is None:
+            control._tracker = ScreenTracker(control.observer)
+        control._tracker.layout = None
+        try:
+            reading = control._tracker.read()
+            break
+        except Uncertain as error:
+            if turn == DOWN_TURNS[-1]:
+                raise InputRefused("unreadable", f"unreadable : {error}") from error
     if not reading.usable or math.dist(reading.position.value, position) > POSITION_ERROR:
         raise InputRefused("moved", "moved : position illisible ou changée pendant le regard.")
     x, z = column(position)

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Pilier essayé en jeu et corrigé
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`aabf27a`), accord du joueur (« Lancer l'essai »).
+- **Objectif de la session** — Qualifier le pilier sur un grand arbre et mesurer le dernier gain du tronc droit.
+- **Réalisé** — Quatre défauts vus en jeu et corrigés : bûche tombée hors de portée jamais cherchée quand le gain est partiel (`CollectRun.expected`, toutes les formes) ; regards inutiles autour du tronc (`TerrainMap.clear_ray`, choix du regard qui renseigne le plus de cases) ; un seul bloc monté par bûche coupée (`_straight_up`) ; descente bloquée quand un décor clair cache une ligne de F3 (`DOWN_TURNS`). Protocole et configuration inchangés.
+- **Vérifications** — **Minecraft 1.20.6 vanilla, solo, monde plat de qualification** : tronc de 6 en 19,01 s, 19,06 s et 19,04 s (6, 6 et 5 ramassées) ; tronc de 10 en 102,5 s puis 79,8 s après corrections (9 puis 10 ramassées) ; 2 × 2 de 48 bûches sous feuilles : `pillar_stuck` au premier essai, puis 204,2 s, 48 ramassées, pilier de 8 retiré. Monde restauré IDENTIQUE. Simulation : ruff propre, pytest 7038 tests (0 échec, 2 ignorés), compileall OK, pip check OK.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Recherche des bûches manquantes en `column` ajoutée après le dernier essai : **non jouée en jeu** pour cette forme ; elle peut faire dépasser 20 s quand une bûche a roulé. Arbres naturels, pente et serveur non essayés.
+- **Passation** — Avec l'accord du joueur : un arbre naturel à branches, puis `column` jusqu'à voir une bûche rouler.
+
 ## 2026-12-19 — Pilier pour les grands arbres
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`5efea54`), accord du joueur (« Mettre le pilier »).

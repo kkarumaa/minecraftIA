@@ -27,7 +27,7 @@ from .navigation import angle_difference
 from .route import next_move
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
-from .terrain import MIN_SEGMENT, traversed
+from .terrain import MIN_SEGMENT, PROBE_RANGE, traversed
 
 LEAVES_TAG = "minecraft:leaves"
 VINES = ("minecraft:vine",)
@@ -124,9 +124,30 @@ class TreeRun(HarvestRun):
 
     # -- choix et visée ---------------------------------------------------------------------------------------
 
+    def _empty(self, block):
+        cell = self.env.terrain.get(block) if getattr(self.env, "terrain", None) is not None else None
+        return cell is not None and cell.state == "empty" and cell.contradictions == 0
+
+    def _ray_covers(self, block, feet, unknown):
+        """Nombre de cases ``unknown`` qu'un regard vers ``block`` ferait connaître s'il ne rencontre rien."""
+        eye, centre = eye_position(feet), tuple(value + 0.5 for value in block)
+        length, count = math.dist(eye, centre), 0
+        ray = tuple((b - a) / length for a, b in zip(eye, centre, strict=True))
+        for cell, inside in traversed(eye, ray, PROBE_RANGE):
+            if self._known(cell) is not None:
+                break
+            count += inside >= MIN_SEGMENT and cell in unknown
+        return count
+
     def _pick(self, feet):
         series, broken = self.series, set(self.series.broken)
-        for block in sorted(series.frontier, key=lambda b: self._rank(b, feet, broken)):
+        unknown = {b for b in (*series.frontier, *self.parked) if not self._empty(b) and self._known(b) is None}
+        cover = {b: self._ray_covers(b, feet, unknown) for b in series.frontier if b in unknown}
+
+        def order(block):  # bûches sûres ou probables d'abord, puis le regard qui renseigne le plus de cases
+            likely, *rest = self._rank(block, feet, broken)
+            return likely, -cover.get(block, 0) if likely == 2 else 0, rest
+        for block in sorted(series.frontier, key=order):
             series.frontier.remove(block)
             if block in self.own:  # bloc du pilier : seul ``pillar_down`` le casse
                 continue
@@ -229,6 +250,7 @@ class TreeRun(HarvestRun):
             self._park(candidate, feet, "aim_refused", code=code or None)
             return
         if hit is None or ray_crossed(reading, candidate, hit):
+            self._identity(candidate)  # la carte apprend toutes les cases traversées
             series.close(candidate, "seen_empty", by=None if hit is None else list(hit))
             return
         seen = self._identity(hit)
@@ -257,6 +279,8 @@ class TreeRun(HarvestRun):
         super()._break()
         if len(self.series.broken) > count:
             self.sterile_cuts = self.looks = 0
+            if self.capped == "no_blocks":  # la bûche coupée permet de monter encore
+                self.capped, self.slips = None, 0
             self._freed(candidate)
 
     def _freed(self, block):
@@ -379,7 +403,7 @@ class TreeRun(HarvestRun):
         regard de plus est demandé (phase ``look``), borné."""
         eye = eye_position(feet)
         high = [block for block, (reason, _) in self.parked.items()
-                if reason in ("out_of_reach", "unsafe_overhead") and block[1] + 0.5 > eye[1]
+                if reason in ("out_of_reach", "unsafe_overhead") and not self._empty(block) and block[1] + 0.5 > eye[1]
                 and (not self.climbing or self._beside(feet, block))]
         found = [block for block in high if self._known(block) == self.goal.block or block in self.suspected]
         unknown = [block for block in high if block not in self.looked and self._known(block) is None]
@@ -400,8 +424,7 @@ class TreeRun(HarvestRun):
         block, self.looking, self.phase = self.looking, None, "probe"
         self.looked.add(block)
         self.looks += 1
-        if self._try("inspect_block", {"target": list(block)}).status != "confirmed":
-            return
+        self._try("inspect_block", {"target": list(block)})  # refus sans bloc visé : le ciel est une réponse
         look = getattr(self.env, "target_identity", None)
         found = look() if callable(look) else None
         seen, terrain = self._known(block), self.env.terrain
@@ -469,7 +492,8 @@ class TreeRun(HarvestRun):
             return
         outcome = self._try("pillar_up", {"item": item})
         if outcome.status == "confirmed":
-            self.slips, self.phase = 0, "probe"
+            self.slips = 0
+            self.phase = "climb" if self._straight_up((x, y + 1, z)) else "probe"
             self.pillar.append((x, y, z))
             self.own.add((x, y, z))
             self.pillars[-1]["height"] = max(self.pillars[-1]["height"], len(self.pillar))
@@ -479,6 +503,14 @@ class TreeRun(HarvestRun):
             self.in_hand = None
         elif code != "place_absent" or self.slips >= MAX_SLIPS:
             self.capped, self.phase = code or "refused", "probe"
+
+    def _straight_up(self, here):
+        """Monter encore avant de couper : une bûche connue au-dessus, rien d'ici là (un seul changement d'objet)."""
+        x, y, z = here
+        return (len(self.pillar) + 1 < MAX_PILLAR and self._empty((x, y + 2, z))
+                and self._inside((x + 0.5, y + 1.0, z + 0.5))
+                and any((b[0], b[2]) == (x, z) and b[1] > y + 2 and self._known(b) == self.goal.block
+                        for b in self.parked))
 
     def _overhead(self, over, feet):
         """Case au-dessus de la tête, inconnue ou pleine : la viser, puis la casser (bûche, feuille) ou s'arrêter."""
@@ -530,6 +562,8 @@ class TreeRun(HarvestRun):
 
     def _conclude(self):
         for block, (reason, extra) in self.parked.items():
+            if self._empty(block):
+                reason, extra = "known_empty", {"source": "terrain"}
             self.series.close(block, reason, **extra)
         self.parked = {}
         self.phase = "collect"

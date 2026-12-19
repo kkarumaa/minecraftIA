@@ -256,6 +256,11 @@ class TerrainMap:
         outcomes[hit] = self.observe(hit, SOLID, block_id, at, "probe")
         return outcomes
 
+    def clear_ray(self, eye, yaw, pitch, at):
+        """Regard **prouvé sans bloc visé** : les cases traversées jusqu'à la portée de F3 sont vides."""
+        return {cell: self.observe(cell, EMPTY, None, at, "probe")
+                for cell, length in traversed(eye, direction(yaw, pitch), PROBE_RANGE) if length >= MIN_SEGMENT}
+
     def record(self, reading, at, *, eye_height=STANDING_EYE):
         """Intègre une lecture (``TrackReading`` de la lecture réduite, ou tout objet aux mêmes champs) : la position
         prouve la marche, le bloc visé validé fait une sonde. Une lecture inutilisable n'apprend rien (``{}``) ; un
