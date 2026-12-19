@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Arbres naturels : premiers essais en jeu (en cours)
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`704d3cd`), accord du joueur (« Lancer l'essai »).
+- **Objectif de la session** — Jouer les arbres générés par le jeu dans la copie du monde de qualification.
+- **Réalisé** — Chêne réussi (12,9 s). Deux bouleaux arrêtés par une ligne de F3 illisible : halo du soleil dans la première colonne, corrigé (`screen_f3._plan_row`).
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo : détail dans [monde-recolter.md](../monde-recolter.md#arbres-naturels-et-pentes). Simulation : ruff propre, pytest 7207 tests (0 échec, 2 ignorés), compileall OK, pip check OK.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Une requête incertaine reste en attente : la réconciliation depuis une autre session est refusée, seul le joueur peut l'abandonner. Grand chêne, sapin, acacia, chêne noir et pentes non joués. Monde de qualification à restaurer.
+- **Passation** — Après l'abandon par le joueur : rejouer le bouleau, puis la suite. Réconcilier dans la session même avant de modifier la scène.
+
 ## 2026-12-19 — Arbres naturels et pentes, en simulation
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`7801999`), accord du joueur (« Passer aux arbres »).

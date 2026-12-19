@@ -355,6 +355,16 @@ class FormatTests(unittest.TestCase):
                 canvas.rect(width - columns * 2, 5, columns * 2, 3, fx.TEXT)
                 self.assertEqual(read(fx.Fixture("sun", canvas.freeze(), 2)).target_block.ok, readable)
 
+    def test_the_sun_in_the_first_column_is_not_damaged_text(self):
+        """Essai du 2026-12-19 (bouleau naturel, regard vers le haut) : même halo, dans la marge de gauche."""
+        fixture = lines_frame(STANDARD[1:], ["Targeted Block: 12, 64, -4", "minecraft:oak_log"])
+        width, height = fixture.frame.width, fixture.frame.height
+        canvas = fx.Canvas(width, height)
+        canvas.pixels[:] = fixture.frame.rgb
+        canvas.rect(0, 0, 2, height, fx.TEXT)
+        found = read(fx.Fixture("sun", canvas.freeze(), 2))
+        self.assertTrue(found.position.ok and found.yaw.ok and found.pitch.ok and found.target_block.ok)
+
     def test_target_type_classification_and_right_column(self):
         left = STANDARD[1:]
         for block_id, expected in (("minecraft:chest", "chest"), ("minecraft:red_bed", "bed"),

@@ -166,6 +166,16 @@ Première accélération du 2026-12-19, **en simulation seulement** (durées est
 
 518 arbres sur 528 coupés en entier ; aucun pilier laissé, aucun bloc porteur cassé. Coût estimé sur les arbres déjà mesurés : 0 à 0,7 s, jusqu'à 3,6 s pour un sapin de 12.
 
+**Premiers essais en jeu (2026-12-19, 1.20.6 vanilla, solo, arbres générés par `/place feature` sur plat, hache en fer)** :
+
+| Arbre | Résultat |
+| --- | --- |
+| Chêne de 5 bûches | 12,9 s, tout coupé et ramassé |
+| Bouleau de 6 bûches | tout coupé et ramassé, mais arrêt `observation_unavailable` à la fin |
+| Bouleau de 7 bûches | arrêt `effect_unverified` à la sixième, coupée et ramassée ; une bûche laissée |
+
+Cause des deux arrêts : regard vers le ciel, le halo du soleil touche la **première** colonne de l'écran, que le fond de F3 ne couvre pas, et rend la ligne d'orientation illisible. La colonne est maintenant ignorée, comme la dernière. Pas encore rejoué en jeu.
+
 Limites connues : une bûche isolée derrière une feuille qui n'annonce aucune bûche (distance 7), ou une branche haute cachée par une feuille qu'une autre bûche explique, peut rester sans être signalée ; racines de palétuvier non gérées.
 
 ## Interfaces
