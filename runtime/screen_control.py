@@ -215,7 +215,7 @@ COMPOSED_AGE = 2.5  # s : âge maximal de la vraie lecture complète sous une le
 LONG_BREAK = 0.45  # s : appui assez long pour une lecture complète pendant l'appui et une preuve avant relâchement
 TURN_PROOF = 0.08  # s de lectures réduites après l'appui avant de tourner vers le bloc suivant (solo, à qualifier)
 HELD_TURN = 0.2  # s après le cassage vu : fin au plus tard d'un regard « Attaquer » tenu (attente du jeu : 0,25 s)
-HELD_TURN_COST = (1.25, 0.02)  # durée réelle d'un mouvement : facteur de sa durée déclarée, puis s en plus (mesurés)
+HELD_TURN_COST = (1.2, 0.005)  # durée réelle d'un mouvement : facteur de sa durée déclarée, puis s en plus (mesurés)
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
 LOOK_SETTLE = 0.05  # s, entre la fin d'une impulsion de regard et la lecture qui la prouve (à qualifier)
@@ -2246,7 +2246,7 @@ class ScreenControl:
                 # Bloc vu cassé, bouton encore tenu : le jeu attend 5 ticks avant d'entamer un autre bloc. La preuve
                 # occupe cette attente, qui serait sinon reportée sur l'appui suivant.
                 final = self._gone_reading(reading, target, monitor)
-                if final is None or now - state["gone"] >= TURN_PROOF:
+                if final is None or reading.captured_at - monitor.broken_at >= TURN_PROOF:  # entre deux images
                     state["proof"] = final
                     if final is not None:
                         state["turn"] = self._held_turn(block, final, monitor)
@@ -2341,12 +2341,16 @@ class ScreenControl:
         following = self.next_aim
         if not self.turn_held or following is None or final.target_block == following:
             return None
+
+        def skipped(why):
+            self._journal("decision", "look", "held_turn_skipped", why, act=False)
+
         cell = None if self.terrain is None else self.terrain.get(following)
         if cell is None or cell.state != SOLID or cell.block != block or cell.contradictions:
-            return None
+            return skipped("Bloc suivant non lu comme une bûche de l'arbre.")
         start = self._turn_start(self._turn_reading)
         if start is None or self._mouse_needs_prime(start):
-            return None
+            return skipped("Lecture de départ absente ou souris à amorcer.")
         yaw, pitch = reachable_angles(final.position, following, final.yaw)
         if abs(pitch) > PITCH_LIMIT:
             return None
@@ -2357,10 +2361,11 @@ class ScreenControl:
         except InputRefused:
             return None
         if not decision.act or decision.reason != "turn":
-            return None
+            return skipped(f"Mouvement non direct : {decision.reason}.")
         until, (factor, extra) = monitor.broken_at + HELD_TURN, HELD_TURN_COST
-        if self.inputs.clock() + decision.plan.analysis.duration * factor + extra > until:
-            return None
+        left, cost = until - self.inputs.clock(), decision.plan.analysis.duration * factor + extra
+        if cost > left:
+            return skipped(f"Délai trop court : {left:.3f} s pour {len(decision.plan.steps)} sous-pas.")
         whole, ended_at = self.inputs.move_held(decision.plan, until=until)
         self._journal("input", "look", "held_turn" if whole else "held_turn_cut",
                       f"{decision.dx} et {decision.dy} counts, « Attaquer » tenu.", at=ended_at)

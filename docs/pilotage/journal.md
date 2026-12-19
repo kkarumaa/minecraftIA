@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Regard « Attaquer » tenu essayé en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`996a2b7`), accord du joueur (« Lancer l'essai »).
+- **Objectif de la session** — Mesurer le 2 × 2 et le tronc de 10 avec le regard tenu.
+- **Réalisé** — Preuve du cassage comptée depuis l'image qui le montre (`_break`), coût estimé du mouvement recalé (`HELD_TURN_COST`), refus journalisés (`held_turn_skipped`).
+- **Vérifications** — **Minecraft 1.20.6 vanilla, solo, monde plat de qualification** : 2 × 2 à la hache en fer 74,3 s puis 76,9 s ; tronc de 10 à la hache en pierre 28,2 s, 33,3 s et 28,4 s ; tout ramassé, piliers retirés. Simulation : ruff propre, pytest 7102 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Monde restauré, identique à la référence.
+- **Décisions** — Aucune nouvelle : les bûches seulement probables gardent le regard après relâchement.
+- **Non terminé / blocages** — Objectifs de 68 s et 27 s non atteints. Gain réel inférieur à 1 s sur le 2 × 2, nul sur le tronc. La perte la plus variable reste la recherche des bûches roulées (0 à 19 s).
+- **Passation** — Le joueur décide : s'en tenir là pour la vitesse, ou étendre le regard tenu aux bûches probables (environ 2 s). Arbres naturels, pente et serveur restent à qualifier.
+
 ## 2026-12-19 — Regard vers la bûche suivante « Attaquer » tenu
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`c318d2d`), accord du joueur (« Développer la rotation »).
