@@ -513,7 +513,10 @@ def _plan_row(ink, cols, mid, gap):
     fixed = ([("left", 0, mid), ("right", mid, cols)], False)
     if ink is None:
         return fixed
-    index = np.flatnonzero(ink)
+    # F3 n'écrit jamais dans la dernière colonne, que son fond ne couvre pas : le monde y transparaît, et le halo du
+    # soleil a exactement la couleur du texte (essai du 2026-12-19). Ces pixels ne sont pas du texte abîmé.
+    cols -= 1
+    index = np.flatnonzero(ink[:cols])
     if index.size == 0:
         return [], False
     breaks = np.flatnonzero(np.diff(index) > gap)

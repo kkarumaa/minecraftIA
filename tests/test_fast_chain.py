@@ -17,6 +17,8 @@ from runtime.screen_control import COMPOSED_AGE, ScreenControl
 
 import screen_fixtures as fx
 from minecraftia.break_timing import BreakTimes
+from minecraftia.collect_drops import CollectDropsGoal, CollectSettings
+from minecraftia.collect_run import QUICK_DELAY, CollectRun
 from minecraftia.engine import TARGET_RETRIES, Engine
 from minecraftia.foliage import LookPlan
 from minecraftia.harvest_run import _SeriesEnv
@@ -363,6 +365,22 @@ class SeriesReferenceTests(unittest.TestCase):
         self.assertIs(_SeriesEnv(env, []).known_inventory(), later)
         env.known_inventory = lambda: None  # une action a pu changer l'inventaire : plus de référence
         self.assertIsNone(_SeriesEnv(env, [], first).known_inventory())
+
+
+class PickupWaitTests(unittest.TestCase):
+    def test_the_wait_counts_real_time_since_the_last_drop(self):
+        clock = [10.0]
+
+        def read(_):
+            clock[0] += 0.12
+        env = SimpleNamespace(now=lambda: clock[0], wait=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        run = CollectRun(CollectDropsGoal((0, 64, 0)), env, settings=CollectSettings())
+        run.hotbar_proof, run.expected, run.since, run.phase = True, ("minecraft:oak_log", 3), 10.0, "wait"
+        run._gain_in_hotbar = lambda: read(None)
+        while run.phase == "wait":
+            run._wait()
+        self.assertGreaterEqual(clock[0] - 10.0, QUICK_DELAY)
+        self.assertLess(clock[0] - 10.0, QUICK_DELAY + 0.35)
 
 
 class LootTests(unittest.TestCase):

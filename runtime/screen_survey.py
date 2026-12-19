@@ -39,8 +39,15 @@ def _learn(control, reading, learned):
     if not (block.ok and block.value is not None and name.ok and name.value):
         return None
     hit = tuple(block.value)
-    learned.update(terrain.probe((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value, hit, name.value,
-                                 now))
+    eye, yaw, pitch = (x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value
+    try:
+        learned.update(terrain.probe(eye, yaw, pitch, hit, name.value, now))
+    except Uncertain:
+        near = terrain.near_ray(eye, yaw, pitch, hit, now)
+        if not near:
+            raise
+        learned.update(near)
+        return None
     distance = leaf_distance(reading.lead)
     if distance is not None:
         control.leaf_distances.pop(hit, None)

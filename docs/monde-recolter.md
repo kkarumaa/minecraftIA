@@ -111,8 +111,16 @@ Essais en jeu du 2026-12-19 (1.20.6 vanilla, solo, monde plat de qualification) 
 | Tronc de 10 | hache en fer | 56,1 s | 10 ramassées mais 5 comptées : 26 s de recherche inutile |
 | Tronc de 10, lecture adoptée corrigée | hache en pierre | 32,0 s | 10 ramassées, dont une cherchée (3,7 s) |
 | 2 × 2, lecture adoptée corrigée | hache en fer | arrêt à 15 s | ligne du bloc visé illisible environ 2 s : `effect_unverified` |
+| 2 × 2, avant les corrections du soleil et de l'attente | hache en fer | 82,7 s | 48 ramassées, 3 marches de recherche |
+| Tronc de 10, même version | hache en pierre | 40,6 s | 10 ramassées, 4 marches de recherche (11 s) |
+| 2 × 2, version corrigée | hache en fer | 72,6 s et 89,8 s | 48 ramassées ; 1 et 6 marches de recherche (2,7 s et 18,9 s) |
+| Tronc de 10, version corrigée | hache en pierre | 29,7 s, 29,3 s, 28,3 s et 28,5 s | 10 ramassées, aucune recherche |
 
-Trois défauts corrigés : la lecture adoptée était refusée par le moteur à chaque pas (champs repris antérieurs à l'observation ; `ScreenObservation.carried_since`) ; le gain se compare à l'inventaire d'avant le premier cassage, même si un menu a été lu depuis ; une ligne de bloc visé masquée pendant une visée est relue sans entrée (`_observe_target`). Le deuxième et le troisième correctif ne sont **pas rejoués en jeu** ; la cause du masquage n'est pas établie (bulle probable).
+Corrections de la dernière version, rejouées en jeu : la dernière colonne de l'écran, que le fond de F3 ne couvre pas, est ignorée (le halo du soleil y a la couleur du texte et rendait la ligne du bloc visé illisible : c'était la cause du masquage) ; l'attente avant de lire la barre compte le temps réel depuis la dernière chute ; l'arrivée d'une marche n'est plus lue deux fois ; un bloc visé lointain que l'arrondi des angles place à côté du rayon prouve quand même que les 8 premiers blocs sont vides (`TerrainMap.near_ray`, balayages seulement).
+
+**Objectifs non atteints** : 68 s pour le 2 × 2 (72,6 s au mieux) et 27 s pour le tronc (28,3 s au mieux, hache en pierre). Le cassage du 2 × 2 prend 45 s à lui seul. La durée varie surtout avec les bûches qui roulent : chaque marche de recherche coûte 2 à 4 s. Un balayage du sol avant la deuxième marche, pour marcher debout, a été essayé trois fois (75,5 s, 87,4 s et 35,6 s) puis retiré : il coûtait 1,5 à 2,8 s et seules 3 marches sur 7 se faisaient ensuite debout.
+
+Trois défauts corrigés avant cela : la lecture adoptée était refusée par le moteur à chaque pas (champs repris antérieurs à l'observation ; `ScreenObservation.carried_since`) ; le gain se compare à l'inventaire d'avant le premier cassage, même si un menu a été lu depuis ; une ligne de bloc visé masquée pendant une visée est relue sans entrée (`_observe_target`). Tous trois ont été rejoués en jeu ensuite.
 
 Seconde accélération du 2026-12-19, essayée en partie (tableau ci-dessus) :
 

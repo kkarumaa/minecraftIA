@@ -40,6 +40,8 @@ STANDING_EYE = 1.62  # hauteur des yeux debout (accroupi : 1,27), comme ``screen
 PLAYER_HEIGHT = 1.8
 PLAYER_HALF_WIDTH = 0.3
 PROBE_RANGE = 20.0  # portée du bloc visé de F3, confirmée en jeu (10.85)
+FAR_MARGIN = 0.1  # bloc : écart admis entre le rayon et un bloc visé lointain (arrondi des angles, ``near_ray``)
+NEAR_RANGE = 8.0  # blocs : début d'un tel rayon, où l'arrondi ne déplace pas le regard de plus de 1 cm
 MIN_SEGMENT = 0.1  # longueur minimale du rayon dans une case pour la dire vide (arrondi des angles de F3 : 0,1°)
 ON_GROUND = 1e-3  # pieds à une hauteur entière : le joueur repose sur la case du dessous
 PARTIAL_STEP = 0.6  # hauteur franchie sans saut (constante vanilla) : lit 9/16, dalle 1/2, tapis 1/16
@@ -131,11 +133,11 @@ def direction(yaw, pitch):
     return (-math.sin(yaw_r) * math.cos(pitch_r), -math.sin(pitch_r), math.cos(yaw_r) * math.cos(pitch_r))
 
 
-def _box_entry(origin, ray, cell):
-    """Distance d'entrée du rayon dans la case ``cell`` (``None`` s'il ne la traverse pas)."""
+def _box_entry(origin, ray, cell, margin=0.0):
+    """Distance d'entrée du rayon dans la case ``cell``, élargie de ``margin`` (``None`` s'il ne la traverse pas)."""
     t_min, t_max = 0.0, math.inf
     for axis in range(3):
-        low, high = cell[axis], cell[axis] + 1
+        low, high = cell[axis] - margin, cell[axis] + 1 + margin
         if abs(ray[axis]) < 1e-12:
             if not low <= origin[axis] <= high:
                 return None
@@ -260,6 +262,17 @@ class TerrainMap:
         """Regard **prouvé sans bloc visé** : les cases traversées jusqu'à la portée de F3 sont vides."""
         return {cell: self.observe(cell, EMPTY, None, at, "probe")
                 for cell, length in traversed(eye, direction(yaw, pitch), PROBE_RANGE) if length >= MIN_SEGMENT}
+
+    def near_ray(self, eye, yaw, pitch, hit, at):
+        """Bloc visé **lointain** que ``probe`` refuse parce que l'arrondi des angles fait passer le rayon à côté (sol
+        rasant) : le début du rayon, jusqu'à ``NEAR_RANGE`` et un bloc au moins avant lui, est tout de même vide. Le
+        bloc visé n'est pas appris. ``{}`` s'il est proche ou à plus de ``FAR_MARGIN`` du rayon."""
+        ray = direction(yaw, pitch)
+        entry = _box_entry(eye, ray, _key(hit), FAR_MARGIN)
+        if entry is None or entry < NEAR_RANGE + 1:
+            return {}
+        return {cell: self.observe(cell, EMPTY, None, at, "probe")
+                for cell, length in traversed(eye, ray, NEAR_RANGE) if length >= MIN_SEGMENT}
 
     def record(self, reading, at, *, eye_height=STANDING_EYE):
         """Intègre une lecture (``TrackReading`` de la lecture réduite, ou tout objet aux mêmes champs) : la position

@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Récolte accélérée rejouée en jeu
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`d1d949d`), accord du joueur (« fais le toi même »).
+- **Objectif de la session** — Abandonner l'attente `pb-121439#15`, rejouer les deux arbres, corriger les pertes vues.
+- **Réalisé** — Attente abandonnée sur ordre du joueur. Corrigés : halo du soleil lu comme du texte (`screen_f3._plan_row`), attente comptée en temps réel (`collect_run._wait`), double lecture à l'arrivée (`screen_walk`), rayon lointain (`TerrainMap.near_ray`). Un balayage du sol avant la deuxième marche a été essayé et retiré, sans gain. Protocole et configuration inchangés. Mesures : [monde-recolter.md](../monde-recolter.md).
+- **Vérifications** — **Minecraft 1.20.6 vanilla, solo, monde plat de qualification** : 2 × 2 de 48 bûches, hache en fer, 72,6 s et 89,8 s ; tronc de 10, hache en pierre, 28,3 à 29,7 s (quatre essais) ; tout ramassé, piliers retirés. Simulation : ruff propre, pytest 7089 tests (0 échec, 2 ignorés), compileall OK, pip check OK. Monde restauré, identique à la référence.
+- **Décisions** — Aucune nouvelle.
+- **Non terminé / blocages** — Objectifs de 68 s et 27 s non atteints. Arbres naturels, pente et serveur à qualifier.
+- **Passation** — Piste à décider par le joueur : tourner le regard bouton d'attaque encore tenu, pendant les 5 ticks d'attente du jeu (environ 5 s de moins sur le 2 × 2, 1 s sur le tronc, estimation) ; cela assouplit la règle « relâcher avant l'entrée suivante ».
+
 ## 2026-12-19 — Essais en jeu de la récolte accélérée (inachevés)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`693fa6a`), accord du joueur (« Lancer l'essai »).

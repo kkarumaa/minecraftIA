@@ -49,7 +49,8 @@ class ScreenWalker:
         self.pace = pace  # s minimal entre deux lectures (plafond de cadence) ; 0 : aussi vite que possible
 
     def _final_position(self):
-        read = self.tracker.observer.observe_report()
+        # trame prise après le relâchement : la même lecture confirme ensuite le pas au moteur (``proof_after``)
+        read = self.tracker.observer.observe_report(not_before=getattr(self.inputs, "last_input_end", None) or 0.0)
         position = read.f3.position
         return tuple(position.value) if position.ok else None
 

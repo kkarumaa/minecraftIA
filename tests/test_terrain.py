@@ -95,6 +95,25 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(terrain.take_changes(), {})
 
 
+class NearRayTests(unittest.TestCase):
+    def test_a_far_block_missed_by_the_rounding_still_clears_the_near_cells(self):
+        eye, ray = (0.5, 65.62, 0.5), (0.0, 4.9)  # sol rasant : le rayon y entre à 18,9 blocs
+        along = 1.62 / math.sin(math.radians(4.9)) * math.cos(math.radians(4.9))
+        hit = (0, 63, math.floor(0.5 + along) - 1)  # un bloc plus près que le rayon calculé
+        terrain = TerrainMap()
+        with self.assertRaises(Uncertain):
+            terrain.probe(eye, *ray, hit, "minecraft:grass_block", 1.0)
+        learned = terrain.near_ray(eye, *ray, hit, 1.0)
+        self.assertIn((0, 65, 5), learned)
+        self.assertEqual(max(cell[2] for cell in learned), 8)
+        self.assertIsNone(terrain.get(hit))
+
+    def test_a_near_block_or_one_off_the_ray_teaches_nothing(self):
+        terrain, eye = TerrainMap(), (0.5, 65.62, 0.5)
+        self.assertEqual(terrain.near_ray(eye, 0.0, 0.0, (0, 65, 5), 1.0), {})
+        self.assertEqual(terrain.near_ray(eye, 0.0, 0.0, (2, 65, 15), 1.0), {})
+
+
 class WalkTests(unittest.TestCase):
     def test_walking_on_a_whole_height_proves_floor_and_body(self):
         terrain = TerrainMap()

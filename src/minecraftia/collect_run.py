@@ -370,8 +370,10 @@ class CollectRun(GoalRun):
             if self._quick_series():
                 delay = min(delay, QUICK_DELAY)  # la barre se relit : seul le délai de ramassage du jeu compte
             seconds = max(min(MIN_PICKUP_SETTLE, delay), delay - spent)
-            if self._quick_series() and self.waited < delay:
-                seconds = min(seconds, HOTBAR_SLICE)  # la barre se relit sans menu : tranches courtes
+            if self._quick_series() and self.waited < delay and spent < delay:
+                # La barre se relit sans menu : tranches courtes, jusqu'au délai du jeu **depuis la dernière chute** (le
+                # temps des lectures compte).
+                seconds = min(seconds, HOTBAR_SLICE)
                 again = True
         else:
             seconds = min(POLL_SLICE, left)
