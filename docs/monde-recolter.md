@@ -166,15 +166,28 @@ Première accélération du 2026-12-19, **en simulation seulement** (durées est
 
 518 arbres sur 528 coupés en entier ; aucun pilier laissé, aucun bloc porteur cassé. Coût estimé sur les arbres déjà mesurés : 0 à 0,7 s, jusqu'à 3,6 s pour un sapin de 12.
 
-**Premiers essais en jeu (2026-12-19, 1.20.6 vanilla, solo, arbres générés par `/place feature` sur plat, hache en fer)** :
+**Essais en jeu (2026-12-19, 1.20.6 vanilla, solo, arbres générés par `/place feature`, hache en fer)**. Bûches restantes et ramassées comptées par le jeu après chaque essai.
 
-| Arbre | Résultat |
-| --- | --- |
-| Chêne de 5 bûches | 12,9 s, tout coupé et ramassé |
-| Bouleau de 6 bûches | tout coupé et ramassé, mais arrêt `observation_unavailable` à la fin |
-| Bouleau de 7 bûches | arrêt `effect_unverified` à la sixième, coupée et ramassée ; une bûche laissée |
+| Arbre | Sol | Durée | Coupées / ramassées | Laissées |
+| --- | --- | --- | --- | --- |
+| Chêne | plat | 12,9 s | 5 / 5 | 0 |
+| Bouleau | plat | 24,3 s | 5 / 5 | 0 |
+| Grand chêne | plat | 15,9 s | 4 / 4 | 0 |
+| Sapin de 8 (avant correction) | plat | 41,2 s | 7 / 7 | **1** |
+| Sapins de 6 et 7 (six, après correction) | plat | 14,3 à 18,2 s | 40 / 40 | 0 |
+| Acacia | plat | 27,4 s | 8 / 8 | 0 |
+| Chêne noir | plat | 72,9 s | 34 / 34 | 0 |
+| Chêne | montant, travers | 20,9 s, 18,1 s | 6 / 6 chacun | 0 |
+| Bouleau | montant | 20,6 s | 6 / 6 | 0 |
+| Sapin | travers | 24,0 s | 6 / 6 | 0 |
 
-Cause des deux arrêts : regard vers le ciel, le halo du soleil touche la **première** colonne de l'écran, que le fond de F3 ne couvre pas, et rend la ligne d'orientation illisible. La colonne est maintenant ignorée, comme la dernière. Pas encore rejoué en jeu.
+Défauts trouvés :
+
+- **Halo du soleil dans la première colonne de l'écran** (deux bouleaux arrêtés) : le fond de F3 ne la couvre pas et la ligne d'orientation devenait illisible. Colonne ignorée, comme la dernière.
+- **Sommet d'un sapin de 8 laissé en place sans être signalé** : la case a été écartée par la distance d'une feuille. Cause probable, non prouvée : une feuille à distance 7 écartait tout à 4 pas, alors que le feuillage d'un sapin est troué entre ses étages. La case au-dessus d'une bûche coupée n'est plus écartée au-delà de 2 pas. Le cas d'un sapin de 8 n'est pas retombé depuis, et la simulation ne le reproduit pas.
+- **Non corrigé** : un départ refusé une fois sur dix-neuf (`observation_unavailable`, main illisible, aucune entrée envoyée) ; il a suffi de rejouer.
+
+Le temps perdu vient surtout du ramassage des bûches roulées sous le feuillage (10 s pour le bouleau sur plat, 24 s pour le chêne noir).
 
 Limites connues : une bûche isolée derrière une feuille qui n'annonce aucune bûche (distance 7), ou une branche haute cachée par une feuille qu'une autre bûche explique, peut rester sans être signalée ; racines de palétuvier non gérées.
 

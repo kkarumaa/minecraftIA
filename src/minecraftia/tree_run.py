@@ -20,7 +20,7 @@ import math
 from .block_break import permits
 from .collect_drops import in_column
 from .engine import MAX_SCAN_CELLS, WALK_ZONE_MARGIN
-from .foliage import NO_LOG, rules_out, steps_between
+from .foliage import NEAR_RADIUS, NO_LOG, NO_LOG_RADIUS, rules_out, steps_between
 from .goals import _Stop
 from .harvest import (
     DEFAULT_REACH,
@@ -319,18 +319,21 @@ class TreeRun(HarvestRun):
                 and bool(offered()))
 
     def _ruled_out(self, block):
-        """Vrai si une feuille déjà lue montre qu'aucune bûche ne peut être en ``block`` (``foliage.rules_out``)."""
+        """Vrai si une feuille déjà lue montre qu'aucune bûche ne peut être en ``block`` (``foliage.rules_out``).
+        Suite du tronc (au-dessus d'une bûche coupée) : preuve exacte seulement. Essai du 2026-12-19 : le sommet d'un
+        sapin, écarté par la distance d'une feuille, restait en place sans être signalé."""
         read = getattr(self.env, "leaf_distance", None)
         if not callable(read):
             return False
         x, y, z = block
+        radius = NEAR_RADIUS if (x, y - 1, z) in self.series.broken else NO_LOG_RADIUS
         for dx in range(-4, 5):
             for dy in range(-4 + abs(dx), 5 - abs(dx)):
                 rest = 4 - abs(dx) - abs(dy)
                 for dz in range(-rest, rest + 1):
                     leaf = (x + dx, y + dy, z + dz)
                     found = read(leaf)
-                    if found is not None and rules_out(found[0], leaf, block, self._no_leaf):
+                    if found is not None and rules_out(found[0], leaf, block, self._no_leaf, radius=radius):
                         return True
         return False
 

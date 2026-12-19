@@ -406,6 +406,19 @@ class RulesTests(unittest.TestCase):
                 parse_harvest_goal(wrong, config)
         self.assertGreater(announce_harvest(parse_harvest_goal(goal, config))["deadline_seconds"], 0)
 
+    def test_a_detached_layer_never_rules_out_the_rest_of_the_trunk(self):
+        """Feuillage troué (étages d'un sapin) : une feuille à distance 7, trois pas plus loin, n'écarte pas la case
+        au-dessus d'une bûche coupée ; elle écarte encore une case de côté, et une feuille en contact prouve tout."""
+        x, y, z = BASE
+        top, side, far = (x, y + 3, z), (x + 1, y + 3, z), (x, y + 2, z + 2)
+        read, seen = {far: (7, 0.0)}, {(x, y + 2, z + 1): LEAVES, (x, y + 3, z + 2): LEAVES}
+        run = SimpleNamespace(env=SimpleNamespace(leaf_distance=read.get), _no_leaf=lambda cell: cell not in seen,
+                              series=SimpleNamespace(broken=[(x, y + 2, z)]))
+        self.assertFalse(TreeRun._ruled_out(run, top))
+        self.assertTrue(TreeRun._ruled_out(run, side))
+        read[(x, y + 3, z + 1)] = (7, 0.0)
+        self.assertTrue(TreeRun._ruled_out(run, top))
+
     def test_only_leaves_and_vines_are_soft(self):
         self.assertTrue(is_soft("mod:maple_leaves") and is_soft("minecraft:vine"))
         self.assertFalse(is_soft(STONE) or is_soft(None) or is_soft("minecraft:bee_nest"))

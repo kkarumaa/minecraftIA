@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-19 — Arbres naturels et pentes : essais en jeu terminés
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`30b9ef9`), accord du joueur (« Abandonner et reprendre »).
+- **Objectif de la session** — Finir les essais interrompus : bouleau, autres espèces, pentes.
+- **Réalisé** — Requête en attente abandonnée sur ordre du joueur. Seize essais : quinze arbres annoncés réussis, dont un sapin avec une bûche laissée sans être signalée, et un départ refusé sans aucune entrée. Corrigé : la case au-dessus d'une bûche coupée n'est plus écartée par une feuille à plus de deux pas (`foliage.rules_out`, `tree_run._ruled_out`).
+- **Vérifications** — Minecraft 1.20.6 vanilla, solo : tableau dans [monde-recolter.md](../monde-recolter.md#arbres-naturels-et-pentes) ; six sapins complets après la correction. Simulation : 11 bûches laissées sur 11 984, comme avant ; ruff propre, pytest 7208 tests (0 échec, 2 ignorés), compileall OK, pip check OK.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Cause du sapin probable, non prouvée : aucun sapin de 8 bûches n'est retombé et la simulation ne reproduit pas le cas. Départ refusé une fois (main illisible), non étudié. Géants, jungle, cerisier, chêne des marais et acacia en pente non joués en jeu ; serveurs non essayés.
+- **Passation** — Monde de qualification restauré (identique), Minecraft fermé. Piste de vitesse : le ramassage des bûches roulées sous le feuillage.
+
 ## 2026-12-19 — Arbres naturels : premiers essais en jeu (en cours)
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`704d3cd`), accord du joueur (« Lancer l'essai »).
