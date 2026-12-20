@@ -178,22 +178,57 @@ def fancy_oak(g):
 
 
 def cherry(g):
-    height = 7 + g.rand(2)
-    g.straight(height)
-    ends = [(g.x, g.y + height, g.z)]
+    """Une à trois têtes : le tronc s'arrête à la branche la plus haute, sauf s'il porte la troisième (essai en jeu du
+    2026-12-19 : tronc de 4, branche de 6)."""
+    height, heads = 7 + g.rand(2), 1 + g.rand(3)
+    first, second = height - 5 + g.rand(2), height - 5 + g.rand(2)
+    second += second >= first
+    top = height if heads == 3 else max(first, second) + 1 if heads == 2 else first + 1
+    g.straight(top)
+    ends = [(g.x, g.y + top, g.z)] if heads == 3 else []
     side = g.rand(4)
-    for dx, dz in (SIDES[side], SIDES[side ^ 1])[:1 + g.rand(2)]:
-        low, out = height - 4 + g.rand(2), 2 + g.rand(3)
-        x, z = g.x, g.z
-        for _ in range(out):
-            x, z = x + dx, z + dz
-            g.log(x, g.y + low, z)
-        for dy in range(low, height - 1 + g.rand(2)):
-            g.log(x, g.y + dy, z)
-            ends.append((x, g.y + dy + 1, z))
+    for (dx, dz), low in ((SIDES[side], first), (SIDES[side ^ 1], second))[:min(heads, 2)]:
+        end = height - 2 + g.rand(2)
+        long = low < top - 1 or end < low
+        out, x, y, z = 2 + g.rand(3) + long, g.x, g.y + low, g.z
+        for _ in range(2 if long else 1):
+            x, z, out = x + dx, z + dz, out - 1
+            g.log(x, y, z)
+        while out > 0 or y != g.y + end:
+            rise = abs(g.y + end - y)
+            if g.rng.random() < rise / (rise + out):
+                y += 1 if y < g.y + end else -1
+            else:
+                x, z, out = x + dx, z + dz, out - 1
+            g.log(x, y, z)
+        ends.append((x, y + 1, z))
+    cherry_crown(g, ends)
+
+
+def cherry_crown(g, ends):
     for x, y, z in ends:
-        for dy, r in ((-1, 3), (0, 3), (1, 2), (2, 1)):
-            g.row(x, y + dy, z, r, lambda a, b, r=r: a == r and b == r)
+        for dy, r in ((2, 1), (1, 2), (0, 3), (-1, 3), (-2, 2)):
+            def skip(a, b, r=r, dy=dy):
+                if dy == -1 and r in (a, b) and g.rand(4) == 0:
+                    return True
+                corner = a == r and b == r
+                return corner or a + b > 2 * r - 2 and g.rand(2) == 0 if r > 2 else corner and g.rand(2) == 0
+            g.row(x, y + dy, z, r, skip)
+            if dy < 0:  # feuilles qui pendent sous les bords
+                for a, b in [(a, b) for a in range(-r, r + 1) for b in range(-r, r + 1) if r in (abs(a), abs(b))]:
+                    if (x + a, y + dy, z + b) in g.blocks and g.rand(6) == 0:
+                        g.leaf(x + a, y + dy - 1, z + b)
+                        if g.rand(3) == 0:
+                            g.leaf(x + a, y + dy - 2, z + b)
+
+
+def played_cherry(seed):
+    """Les bûches du cerisier joué en jeu le 2026-12-19 (dix, une branche) ; feuillage au hasard."""
+    g = Grower(seed)
+    for dy, dz in ((0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (4, 1), (4, 2), (4, 3), (4, 4), (5, 4)):
+        g.log(g.x, g.y + dy, g.z + dz)
+    cherry_crown(g, [(g.x, g.y + 6, g.z + 4)])
+    return g.blocks
 
 
 def mega_jungle(g):
@@ -375,6 +410,9 @@ class NaturalEnv(PillarEnv):
         outcome = super().break_block(block, args)
         if args["block"] == VINE and outcome.status == "confirmed":
             del self.drops[before:]
+        for drop in self.drops:  # un objet posé sur le bloc cassé tombe plus bas
+            if not drop["taken"]:
+                drop["at"] = self.landing(drop["at"])
         return outcome
 
     def read_player(self, source):

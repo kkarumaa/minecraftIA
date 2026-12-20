@@ -14,7 +14,7 @@ from minecraftia.harvest_run import runner
 from minecraftia.loot import LootPlan
 from minecraftia.relief import GroundLooks, close_by, ground_cell, standing_place
 from minecraftia.terrain import TerrainMap
-from natural_trees import GROUNDS, SPECIES, NaturalEnv, grow
+from natural_trees import GROUNDS, SPECIES, NaturalEnv, grow, played_cherry
 from test_harvest_run import LEAVES, LOG
 from test_tree_run import BASE
 
@@ -140,7 +140,63 @@ class ReliefTests(unittest.TestCase):
         self.assertFalse(near((1.5, 65, 2.5)))
 
 
+class BranchTests(unittest.TestCase):
+    """Cerisiers : le tronc s'arrête à la branche, longue et tombante (forme de l'arbre joué le 2026-12-19)."""
+
+    def test_a_log_hidden_behind_a_leaf_is_taken_back_once_read(self):
+        for seed in (21, 42):  # bûches d'abord écartées par la distance d'une feuille, puis lues
+            with self.subTest(seed=seed):
+                env, report = cut("cherry", seed, "flat")
+                self.assertEqual((report.status, env.logs_left()), ("succeeded", []), report.evidence)
+
+    def test_the_end_of_a_branch_above_a_cut_log_calls_for_a_pillar(self):
+        for seed in (35, 52):  # case du dessus regardée avant la coupe, restée cachée
+            with self.subTest(seed=seed):
+                env, report = cut("cherry", seed, "flat")
+                self.assertEqual((report.status, env.logs_left()), ("succeeded", []), report.evidence)
+
+    def test_the_player_does_not_go_back_where_it_has_already_been(self):
+        moves = 0
+        for seed in range(20):
+            env, report = cut("cherry", seed, "flat")
+            self.assertEqual(report.status, "succeeded", report.evidence)
+            last = max(i for i, (name, args) in enumerate(env.log) if name == "break_block" and args["block"] == LOG)
+            moves += sum(name in ("walk_segment", "step_segment") for name, _ in env.log[last:])
+        self.assertLessEqual(moves, 60)  # 73 avant
+
+
+    def test_the_played_cherry_needs_few_moves(self):
+        for seed, most in ((0, 2), (35, 10)):  # 35 : 20 déplacements et deux bûches laissées avant
+            env = NaturalEnv(played_cherry(seed), start=(0, 4))
+            goal = HarvestGoal(BASE, LOG, "tree", 160)
+            report = runner(goal)(goal, env).run()
+            self.assertEqual((report.status, env.logs_left()), ("succeeded", []), report.evidence)
+            self.assertLessEqual(sum(name in ("walk_segment", "step_segment") for name, _ in env.log), most)
+
+
 class LootTests(unittest.TestCase):
+    def test_an_item_dropped_where_the_player_passed_later_is_already_taken(self):
+        blocks, trail = [(0, 64, 0), (6, 64, 0)], [(0.0, (6.5, 0.5), 64.0), (5.0, (0.5, 0.5), 64.0)]
+        plan = LootPlan(blocks, 64, trail=trail, times=[1.0, 2.0])
+        self.assertEqual({x for x, _ in plan.places()} & {-1, 0, 1}, set())
+        early = LootPlan(blocks, 64, trail=trail, times=[4.5, 4.5])  # pas encore ramassable au passage
+        self.assertTrue({x for x, _ in early.places()} >= {0, 6})
+
+    def test_an_item_kept_up_by_a_leaf_is_not_searched_on_the_ground(self):
+        plan = LootPlan([(0, 70, 0)], 64, perched=lambda column, y: True)
+        self.assertEqual(plan.places(), [])
+        self.assertIsNone(plan.next((5.5, 64.0, 0.5), 1, lambda c: True))
+
+    def test_uneven_ground_is_known_before_it_is_walked(self):
+        looks, terrain = GroundLooks(), TerrainMap()
+        columns = [(1, 0), (2, 0)]
+        self.assertFalse(looks.uneven(terrain, columns, 65))  # rien de connu : aucun regard
+        column(terrain, 1, 0, 64)
+        self.assertFalse(looks.uneven(terrain, columns, 65))
+        self.assertEqual(looks.around(terrain, (0.5, 65.0, 0.5), columns), [(2, 64, 0)])
+        column(terrain, 2, 0, 63)
+        self.assertTrue(looks.uneven(terrain, columns, 65))
+
     def test_an_item_one_block_lower_is_not_taken_from_above(self):
         levels = {(0, 0): 64}
         plan = LootPlan([(0, 64, 0)], 64, lambda c: levels.get(tuple(c), 65))

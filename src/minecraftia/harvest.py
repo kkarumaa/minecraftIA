@@ -265,6 +265,13 @@ class HarvestPlan:
         if hidden is not None:  # le bloc gênant est cassé : le candidat masqué redevient visable
             self.frontier.append(hidden[0])
 
+    def reopen(self, reason, keep):
+        """Candidats clos par ``reason`` (une déduction) que ``keep(bloc)`` dément : ils redeviennent visables."""
+        wrong = [entry for entry in self.closed if entry["reason"] == reason and keep(tuple(entry["block"]))]
+        for entry in wrong:
+            self.closed.remove(entry)
+            self.frontier.append(tuple(entry["block"]))
+
     def end(self, reason):
         if self.ended is None:
             self.ended = reason

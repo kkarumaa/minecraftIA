@@ -40,7 +40,7 @@ from .collect_drops import (
     room_for,
     search_columns,
 )
-from .engine import WALK_ZONE_MARGIN, Stopped
+from .engine import MAX_SCAN_CELLS, WALK_ZONE_MARGIN, Stopped
 from .goals import (
     ACTION_SECONDS,
     ANNOUNCE_OVERHEAD,
@@ -56,6 +56,7 @@ from .state import Uncertain
 
 MAX_APPROACH_STEPS = 8  # pas d'approche au plus (``walk_segment`` ou ``step_segment``)
 MAX_AFTER_READS = 6  # lectures d'après au plus (barre, puis inventaire complet, puis reprises)
+MAX_AREA_LOOKS = 2  # balayages du sol au plus sous les chutes d'un arbre, terrain inégal
 MAX_SEARCH_TARGET_MOVES = 3  # déplacements au plus vers une même colonne voisine avant de l'abandonner
 QUICK_DELAY = 0.6  # s après la dernière chute : 10 ticks avant qu'un objet soit ramassable, et un peu de marge
 HOTBAR_SLICE = 0.15  # s entre deux lectures de la barre rapide quand elle peut conclure seule
@@ -115,6 +116,7 @@ class CollectRun(GoalRun):
         self.expected = None  # ``(objet, nombre)`` attendu d'une série : un gain moindre lance la recherche
         self.loot, self.since = None, None  # arbre : carte des chutes (``LootPlan``) ; heure de la dernière chute
         self.ground = None  # arbre : ``GroundLooks``, regards vers le sol quand un trajet est refusé (pente)
+        self.area_looks = 0  # balayages du sol sous les chutes
         self.hotbar_proof = False  # arbre : la barre seule conclut si elle montre tout le compte attendu
         self.veiled = False  # la barre montre une case remplie depuis le départ, mais illisible
         self.unveiled = False  # l'inventaire a été ouvert pour elle : une seule fois par but
@@ -309,7 +311,10 @@ class CollectRun(GoalRun):
         start = reading.position
         if start is None:
             raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
-        if self._arrived(start):
+        mapped = self.loot is not None and self.settings.search_moves > 0
+        if mapped:  # arbre : la carte des chutes choisit où aller, sans repasser par le pied du tronc
+            self.column = True
+        if mapped or self._arrived(start):
             self.arrival = pickup_column(start)
             self.phase = "wait"
             return
@@ -569,6 +574,8 @@ class CollectRun(GoalRun):
         if reading.position is None:
             raise _Stop("blocked", "observation_unavailable", detail="Position illisible.")
         feet = reading.position
+        if self._look_around(feet):
+            return
         if self.loot is not None:
             self.loot.visit((feet[0], feet[2]), feet[1])
         if self._target is not None and in_column(feet, self._block_of(self._target)):
@@ -630,11 +637,35 @@ class CollectRun(GoalRun):
         block = (column[0], self.goal.at[1], column[1])
         return block if self.ground is None else standing_place(self.env.terrain, *column, block[1]) or block
 
+    def _look_around(self, feet):
+        """Arbre, terrain inégal : connaître le sol sous les chutes avant d'y marcher. Un objet au fond d'un creux ne se
+        prend pas du bord ; sans cela la place serait crue visitée. Rien sur un sol plat."""
+        if (self.loot is None or self.ground is None or self.area_looks >= MAX_AREA_LOOKS
+                or not _offered(self.env, "scan_offered")):
+            return False
+        places = self.loot.places()
+        if not self.ground.uneven(self.env.terrain, places, self.goal.at[1]):
+            return False
+        cells = self.ground.around(self.env.terrain, feet, places)
+        if not cells:
+            return False
+        self.area_looks += 1
+        try:
+            self.act("scan_area", {"targets": [list(cell) for cell in cells]})
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                return False
+            raise
+        return True
+
     def _look_down(self, feet, place):
         """Arbre, trajet refusé : regarde le sol inconnu jusqu'à ``place`` ; vrai si le trajet est à réessayer."""
         if self.ground is None or feet is None or not _offered(self.env, "scan_offered"):
             return False
         cells = self.ground.cells(self.env.terrain, feet, place)
+        if cells and self.loot is not None:  # tout l'endroit des chutes dans le même balayage
+            around = self.ground.around(self.env.terrain, feet, self.loot.places())
+            cells = list(dict.fromkeys([*cells, *around]))[:MAX_SCAN_CELLS]
         if not cells:
             return False
         try:

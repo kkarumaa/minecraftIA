@@ -405,6 +405,15 @@ class HarvestRun(GoalRun):
             entry.get("drop") == "expected" for entry in self.breaks if entry.get("status") == "broken")
         return (self.goal.block, len(self.series.broken)) if sure else None
 
+    def _perched(self, column, height):
+        """Un bloc plein connu, posé sur du vide ou de l'inconnu, est resté entre le sol et ``height`` (feuille)."""
+        terrain, level = getattr(self.env, "terrain", None), round(self._feet().position[1])
+        for y in range(level + 3, height) if terrain is not None else ():
+            cell = terrain.get((column[0], y, column[1]))
+            if cell is not None and cell.state == "solid" and cell.contradictions == 0:
+                return True
+        return False
+
     def _collect(self):
         """Fin de la série : rien de cassé, ou pas de ramassage, conclut ; sinon le ramassage, un pas par ``advance``.
         D'abord un ramassage **non final** (approche, attente, indice par la barre, aucun menu, aucune preuve) par
@@ -432,7 +441,9 @@ class HarvestRun(GoalRun):
                 self.collector.expected = self._expected()
                 self.collector.hotbar_proof = self.goal.shape == "tree"
                 if self.collector.hotbar_proof and self.collector.expected is not None:
-                    self.collector.loot = LootPlan(series.broken, at[1], lambda c: self.collector._block_of(c)[1])
+                    self.collector.loot = LootPlan(series.broken, at[1], lambda c: self.collector._block_of(c)[1],
+                                                   self._perched, trail=getattr(self, "trail", ()),
+                                                   times=getattr(self, "broken_at", ()))
                     self.collector.since = self._last_drop()
         report = self.collector.step()
         self.actions = self.series_actions + self.collector.actions

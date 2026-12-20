@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-20 — Moins de déplacements autour des arbres à branches
+
+- **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`ac71d2a`), accord du joueur (« Réduire les déplacements »).
+- **Objectif de la session** — Réduire les marches, plus gros poste du cerisier joué (10,3 s sur 30,1 s).
+- **Réalisé** — Cerisier simulé redessiné d'après l'arbre joué. Ramassage qui tient compte du chemin déjà parcouru (`loot.py`), sol inégal balayé avant d'y marcher (`relief.py`, `collect_run.py`), places mieux choisies et deux causes de bûches laissées corrigées (`tree_run.py`, `harvest.py`).
+- **Vérifications** — Simulation seulement : 528 arbres, déplacements 3 799 → 3 260, autant de bûches ; détail dans [monde-recolter.md](../monde-recolter.md#arbres-naturels-et-pentes). Les nouveaux tests échouent sur l'ancien code. ruff propre, pytest 7233 tests (0 échec, 2 ignorés), compileall OK, pip check OK.
+- **Décisions** — `WORTH` laissé à 0,15 : chercher moins ferait perdre des bûches.
+- **Non terminé / blocages** — Rien de gagné avant la dernière coupe. La simulation ne reproduit pas les 5 marches du cerisier joué (2 avant comme après) : gain non prouvé sur cet arbre, à mesurer en jeu.
+- **Passation** — Avec l'accord du joueur : rejouer un cerisier sur la copie du monde de qualification.
+
 ## 2026-12-19 — Jungle et cerisier joués en jeu, ramassage confirmé
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`339859c`), accord du joueur (« Lancer l'essai »).

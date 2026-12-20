@@ -73,7 +73,7 @@ class GroundLooks:
     """Balayages du sol d'un but : jamais deux fois la même case depuis la même place, ``limit`` balayages au plus."""
 
     def __init__(self, limit=MAX_GROUND_LOOKS):
-        self.left, self.seen = limit, set()
+        self.limit, self.left, self.seen = limit, limit, set()
 
     def cells(self, terrain, feet, place):
         """Cases à regarder autour du trajet des pieds vers ``place`` (les plus proches d'abord) ; vide : rien à
@@ -102,6 +102,26 @@ class GroundLooks:
         if chosen:
             self.left -= 1
             self.seen.update((cell, here) for cell in chosen)
+        return chosen
+
+    def uneven(self, terrain, columns, level):
+        """Vrai si un trajet a déjà été refusé, ou si un sol connu de ces colonnes n'est pas à ``level``."""
+        return self.left < self.limit or any(
+            _state(terrain, (x, level, z)) == SOLID or _state(terrain, (x, level - 1, z)) == EMPTY for x, z in columns)
+
+    def around(self, terrain, feet, columns):
+        """Cases de sol à regarder pour connaître toutes ces colonnes d'un coup, les plus proches d'abord : après un
+        trajet refusé, mieux vaut un balayage de l'endroit que découvrir la pente colonne par colonne."""
+        here, found = (math.floor(feet[0]), round(feet[1]), math.floor(feet[2])), []
+        for x, z in columns:
+            if (x, z) == (here[0], here[2]):
+                continue
+            place = standing_place(terrain, x, z, here[1])
+            cell = ground_cell(terrain, x, z, here[1] if place is None else place[1])
+            if cell is not None and (cell, here) not in self.seen:
+                found.append((math.hypot(x + 0.5 - feet[0], z + 0.5 - feet[2]), cell))
+        chosen = [cell for _, cell in sorted(found)[:CELLS]]
+        self.seen.update((cell, here) for cell in chosen)
         return chosen
 
 

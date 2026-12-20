@@ -164,7 +164,7 @@ Première accélération du 2026-12-19, **en simulation seulement** (durées est
 | Pente raide (1 bloc par bloc) | 2 / 2996 | 61 |
 | Bosses et creux d'un bloc | 4 / 2996 | 71 |
 
-518 arbres sur 528 coupés en entier ; aucun pilier laissé, aucun bloc porteur cassé. Coût estimé sur les arbres déjà mesurés : 0 à 0,7 s, jusqu'à 3,6 s pour un sapin de 12.
+518 arbres sur 528 coupés en entier ; aucun pilier laissé, aucun bloc porteur cassé. (Tableau avant le cerisier redessiné et les déplacements réduits, voir plus bas.) Coût estimé sur les arbres déjà mesurés : 0 à 0,7 s, jusqu'à 3,6 s pour un sapin de 12.
 
 **Essais en jeu (2026-12-19, 1.20.6 vanilla, solo, arbres générés par `/place feature`, hache en fer)**. Bûches restantes et ramassées comptées par le jeu après chaque essai.
 
@@ -190,6 +190,23 @@ Défauts trouvés :
 - **Non corrigé** : un départ refusé une fois sur dix-neuf (`observation_unavailable`, main illisible, aucune entrée envoyée) ; il a suffi de rejouer.
 
 **Temps perdu au ramassage** (12 s pour le bouleau sur plat, 23 s pour le sapin de 8, 26 s pour le chêne noir) : aucune bûche ne manquait. La barre rapide ne reconnaît un objet que si son dessin a été appris dans l'inventaire ouvert ; la première bûche d'une espèce y est donc illisible, et le moteur cherchait des bûches déjà ramassées. Désormais, quand une case vide au départ est occupée mais illisible, l'inventaire est ouvert **avant toute marche**, une seule fois par récolte : il tranche, et le dessin est appris pour la suite. S'il manque vraiment des bûches, la recherche part du compte exact. Simulation (528 arbres, espèce jamais vue) : déplacements après la dernière coupe de 7 396 à 2 246 (2 206 quand l'espèce est connue), autant de bûches ramassées. En jeu, sur `339859c` : le cerisier est arrivé au ramassage avec une case illisible ; un déplacement (2,1 s), puis l'inventaire ouvert (1,8 s), 10 bûches comptées, aucune recherche, soit 3,9 s. Les bûches de la jungle étaient déjà lisibles à la fin de la coupe : aucune attente, mais cet arbre n'éprouve pas la correction.
+
+**Déplacements réduits (2026-12-20, en simulation seulement).** Le cerisier simulé a d'abord été redessiné d'après l'arbre joué : le tronc s'arrête à la branche, longue et tombante. Puis :
+
+- **Ramassage** (`loot.LootPlan`) : le chemin parcouru pendant la coupe compte (`trail`), donc aucun retour où tout est déjà pris, ni au pied du tronc par principe ; un objet retenu par une feuille connue n'est pas cherché au sol.
+- **Terrain inégal** (`relief.GroundLooks.around`) : le sol sous les chutes est balayé (2 balayages au plus) avant d'y marcher. Sur sol plat, rien de plus.
+- **Choix de la place** (`tree_run._choose_stand`) : les bûches lues, puis la suite probable du bois, depuis une place d'où la carte ne montre pas d'obstacle ; après 2 places sans nouvelle bûche, plus de marche pour une case quelconque.
+- **Bûches laissées** : une bûche écartée par la distance d'une feuille, puis lue, redevient visable (`HarvestPlan.reopen`) ; le bout d'une branche au-dessus d'une bûche coupée, resté caché, demande un pilier.
+
+| Simulation | Avant | Après |
+| --- | --- | --- |
+| Déplacements, 528 arbres | 3 799 | 3 260 |
+| dont après la dernière coupe | 2 260 | 1 714 |
+| Distance, 528 arbres | 5 992 blocs | 5 326 blocs |
+| Bûches ramassées / laissées debout, sur 12 092 | 11 807 / 16 | 11 832 / 15 |
+| Balayages, 528 arbres | 4 769 | 4 878 |
+
+Avant la dernière coupe, rien de gagné (1 539 puis 1 546 déplacements). Les bûches du cerisier joué, avec 40 feuillages au hasard : 2 déplacements dans 39 cas, avant comme après ; le dernier cas passe de 20 à 9, sans bûche laissée. L'essai en jeu en comptait 5 : la simulation ne reproduit pas ces 3 marches de plus, et rien ne prouve encore un gain sur cet arbre. `WORTH` à 0,25 retirerait encore environ un cinquième des déplacements de ramassage, pour 46 bûches de moins sur 7 332 : non retenu.
 
 Limites connues : une bûche isolée derrière une feuille qui n'annonce aucune bûche (distance 7), ou une branche haute cachée par une feuille qu'une autre bûche explique, peut rester sans être signalée ; racines de palétuvier non gérées.
 
