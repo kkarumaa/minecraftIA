@@ -18,7 +18,18 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< e7f7de3663c6727ad73b7665b40263b400e19b80
+## 2026-12-24 — Eau et bateaux, tâche C6 : bateau fabriqué en trajet, bateau à coffre repris
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Fabriquer un bateau quand il ferait gagner du temps (BAT-11), reprendre un bateau à coffre lu vide (BAT-08), compter les regards de C5 dans le choix du moyen (BUT-02).
+- **Réalisé** — `boat_build.py` (décision, but `craft` mené pendant le trajet) ; raccordements dans `travel.py` (`Pace`, `walk_to`), `travel_run.py`, `move_run.py`, `screen_goals.py`. Tests : `test_travel_workshop.py`, deux ajouts dans `test_travel_boat.py`. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
+- **Attendus de tests changés** — Le lac de `test_travel_boat.py` passe de 28 à 34 cases : avec les regards de C5, la nage l'emporte désormais à 28. Seules les places suivent, là et dans `test_screen_boat_chest.py` et `test_screen_boat_rider.py`.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Premier candidat repris** — `fb7e6c63` : 4 663 tests réussis, 2 échecs. Le lac élargi a révélé un défaut de B3 : un joueur assis qui brûle pouvait dépasser la berge la plus proche pour une autre du côté du but, car l'estimation du calcul visait le but. Corrigé dans `Crossing._sail`, avec un test de six places. Second échec : l'arrivée d'un test de C6 était à 65 colonnes de l'établi, hors du rayon de recherche ; elle est rapprochée d'une case.
+- **Décisions** — Seul `move_to` fabrique un bateau, une fois au plus par but. Un effet incertain arrête le but. Un bateau à coffre n'est pas suivi à la nage.
+- **Non terminé / blocages** — Le trajet n'ouvre pas l'inventaire : seuls les matériaux déjà lus comptent.
+- **Passation** — À mesurer d'abord en jeu : la durée d'un regard sur le bateau (`SURVEY_LOOK_SECONDS`). Elle décide du seuil entre nage et bateau.
+
 ## 2026-12-23 — Lave et eaux difficiles, tâche B5 : priorité rendue après un nouveau contact
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
@@ -40,19 +51,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Revue de `target_type`** — Pêche, combat, réaction au feu, passagers et navigation ne s'en servent pas. Bateau (`boat_sight`) et coffre de bateau : un bloc ordinaire y est bien permis, mais un bloc interactif hors stations (tonneau, coffre piégé, porte) n'y est **pas** reconnu.
 - **Non terminé / blocages** — Ce défaut de `boat_sight` est signalé et non corrigé : fichiers de C6. Le montage de `test_screen_boat.py` rend lui aussi un type que la vraie lecture ne donne pas.
 - **Passation** — Corriger `boat_sight` avec `aimed_block`. En jeu, mesurer la durée ajoutée avant l'appui par la lecture réduite et son étalonnage.
-=======
-## 2026-12-24 — Eau et bateaux, tâche C6 : bateau fabriqué en trajet, bateau à coffre repris
-
-- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
-- **Objectif de la session** — Fabriquer un bateau quand il ferait gagner du temps (BAT-11), reprendre un bateau à coffre lu vide (BAT-08), compter les regards de C5 dans le choix du moyen (BUT-02).
-- **Réalisé** — `boat_build.py` (décision, but `craft` mené pendant le trajet) ; raccordements dans `travel.py` (`Pace`, `walk_to`), `travel_run.py`, `move_run.py`, `screen_goals.py`. Tests : `test_travel_workshop.py`, deux ajouts dans `test_travel_boat.py`. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
-- **Attendus de tests changés** — Le lac de `test_travel_boat.py` passe de 28 à 34 cases : avec les regards de C5, la nage l'emporte désormais à 28. Seules les places suivent, là et dans `test_screen_boat_chest.py` et `test_screen_boat_rider.py`.
-- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
-- **Premier candidat repris** — `fb7e6c63` : 4 663 tests réussis, 2 échecs. Le lac élargi a révélé un défaut de B3 : un joueur assis qui brûle pouvait dépasser la berge la plus proche pour une autre du côté du but, car l'estimation du calcul visait le but. Corrigé dans `Crossing._sail`, avec un test de six places. Second échec : l'arrivée d'un test de C6 était à 65 colonnes de l'établi, hors du rayon de recherche ; elle est rapprochée d'une case.
-- **Décisions** — Seul `move_to` fabrique un bateau, une fois au plus par but. Un effet incertain arrête le but. Un bateau à coffre n'est pas suivi à la nage.
-- **Non terminé / blocages** — Le trajet n'ouvre pas l'inventaire : seuls les matériaux déjà lus comptent.
-- **Passation** — À mesurer d'abord en jeu : la durée d'un regard sur le bateau (`SURVEY_LOOK_SECONDS`). Elle décide du seuil entre nage et bateau.
->>>>>>> e5468cb60fae34a9d3848c04a8107ca73ea9a4e1
 
 ## 2026-12-23 — Eau et bateaux, tâche C2 : seau en trajet
 
