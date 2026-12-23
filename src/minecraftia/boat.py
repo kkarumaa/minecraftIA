@@ -117,6 +117,7 @@ class SessionBoat:
     broken: bool = False
     slots: tuple = ()
     chest: object = None
+    rider: object = None  # animal que la session y a fait monter (``boat_rider.RiderSeen``, C5)
 
     @property
     def kind(self):
@@ -176,7 +177,7 @@ def place_refusal(terrain, fluids, position, at, limits=DEFAULT_BOAT_LIMITS):
     return None if in_reach(position, point, limits) else "out_of_reach"
 
 
-def _one_used(before, after):
+def one_used(before, after):
     """Quantité réduite de un (vrai), inchangée (faux), ou non établie (``None``)."""
     if after is None or after.count is None or after.slot != before.slot:
         return None
@@ -192,7 +193,7 @@ def place_effect(before, sight, at):
     aucune entité, quantité inchangée, regard encore sur l'eau de ``at``. Toute preuve seule est ``partial``."""
     if not sight.usable:
         return PARTIAL
-    used = _one_used(before, sight.held)
+    used = one_used(before, sight.held)
     if used is True and sight.entity_known and sight.entity in boat_entities(before.item):
         return PLACED
     if used is False and sight.entity_known and sight.entity is None and sight.water == tuple(at):
@@ -311,5 +312,5 @@ class LeaveWatch:
 
 __all__ = ["ABSENT", "BOAT", "DEFAULT_BOAT_LIMITS", "IN_WATER", "LANDED", "ON_BOAT", "PARTIAL", "PLACED", "RAFT",
            "SEATED", "BoatLimits", "BoatRefused", "BoatSight", "LeaveWatch", "SeatWatch", "SessionBoat",
-           "boat_entities", "boat_kind", "dock", "eye_of", "in_reach", "landing", "place_effect", "place_point",
-           "place_refusal", "seat_height"]
+           "boat_entities", "boat_kind", "dock", "eye_of", "in_reach", "landing", "one_used", "place_effect",
+           "place_point", "place_refusal", "seat_height"]

@@ -39,6 +39,26 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Toutes les constantes de la livraison B restent à mesurer. Aucun site de glace, de bulles, de chute, de courant ou de lave n’est relevé dans le monde naturel : ils sont à construire.
 - **Passation** — Demander l’accord du joueur ; jouer d’abord la procédure A (10.105 à 10.110), puis 10.119 (lecture seule).
 
+## 2026-12-23 — Eau et bateaux, tâche D2 : combat dans l'eau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Étendre `fight_entity` au joueur immergé, la respiration passant avant le combat (SUB-03).
+- **Réalisé** — `water_combat.py` (décisions pures), `runtime/screen_water_combat.py` (exécution) ; raccordement dans `engine.py` et `screen_control.py`. Tests : `test_water_combat.py`, `test_screen_water_combat.py`, simulateur `water_fight_sim.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d2--combat-dans-leau).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Trident d'un noyé et rayon d'un gardien : un coup reçu d'une cible non montrée fait fuir vers une berge connue, jamais de poursuite. Dans l'eau, seules les créatures hostiles vanilla connues sont frappées. Avant un combat à terre, des bulles manquantes sans terre ferme prouvée donnent le refus `breathe_first`.
+- **Non terminé / blocages** — Aucun but n'appelle encore ce combat. Toutes les bornes sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : la portée de « Targeted Entity » dans l'eau et la durée d'une lecture complète en flottant.
+
+## 2026-12-23 — Eau et bateaux, tâche C5 : passagers du bateau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Faire monter un animal, le transporter, le faire descendre, sans jamais le frapper (BAT-09).
+- **Réalisé** — `boat_rider.py`, `runtime/screen_boat_rider.py` (`load_rider`, `check_rider`, `unload_rider`, internes) ; gardes dans `ScreenSailer.recover` et `ScreenBoater.board` ; `sail.py` et `boat.py` (passager de la session, accostage plus serré) ; `Crossing._recover` ; raccordements dans `engine.py`, `screen_control.py`, `screen_goals.py`. Tests : `test_screen_boat_rider` ; `boat_sim` gagne les créatures. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c5--passagers).
+- **Vérifications** — Non lancées par l'exécutant, tests relus à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — La présence à bord n'est pas prouvable pendant la navigation : elle est dite `unverified` et relue à terre. La descente exige une laisse ; sans elle, refus motivé. `recover_boat` vise maintenant le dessus de la coque et examine la place du passager avant le premier coup.
+- **Non terminé / blocages** — Aucun but ne fait encore monter un animal, ni ne l'attire vers le bateau.
+- **Passation** — À mesurer d'abord en jeu : ce que F3 désigne en visant un animal assis dans un bateau, puis l'effet de la laisse sur lui.
+
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 
 - **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).

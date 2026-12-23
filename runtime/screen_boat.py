@@ -40,6 +40,7 @@ from minecraftia.boat import (
     place_refusal,
     seat_height,
 )
+from minecraftia.boat_rider import board_point, dock_limits, unverified
 from minecraftia.engine import Stopped
 from minecraftia.navigation import POSITION_ERROR
 from minecraftia.screen_input import InputRefused, plan_keytap, plan_smooth_look, resolve_binding
@@ -101,7 +102,8 @@ class ScreenBoater:
         return {"status": self.status, "reason": self.reason, "pressed": self.pressed, "in_boat": self.in_boat,
                 "in_water": self.in_water, "head_out": self.head_out, "readings": self.readings, "count": self.counts,
                 "bank": None if self.shore is None else list(self.shore.feet), "leave_water": self.swim,
-                "session": None if self.boat is None else self.boat.public()}
+                "session": None if self.boat is None else self.boat.public(),
+                "rider": None if self.boat is None or self.boat.rider is None else self.boat.rider.public()}
 
     def perform(self, request):
         """Mène ``request(self)`` et classe toute interruption. Refus avant l'appui : ``InputRefused``."""
@@ -186,7 +188,14 @@ class ScreenBoater:
             raise BoatRefused("out_of_zone", "le bateau est hors de la zone autorisée.")
         self._use_plan("board_boat")
         start = self._sight().position
-        aimed = self._find(boat, start, middle)
+        if boat.rider is None:
+            aimed = self._find(boat, start, middle)
+        elif in_reach(start, (boat.near[0], middle, boat.near[1]), limits):
+            aimed = boat.near
+        else:
+            raise BoatRefused("out_of_reach", "le bateau est hors de portée.")
+        # C5 : place du passager lue avant l'appui ; la dernière lecture montre la coque, jamais une créature.
+        aimed = board_point(self._show(start), eye_of(start), boat, aimed, middle, limits)
         reference = self._read()
         if not reference.usable:
             raise BoatRefused("unreadable", "lecture de référence impossible.")
@@ -207,6 +216,8 @@ class ScreenBoater:
             if not sight.entity_known:
                 raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue.")
             if sight.entity in entities:
+                if other is not None:  # C5 : une créature cachait le bateau là où il devait être
+                    raise BoatRefused("boat_occupied", f"{other} est sur le bateau ou devant lui.")
                 return point[0], point[2]
             other = other or sight.entity
         if not tried:
@@ -224,7 +235,8 @@ class ScreenBoater:
             reading = self._read()
             if watch.step(reading):
                 self.in_boat = True
-                self.boat = replace(boat, aboard=True, near=flat(reading.position))
+                # Assis, le joueur ne peut plus viser son passager : sa présence est à relire à terre (C5).
+                self.boat = replace(unverified(boat), aboard=True, near=flat(reading.position))
                 return self._done("boarded", "boarded")
             self._wait(limits.poll)
         if watch.unmoved:
@@ -251,7 +263,8 @@ class ScreenBoater:
         seat = self._seated(boat)
         level = surface_level(self.terrain, self.fluids, seat)
         shores = known_banks(self.terrain, self.fluids, seat, level, self.entries)
-        found = dock(shores, seat, level, self.limits)
+        reach = dock_limits(boat, self.limits)
+        found = dock(shores, seat, level, reach)
         if found is None:
             raise BoatRefused("bank_too_far" if shores else "no_known_bank", "aucune berge où descendre d'ici.")
         shore, yaw = found
@@ -260,7 +273,7 @@ class ScreenBoater:
             raise BoatRefused("out_of_zone", "la berge sort de la zone autorisée.")
         self._turn(yaw)
         seat = self._seated(boat)
-        if dock((shore,), seat, level, self.limits) is None:
+        if dock((shore,), seat, level, reach) is None:
             raise BoatRefused("drift", "le bateau s'est éloigné de la berge pendant le regard.")
 
         def wet(column):
@@ -463,6 +476,17 @@ class ScreenBoater:
             raise BoatRefused("moved", "la position a changé pendant le regard.")
         return sight
 
+    def _show(self, start):
+        """``show(point)`` de ``boat_rider`` (C5) : regard prouvé vers ``point``, puis lecture complète, joueur resté à
+        ``start``. Entité non lue : refus, jamais « rien »."""
+        def show(point):
+            self.look(*angles_to(eye_of(start), point))
+            sight = self._sight(start)
+            if not sight.entity_known:
+                raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue.")
+            return sight
+        return show
+
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
 
@@ -549,8 +573,9 @@ def _follow(control, action, request):
 
 
 def reopen_boat(control):
-    """Avant une réconciliation : le joueur a pu bouger depuis la preuve. Une pose prouvée le reste."""
-    if control.boater is not None and control.boater.status != "placed":
+    """Avant une réconciliation : le joueur a pu bouger depuis la preuve. Une pose prouvée le reste, de même qu'un
+    passager lu à bord ou descendu (C5) : sa place ne se relit pas sans tourner le regard."""
+    if control.boater is not None and control.boater.status not in ("placed", "loaded", "rider_aboard", "unloaded"):
         control.boater.status = "interrupted"
 
 
