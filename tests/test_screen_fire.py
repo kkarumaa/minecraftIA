@@ -18,7 +18,7 @@ from runtime.screen_fire import ScreenFire
 
 import screen_fixtures as fx
 from lava_sim import LAVA_ID, LavaWorld
-from minecraftia.engine import RULES, Engine
+from minecraftia.engine import FIRE_BREATHES, INTERNAL_RULES, RULES, Engine
 from minecraftia.lava import DEFAULT_FIRE_LIMITS, FireMemory
 from minecraftia.navigation import Action
 from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
@@ -414,6 +414,18 @@ class BreathingTests(EngineCase):
                 self.assertEqual(self.propose(name, seconds=5)["detail_code"], "not_in_water")
         result = self.propose()  # sans air, la réaction ne part pas marcher au fond
         self.assertEqual((result["status"], result["detail_code"], self.keys), ("refused", "breathe_first", []), result)
+
+    def test_no_way_back_to_the_air_is_held_by_a_contact_that_is_only_kept(self):
+        self.start(self.UNDER, depth=2)
+        self.forget_water()
+        self.burn()
+        state = self.engine.observe()
+        self.assertLessEqual({"leave_pull", "leave_ice", "ride_bubbles"}, FIRE_BREATHES)  # sorties de B1
+        for name in FIRE_BREATHES:
+            with self.subTest(name):
+                self.assertIn(name, INTERNAL_RULES)
+                self.assertIsNone(self.control.fire_alert(state, name))
+        self.assertEqual(self.control.fire_alert(state, "swim_segment"), "lava")
 
     def test_seen_lava_beside_seen_water_does_not_hold_the_breathing(self):
         self.start(self.UNDER, depth=2)

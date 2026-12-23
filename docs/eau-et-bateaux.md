@@ -363,7 +363,6 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
 - **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
 
-<<<<<<< d579d2fa28c75799e140242598580fce47281534
 ## B1 : rapides, chutes, bulles et glace
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `rapids.py`, `bubbles.py` et `ice.py`, exécution dans `runtime/screen_rapids.py` (`ScreenRapids`, sous-classe de `ScreenDiver`). Six capacités **internes**, hors catalogue, qu’aucun but ni trajet n’appelle encore. Elles suivent le circuit de la nage : champ `swim`, preuve par une lecture distincte, réconciliation sans entrée.
@@ -438,7 +437,7 @@ Les tests sont dans `tests/test_screen_rapids.py`, sauf ceux marqués ◆, dans 
 | `leave_ice` | `IceTests.test_an_interruption_while_breaking` | `IceTests.test_an_error_while_breaking_releases_everything` |
 
 **À qualifier**, aucune valeur mesurée : `RapidsLimits`, `IceLimits`, `SLIPPERINESS`, `REACTION`, les bornes de `bubbles.py` (`SETTLE`, `WINDOW`, `EXPECTED`) et celles en tête de `screen_rapids.py`. Les poussées de `tests/rapids_sim.py` sont écrites de mémoire.
-=======
+
 ## B2 : lave, marge et réaction d’urgence
 
 **Simulation seulement** : rien n’a été essayé dans Minecraft. Décisions pures dans `src/minecraftia/lava.py`, exécution dans `runtime/screen_fire.py`. Aucun but ni trajet n’appelle encore la réaction, et la marche n’applique pas encore la marge : ce raccordement est la tâche B3.
@@ -477,7 +476,7 @@ Chaque tronçon est borné, puis relu touches relâchées ; le trajet est recalc
 
 **Priorité.** Tant que le contact est prouvé ou retenu, le moteur refuse toute autre action en vue de jeu (`fire_first`). Arrêt d’urgence et focus perdu passent avant tout : relâchement immédiat, aucune entrée ensuite, réconciliation par simple relecture.
 
-**Respiration.** `leave_water`, `stay_afloat` et `look_afloat` ne sont refusées par `fire_first` que si le joueur est lu dans la lave ou le feu et dans aucune eau vue. Un contact seulement retenu ne les retient jamais, même si `in_water` est inconnu. Elles passent aussi devant l’effet en attente d’`escape_fire` et devant ceux que la fuite a laissés.
+**Respiration.** `leave_water`, `stay_afloat`, `look_afloat` et les sorties de B1 (`leave_pull`, `leave_ice`, `ride_bubbles`) ne sont refusées par `fire_first` que si le joueur est lu dans la lave ou le feu et dans aucune eau vue. Un contact seulement retenu ne les retient jamais, même si `in_water` est inconnu. Elles passent aussi devant l’effet en attente d’`escape_fire` et devant ceux que la fuite a laissés.
 
 **La session ne se fige pas :**
 
@@ -533,6 +532,7 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 | Priorité sur toute autre action | `engine.py`, `Engine._propose` | F `EngineTests.test_it_comes_before_any_other_action` |
 | Tête sous une eau vue : respiration permise | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_a_head_under_seen_water_is_never_held_back` |
 | Eau non vue : respiration jamais refusée par le feu, fuite refusée | `screen_fire.py`, `fire_alert`, `ScreenFire._submerged` | F `BreathingTests.test_in_unseen_water_only_the_water_itself_is_refused_never_the_breathing` |
+| Sorties vers l’air, celles de B1 comprises : jamais retenues par un contact seulement retenu | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_no_way_back_to_the_air_is_held_by_a_contact_that_is_only_kept` |
 | Eau vue à côté de lave vue | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_seen_lava_beside_seen_water_does_not_hold_the_breathing` |
 | Contact expiré | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_an_expired_contact_holds_nothing` |
 | Réaction impossible : priorité cédée | `screen_fire.py`, `run_fire` | F `BreathingTests.test_a_reaction_that_cannot_run_gives_way` |
@@ -554,7 +554,6 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 - `tests/lava_sim.py` suit le jeu vanilla **de mémoire** : il éprouve les règles, il ne mesure rien.
 
 **À qualifier** : `LAVA_MARGIN`, `DOUBT_MARGIN`, hauteurs des fluides, `BURN_SECONDS`, toutes les bornes de `FireLimits` (vitesses, glissades, délais) et `FIRE_SPAN`.
->>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
 
 ## Conception des tâches suivantes
 

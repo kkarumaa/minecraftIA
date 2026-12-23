@@ -334,8 +334,9 @@ FIRE_ACTIONS = frozenset({"escape_fire"})
 FIRE_SUCCESS = frozenset({"extinguished"})
 FIRE_SPAN = 48.0
 # Respirer passe avant l'extinction : hors d'un contact lu avec la lave ou le feu, ``fire_first`` ne les refuse jamais
-# (``look_afloat`` : A4). ``FIRE_KEEPS`` : effets d'inventaire, qu'une fuite ne permet jamais de clore.
-FIRE_BREATHES = frozenset({"leave_water", "stay_afloat", "look_afloat"})
+# (``look_afloat`` : A4 ; sortir d'une aspiration, de sous la glace ou par des bulles : B1). ``FIRE_KEEPS`` : effets
+# d'inventaire, qu'une fuite ne permet jamais de clore.
+FIRE_BREATHES = frozenset({"leave_water", "stay_afloat", "look_afloat", "leave_pull", "leave_ice", "ride_bubbles"})
 FIRE_KEEPS = frozenset({"transfer_exact", "craft", "smelt", "collect"})
 INTERNAL_RULES["escape_fire"] = (
     "Joueur en feu ou dans la lave : sortir vers le sol sûr connu le plus proche, puis s'éteindre dans l'eau "

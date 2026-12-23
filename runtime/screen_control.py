@@ -277,14 +277,10 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-<<<<<<< d579d2fa28c75799e140242598580fce47281534
                                "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
-=======
-                               "inspect_block", "pillar_up", "pillar_down", *SWIM_CAPABILITIES})
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
->>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -1341,12 +1337,8 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
-<<<<<<< d579d2fa28c75799e140242598580fce47281534
                           else self._swim_offered() if name in WATER_CAPABILITIES + BOAT_CAPABILITIES
-=======
-                          else self._swim_offered() if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
->>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1589,14 +1581,12 @@ class ScreenControl:
         if getattr(action, "label", None) == "scan_area":
             self._scan_area(action, before)
             return
-<<<<<<< d579d2fa28c75799e140242598580fce47281534
         if getattr(action, "label", None) in RAPIDS_CAPABILITIES:
             self._internal_request(action)
             run_rapids(self, action, before)
-=======
+            return
         if getattr(action, "label", None) in FIRE_CAPABILITIES:
             run_fire(self, before)
->>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
             return
         if getattr(action, "label", None) in SWIM_CAPABILITIES:
             self._internal_request(action)
