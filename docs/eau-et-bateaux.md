@@ -740,7 +740,6 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 - Le courant n’est pas lu : la carte ne distingue pas une source d’une eau qui coule.
 - Les fluides de mods restent inconnus.
 
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
 ## C4 : coffre, radeau, laisse
 
 **Partiel : simulation seulement.** Décisions pures dans `src/minecraftia/boat_chest.py`, exécution dans `runtime/screen_boat_chest.py`, garde de la reprise dans `ScreenSailer.recover`. Deux capacités **internes**, hors catalogue ; aucun but ne les appelle encore.
@@ -862,7 +861,7 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 - Une canne rangée dont l'icône n'est pas identifiée donne `rod_not_held`.
 - La santé et la visée sont relues chaque seconde, pas à chaque image.
 - Les prises de mods ne comptent qu'avec `item`.
-=======
+
 ## C1 : seaux
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/bucket.py`, but dans `src/minecraftia/bucket_run.py`, exécution dans `runtime/screen_bucket.py` (sur le circuit de `ScreenBoater`). L’usage du seau dans les trajets relève de C2.
@@ -937,4 +936,3 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0

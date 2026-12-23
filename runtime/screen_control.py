@@ -46,11 +46,8 @@ from uuid import uuid4
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
 from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_proven, note_action, run_chest
-=======
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
 from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
@@ -289,11 +286,8 @@ INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "cl
                                "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
 INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
-=======
 INTERNAL_QUALIFIED += BUCKET_CAPABILITIES  # seau (docs/eau-et-bateaux.md, C1) : simulation seulement ; interne
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Pêche (docs/eau-et-bateaux.md, C3) : simulation seulement ; change l'inventaire.
@@ -1364,11 +1358,8 @@ class ScreenControl:
                           else self._swim_offered()
                           if name in WATER_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
                           else self._swim_offered() if name == CHEST_CAPABILITIES[0]  # le transfert : menu lu
-=======
                           else self._swim_offered() if name in BUCKET_CAPABILITIES  # exigée à la demande (C1)
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1954,11 +1945,7 @@ class ScreenControl:
             self._survival_request(action)
             return None, ()
         if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
-                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, CHEST_CAPABILITIES[0]):
-=======
-                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, *BUCKET_CAPABILITIES):
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
+                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, CHEST_CAPABILITIES[0], *BUCKET_CAPABILITIES):
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()

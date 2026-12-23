@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 
 - **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).
@@ -47,7 +46,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Un coffre posé et jamais ouvert n'est pas prouvé vide : un trajet en bateau à coffre le laisse et le signale. Laisse non offerte, tirer un bateau n'est pas écrit : aucune donnée du client connue du dépôt ne la permet.
 - **Non terminé / blocages** — Aucun but n'ouvre encore le coffre d'un bateau.
 - **Passation** — À mesurer d'abord en jeu : clic accroupi sur un bateau à coffre, puis place du curseur à l'ouverture du menu.
-=======
+
 ## 2026-12-23 — Eau et bateaux, tâche C1 : seaux, but `bucket`
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -59,7 +58,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Toutes les constantes sont à qualifier. Usage du seau dans les trajets : C2.
 - **Défaut relevé** — `sub_missions.goal_performer` ne transmet pas le champ `boat` au but (A6) : corrigé par B3, pas ici.
 - **Passation** — À mesurer d'abord en jeu : l'identifiant affiché pour une source et une eau qui coule, le délai de renouvellement, la portée réelle d'une lave versée.
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 

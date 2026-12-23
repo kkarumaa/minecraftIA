@@ -44,17 +44,13 @@ PLACEMENT = object_schema({"target": BLOCK, "item": {"type": "string",
                                                      "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"}})
 GOAL = {"type": "object", "properties": {
     # ``move_to`` (ajout additif v1, docs/eau-et-bateaux.md) : ``at`` (case des pieds) et ``seconds`` facultatif.
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
     # ``fish`` (ajout additif v1, C3) : ``quantity``, ``item`` et ``seconds`` facultatifs.
-    "kind": {"enum": ["craft", "smelt", "find", "collect_drops", "harvest", "place_blocks", "move_to", "fish"]},
-=======
-    "kind": {"enum": ["craft", "smelt", "find", "collect_drops", "harvest", "place_blocks", "move_to",
+    "kind": {"enum": ["craft", "smelt", "find", "collect_drops", "harvest", "place_blocks", "move_to", "fish",
                       "bucket"]},
     # ``bucket`` (ajout additif v1, docs/eau-et-bateaux.md, C1) : ``at`` (case exacte de la source à prendre ou à
     # verser), ``action``, ``fluid``, et ``pour_lava`` exigé pour verser de la lave.
     "action": {"enum": ["fill", "empty"]}, "fluid": {"enum": ["water", "lava"]},
     "pour_lava": {"type": "boolean", "description": "bucket : demande explicite de verser de la lave."},
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
     "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,

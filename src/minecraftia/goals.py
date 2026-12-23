@@ -130,11 +130,7 @@ NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observati
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 # Valeurs de « kind » d'un but de sous-mission.
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
-GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to", "fish")
-=======
-GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to", "bucket")
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
+GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to", "fish", "bucket")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -275,22 +271,17 @@ def parse_goal(goal, config):
     (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est jamais ouvert hors de la
     configuration."""
     if not isinstance(goal, dict) or goal.get("kind") not in GOAL_KINDS:
-<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
-        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks, fish ou move_to.")
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks, move_to, "
+                        "fish ou bucket.")
     kind = goal["kind"]
     if kind == "fish":  # pêche (docs/eau-et-bateaux.md, C3) : import tardif, sans cycle
         from .fish_run import parse_fish_goal
 
         return parse_fish_goal(goal, config)
-=======
-        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks, move_to ou "
-                        "bucket.")
-    kind = goal["kind"]
     if kind == "bucket":  # seau (docs/eau-et-bateaux.md, C1) : import tardif, sans cycle
         from .bucket_run import parse_bucket_goal
 
         return parse_bucket_goal(goal, config)
->>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
     if kind == "move_to":  # trajet vers une case (docs/eau-et-bateaux.md, A4) : import tardif, sans cycle
         from .move_run import parse_move_goal
 
