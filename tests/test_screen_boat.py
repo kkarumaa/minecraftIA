@@ -491,6 +491,21 @@ class RiseTests(BoatCase):
                 self.assertEqual((report["in_water"], report["head_out"]), (True, True))
                 self.rose(jumps)
 
+    def test_a_rise_of_the_swimmer_cut_short_is_never_started_again(self):
+        """Erreur pendant ``leave_water``, puis arrêt ou focus perdu pendant la remontée du nageur."""
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(code):
+                self.docked(dismount="water")
+                self.break_reader(lambda world: "jump" in world.keys)
+
+                def change(world, attribute=attribute):
+                    setattr(self.desktop, attribute, self.clock())
+                self.when(lambda world: "jump" in world.keys and len(self.pressed("jump")) == 2, change)
+                with self.assertRaises(InputAborted):
+                    self.leave()
+                self.ended("interrupted", code, in_boat=False)
+                self.rose(2)
+
     def test_an_error_that_lasts_releases_everything_after_one_try(self):
         self.docked(dismount="water")
         self.break_reader(self.OVERBOARD, once=False)
@@ -542,6 +557,7 @@ class RiseTests(BoatCase):
         ring = {(x, z) for x in range(100, 111) for z in range(98, 103)} - POND
         self.docked(dismount="water", hidden={(x, y, z) for x, z in ring for y in (LEVEL + 1, LEVEL + 2)})
         self.only_banks((100, 100))
+        self.close_banks((100, 100))  # une berge au seul doute des pieds serait essayée aussi (A4)
 
     def missed(self):
         """Trois essais manqués à la seule berge, joueur encore dans le bassin, tête hors de l'eau."""

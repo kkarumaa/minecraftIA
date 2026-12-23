@@ -386,6 +386,12 @@ class ScreenBoater:
         swimmer = self._swimmer(ScreenSwimmer)
         try:
             swimmer.leave(position, seconds)
+        except InputRefused as error:
+            if getattr(error, "emitted", False) and error.code in RISE_AFTER:
+                self.risen = True  # le nageur a déjà tenté cette remontée (``ScreenSwimmer._rise_after``)
+                if swimmer.reason in ("stopped", "focus_lost"):  # coupée à son tour : ce motif l'emporte
+                    self.cut = swimmer.reason
+            raise
         finally:
             self.cut, self.head_out = self.cut or swimmer.cut, swimmer.head_out
             self.swim, self.in_water = swimmer.report(), swimmer.in_water

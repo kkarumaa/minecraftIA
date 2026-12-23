@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 6ebebfb78c48c3e1dca2c66b73074542bc8c1af0
 ## 2026-12-23 — Eau et bateaux, tâche A4 : `move_to` et trajets à la nage
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
@@ -32,7 +31,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Un dégât dans l'eau est rendu `hazard` ; une lecture perdue garde `observation_unavailable`. Mise au sec de 60 s au moins, même après la fin du temps du but. `place_blocks` s'approche d'une cible hors de portée, seulement si les fluides sont lus.
 - **Non terminé / blocages** — A5 à A7. Durées de trajet, bornes et distances de visée à qualifier. Une berge en herbe dont la ligne de fluide sort de l'écran n'est jamais confirmée : elle est essayée, si une berge de retour reste accessible.
 - **Passation** — À mesurer d'abord en jeu : la ligne de fluide en visant une berge en herbe, puis la durée réelle d'une entrée, d'un tronçon et d'une sortie.
-=======
+
 ## 2026-12-23 — Eau et bateaux, tâche A5 : bateau, pose, embarquement, débarquement
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
@@ -46,7 +45,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Défaut relevé dans A2, non corrigé** — `leave_water` ne reconnaît pas un joueur monté sur la colonne voisine de la berge visée : il avance à terre jusqu'à la fin de l'essai et `in_water` reste vrai. À traiter dans `swim.py` et `screen_swim.py`.
 - **Non terminé / blocages** — Navigation, accostage et récupération : A6. Toutes les constantes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : hauteur lue une fois assis (bateau et radeau), entité affichée par F3, place de descente selon le regard.
->>>>>>> 052182e8b2323ea537e025e55db3dd8918071f6b
+- **Fusion avec A4** — Conflits de texte dans `engine.py` et la documentation : les deux côtés gardés. Deux effets d'A4 sur A5, sans conflit signalé : le nageur remonte maintenant lui-même après une erreur imprévue, donc `leave_boat` n'ajoute plus une seconde remontée ; `leave_water` essaie aussi les berges au seul doute des pieds, donc les deux tests de durée ferment les autres berges par un bloc connu, attendus inchangés. Un test ajouté : remontée du nageur coupée par un arrêt ou un focus perdu. Tests non lancés par l'exécutant.
 
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 

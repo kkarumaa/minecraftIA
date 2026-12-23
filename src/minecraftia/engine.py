@@ -204,14 +204,11 @@ INTERNAL_RULES = {
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
                       "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
-<<<<<<< 6ebebfb78c48c3e1dca2c66b73074542bc8c1af0
-                      "leave_water", "stay_afloat", "look_afloat", "dive_to")
-=======
-                      "leave_water", "stay_afloat", "dive_to", "place_boat", "board_boat", "leave_boat")
+                      "leave_water", "stay_afloat", "look_afloat", "dive_to", "place_boat", "board_boat",
+                      "leave_boat")
 # Bateau (A5) : mêmes règles d'issue que la nage, champ ``boat``. Un joueur assis dérive avec son bateau.
 BOAT_ACTIONS = frozenset({"place_boat", "board_boat", "leave_boat"})
 BOAT_SUCCESS = frozenset({"placed", "boarded", "landed"})
->>>>>>> 052182e8b2323ea537e025e55db3dd8918071f6b
 # Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
 # ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
 # horizontaux au plus entre deux lectures d'une demande (à qualifier).
