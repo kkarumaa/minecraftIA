@@ -22,7 +22,7 @@ from .screen_walk import heading
 from .state import Uncertain
 from .swim import SURFACE, column_of, flat, swimmable
 from .terrain import PLAYER_HALF_WIDTH, STANDING_EYE
-from .water_map import REFUSED, USABLE, near_lava
+from .water_map import REFUSED, USABLE, in_lava_margin
 from .water_map import surface as water_surface
 
 BOAT, RAFT = "boat", "raft"
@@ -163,7 +163,7 @@ def place_refusal(terrain, fluids, position, at, limits=DEFAULT_BOAT_LIMITS):
     if state != USABLE:
         return "not_surface" if state == REFUSED else "unseen_water"
     around = [(at[0] + dx, at[2] + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
-    if any(near_lava(fluids, (x, at[1], z)) for x, z in around):
+    if in_lava_margin(terrain, fluids, [(x, y, z) for x, z in around for y in (at[1], at[1] + 1)]):
         return "hazard_near"
     if not all(swimmable(terrain, fluids, column, at[1]) for column in around):
         return "no_room"

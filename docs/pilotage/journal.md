@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Lave et eaux difficiles, tâche B3 : raccordement aux trajets, passage de blocs
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
+- **Objectif de la session** — Raccorder B1 et B2 aux trajets (A4) et au bateau (A6) ; franchir la lave par détour ou par un passage de blocs.
+- **Réalisé** — Nouveaux `lava_bridge.py` et `footing.py`. Marge complète dans `travel.py`, `swim.py`, `sail.py`, `boat.py`, `rapids.py`, `dive.py`, `bubbles.py`, `water_map.py`, rejugée par `screen_control.py`. Réaction au feu appelée par `goals.py`, `travel_run.py`, `place_plan.py`, `harvest_run.py`. Glace dans `route.py` et `runtime/screen_walk.py`. `walk_segment` gagne le paramètre interne facultatif `edge`. Tests : `test_lava_travel`, `test_hard_travel`, `test_lava_engine`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#b3--lave-glace-et-eaux-difficiles-dans-les-trajets).
+- **Défaut corrigé au passage** — `sub_missions.goal_performer` ne transmettait pas le compte rendu `boat` au but : dans une sous-mission, le trajet en bateau ignorait l'issue de ses pas. `boat` et `fire` sont transmis.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — À bord, `fire_first` ne retient jamais `sail_segment` ni `leave_boat` ; `escape_fire` y est refusée ; `recover_boat` attend la réaction. L'eau sous la coque n'éteint rien. Le passage de blocs est la seule exception à la marge, et seulement sans détour connu.
+- **Non terminé / blocages** — Aucun regard n'est dirigé vers les cases qu'un passage exige lues. Aucun trajet sous la glace.
+- **Passation** — À mesurer d'abord en jeu : débord d'un joueur accroupi au bord, visée de la face d'appui depuis ce bord, distance d'arrêt sur la glace.
+
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `3f7afe8`.

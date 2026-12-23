@@ -88,7 +88,7 @@ from .route import visible
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
 from .survival import DEFAULT_SURVIVAL, survival_stop, vitals_memory
-from .travel_run import Crossing
+from .travel_run import MOVES, Crossing, OnFire, fire_first
 
 MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
 MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
@@ -787,7 +787,11 @@ class GoalRun:
             self._budget()
             if not self.trip.step():  # dans l'eau, le trajet mène seul jusqu'à la berge
                 self.advance()
+        except OnFire:  # pas refusé par ``fire_first``, sans entrée : fuir, puis reprendre la même phase
+            return self._flee()
         except _Stop as stop:
+            if self._burns(stop):
+                return self._flee(stop)
             if self._crossing().saving(stop):
                 return self._retain(stop)
             return self._finish(self._close_on_block(stop))
@@ -804,6 +808,39 @@ class GoalRun:
                 raise
             return self._retain(stop)
         return None
+
+    def _burns(self, stop):
+        """Le but s'arrête alors qu'un contact avec la lave ou le feu est prouvé : la réaction passe d'abord (LAV-03),
+        sauf arrêt d'urgence et perte de focus."""
+        crossing = self._crossing()
+        if (stop.status == "succeeded" or crossing.cut or stop.reason in ("stopped", "focus_lost")
+                or stop.evidence.get("code") in ("stopped", "focus_lost")):
+            return False
+        try:
+            return crossing.burning()
+        except Uncertain:  # lecture refusée ou arrêt : l'arrêt du but suit son cours
+            return False
+
+    def _flee(self, stop=None):
+        """Mène la réaction au feu. Le but continue, trajet réévalué, si le pas interrompu n'avait aucun effet sur le
+        monde (``MOVES``) ou n'est pas parti ; sinon il s'arrête avec son motif, joueur sorti du feu."""
+        crossing, held = self._crossing(), stop
+        try:
+            why = crossing.escape(settle=stop is not None and stop.status == "uncertain")
+        except _Stop as other:
+            why, held = other.reason, held or other
+        except Uncertain as error:
+            code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
+            crossing.cut = code if code in ("stopped", "focus_lost") else False
+            why = crossing.cut or "observation_unavailable"
+            held = held or _Stop("blocked", why, detail=str(error))
+        if why is None and (stop is None or stop.evidence.get("step") in MOVES and (
+                stop.status == "uncertain" or stop.reason in ("hazard", "damage_taken"))):
+            return None
+        held = held or _Stop("blocked", why, step="escape_fire", detail="Le joueur a touché la lave ou le feu.")
+        if crossing.cut and held.reason != crossing.cut:
+            held.evidence["blocked_reason"], held.reason = held.reason, crossing.cut
+        return self._retain(held) if crossing.saving(held) else self._finish(self._close_on_block(held))
 
     def _retain(self, stop):
         """Retient la fin du but : les tours suivants mettent le joueur au sec (``Crossing.save``)."""
@@ -961,6 +998,8 @@ class GoalRun:
                            **({"reason": outcome.reason} if outcome.status != "confirmed" else {})})
         if outcome.status == "confirmed":
             return outcome
+        if fire_first(outcome):
+            raise OnFire
         batch = outcome.data.get("batch") or {}
         if outcome.status == "uncertain":
             damage = outcome.data.get("damage") or getattr(self._engine(), "last_damage", None)

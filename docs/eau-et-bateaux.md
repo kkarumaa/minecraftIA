@@ -555,6 +555,91 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 
 **À qualifier** : `LAVA_MARGIN`, `DOUBT_MARGIN`, hauteurs des fluides, `BURN_SECONDS`, toutes les bornes de `FireLimits` (vitesses, glissades, délais) et `FIRE_SPAN`.
 
+## B3 : lave, glace et eaux difficiles dans les trajets
+
+**Simulation seulement** : rien n’a été essayé dans Minecraft. Décisions pures dans `lava_bridge.py` (passage de blocs), `footing.py` (glace) et `travel.py` ; enchaînement dans `travel_run.py` (`Crossing`) et `goals.py`. Aucun format de but ne change. Sans lecture des fluides, ou sans lave connue, la carte suivie par la marche est exactement celle du terrain.
+
+### Marge à pied, à la nage et en bateau (LAV-01)
+
+`lava.margin_refusal` juge les pieds et la tête de chaque colonne à pied (`DryTerrain`), la case d’eau et celle du dessus à la nage et en bateau (`in_lava_margin`). Une voisine jamais vue qui touche une lave connue suffit à refuser. Le backend rejuge la marge avant les touches de `walk_segment` et `step_segment`. Seules les colonnes que le corps occupe déjà en sont dispensées : on sort de la marge, on n’y entre pas.
+
+### Passage de blocs (LAV-02)
+
+1. Un détour connu l’emporte toujours. Le passage n’est cherché que si aucun trajet n’existe.
+2. Il est droit, à la hauteur des pieds, d’un sol hors de la marge à un autre : 6 blocs posés et 12 colonnes au plus. C’est la seule exception à la marge. Corps, tête et voisines à hauteur du corps doivent être prouvés sans lave ni doute.
+3. L’objet est mis en main hors de la marge. Puis, pour chaque case : marche accroupie jusqu’au bord (`walk_segment` avec `edge`), une pose par `place_block`, sa preuve, et seulement ensuite un pas sur ce bloc.
+4. Bloc non posé ou bord non atteint : retour accroupi sur les blocs prouvés, aucun second passage pour ce but. Pose incertaine : le but s’arrête, joueur immobile, sans autre entrée.
+
+La permission `placing` est demandée pour l’objet et pour chaque case, puis revérifiée à chaque pose. Un bloc inflammable, qui tombe, ou qui n’est pas un appui plein est écarté. Le motif d’un refus est dans `detail` : `placing_not_permitted`, `placing_not_offered`, `no_blocks`, `no_proven_passage`, `night`, `budget`, ou celui de la pose. Le compte rendu gagne `lava_passages` : départ, arrivée, objet, cases posées, issue. Les blocs restent en place.
+
+Pendant la pose, aucune touche n’est tenue : le joueur, immobile au bord, y est porté comme après toute marche accroupie arrêtée à un bord. Il n’est accroupi que pour se déplacer.
+
+### Urgence (LAV-03)
+
+Un pas refusé par `fire_first` n’a rien pressé : le but mène `escape_fire`, situe le joueur, puis reprend la même phase, trajet recalculé. Si un pas s’arrête alors qu’un contact est prouvé, la réaction passe aussi d’abord. Le but continue ensuite pour un déplacement ; pour une action qui change le monde, il s’arrête avec son motif, sans la refaire. Trois réactions au plus par but, puis `hazard`. Arrêt d’urgence et focus perdu : aucune réaction. La mise au sec, elle, n’est jamais détournée.
+
+**Joueur assis dans le bateau.** Règle retenue :
+
+| Capacité | Joueur en feu |
+| --- | --- |
+| `sail_segment`, `leave_boat` | Jamais retenues à bord : naviguer puis descendre est la seule issue. |
+| `escape_fire` | Refusée à bord (`aboard`), sans entrée : ses touches dirigeraient le bateau. |
+| `recover_boat` | Attend à terre que la réaction soit menée. |
+
+Le trajet vise alors la berge la plus proche, avant le but. L’eau vue sous la coque n’éteint rien : le contact reste retenu. Huit pas interrompus par le feu au plus. Sans aucune berge accessible, le but s’arrête avec le joueur assis et `in_boat` à `true`.
+
+### Glace (DIF-03)
+
+Sur une glace **connue**, la marche est accroupie. L’avance est relâchée quand la distance d’arrêt de la vitesse **lue** (`ice.stopping_distance`) atteint l’arrivée, et Maj reste tenue jusqu’à l’arrêt constaté. Au bord d’un vide ou de l’eau, le jeu retient un joueur accroupi. Il ne le retient pas devant la marge d’une lave ou un bloc dangereux : le tronçon est alors raccourci, sinon refusé (`ice_slide_hazard`). Une marche d’un bloc se franchit debout : elle n’arrive sur la glace que si toute la distance d’arrêt est libre (`ice_landing`).
+
+### Rapides, chutes et bulles (DIF-01, DIF-02)
+
+- **Chute** : arête du trajet seulement si `follow_fall` est offerte et si `plan_fall` l’admet. Manquée une fois, aucune autre pour ce but.
+- **Courant** : un tronçon arrêté par la dérive est retenté une fois par `cross_current`, si `plan_crossing` l’admet. Sinon la colonne est évitée.
+- **Bulles** : une colonne connue pour aspirer est évitée, à la nage et en bateau. Le joueur qui s’y trouve la quitte d’abord (`leave_pull`), sans jamais traverser la marge d’une lave. `ride_bubbles` ne sert qu’à un joueur dont la tête est sous l’eau.
+
+### Gardes et tests de B3
+
+Tests : **L** = `tests/test_lava_travel.py`, **H** = `tests/test_hard_travel.py`, **M** = `tests/test_lava_engine.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Marge à pied, détour | `travel.py`, `DryTerrain._margin` | L `MarginTests.test_no_walk_enters_the_margin_even_when_the_way_is_longer` |
+| Case douteuse près de la lave | `travel.py`, `DryTerrain._margin` | L `MarginTests.test_a_doubtful_cell_near_known_lava_is_never_walked` |
+| Sortir de la marge reste possible | `travel.py`, `walker_view` | L `MarginTests.test_the_columns_of_the_body_may_be_left` |
+| Voisine jamais vue, à la nage | `swim.py`, `line_refusal` | L `MarginTests.test_a_swimmer_keeps_away_from_a_neighbour_never_seen_beside_lava` |
+| Marge sans nage offerte | `travel_run.py`, `Crossing.next` | L `MarginTests.test_the_backend_without_swimming_keeps_the_margin_too` |
+| Marge rejugée avant les touches | `screen_control.py`, `ScreenControl._walk` | M `BackendWalkTests.test_a_walk_into_the_margin_is_refused_before_any_key` |
+| Détour préféré au passage | `travel_run.py`, `Crossing.next` | L `PassageTests.test_a_way_round_is_preferred_and_nothing_is_placed` |
+| Chaque bloc prouvé avant d’y marcher | `travel_run.py`, `Crossing._cross_lava` | L `PassageTests.test_two_blocks_are_placed_from_the_edge_each_before_it_is_walked` |
+| Permission, blocs, pile suffisante | `screen_goals.py`, `passage_blocks` ; `lava_bridge.py`, `Bridge` | M `PassageBlockTests` ; L `PassageTests.test_a_refusal_carries_its_reason`, `test_the_permission_of_each_cell_is_asked` |
+| Temps suffisant avant de s’engager | `travel_run.py`, `Crossing._bridge` | L `PassageTests.test_too_little_time_left_starts_no_passage` |
+| Bloc absent : retour | `travel_run.py`, `Crossing._turn_back` | L `PassageTests.test_a_block_that_is_not_proven_sends_the_player_back` |
+| Pose incertaine, urgence, focus : rien ne suit | `travel_run.py`, `Crossing._passage_act` | L `PassageTests.test_an_uncertain_placement_ends_the_goal_without_another_input`, `test_an_emergency_stop_on_the_passage_sends_nothing_more` |
+| Colonnes et voisines prouvées | `lava_bridge.py`, `column_kind`, `carries` | L `PassageRuleTests` |
+| Marche du passage accroupie, rejugée | `lava_bridge.py`, `edge_refusal` ; `ScreenControl._walk` | M `BackendWalkTests.test_the_edge_of_a_passage_is_reached_crouched_and_only_on_proven_columns` |
+| Réaction puis même but | `goals.py`, `GoalRun._flee` ; `travel_run.py`, `Crossing.escape` | L `EscapeTests` |
+| Réactions bornées | `travel_run.py`, `Crossing.escape` | L `EscapeTests.test_the_reactions_are_bounded` |
+| À bord : descendre permis, réaction refusée, contact gardé | `screen_fire.py`, `fire_alert`, `run_fire` | M `SeatedFireTests` |
+| À bord : berge la plus proche d’abord | `travel_run.py`, `Crossing._sail` | L `SeatedTests` |
+| Distance d’arrêt sur la glace | `footing.py`, `IceMonitor` ; `screen_walk.py`, `ScreenWalker.walk` | H `IceWalkTests` ; M `BackendWalkTests.test_known_ice_is_walked_crouched_with_its_stopping_distance` |
+| Glissade vers un danger | `footing.py`, `slide_refusal` | H `IceWalkTests.test_no_walk_ends_where_the_slide_would_reach_the_margin_of_lava` ; M `BackendWalkTests.test_a_slide_towards_the_margin_is_refused` |
+| Arrivée sur la glace | `footing.py`, `landing_refusal` | H `IceWalkTests.test_a_step_onto_ice_needs_the_whole_stopping_distance` |
+| Chute admise seulement | `travel.py`, `_Graph._fall` | H `FallTripTests` |
+| Colonne qui aspire évitée, quittée hors de la marge | `bubbles.py`, `known_pulls`, `calm_column` | H `BubbleTripTests`, `HardWaterTests.test_a_known_pull_under_the_player_is_left_first` |
+| Courant : un essai admis | `travel_run.py`, `Crossing._through_current` | H `HardWaterTests` |
+
+### Limites de B3
+
+- Le passage exige que les cases du corps soient **lues** sans fluide, sur ses côtés aussi. Aucun regard n’est encore dirigé vers elles : en jeu, un passage peut être refusé faute de lectures.
+- Un but qui s’arrête ou qu’on annule au milieu d’un passage laisse le joueur debout sur le dernier bloc prouvé.
+- Une colonne entière du trajet peut être refusée parce qu’une voisine de la lave n’a jamais été vue. Le joueur n’est pas mené la regarder.
+- Aucun trajet ne passe **sous** la glace : `swim_under_ice` et `leave_ice` restent sans appelant.
+- Une glace inconnue de la carte n’est pas reconnue : le sol inconnu garde la marche accroupie ordinaire.
+- Le seau d’eau relève de la livraison C.
+
+**À qualifier** : bornes de `lava_bridge.py`, dont le débord au bord (`OVERHANG`), `ICE_STOP_SECONDS`, `SPEED_WINDOW`, `MAX_ESCAPES`, `MAX_SEAT_BURNS`, `PASSAGE_MARGIN`.
+
 ## A6 : ce qui est livré
 
 Partiel : simulation seulement. Décisions pures dans `src/minecraftia/sail.py`, exécution dans `runtime/screen_sail.py` (`ScreenSailer`, sur le circuit de `ScreenBoater`), choix du moyen dans `travel.py`, enchaînement dans `travel_run.py`. Les deux capacités sont **internes**.

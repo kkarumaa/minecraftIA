@@ -8,9 +8,10 @@ il faut aussi que ``PushMeter`` mesure la poussée sur les lectures de position.
 import math
 
 from .dive import body_columns
+from .screen_walk import swept_columns
 from .swim import center, flat, swimmable
 from .terrain import SOLID, STANDING_EYE
-from .water_map import WATER
+from .water_map import WATER, in_lava_margin
 
 PULLS, LIFTS, CALM, UNKNOWN = "pulls", "lifts", "calm", "unknown"
 PULL, LIFT = "pulled_down", "lifted_up"
@@ -45,6 +46,13 @@ def pulling_columns(terrain, fluids, columns, level):
     return {column for column in columns if column_kind(terrain, fluids, column, level) == PULLS}
 
 
+def known_pulls(terrain, fluids):
+    """Colonnes de toute la carte dont le fond connu aspire, sous une eau vue : un trajet les évite."""
+    return frozenset((x, z) for (x, y, z), cell in terrain.cells.items()
+                     if cell.state == SOLID and FLOORS.get(cell.block) == PULLS
+                     and fluids.state((x, y + 1, z)) == WATER)
+
+
 def calm_column(terrain, fluids, position, level, zone_ok, reach=2):
     """Colonne nageable la plus proche où fuir une aspiration : hors des colonnes que le corps touche si elles
     aspirent, eau vue de la surface à la hauteur des pieds, aucun fond connu qui aspire. ``None`` sans elle."""
@@ -62,10 +70,18 @@ def calm_column(terrain, fluids, position, level, zone_ok, reach=2):
             if (column in bad or not swimmable(terrain, fluids, column, level)
                     or column_kind(terrain, fluids, column, level) == PULLS
                     or any(fluids.state((column[0], y, column[1])) != WATER for y in range(low, level + 1))
-                    or not zone_ok((end[0], position[1], end[1]))):
+                    or not zone_ok((end[0], position[1], end[1]))
+                    or _lava_on_way(terrain, fluids, position, end, here, low, level)):
                 continue
             found.append((math.dist(flat(position), end), column))
     return min(found)[1] if found else None
+
+
+def _lava_on_way(terrain, fluids, position, end, here, low, level):
+    """Fuir une aspiration ne mène jamais dans la marge d'une lave connue (LAV-01) : toutes les colonnes que le corps
+    couvre jusqu'à ``end``, de ses pieds au-dessus de la surface, hors de celles qu'il occupe déjà."""
+    return any(in_lava_margin(terrain, fluids, [(x, y, z) for y in range(low, level + 2)])
+               for x, z in swept_columns(position, end) - here)
 
 
 class PushMeter:
@@ -100,4 +116,4 @@ def eyes_under(fluids, position):
 
 
 __all__ = ["CALM", "LIFT", "LIFTS", "PULL", "PULLS", "UNKNOWN", "PushMeter", "calm_column", "column_kind",
-           "eyes_under", "pulling_columns"]
+           "eyes_under", "known_pulls", "pulling_columns"]

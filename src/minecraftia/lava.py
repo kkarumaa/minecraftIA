@@ -81,6 +81,13 @@ def margin_refusal(terrain, fluids, cells):
     return next((code for cell in cells if (code := lava_refusal(fluids, cell, terrain)) is not None), None)
 
 
+def lava_reach(fluids):
+    """Cases assez proches d'une lave connue pour que ``lava_refusal`` puisse les refuser : hors d'elles, rien n'est à
+    juger. Vide sans lave connue."""
+    return {(x + dx, y + dy, z + dz) for (x, y, z), seen in fluids.cells.items() if seen.kind == LAVA
+            for dx, dy, dz in _WIDE}
+
+
 # -- preuve du feu (LAV-03) -------------------------------------------------------------------------------------------
 
 def body_cells(position):

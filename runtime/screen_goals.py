@@ -14,10 +14,12 @@ from runtime.minecraft_control import ControlError
 from runtime.screen_batch import Batch
 from runtime.screen_inventory import read_player
 
+from minecraftia.block_place import support_use
 from minecraftia.boat import boat_kind
 from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
 from minecraftia.goals import Inventory, Outcome
+from minecraftia.lava_bridge import item_refusal as bridge_item_refusal
 from minecraftia.pillar import item_refusal
 from minecraftia.screen_input import InputRefused
 from minecraftia.smelting import job_restore
@@ -266,8 +268,58 @@ class ScreenGoalEnv:
     def reconcile(self):
         """Réconcilie le dernier pas incertain par une simple relecture, sans aucune entrée ni renvoi."""
         result = self.engine.reconcile() if self.reconciler is None else self.reconciler()
+        if result.get("status") != "uncertain" and getattr(self.engine, "pending", None) is not None:
+            result = self.engine.reconcile()  # effet mis de côté pendant une fuite (B2) : relu à son tour
         return Outcome(result.get("status", "uncertain"), str(result.get("reason", "")), str(result.get("code", "")),
-                       {key: result[key] for key in ("swim", "boat") if isinstance(result.get(key), dict)})
+                       {key: result[key] for key in ("swim", "boat", "fire") if isinstance(result.get(key), dict)})
+
+    # -- lave et eaux difficiles (docs/eau-et-bateaux.md, B3) -----------------------------------------------------
+
+    def on_fire(self):
+        """Contact avec la lave ou le feu, prouvé ou retenu, qui passe avant tout pas du but (``fire_first``). Une
+        lecture, aucune entrée. Lecture impossible : faux, le pas suivant du but en rendra le motif."""
+        alert = getattr(self.control, "fire_alert", None)
+        if not callable(alert) or "escape_fire" not in getattr(self.control, "internal", ()):
+            return False
+        try:
+            return isinstance(alert(self.observe(), "walk_segment"), str)
+        except Stopped:
+            raise
+        except Uncertain:
+            return False
+
+    def passage_blocks(self):
+        """``(objet, nombre, refus)`` de la plus grande pile de blocs qu'un passage sur la lave peut employer, ou le
+        motif (texte) : permission ``placing`` absente, pose non offerte, aucun bloc. ``refus(case)`` : motif de la
+        permission pour une case, ou ``None``. Les poses passent ensuite toutes par ``place_block``."""
+        placing = getattr(self.control, "placing", None)
+        if placing is None:
+            return "placing_not_permitted"
+        if not (self.engine.permits("place_block", internal=True) and self.can_walk()
+                and "hold_item" in getattr(self.control, "internal", ())):
+            return "placing_not_offered"
+        read = getattr(self.control.observer, "last_read", None)
+        hotbar = getattr(read, "hotbar", None)
+        stacks = [(slot.item.value, slot.count.value) for slot in getattr(hotbar, "slots", ())
+                  if slot.item.ok and slot.item.value is not None and slot.count.ok]
+        stacks += [tuple(cell) for cell in getattr(self.known_inventory(), "slots", ()) if cell]
+        usable = [(count, item) for item, count in stacks if type(count) is int and count > 0
+                  and bridge_item_refusal(item) is None and support_use(item, placing) == "plain"
+                  and placing.permits_item(item, self.block_tags)]
+        if not usable:
+            return "no_blocks"
+        count, item = max(usable)
+        return item, count, placing.refusal
+
+    def fall_seconds(self):
+        """Durée admise dans une chute d'eau, ou ``None`` si ``follow_fall`` n'est pas offert."""
+        if not self.engine.permits("follow_fall", internal=True):
+            return None
+        return self.control.water_settings.max_dive_seconds
+
+    def rapids_offered(self, name):
+        """Capacité d'eau difficile (B1) offerte par le moteur."""
+        return self.engine.permits(name, internal=True)
 
     # -- bateau (docs/eau-et-bateaux.md, A6) ------------------------------------------------------------------
 
@@ -305,7 +357,10 @@ class ScreenGoalEnv:
             self.control.last_batch = None
         recent = getattr(self.engine, "recent", None)
         observation = (recent() if callable(recent) else None) or self.engine.observe()
-        if self.performer is None:
+        # Fuir la lave alors qu'un pas reste incertain : la mémoire durable n'admet qu'une requête non résolue. La fuite
+        # part donc directement au moteur, qui met cet effet de côté (B2) ; ``reconcile`` le clôt ensuite.
+        urgent = name == "escape_fire" and getattr(self.engine, "pending", None) is not None
+        if self.performer is None or urgent:
             result = self.engine.propose(name, args, observation, internal=True)
         else:
             result = self.performer(name, args, observation)
@@ -319,6 +374,8 @@ class ScreenGoalEnv:
             data["swim"] = result["swim"]
         if isinstance(result.get("boat"), dict):  # compte rendu du bateau, ``in_boat`` compris
             data["boat"] = result["boat"]
+        if isinstance(result.get("fire"), dict):  # compte rendu de la réaction au feu
+            data["fire"] = result["fire"]
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 

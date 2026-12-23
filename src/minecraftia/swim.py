@@ -22,7 +22,19 @@ from dataclasses import dataclass
 from .screen_walk import angle_gap, heading, swept_columns
 from .state import Uncertain
 from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE
-from .water_map import DRY, REFUSED, SIDES, USABLE, WATER, find_banks, is_ground, judge_bank, near_lava, surface
+from .water_map import (
+    DRY,
+    REFUSED,
+    SIDES,
+    USABLE,
+    WATER,
+    find_banks,
+    in_lava_margin,
+    is_ground,
+    judge_bank,
+    near_lava,
+    surface,
+)
 
 ARRIVED, HEAD_OUT, NOT_SURFACED = "arrived", "head_out", "not_surfaced"
 SURFACE = 8 / 9  # hauteur d'eau d'une source dans sa case (vanilla), à qualifier
@@ -140,7 +152,8 @@ def surface_level(terrain, fluids, position):
 
 def swimmable(terrain, fluids, column, level):
     cell = (column[0], level, column[1])
-    return surface(terrain, fluids, cell)[0] == USABLE and not near_lava(fluids, cell)
+    return (surface(terrain, fluids, cell)[0] == USABLE
+            and not in_lava_margin(terrain, fluids, (cell, (cell[0], level + 1, cell[2]))))
 
 
 def nearest_water(terrain, fluids, position, level, reach=2):
@@ -168,7 +181,7 @@ def line_refusal(terrain, fluids, position, column, level, *, avoid=(), started=
     here = column_of(position)
     for x, z in sorted(line | swept_columns((start[0], position[1], start[1]), end)):
         cells = [(x, y, z) for y in (level, level + 1, level + 2)]
-        if any(near_lava(fluids, cell) for cell in cells[:2]):
+        if in_lava_margin(terrain, fluids, cells[:2]):
             return "hazard_on_path"
         if (x, z) in avoid and (x, z) != here:
             return "path_blocked"

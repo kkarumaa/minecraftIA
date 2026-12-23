@@ -102,9 +102,11 @@ from minecraftia.engine import (
     same_evidence,
 )
 from minecraftia.explore import scan_plan
+from minecraftia.footing import ice_under, landing_refusal, slide_refusal
 from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_cells, hotbar_summary, plan_hold
 from minecraftia.interactions import sleep_blocker
 from minecraftia.lava import FireMemory
+from minecraftia.lava_bridge import edge_refusal
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
 from minecraftia.navigation import POSITION_ERROR, Action, angle_difference
@@ -208,8 +210,9 @@ from minecraftia.survival import (
 )
 from minecraftia.swim import DEFAULT_SWIM_LIMITS
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
+from minecraftia.travel import walker_view
 from minecraftia.water_config import DEFAULT_WATER
-from minecraftia.water_map import FluidMap
+from minecraftia.water_map import EMPTY_FLUID, LAVA, WATER, FluidMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -1829,6 +1832,11 @@ class ScreenControl:
         self.last_place = (tuple(action.target), action.item, result)
         self.last_place_report = {"status": "placed", "support": list(result.support), "face": result.face,
                                   "sneaked": result.sneaked, "target": list(action.target), "item": action.item}
+        if self.fluids.state(action.target) in (LAVA, WATER):  # le bloc prouvé a remplacé le fluide connu (B3)
+            now = time.time()
+            self.terrain.placed(action.target, action.item, now)
+            seen = self.fluids.get(action.target)
+            self.fluids.observe(action.target, EMPTY_FLUID, max(now, seen.seen_at))
         self._journal("verification", "place_block", "placed",
                       f"Bloc posé contre la face {result.face} de l'appui, prouvé en {result.reads} lectures.")
 
@@ -3394,12 +3402,24 @@ class ScreenControl:
         self.last_walk, self.last_sweep = None, None
         position = before.reading.position
         end = (action.target[0], action.target[2])
-        try:
-            mode = choose_mode(self.terrain, position, end, self.walk_calibration)
-        except Uncertain as error:
-            if not str(error).startswith("unknown_ground"):
-                raise InputRefused("route_unsupported", str(error)) from error
-            mode = SNEAKING  # terrain inconnu : accroupi (le jeu retient au bord), jamais de pari debout
+        view, ice = self._ground_view(before.reading), None
+        if action.kind == "edge":  # passage de blocs sur la lave (B3) : seule exception à la marge, rejugée ici
+            code = edge_refusal(self.terrain, self.fluids, position, end)
+            if code is not None:
+                raise InputRefused(code, f"{code} : passage sur la lave non prouvé d'ici, aucune entrée.")
+            mode = SNEAKING
+        else:
+            try:
+                mode = choose_mode(view, position, end, self.walk_calibration)
+            except Uncertain as error:
+                if not str(error).startswith("unknown_ground"):
+                    raise InputRefused("route_unsupported", str(error)) from error
+                mode = SNEAKING  # terrain inconnu : accroupi (le jeu retient au bord), jamais de pari debout
+            ice = ice_under(view, position, end)
+            if ice is not None:  # glace connue (DIF-03) : accroupi, avance relâchée d'après la vitesse lue
+                code, mode = slide_refusal(view, position, end, self.walk_calibration), SNEAKING
+                if code is not None:
+                    raise InputRefused(code, f"{code} : la distance d'arrêt sur la glace touche un danger connu.")
         look = self.look_by(to=(heading((position[0], position[2]), end), WALK_PITCH), **self._quick_options())
         if look.status != "aligned":
             if look.impulses == 0:
@@ -3410,7 +3430,7 @@ class ScreenControl:
         self._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
         walker = ScreenWalker(self.inputs, self._tracker, calibration=self.walk_calibration, terrain=self.terrain)
         try:
-            result = walker.walk(end, mode)
+            result = walker.walk(end, mode) if ice is None else walker.walk(end, mode, ice=ice)
         except InputRefused:  # dont InputAborted : relâchement fait, motif du maintien
             raise
         except Uncertain as error:  # départ refusé par le marcheur : aucune touche de marche pressée
@@ -3420,8 +3440,15 @@ class ScreenControl:
                       f"Tronçon {result.mode} : {result.status} ({result.released}), {result.readings} lectures.")
         if result.status == "uncertain":
             raise Uncertain(f"Tronçon non prouvé ({result.reason}) : relire sans renvoyer.")
-        if result.reason == "path_blocked":
+        if result.reason == "path_blocked" and action.kind != "edge":  # retenu au bord : aucun obstacle à chercher
             self._sweep(heading((position[0], position[2]), end))
+
+    def _ground_view(self, reading):
+        """Carte que la marche suit : celle du terrain, avec la marge de LAV-01 dès qu'une lave est connue dans cette
+        dimension (``travel.walker_view``). Les colonnes déjà occupées par le corps en sont dispensées."""
+        if self.fluids.dimension not in (None, getattr(reading, "dimension", None)):
+            return self.terrain
+        return walker_view(self.terrain, self.fluids, reading.position)
 
     def _step(self, action, before):
         """``step_segment`` : marche vers la colonne voisine (montée d'un bloc par saut, ou descente de 1 à
@@ -3438,9 +3465,15 @@ class ScreenControl:
             check_rise(rise)
         except Uncertain as error:
             raise InputRefused("drop_too_high" if rise < 0 else "walk_refused", str(error)) from error
+        start = (math.floor(position[0]), round(position[1]), math.floor(position[2]))
+        arrival = (math.floor(action.target[0]), round(action.target[1]), math.floor(action.target[2]))
+        view = self._ground_view(before.reading)
+        if view is not self.terrain and view.classify(arrival) == "hazard":
+            raise InputRefused("hazard_on_path", "hazard_on_path : l'arrivée de la marche est dans la marge d'une lave "
+                                                 "ou sur un danger connu.")
+        if landing_refusal(view, start, arrival) is not None:
+            raise InputRefused("ice_landing", "ice_landing : arrivée sur la glace sans distance d'arrêt libre.")
         if rise < -1:
-            start = (math.floor(position[0]), round(position[1]), math.floor(position[2]))
-            arrival = (math.floor(action.target[0]), round(action.target[1]), math.floor(action.target[2]))
             why = drop_clear(self.terrain, start, arrival)
             if why is not None:
                 raise InputRefused("drop_too_high" if why == "drop_too_high" else "drop_unproven",

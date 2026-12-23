@@ -126,7 +126,9 @@ INTERNAL_RULES = {
     # Déplacement (docs/deplacement.md, N2) : une ligne droite surveillée vers le centre d'une colonne de blocs, à la
     # hauteur lue. Interne : la manageuse ne pilote jamais les touches (principe 5) ; ``navigate`` s'en servira (N3).
     "walk_segment": ("Marcher en ligne droite surveillée jusqu'au centre d'une colonne de blocs, à la même hauteur.", {
-        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
+        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+        # Passage de blocs sur la lave (docs/eau-et-bateaux.md, B3) : accroupi, colonnes prouvées, jusqu'au bord.
+        "edge": {"type": "boolean", "optional": True}}),
     # Marche d'un bloc (docs/deplacement.md, montées) : vers la colonne voisine (côté, pas diagonale), un bloc plus haut
     # (avant et saut) ou plus bas (avant seul). ``to`` : bloc des pieds à l'arrivée.
     "step_segment": ("Monter d'un bloc ou descendre de 1 à 3 blocs vers la colonne voisine (côté), pieds au bloc "
@@ -964,7 +966,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     if name in BOAT_ACTIONS:
         return plan_boat(config, reading, name, args.get("at"), args.get("seconds"), args.get("to"))
     if name == "walk_segment":
-        return plan_walk_segment(config, reading, args["to"])
+        planned = plan_walk_segment(config, reading, args["to"])
+        return replace(planned, kind="edge") if args.get("edge") is True else planned
     if name == "step_segment":
         return plan_step_segment(config, reading, args["to"])
     if name in ("pillar_up", "pillar_down"):

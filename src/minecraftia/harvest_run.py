@@ -38,6 +38,7 @@ from .loot import LootPlan
 from .navigation import angle_difference
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
+from .travel_run import OnFire, fire_first
 
 # Colonnes de chute visitées au plus par le ramassage d'une série, finale comprise (essai 10.102 : un tas étalé
 # laissait les objets des colonnes autres que celle du bloc cassé le plus bas).
@@ -201,6 +202,8 @@ class HarvestRun(GoalRun):
         outcome = self.env.propose(name, args)
         self.steps.append({"n": self.actions, "name": name, "args": args, "status": outcome.status,
                            **({"reason": outcome.reason} if outcome.status != "confirmed" else {})})
+        if fire_first(outcome):  # rien n'est parti : la réaction au feu d'abord, puis la même phase
+            raise OnFire
         if outcome.status == "uncertain":
             raise _Stop("uncertain", "effect_unverified", step=name, engine_reason=outcome.reason, code=outcome.code,
                         **({"break": outcome.data["break"]} if outcome.data.get("break") else {}))

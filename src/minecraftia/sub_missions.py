@@ -371,7 +371,7 @@ class SubMissionMixin:
         step = {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
                 "reason": result.get("reason", ""), "code": result.get("code", "")}
         # Champs additifs du moteur s'ils existent : pose, refus structuré de la barre, cassage (``harvest``).
-        for key in ("place", "hotbar", "break", "swim"):
+        for key in ("place", "hotbar", "break", "swim", "boat", "fire"):
             if isinstance(result.get(key), dict):
                 step[key] = result[key]
         if isinstance(result.get("detail_code"), str):  # motif précis d'un refus du moteur (ajout)

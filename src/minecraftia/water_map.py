@@ -206,6 +206,14 @@ def near_lava(fluids, cell):
     return any(fluids.state(other) == LAVA for other in _around(cell)) or lava_refusal(fluids, cell) is not None
 
 
+def in_lava_margin(terrain, fluids, cells):
+    """L'une des ``cells`` est-elle refusée par la marge complète de LAV-01 (``lava.margin_refusal``) ? Avec la carte du
+    terrain, une voisine **jamais vue** qui touche la lave compte aussi ; un bloc plein connu n'est pas un doute."""
+    from .lava import margin_refusal  # import tardif : ``lava`` importe ce module
+
+    return margin_refusal(terrain, fluids, cells) is not None
+
+
 def column_state(terrain, fluids, feet):
     """``TerrainMap.classify`` complété par les fluides vus au sol, au corps ou à la tête : ``lava``, puis ``water`` ;
     sinon l'état du terrain **inchangé** (une case vide non reconnue comme eau reste ``hole``)."""
@@ -301,7 +309,8 @@ def judge_bank(terrain, fluids, water, side):
     feet, head = (bx, ground[1] + 1, bz), (bx, ground[1] + 2, bz)
     found = {"feet": feet, "rise": ground[1] - w}
     seen = {fluids.state(cell) for cell in (ground, feet, head)}
-    if LAVA in seen or near_lava(fluids, feet) or near_lava(fluids, ground) or near_lava(fluids, water):
+    if (LAVA in seen or near_lava(fluids, feet) or near_lava(fluids, ground) or near_lava(fluids, water)
+            or in_lava_margin(terrain, fluids, (feet, head))):
         return bank(REFUSED, "lava_near", **found)
     if WATER in seen:
         return bank(REFUSED, "bank_submerged", **found)
@@ -380,5 +389,5 @@ def exit_search(terrain, fluids, start):
 
 __all__ = ["DRY", "EMPTY_FLUID", "LAVA", "MAX_BANK_RISE", "NOT_GROUND", "OTHER", "RAY_EDGE", "REFUSED", "SIDES",
            "UNKNOWN", "USABLE", "WATER", "Bank", "ExitSearch", "FluidCell", "FluidMap", "column_state", "crossed_down",
-           "doubtful_cells", "exit_search", "find_banks", "fluid_kind", "is_ground", "judge_bank", "near_lava",
-           "surface"]
+           "doubtful_cells", "exit_search", "find_banks", "fluid_kind", "in_lava_margin", "is_ground", "judge_bank",
+           "near_lava", "surface"]

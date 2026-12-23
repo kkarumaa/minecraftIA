@@ -28,7 +28,7 @@ from .swim import (
     water_path,
 )
 from .terrain import SOLID
-from .water_map import DRY, SIDES, USABLE, near_lava, surface
+from .water_map import DRY, SIDES, USABLE, in_lava_margin, surface
 
 REACHED = "reached"
 
@@ -73,7 +73,7 @@ def belt_refusal(terrain, fluids, position, column, level, belt):
         x, z = here = queue.popleft()
         cell = (x, level, z)
         known = terrain.get(cell)
-        if near_lava(fluids, cell):
+        if in_lava_margin(terrain, fluids, (cell, (x, level + 1, z))):
             return "hazard_on_path"
         if not swimmable(terrain, fluids, here, level):
             if known is not None and known.state == SOLID and not known.contradictions:

@@ -28,6 +28,7 @@ from .engine import WALK_ZONE_MARGIN
 from .goals import ACTION_SECONDS, ANNOUNCE_OVERHEAD, GoalReport, GoalRun, _item, _Stop
 from .harvest import DEFAULT_REACH, block_reach
 from .state import Uncertain
+from .travel_run import OnFire, fire_first
 
 MAX_PLACEMENTS = 64  # poses au plus par but
 MAX_PLACE_MOVES = 40  # pas d'approche au plus par but (backend qui lit les fluides) ; à qualifier
@@ -229,6 +230,8 @@ class PlacePlanRun(GoalRun):
         if outcome.status != "confirmed":
             step.update({"reason": outcome.reason, "code": outcome.code})
         self.steps.append(step)
+        if fire_first(outcome):  # rien n'est parti : la réaction au feu d'abord, puis la même pose
+            raise OnFire
         return outcome, extra
 
     def _stop_at(self, status, code, step, reason="", engine_code="", **evidence):

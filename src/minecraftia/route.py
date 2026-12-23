@@ -14,6 +14,7 @@ import heapq
 import math
 
 from .approach import APPROACH_REACH, SEGMENT_MAX, SEGMENT_MIN
+from .footing import landing_refusal, slide_refusal
 from .interactions import near
 from .screen_walk import swept_columns
 from .state import Uncertain
@@ -141,12 +142,13 @@ class Ground:
             nx, nz = cx + dx, cz + dz
             up = (nx, level + 1, nz)
             if (_solid(terrain, (nx, level, nz)) and self.state(up) in ("walkable", "unknown") and self.allowed(up)
-                    and not _solid(terrain, (cx, level + 2, cz))):
+                    and not _solid(terrain, (cx, level + 2, cz)) and landing_refusal(terrain, node, up) is None):
                 yield up, STEP_COST
             for drop in range(1, MAX_DROP + 1):
                 down = (nx, level - drop, nz)
                 if self.allowed(down) and drop_clear(terrain, node, down) is None:
-                    yield down, STEP_COST + DROP_COST * (drop - 1)
+                    if landing_refusal(terrain, node, down) is None:  # une glace connue exige sa distance d'arrêt
+                        yield down, STEP_COST + DROP_COST * (drop - 1)
                     break  # la première hauteur praticable porte le joueur : il ne tombe pas plus bas
 
     def goal(self, node):
@@ -176,7 +178,8 @@ class Ground:
             length = math.dist((x, z), end)
             if not SEGMENT_MIN <= length <= max_length:
                 continue
-            if all(self.passable((cx, feet, cz)) for cx, cz in swept_columns(position, end)):
+            if (all(self.passable((cx, feet, cz)) for cx, cz in swept_columns(position, end))
+                    and slide_refusal(self.terrain, position, end) is None):
                 return "walk_segment", [node[0], node[2]]
         raise Uncertain("no_clear_segment: aucun tronçon dégagé vers le premier point de l'itinéraire.")
 

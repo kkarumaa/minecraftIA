@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from .state import Uncertain
 from .swim import DEFAULT_SWIM_LIMITS, HEAD_PROOF, SURFACE, SwimRefused, column_of, flat, head_out
 from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE, is_hazard
-from .water_map import REFUSED, USABLE, WATER, is_ground, near_lava, surface
+from .water_map import REFUSED, USABLE, WATER, in_lava_margin, is_ground, near_lava, surface
 
 REACHED = "reached"
 REFUSALS = {
@@ -79,7 +79,7 @@ def ascent_refusal(terrain, fluids, columns, low, level):
                 found.add("ascent_unknown" if known.contradictions else "ascent_covered")
             if y > level:
                 continue
-            if near_lava(fluids, cell):
+            if near_lava(fluids, cell) or in_lava_margin(terrain, fluids, (cell,)):
                 found.add("hazard_on_path")
             if fluids.state(cell) != WATER:
                 found.add("ascent_unknown")

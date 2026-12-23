@@ -18,6 +18,7 @@ import math
 from runtime.screen_swim import ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker
 
+from minecraftia.boat import seat_height
 from minecraftia.engine import FIRE_BREATHES, Stopped
 from minecraftia.lava import (
     DEFAULT_FIRE_LIMITS,
@@ -36,6 +37,7 @@ from minecraftia.swim import HEAD_OUT, SwimRefused, center, column_ahead, flat
 from minecraftia.water_map import LAVA, WATER
 
 FIRE_CAPABILITIES = ("escape_fire",)
+FROM_BOAT = frozenset({"sail_segment", "leave_boat"})  # jamais retenus par ``fire_first`` pour un joueur assis (B3)
 BREATHE = "breathe_first"
 FIRE_STOPS = frozenset({"unreadable", "stale", "out_of_zone", "dead", BREATHE})  # jamais suivis d'une nouvelle entrée
 # Interruptions qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : dans l'eau vue, la remontée reste due.
@@ -354,17 +356,32 @@ def _known(control):
     return len(control.terrain), len(control.fluids)
 
 
+def aboard(control, position):
+    """Le joueur est-il lu à la hauteur assise du bateau où la session le croit ? Il n'est alors pas dans l'eau :
+    celle qui est vue sous la coque n'éteint rien."""
+    boat = getattr(control, "boat", None)
+    return bool(boat is not None and boat.aboard and seat_height(position[1], boat.at[1], boat.kind))
+
+
 def fire_alert(control, reading, name=None):
     """``lava`` ou ``fire`` si la réaction doit passer avant l'action ``name``, sinon ``None``. Elle cède sa priorité
     après une issue de ``FIRE_GIVEN_UP`` tant que les cartes n'ont rien appris : chercher un sol ou de l'eau reste
     possible. Un contact seulement **retenu** ne retient jamais une action de ``FIRE_BREATHES`` : l'eau où le joueur se
-    trouve peut n'avoir pas été vue. Dans une eau vue, rien ne les retient, pas même la lave touchée à côté."""
+    trouve peut n'avoir pas été vue. Dans une eau vue, rien ne les retient, pas même la lave touchée à côté.
+
+    À bord du bateau de la session (B3), la réaction ne peut pas marcher : ``FROM_BOAT`` n'est jamais retenu, car
+    naviguer puis descendre est la seule issue. ``recover_boat``, à terre, attend l'extinction."""
     if ("escape_fire" not in control.internal or control.zone is None or reading.screen != "jeu"
             or reading.position is None or control.fluids.dimension not in (None, reading.dimension)):
         return None
     now, memory = control.inputs.clock(), control.fire_memory
     cause = burning_contact(control.terrain, control.fluids, reading.position)
-    wet = bool(touching(control.fluids, reading.position, WATER))
+    seated = aboard(control, reading.position)
+    wet = not seated and bool(touching(control.fluids, reading.position, WATER))
+    if seated and name in FROM_BOAT:
+        if cause is not None:
+            memory.note(cause, now, reading.dimension)
+        return None
     if cause is not None:
         memory.note(cause, now, reading.dimension)
     elif wet:
@@ -388,6 +405,9 @@ def run_fire(control, before):
     dimension = before.reading.dimension
     if control.fluids.dimension not in (None, dimension):
         raise InputRefused("other_dimension", "other_dimension : la lave et l'eau vues sont dans une autre dimension.")
+    if before.reading.position is not None and aboard(control, before.reading.position):
+        raise InputRefused("aboard", "aboard : joueur assis dans le bateau ; naviguer et descendre d'abord "
+                                     "(sail_segment, leave_boat).")
     try:
         control.calibration()
     except InputRefused:  # réglages de souris inconnus, avant toute entrée : la réaction est impossible, elle cède

@@ -16,11 +16,16 @@ Sans carte des fluides ou sans nage offerte, ``next`` est exactement ``route.nex
 import math
 
 from .boat import seat_height
+from .bubbles import LIFTS, column_kind, eyes_under, pulling_columns
+from .dive import body_columns
+from .lava_bridge import Bridge, carries, overhangs
 from .navigation import bed_distance
+from .rapids import plan_crossing
 from .route import next_move
 from .state import Uncertain
-from .swim import center, column_ahead, line_refusal, locate, swimmable
-from .travel import BOAT, MODES, SWIM, WALK, BoatPlan, OutOfTime, plan_trip
+from .swim import center, column_ahead, column_of, line_refusal, locate, surface_level, swimmable
+from .travel import BOAT, MODES, SWIM, WALK, BoatPlan, OutOfTime, plan_bridge, plan_trip, walker_view
+from .water_map import LAVA
 
 # Bornes, toutes **à qualifier**.
 MAX_LOOKS = 8  # balayages de cases douteuses par but
@@ -45,6 +50,18 @@ RECOVER_MARGIN = 30.0  # s de but restantes sous lesquelles le bateau est laiss�
 BOAT_DONE = ("placed", "boarded", "arrived", "landed", "recovered")
 FOLLOWED = ("out_of_reach", "boat_not_found", "item_missing", "not_in_water")
 
+# Lave et eaux difficiles (B3).
+MAX_ESCAPES = 3  # réactions au feu par but
+MAX_SEAT_BURNS = 8  # pas en bateau interrompus par le feu, joueur assis, avant de renoncer à rejoindre une berge
+MAX_PASSAGES = 3  # passages de blocs par but
+EDGE_TRIES = 2  # marches vers un même bord avant de renoncer au passage
+EDGE_LEG = 6  # colonnes au plus par marche accroupie d'un passage
+PASSAGE_MARGIN = 30.0  # s de but gardées en plus de la durée estimée d'un passage
+# Pas sans effet sur le monde : interrompus par le feu, le but les refait après la réaction.
+MOVES = frozenset({"walk_segment", "step_segment", "scan_area", "enter_water", "swim_segment", "leave_water",
+                   "look_afloat", "cross_current", "follow_fall", "sail_segment", "leave_boat", "escape_fire"})
+FIRE_ENDS = frozenset({"dead", "out_of_zone", "unreadable", "stale"})  # réaction arrêtée : le but s'arrête aussi
+
 EMERGENCY = ("stopped", "focus_lost")
 # Arrêts de sûreté de la nage -> motif de BUT-05. Les autres motifs font revoir le trajet.
 SAFETY_REASONS = {"low_air": "low_air", "air_unknown": "low_air", "head_under": "low_air", "not_surfaced": "low_air",
@@ -59,6 +76,15 @@ def _stop(status, reason, **evidence):
     from .goals import _Stop  # import tardif : ``goals`` importe ce module
 
     return _Stop(status, reason, **evidence)
+
+
+class OnFire(Exception):
+    """Un pas a été refusé par ``fire_first`` : rien n'a été pressé. ``GoalRun.step`` mène la réaction (LAV-03), puis la
+    même phase du but est réévaluée. Ce n'est ni un ``_Stop`` ni un ``Uncertain`` : aucun but ne l'intercepte."""
+
+
+def fire_first(outcome):
+    return outcome.status == "refused" and str(outcome.reason).startswith("fire_first")
 
 
 class Crossing:
@@ -85,6 +111,13 @@ class Crossing:
         self.boat_off = self.recovering = False  # bateau abandonné pour ce but ; reprise en cours
         self.launches = self.sail_failures = self.recoveries = 0
         self.boat_left = None  # bateau laissé sur place
+        # Lave et eaux difficiles (B3).
+        self.escapes = self.seat_burns = 0  # réactions au feu menées ; pas interrompus par le feu, joueur assis
+        self.passage, self.passages = None, []  # passage de blocs en cours ; comptes rendus des passages
+        self.passage_code = None  # motif du passage abandonné : aucun autre n'est tenté
+        self.edge = (None, 0)  # case de lave devant le joueur, marches vers son bord
+        self.falls_off = False  # chute manquée : plus aucune pour ce but
+        self.currents = set()  # arrivées déjà tentées par ``cross_current``
 
     # -- environnement -------------------------------------------------------------------------------------------------
 
@@ -118,11 +151,178 @@ class Crossing:
         la session resté sur place."""
         unknown = self.wet is None and (self.last_boat or {}).get("in_boat", False) is None
         return {"in_water": False if self.aboard else self.wet, "in_boat": None if unknown else self.aboard,
-                "modes": list(self.modes), "boat_left": self.boat_left or self._moored()}
+                "modes": list(self.modes), "boat_left": self.boat_left or self._moored(),
+                **({"lava_passages": [dict(entry) for entry in self.passages]} if self.passages else {}),
+                **({"fire_escapes": self.escapes} if self.escapes else {})}
 
     @property
     def used(self):
-        return self.entered > 0 or self.wet is not False or self.launches > 0 or self.aboard
+        return (self.entered > 0 or self.wet is not False or self.launches > 0 or self.aboard
+                or bool(self.passages) or self.escapes > 0)
+
+    # -- feu et lave (LAV-03) ------------------------------------------------------------------------------------------
+
+    def burning(self):
+        """Un contact prouvé avec la lave ou le feu donne-t-il la priorité à la réaction ? Lecture seule."""
+        ask = getattr(self.run.env, "on_fire", None)
+        return bool(callable(ask) and ask())
+
+    def escape(self, settle=False):
+        """Mène ``escape_fire``, une demande bornée, puis situe le joueur : le trajet est réévalué depuis là. Rend
+        ``None``, ou le motif qui arrête le but. ``settle`` : le pas d'avant est resté incertain, à réconcilier."""
+        run = self.run
+        if self.aboard:  # assis, la réaction ne peut pas marcher : ``_sail`` rejoint la berge la plus proche
+            self.seat_burns += 1
+            if self.pending or settle:
+                self._settle()
+            return "hazard" if self.seat_burns > MAX_SEAT_BURNS else None
+        if self.escapes >= MAX_ESCAPES:
+            return "hazard"
+        self.escapes += 1
+        run.actions += 1
+        outcome = run.env.propose("escape_fire", {})
+        fire = outcome.data.get("fire") if isinstance(outcome.data, dict) else None
+        fire = fire if isinstance(fire, dict) else {}
+        reason = fire.get("reason")
+        run.steps.append({"n": run.actions, "name": "escape_fire", "args": {}, "status": outcome.status,
+                          **({} if outcome.status == "confirmed" else {"reason": outcome.reason}),
+                          "fire": {key: fire.get(key) for key in ("status", "reason", "in_lava", "in_water")}})
+        self._close_passage("on_fire")
+        self.cut = outcome.code if outcome.code in EMERGENCY else reason if reason in EMERGENCY else False
+        if self.cut:
+            self.wet, self.landed_at = fire.get("in_water"), None
+            return self.cut
+        self.pending = outcome.status == "uncertain"
+        if (self.pending or settle) and not self._settle():
+            return "hazard"
+        if self.aboard:  # assis : ni sol ni eau à situer, le bateau rejoint une berge (``_sail``)
+            return None
+        dry = fire.get("on_safe_ground") or fire.get("on_margin_ground")
+        if outcome.status != "refused" or dry:
+            self.landed_at = None
+            self.wet = False if dry else fire.get("in_water")
+            if self.wet is None:
+                self.wet = self.locate(self._reading())
+        return "hazard" if fire.get("in_lava") is True or reason in FIRE_ENDS else None
+
+    # -- passage de blocs sur la lave (LAV-02) -------------------------------------------------------------------------
+
+    def _lava_known(self):
+        fluids = getattr(self.run.env, "fluids", None)
+        return fluids is not None and any(seen.kind == LAVA for seen in fluids.cells.values())
+
+    def _bridge(self, position, reading, error):
+        """Aucun détour : pas vers un passage de blocs, ou premier pas de ce passage (``None``). ``Uncertain`` avec le
+        motif si la session ne permet pas d'en poser un."""
+        env = self.run.env
+        if not self._lava_known():
+            raise error
+        ask = getattr(env, "passage_blocks", None)
+        found = ask() if callable(ask) else "placing_not_permitted"
+        if self.passage_code is not None or len(self.passages) >= MAX_PASSAGES:
+            found = self.passage_code or "too_many_passages"
+        if isinstance(found, str):
+            raise Uncertain(f"{error} Passage sur la lave refusé : {found}.") from error
+        block, options = self.request
+        options = {key: value for key, value in options.items() if key != "search"}
+        try:
+            name, to = plan_bridge(env.terrain, env.fluids, position, block, Bridge(*found), **options)
+        except Uncertain as other:
+            raise Uncertain(f"{error} Passage sur la lave refusé : no_proven_passage.") from other
+        if name != "lava_passage":
+            self.note(WALK)
+            return name, to
+        run = self.run
+        if self._night_refuses(reading, to.end):
+            raise Uncertain(f"{error} Passage sur la lave refusé : night.") from error
+        if (run.time_left() < to.seconds + PASSAGE_MARGIN
+                or run.max_actions - run.actions < 4 * len(to.gaps) + len(to.columns) + 4):
+            raise Uncertain(f"{error} Passage sur la lave refusé : budget.") from error
+        self.passage, self.edge = to, (None, 0)
+        self.passages.append({"from": list(to.start), "to": list(to.end), "item": to.item, "placed": [],
+                              "status": "started"})
+        if to.gaps and self._passage_act("hold_item", {"item": to.item}) is not None:
+            self._close_passage("block_not_held")  # encore hors de la marge : rien à défaire
+        return None
+
+    def _close_passage(self, code=None):
+        if self.passage is not None:
+            self.passages[-1]["status"] = "crossed" if code is None else code
+            self.passage, self.passage_code = None, code
+            if code == "on_fire":  # la réaction a déplacé le joueur : un autre passage reste possible, borné
+                self.passage_code = None
+
+    def _passage_act(self, name, args):
+        """Un pas du passage : ``None``, ou le motif d'un refus ou d'un échec **connu**. Interruption, effet incertain
+        et garde-fou de survie arrêtent le but, joueur immobile et porté."""
+        from .goals import _Stop  # import tardif : ``goals`` importe ce module
+
+        try:
+            self.run.act(name, args)
+        except _Stop as stop:
+            if stop.status != "blocked" or stop.reason in EMERGENCY or "vitals" in stop.evidence:
+                raise
+            return str(stop.evidence.get("engine_reason") or stop.reason).split(" :")[0]
+        return None
+
+    def _cross_lava(self):
+        """Un pas du passage, d'après une lecture neuve : marcher accroupi jusqu'au bord, poser **un** bloc devant soi,
+        puis seulement s'y engager. Bloc non posé ou bord non atteint : retour accroupi au départ, sans autre essai."""
+        passage, reading = self.passage, self._reading()
+        env, feet, position = self.run.env, passage.feet, reading.position
+        columns = [(passage.start[0], passage.start[2]), *passage.columns]
+        here = None if position is None else column_of(position)
+        if here not in columns or abs(position[1] - feet) > 0.05:
+            self._close_passage("left_passage")
+            raise _stop("blocked", "hazard", detail="Le joueur n'est plus sur le passage de blocs.")
+        at = columns.index(here)
+        missing = next((index for index, (x, z) in enumerate(columns)
+                        if not carries(env.terrain, env.fluids, (x, feet - 1, z))), None)
+        if self.passages[-1]["status"] == "going_back":
+            if at == 0:
+                self._close_passage(self.passages[-1].pop("reason"))
+                return
+            missing, goal = None, 0
+        else:
+            goal = len(columns) - 1 if missing is None else missing
+        if missing is not None and at == missing:
+            gap = columns[missing][0], feet - 1, columns[missing][1]
+            if overhangs(position, gap):
+                code = self._passage_act("place_block", {"target": list(gap), "item": passage.item})
+                if code is not None:
+                    self._turn_back(code)
+                    return
+                self.passages[-1]["placed"].append(list(gap))
+                if not carries(env.terrain, env.fluids, gap):  # pose confirmée, mais les cartes ne la montrent pas
+                    self._turn_back("block_unproven")
+                return
+            self._turn_back("edge_missed")
+            return
+        if at == goal:
+            self._close_passage()
+            return
+        if missing is None:
+            goal = min(goal, at + EDGE_LEG) if goal > at else max(goal, at - EDGE_LEG)
+        elif goal - at > EDGE_LEG:
+            goal = at + EDGE_LEG
+        self.edge = goal, self.edge[1] + 1 if self.edge[0] == goal else 1
+        if self.edge[1] > EDGE_TRIES:
+            if self.passages[-1]["status"] == "going_back":
+                self._close_passage("path_blocked")
+                raise _stop("blocked", "hazard", detail="Retour empêché sur le passage de blocs.")
+            self._turn_back("edge_not_reached")
+            return
+        code = self._passage_act("walk_segment", {"to": list(columns[goal]), "edge": True})
+        if code is not None:
+            if self.passages[-1]["status"] == "going_back":
+                self._close_passage(code)
+                raise _stop("blocked", "hazard", detail=f"Retour refusé sur le passage de blocs ({code}).")
+            self._turn_back(code)
+
+    def _turn_back(self, code):
+        """Le passage est abandonné : retour sur les blocs déjà prouvés, puis le but reçoit ``code``."""
+        self.passages[-1].update(status="going_back", reason=code)
+        self.edge = None, 0
 
     # -- bateau (A6) ---------------------------------------------------------------------------------------------------
 
@@ -197,6 +397,8 @@ class Crossing:
         run.steps.append({"n": run.actions, "name": name, "args": args, "status": outcome.status,
                           **({} if outcome.status == "confirmed" else {"reason": outcome.reason}),
                           "boat": {key: found.get(key) for key in ("status", "reason", "in_boat", "in_water")}})
+        if fire_first(outcome):
+            raise OnFire
         if self.cut:
             raise _stop("uncertain" if outcome.status == "uncertain" else "blocked",
                         "effect_unverified" if outcome.status == "uncertain" else self.cut, step=name, code=self.cut,
@@ -232,13 +434,15 @@ class Crossing:
             self.boat_off = self.sail_failures >= MAX_BOAT_FAILURES  # un autre moyen ; le bateau posé est repris
 
     def _sail(self):
-        """Un pas à bord, d'après une lecture neuve. Sans trajet vers le but, la berge la plus proche."""
+        """Un pas à bord, d'après une lecture neuve. Sans trajet vers le but, ou si le joueur assis brûle, la berge la
+        plus proche : descendre passe avant tout, puis la réaction au feu prend la main à terre."""
         reading = self._reading()
         if not self._seated(reading):  # plus à bord : eau ou sol relus, puis un nouveau choix
             self.aboard, self.recovering, self.wet = False, True, self.locate(reading)
             return
         position, trip = tuple(reading.position), None
-        for ashore in ({}, {"reach": 0.0, "arrive": lambda point: True}):
+        nearest = {"reach": 0.0, "arrive": lambda point: True}
+        for ashore in (nearest,) if self.burning() else ({}, nearest):
             try:
                 trip = self._plan(position, boat=BoatPlan(aboard=True), modes=(*MODES, BOAT), **ashore)
                 break
@@ -326,11 +530,17 @@ class Crossing:
         regard ou un pas dans l'eau vient d'être fait : l'appelant relit alors au tour suivant. ``Uncertain`` sans
         trajet, comme ``next_move``."""
         env = self.run.env
-        if not self.offered():
-            move = next_move(env.terrain, position, block, **options)
-            self.note(WALK)
-            return move
         self.request = block, {**options, "search": search}
+        if not self.offered():
+            try:
+                move = next_move(walker_view(env.terrain, getattr(env, "fluids", None)), position, block, **options)
+            except Uncertain as error:
+                if not self._lava_known():
+                    raise
+                move = self._bridge(position, self._reading(), error)
+            if move is not None:
+                self.note(WALK)
+            return move
         reading = self._reading()
         if self._seated(reading):  # le but commence dans le bateau de la session
             self.aboard, self.wet = True, False
@@ -345,6 +555,8 @@ class Crossing:
         except OutOfTime:  # chercher à la nage ne laisserait plus le temps de revenir
             self.turned = True
             trip = self._plan(position)
+        except Uncertain as error:  # aucun détour connu : passage de blocs sur la lave, s'il y en a une (LAV-02)
+            return self._bridge(position, reading, error)
         if trip.action[0] in ("enter_water", "place_boat", "board_boat") and self._night_refuses(reading, trip.exit):
             trip = self._plan(position, modes=(WALK,), boat=None)
         name, to = trip.action
@@ -375,7 +587,50 @@ class Crossing:
         if callable(walks) and not walks():  # aucun trajet ne compte sur une marche que la session n'exécute pas
             changes["modes"] = tuple(mode for mode in changes.get("modes", MODES) if mode != WALK)
         return plan_trip(env.terrain, env.fluids, position, block, entries=self.entries(), closed=closed,
-                         avoid=self.avoid, barred=self.barred, explore=self._explore(), **{**options, **changes})
+                         avoid=self.avoid, barred=self.barred, explore=self._explore(), falls=self._fall_seconds(),
+                         **{**options, **changes})
+
+    def _fall_seconds(self):
+        """Durée admise dans une chute d'eau, ou ``None`` : non offerte, ou déjà manquée par ce but."""
+        ask = getattr(self.run.env, "fall_seconds", None)
+        return None if self.falls_off or not callable(ask) else ask()
+
+    def _rapids(self, name):
+        offered = getattr(self.run.env, "rapids_offered", None)
+        return bool(callable(offered) and offered(name))
+
+    def _hard_water(self, reading):
+        """Colonne de bulles autour du nageur : ``leave_pull`` d'une colonne connue pour aspirer, ``ride_bubbles`` d'une
+        colonne connue pour remonter quand la tête est sous l'eau, ou ``None``. Seulement si le moteur l'offre."""
+        env, position = self.run.env, reading.position
+        if position is None or getattr(env, "fluids", None) is None:
+            return None
+        level = surface_level(env.terrain, env.fluids, position)
+        if level is None:
+            return None
+        if self._rapids("leave_pull") and pulling_columns(env.terrain, env.fluids, body_columns(position), level):
+            return "leave_pull"
+        if (self._rapids("ride_bubbles") and eyes_under(env.fluids, position)
+                and column_kind(env.terrain, env.fluids, column_of(position), level) == LIFTS):
+            return "ride_bubbles"
+        return None
+
+    def _through_current(self, position, to):
+        """Tronçon manqué par la dérive : ``cross_current`` vers la même arrivée, une fois, si ``rapids.plan_crossing``
+        l'admet d'ici ; sinon la colonne est évitée et un autre passage est cherché."""
+        env, to = self.run.env, tuple(to)
+        level = None if position is None else surface_level(env.terrain, env.fluids, position)
+        if level is None or to in self.currents or not self._rapids("cross_current"):
+            return False
+        self.currents.add(to)
+        try:
+            plan_crossing(env.terrain, env.fluids, position, to, level, self.entries())
+        except Uncertain:
+            return False
+        outcome, swim = self._propose("cross_current", {"to": list(to)})
+        if outcome.status != "confirmed":
+            self._missed("cross_current", outcome, swim, to)
+        return True
 
     def _explore(self):
         """Secondes utilisables pour chercher une berge à la nage, ou ``None`` : observation non offerte, demi-tour
@@ -446,6 +701,8 @@ class Crossing:
         if swim is not None:
             step["swim"] = {key: swim.get(key) for key in ("status", "reason", "in_water")}
         run.steps.append(step)
+        if guard and fire_first(outcome):  # la mise au sec, elle, respire d'abord : jamais détournée
+            raise OnFire
         if self.wet is True:
             self.note(SWIM)
         if self.wet is not False:
@@ -514,14 +771,24 @@ class Crossing:
         if self.aboard:
             self._sail()
             return True
+        if self.passage is not None:
+            self._cross_lava()
+            return True
         if self.recovering and self.wet is not None and self._recover():
             return True
         if self.wet is False:
             return False
         if self.wet is True:
             self.note(SWIM)
-        position = self._position()
+        reading = self._reading()
+        position = None if reading.position is None else tuple(reading.position)
         name, to = "leave_water", None
+        bubbles = self._hard_water(reading) if self.wet is True else None
+        if bubbles is not None:
+            outcome, swim = self._propose(bubbles, {})
+            if outcome.status != "confirmed":
+                self._missed(bubbles, outcome, swim)
+            return True
         if position is not None and self.request is not None and self.wet is True:
             try:
                 trip = self._plan(position, wet=True)
@@ -545,8 +812,18 @@ class Crossing:
             return True
         if name == "swim_segment":
             outcome, swim = self._propose(name, {"to": list(to)})
+            if (outcome.status != "confirmed" and outcome.status != "uncertain" and not self.cut
+                    and swim.get("reason") in ("drift", "off_course") and self._rapids("cross_current")
+                    and self._through_current(self._position(), to)):
+                return True
             if outcome.status != "confirmed":
                 self._missed(name, outcome, swim, None if position is None else column_ahead(position, center(to)))
+            return True
+        if name == "follow_fall":
+            outcome, swim = self._propose(name, {"to": list(to)})
+            if outcome.status != "confirmed":
+                self.falls_off = True  # un autre passage : aucune seconde chute pour ce but
+                self._missed(name, outcome, swim)
             return True
         args = {"seconds": self._seconds(LEAVE_SLICE), **({} if to is None else {"to": list(to)})}
         outcome, swim = self._propose("leave_water", args)

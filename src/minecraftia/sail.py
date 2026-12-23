@@ -17,7 +17,7 @@ from .screen_walk import heading
 from .state import Uncertain
 from .swim import center, flat, swimmable
 from .terrain import SOLID
-from .water_map import near_lava
+from .water_map import in_lava_margin
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,7 @@ def lane_refusal(terrain, fluids, position, end, level, *, shore=None, started=F
     under = _touched(start, reach)
     for x, z in sorted(columns):
         cells = [(x, y, z) for y in (level, level + 1, level + 2)]
-        if any(near_lava(fluids, cell) for cell in cells[:2]):
+        if in_lava_margin(terrain, fluids, cells[:2]):
             return "hazard_on_path"
         if (x, z) in under or shore is not None and _landward(shore, (x, z)):
             continue

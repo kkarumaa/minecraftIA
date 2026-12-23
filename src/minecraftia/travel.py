@@ -22,7 +22,11 @@ from dataclasses import dataclass, replace
 
 from .approach import APPROACH_REACH
 from .boat import dock
+from .bubbles import known_pulls
+from .dive import body_columns
 from .explore import LOOK_SECONDS
+from .lava import lava_reach, margin_refusal
+from .rapids import DEFAULT_RAPIDS_LIMITS, plan_fall
 from .route import NEIGHBOURS, ROUTE_MAX_NODES, ROUTE_RADIUS, Ground, next_move, standing_origin
 from .sail import dock_point, dock_shore, lane_refusal
 from .screen_target import aim_angles
@@ -31,6 +35,7 @@ from .state import Uncertain
 from .swim import (
     DEFAULT_SWIM_LIMITS,
     Shore,
+    SwimRefused,
     center,
     entry_open,
     flat,
@@ -134,10 +139,20 @@ class DryTerrain:
     """Carte du terrain vue par un marcheur : une eau vue est un trou, une lave vue un danger. ``brave`` ignore les
     dangers : sert seulement à dire si c'est un danger qui ferme le trajet. Une colonne où l'eau monte peut-être
     jusqu'au corps (``_wades``) est fermée si elle a déjà été visée en vain (``closed``) ou si plus rien ne peut être
-    visé (``strict``) ; sinon ``plan_trip`` la fait viser avant de l'emprunter."""
+    visé (``strict``) ; sinon ``plan_trip`` la fait viser avant de l'emprunter.
 
-    def __init__(self, terrain, fluids, brave=False, closed=frozenset(), strict=False):
+    Marge de LAV-01 : une colonne dont les pieds ou la tête sont dans la marge d'une lave connue, case douteuse
+    comprise (``lava.margin_refusal``), est un danger. ``free`` : colonnes qui en sont dispensées, celles que le corps
+    occupe déjà ; on sort de la marge, on n'y entre pas."""
+
+    def __init__(self, terrain, fluids, brave=False, closed=frozenset(), strict=False, free=frozenset()):
         self.terrain, self.fluids, self.brave, self.closed, self.strict = terrain, fluids, brave, closed, strict
+        self.free, self.hot = free, lava_reach(fluids)
+
+    def _margin(self, feet):
+        body = tuple(feet), (feet[0], feet[1] + 1, feet[2])
+        return ((feet[0], feet[2]) not in self.free and any(cell in self.hot for cell in body)
+                and margin_refusal(self.terrain, self.fluids, body) is not None)
 
     def get(self, cell):
         return self.terrain.get(cell)
@@ -147,6 +162,8 @@ class DryTerrain:
         state = "hole" if state == WATER else "hazard" if state == LAVA else state
         if self.brave:
             return "walkable" if state == "hazard" else state
+        if state in ("walkable", "unknown") and self._margin(feet):
+            return "hazard"
         if state in ("walkable", "unknown") and (self.strict or (feet[0], feet[1] - 1, feet[2]) in self.closed) \
                 and _wades(self.fluids, feet):
             return "hole"
@@ -252,9 +269,12 @@ class _Graph:
     """Nœuds : case des pieds ``(x, y, z)``, ``(x, y, z, montée de la berge d'entrée)`` dans l'eau, ou
     ``(x, y, z, 0, 1)`` dans le bateau."""
 
-    def __init__(self, ground, water, pace, modes, limits, boat=None):
+    def __init__(self, ground, water, pace, modes, limits, boat=None, *, falls=None, entries=(), bridge=None):
         self.ground, self.water, self.pace, self.modes, self.limits = ground, water, pace, modes, limits
         self.boat, self.rooms = boat if BOAT in modes else None, {}
+        self.max_fall_seconds, self.entries = falls, entries  # ``falls`` : durée admise dans une chute, ou ``None``
+        self.falls = {}  # ``(nœud, suivant)`` -> case de la chute (``follow_fall``)
+        self.bridge, self.passages = bridge, {}  # ``(nœud, suivant)`` -> passage de blocs sur la lave
         self.doubts = {}  # ``(nœud, suivant)`` -> case à viser
         self.attempts = set()  # ``(nœud, suivant)`` : sortie à essayer, au seul doute de la case des pieds
         self.banks = set()  # cases à viser qui sont le sol d'une berge
@@ -268,6 +288,8 @@ class _Graph:
             return
         if self.boat is not None:
             yield from self._launch(node)
+        if self.bridge is not None:
+            yield from self._bridge(node)
         pace, terrain = self.pace, self.ground.terrain
         for other, _cost in self.ground.neighbours(node) if WALK in self.modes else ():
             fall = node[1] - other[1]
@@ -317,6 +339,54 @@ class _Graph:
             # À distance égale, l'eau vue passe devant l'eau peut-être : sinon le trajet la quitterait sans fin.
             seconds = math.hypot(dx, dz) * (pace.swim + pace.leg / self.limits.max_distance)
             yield (*cell, rise), seconds + (DOUBT_COST if kind == "guess" else 0.0)
+        if self.max_fall_seconds is not None:
+            yield from self._fall_edges(node)
+
+    def _fall_edges(self, node):
+        """Chutes d'eau vues contre la case ``node``, à remonter ou à descendre, seulement si ``rapids.plan_fall`` les
+        admet ; sinon aucun trajet ne les emprunte."""
+        x, y, z, _rise = node
+        fluids, terrain, highest = self.water.fluids, self.water.terrain, DEFAULT_RAPIDS_LIMITS.max_fall
+        for dx, dz in SIDES:
+            nx, nz = x + dx, z + dz
+            if fluids.state((nx, y, nz)) == WATER and fluids.state((nx, y + 1, nz)) == WATER:
+                high = y + 1
+                while high - y <= highest and fluids.state((nx, high + 1, nz)) == WATER:
+                    high += 1
+                yield from self._fall(node, (nx, high, nz))
+        if fluids.state((x, y - 1, z)) == WATER and any(fluids.state((x + dx, y, z + dz)) == DRY for dx, dz in SIDES):
+            for low in range(y - 1, y - highest - 1, -1):
+                if fluids.state((x, low, z)) != WATER:
+                    break
+                if any(surface(terrain, fluids, (x + dx, low, z + dz))[0] == USABLE for dx, dz in SIDES):
+                    yield from self._fall(node, (x, low, z))
+                    break
+
+    def _fall(self, node, to):
+        x, y, z, _rise = node
+        if (to[0], to[2]) in self.water.avoid:
+            return
+        try:
+            plan = plan_fall(self.water.terrain, self.water.fluids, (x + 0.5, y + 0.2, z + 0.5), to, y,
+                             self.max_fall_seconds, self.entries)
+        except SwimRefused:
+            return
+        column, level = (plan.column, plan.high) if plan.up else (plan.side, plan.low)
+        other = (column[0], level, column[1], math.inf)
+        if self.ground.inside(other[:3]) and self.water.kind(other[:3]) == "sure":
+            self.falls[(node, other)] = to
+            yield other, plan.seconds + self.pace.leg
+
+    def _bridge(self, node):
+        """Passages de blocs sur la lave qui partent de ``node`` (``lava_bridge.Bridge``)."""
+        dry = self.ground.terrain
+
+        def safe(cell):
+            return dry.classify(cell) == "walkable" and self.ground.allowed(cell)
+
+        for passage in self.bridge.passages(dry.terrain, dry.fluids, node, safe):
+            self.passages[(node, passage.end)] = passage
+            yield passage.end, passage.seconds
 
     def _room(self, cell):
         """Place du bateau : ``cell`` et ses huit voisines sont de l'eau de surface vue, sans doute."""
@@ -480,16 +550,22 @@ def _first_sail(graph, position, level, path, avoid):
     raise Uncertain("no_route: aucune ligne navigable depuis le bateau.")
 
 
-def _first_swim(terrain, fluids, position, level, path, avoid, limits):
-    """Prochain pas dans l'eau : sortir par la berge du trajet, nommée, une fois la dernière case d'eau atteinte ;
-    sinon nager droit le plus loin possible le long du trajet."""
+def _first_swim(terrain, fluids, position, level, path, avoid, limits, falls=None):
+    """Prochain pas dans l'eau : sortir par la berge du trajet, nommée, ou suivre sa chute (``falls`` du graphe), une
+    fois la dernière case d'eau de ce niveau atteinte ; sinon nager droit le plus loin possible le long du trajet."""
     run = []
     for node in path:
-        if len(node) != 4:
+        if len(node) != 4 or node[1] != path[0][1]:
             break
         run.append((node[0], node[2]))
     leaving = path[len(run)] if len(path) > len(run) else None
-    out = "leave_water", None if leaving is None else [leaving[0], leaving[2]]
+    if leaving is not None and len(leaving) == 4:  # changement de niveau : la chute, admise par ``plan_fall``
+        fall, leaving = (falls or {}).get((path[len(run) - 1], leaving)), None
+        out = "follow_fall", list(fall)
+        if len(run) == 1 or math.dist(flat(position), center(run[-1])) <= limits.end_tolerance:
+            return out, None
+    else:
+        out = "leave_water", None if leaving is None else [leaving[0], leaving[2]]
     if leaving is not None and (len(run) == 1 or math.dist(flat(position), center(run[-1])) <= limits.end_tolerance):
         return out, leaving
     for column in reversed(run):
@@ -540,7 +616,7 @@ def _head_cells(terrain, graph, covered):
 def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH_REACH, steps=True, arrive=None,
               entries=(), closed=(), avoid=(), barred=(), wet=False, modes=MODES, search=False, brave=False,
               guess=True, explore=None, pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS,
-              max_nodes=ROUTE_MAX_NODES, boat=None):
+              max_nodes=ROUTE_MAX_NODES, boat=None, falls=None):
     """``Trip`` vers ``block`` (critères d'arrivée de ``route.next_move``). ``wet`` : joueur dans une eau vue.
     ``avoid`` : colonnes d'eau où l'avance a manqué ; ``barred`` : berges où la sortie a manqué. ``Uncertain``
     ``no_route`` sans trajet. Sans eau vue ni case douteuse utile, le pas est exactement celui de ``next_move``.
@@ -550,8 +626,11 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
     ``OutOfTime`` dès que ce temps ne couvre plus le pas suivant, le retour à la berge connue et ``RETURN_MARGIN``.
 
     ``boat`` : ``BoatPlan``, employé seulement si ``modes`` contient ``BOAT``, et seulement sur de l'eau vue : aucune
-    case douteuse n'est jamais jugée pour lui. À bord, le trajet part du bateau, sans recherche."""
-    closed, avoid = frozenset(closed), frozenset(avoid)
+    case douteuse n'est jamais jugée pour lui. À bord, le trajet part du bateau, sans recherche.
+
+    ``falls`` : durée admise dans une chute d'eau (``water.max_dive_seconds``) ; ``None`` : aucune n'est empruntée. Les
+    colonnes connues pour aspirer sont toujours évitées, à la nage comme en bateau."""
+    closed, avoid = frozenset(closed), frozenset(avoid) | known_pulls(terrain, fluids)
     dry = DryTerrain(terrain, fluids, brave, closed, strict=not guess)
     aboard = boat is not None and boat.aboard
     if aboard:
@@ -576,7 +655,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
         water = _Water(terrain, fluids, entries, guess=guess, closed=blocked,
                        avoid=avoid - {column} if wet or aboard else avoid, barred=frozenset(barred), brave=brave)
         graph = _Graph(ground, water, pace, tuple(mode for mode in modes if mode != BOAT) if guess else modes, limits,
-                       boat)
+                       boat, falls=None if brave else falls, entries=entries)
         return graph, *graph.search(origin, max_nodes)
 
     graph, path, seconds, closest = solve(False, closed)
@@ -628,7 +707,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
                 trip = Trip(("enter_water", None), quick, _modes(found), search=True)
                 if not wet:
                     return replace(trip, action=("enter_water", [ahead[1][0], ahead[1][2]]))
-                action, leaving = _first_swim(terrain, fluids, position, level, ahead, avoid, limits)
+                action, leaving = _first_swim(terrain, fluids, position, level, ahead, avoid, limits, other.falls)
                 return replace(trip, action=action, exit=leaving)
             if targets:
                 break  # le trajet sûr est plus rapide
@@ -644,7 +723,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
         raise Uncertain(NO_ROUTE)
     trip = Trip(("", None), seconds, _modes(path), search=searching)
     if wet:
-        action, leaving = _first_swim(terrain, fluids, position, level, path, avoid, limits)
+        action, leaving = _first_swim(terrain, fluids, position, level, path, avoid, limits, graph.falls)
         return replace(trip, action=action, exit=leaving)
     lead = path[:next((i for i, node in enumerate(path) if len(node) != 3), len(path))]
     if len(lead) == 1 and len(path) > 1:
@@ -672,7 +751,36 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
     return plan_trip(  # invisibles d'ici : évitées
         terrain, fluids, position, block, contains=contains, reach=reach, steps=steps, arrive=arrive, entries=entries,
         closed=closed | set(wading), avoid=avoid, barred=barred, modes=modes, search=search, explore=explore, pace=pace,
-        limits=limits, radius=radius, max_nodes=max_nodes, boat=boat)
+        limits=limits, radius=radius, max_nodes=max_nodes, boat=boat, falls=falls)
+
+
+def walker_view(terrain, fluids, position=None):
+    """Carte que la marche doit suivre : ``terrain`` tel quel tant qu'aucune lave n'est connue, sinon ``DryTerrain``,
+    qui applique la marge de LAV-01. ``position`` : les colonnes que le corps y occupe sont dispensées de la marge,
+    pour pouvoir en sortir."""
+    if terrain is None or fluids is None or not any(seen.kind == LAVA for seen in fluids.cells.values()):
+        return terrain
+    return DryTerrain(terrain, fluids, free=frozenset() if position is None else frozenset(body_columns(position)))
+
+
+def plan_bridge(terrain, fluids, position, block, bridge, *, contains=None, reach=APPROACH_REACH, steps=True,
+                arrive=None, pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS,
+                max_nodes=ROUTE_MAX_NODES):
+    """Trajet à pied qui franchit la lave par un passage de blocs (LAV-02) : à demander seulement quand ``plan_trip`` ne
+    trouve aucun détour. ``("lava_passage", Passage)`` si le passage part d'ici, sinon le pas de marche qui y mène ;
+    ``Uncertain`` ``no_route`` sans passage prouvé et permis."""
+    origin, steps = standing_origin(position, steps)
+    ground = Ground(DryTerrain(terrain, fluids, strict=True), origin, block, contains=contains, reach=reach,
+                    radius=radius, steps=steps, arrive=arrive)
+    graph = _Graph(ground, None, pace, (WALK,), limits, bridge=bridge)
+    path, _seconds, _closest = graph.search(origin, max_nodes)
+    if path is None:
+        raise Uncertain("no_route: aucun passage de blocs prouvé et permis sur la lave.")
+    for index, pair in enumerate(zip(path, path[1:], strict=False)):
+        if pair in graph.passages:
+            return ("lava_passage", graph.passages[pair]) if index == 0 else ground.first_move(
+                position, path[:index + 1])
+    return ground.first_move(position, path)
 
 
 def blocked_by_hazard(terrain, fluids, position, block, **options):
@@ -689,4 +797,5 @@ def blocked_by_hazard(terrain, fluids, position, block, **options):
 
 
 __all__ = ["BOAT", "DEFAULT_PACE", "MODES", "RETURN_MARGIN", "SWIM", "WALK", "BoatPlan", "DryTerrain", "OutOfTime",
-           "Pace", "Trip", "aim_cells", "blocked_by_hazard", "plan_trip", "return_seconds", "sight"]
+           "Pace", "Trip", "aim_cells", "blocked_by_hazard", "plan_bridge", "plan_trip",
+           "return_seconds", "sight", "walker_view"]

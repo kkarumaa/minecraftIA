@@ -112,6 +112,14 @@ def swept_columns(start, end):
     return _sweep(x0, z0, ux, uz, 0.0, length) - behind
 
 
+def beyond_columns(start, end, distance):
+    """Colonnes que le corps couvrirait en dépassant ``end`` de ``distance`` blocs dans la direction du tronçon."""
+    x0, _, z0 = start
+    length = math.dist((x0, z0), end)
+    ux, uz = (end[0] - x0) / length, (end[1] - z0) / length
+    return _sweep(x0, z0, ux, uz, length, length + distance)
+
+
 def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=0.5):
     """Mode de marche du tronçon (DP3) d'après la carte : chaque case que le corps couvre le long de la ligne doit être
     praticable (sinon ``Uncertain`` : ``hazard_on_path``, ``hole_on_path``, ``blocked_on_path`` ou ``unknown_ground``).
