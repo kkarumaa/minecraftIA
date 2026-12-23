@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eaux difficiles, tâche B1 : courant, chutes, bulles et glace
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
+- **Objectif de la session** — Capacités internes de DIF-01, DIF-02 et DIF-03, sans raccordement aux trajets.
+- **Réalisé** — `rapids.py`, `bubbles.py`, `ice.py` (décisions pures), `runtime/screen_rapids.py` (six capacités, sur `ScreenDiver`), ajouts `RAPIDS_*` dans `engine.py` et `screen_control.py`. Tests `test_rapids.py`, `test_screen_rapids.py`, simulateur `rapids_sim.py`. Détail : [section B1](../eau-et-bateaux.md#b1--rapides-chutes-bulles-et-glace).
+- **Vérifications** — Non lancées par l'exécutant : le service exécute la suite sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Premier candidat refusé** — `94c03da` : 2 échecs, 3949 réussis, 28 ignorés. Cause unique : `ScreenControl.effect_proven` ne connaissait pas les étiquettes de B1 et jugeait la demande comme un lot de clics, à la preuve comme à la réconciliation. Corrigé par une preuve propre (`rapids_proven`), avec un contrôle de plus quand de la glace a été attaquée ; ces capacités-là ne gardent plus la référence d'inventaire.
+- **Décisions** — S'engager sous la glace en comptant la casser exige la permission, une durée de cassage apprise avec l'objet tenu, et que le tout tienne dans `water.max_dive_seconds`. Durée inconnue : refus.
+- **Non terminé / blocages** — Aucune constante mesurée ; aucun but ne les appelle.
+- **Passation** — À mesurer d'abord en jeu : cassage de la glace sous l'eau, poussée des bulles et d'une eau qui tombe.
+
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `9e6e3ff`.

@@ -24,6 +24,9 @@ SLIPPERINESS = {"minecraft:ice": 0.98, "minecraft:packed_ice": 0.98, "minecraft:
 NORMAL_SLIP, AIR_DRAG, TICK = 0.6, 0.91, 0.05
 REACTION = 0.25  # s : âge admis d'une lecture avant le relâchement
 STOP_MARGIN = 0.1  # blocs
+# Cassage appris à terre, puis fait sous l'eau et sans appui au sol : cinq fois plus lent pour chacun (de mémoire). Un
+# outil enchanté pour l'eau irait plus vite : la durée est surestimée, jamais l'inverse.
+UNDERWATER_SLOWDOWN = 25.0
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,8 @@ class IceLimits:
     reserve: float = 2.4  # s : passage sous le bord, relâchement, remontée dans le trou et preuve de tête sortie
     entry: float = 0.35  # blocs hors du centre du trou avant de remonter sous la glace
     clearance: float = 0.3  # blocs entre la tête et la glace pour passer le bord
+    under_edge: float = 1.5  # s : descente et passage du bord, avant une glace à casser
+    aim_seconds: float = 1.5  # s : arrêt sous la glace, regard à la verticale et relecture du bloc visé
     break_seconds: float = 12.0  # appui maximal pour casser la glace au-dessus de la tête
     reach: float = 6.0  # blocs : trou connu cherché autour du joueur
 
@@ -96,22 +101,45 @@ def under_time(length, limits=DEFAULT_ICE_LIMITS):
     return 2 * length / limits.speed + limits.reserve
 
 
-def plan_under(terrain, fluids, position, column, level, max_seconds, limits=DEFAULT_ICE_LIMITS):
-    """Longueur de la traversée admise ; ``SwimRefused`` sinon, avant toute entrée."""
+def underwater_break_time(learned):
+    """Durée estimée pour casser sous l'eau, sans appui au sol, ce qui a pris ``learned`` s à terre avec l'outil en main ;
+    ``None`` si rien n'est appris : jamais de délai par défaut, il ferait compter sur une sortie inconnue."""
+    if type(learned) not in (int, float) or not math.isfinite(learned) or learned <= 0:
+        return None
+    return learned * UNDERWATER_SLOWDOWN
+
+
+def plan_under(terrain, fluids, position, column, level, max_seconds, limits=DEFAULT_ICE_LIMITS, *,
+               may_break=lambda cell, block: "breaking_not_permitted", break_time=lambda block: None):
+    """Case de glace à casser à l'arrivée, ou ``None`` si un trou y est connu ; ``SwimRefused`` avant toute entrée sinon.
+
+    Sortie par cassage : seulement avec la permission de la session et une durée **connue** (``break_time(bloc)``, outil
+    en main). Elle s'ajoute alors à l'aller, au retour au trou de départ, à la visée et à la marge de remontée : le tout
+    doit tenir dans ``max_seconds``."""
+    cell, extra = None, 0.0
     if not swimmable(terrain, fluids, column, level):
-        raise SwimRefused("no_exit_hole", "aucun trou de sortie connu à l'arrivée : casser d'abord la glace depuis la "
-                                          "berge (break_block), avec la permission de la session.")
+        cell = column[0], level, column[1]
+        known = terrain.get(cell)
+        ice = known is not None and known.state == SOLID and not known.contradictions and is_ice(known.block)
+        code = may_break(cell, known.block) if ice else "no_ice"
+        if code is not None:
+            raise SwimRefused("no_exit_hole", f"aucun trou de sortie connu à l'arrivée, ni glace cassable ({code}).")
+        seconds = break_time(known.block)
+        if seconds is None:
+            raise SwimRefused("break_time_unknown", "durée de cassage de la glace inconnue avec l'objet tenu : on ne "
+                                                    "s'engage pas en comptant dessus.")
+        extra = limits.under_edge + limits.aim_seconds + seconds
     length = math.dist(flat(position), center(column))
     if length < 1.2:
         raise SwimRefused("too_close", "le trou de sortie touche la place du joueur : la nage suffit.")
     code = under_refusal(terrain, fluids, position, column, level)
     if code is not None:
         raise SwimRefused(code, "le passage sous la glace n'est pas libre et entièrement vu.")
-    seconds = under_time(length, limits)
+    seconds = under_time(length, limits) + extra
     if seconds > max_seconds:
-        raise SwimRefused("dive_too_long", f"aller et retour estimés à {seconds:.1f} s pour {max_seconds:g} s admises "
-                                           "(water.max_dive_seconds).")
-    return length
+        raise SwimRefused("dive_too_long", f"passage estimé à {seconds:.1f} s, retour et cassage éventuel compris, pour "
+                                           f"{max_seconds:g} s admises (water.max_dive_seconds).")
+    return cell
 
 
 def nearest_hole(terrain, fluids, position, level, limits=DEFAULT_ICE_LIMITS):
@@ -141,4 +169,4 @@ def ice_exit(terrain, fluids, position, level, may_break, limits=DEFAULT_ICE_LIM
 
 
 __all__ = ["DEFAULT_ICE_LIMITS", "IceLimits", "ceiling", "ice_exit", "is_ice", "nearest_hole", "plan_under",
-           "stopping_distance", "under_refusal", "under_time"]
+           "stopping_distance", "under_refusal", "under_time", "underwater_break_time"]

@@ -24,7 +24,7 @@ class RapidsWorld(DiveWorld):
                  ice=(), ground=None, **options):
         self.pools, self.falls, self.floors = dict(pools or {}), set(falls), dict(floors or {})
         self.unseen_floors, self.ice, self.ground = set(unseen_floors), set(ice), dict(ground or {})
-        self.currents, self.pitch, self.broken = currents, 0.0, 0
+        self.currents, self.pitch, self.broken, self.break_ticks = currents, 0.0, 0, BREAK_TICKS
         super().__init__(clock, set(water) | set(self.pools), position, **options)
 
     def top(self, column):
@@ -61,7 +61,7 @@ class RapidsWorld(DiveWorld):
                 v[2] -= math.cos(angle) * 0.0196
         if "attack" in self.keys and self.pitch < -80 and column in self.ice:
             self.broken += 1
-            if self.broken >= BREAK_TICKS:
+            if self.broken >= self.break_ticks:
                 self.ice.discard(column)
         super()._tick()
 

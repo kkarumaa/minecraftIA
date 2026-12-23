@@ -49,7 +49,7 @@ from runtime.screen_dive import run_dive
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
-from runtime.screen_rapids import RAPIDS_CAPABILITIES, run_rapids
+from runtime.screen_rapids import ICE_BREAKERS, RAPIDS_CAPABILITIES, rapids_proven, run_rapids
 from runtime.screen_source import DesktopApi
 from runtime.screen_survey import survey
 from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
@@ -272,7 +272,7 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-                               "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES})
+                               "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -1984,6 +1984,9 @@ class ScreenControl:
             return
         if action.label in PILLAR_CAPABILITIES:
             pillar_proven(self, action, after)
+            return
+        if action.label in RAPIDS_CAPABILITIES:
+            rapids_proven(self, action, after)
             return
         if action.label in SWIM_CAPABILITIES:
             swim_proven(self, action, after)

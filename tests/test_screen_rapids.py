@@ -12,14 +12,18 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
-from runtime.screen_rapids import RAPIDS_CAPABILITIES, ScreenRapids, break_refusal
+from runtime.screen_control import INTERNAL_QUALIFIED, INVENTORY_NEUTRAL, InputAborted, ScreenControl
+from runtime.screen_rapids import RAPIDS_CAPABILITIES, ScreenRapids, break_refusal, ice_break_time
 
 import screen_fixtures as fx
 from minecraftia.block_break import parse_breaking
+from minecraftia.block_place import Held
+from minecraftia.break_timing import BreakTimes
 from minecraftia.engine import RULES, Engine
 from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
+from minecraftia.state import Uncertain
 from minecraftia.swim import SwimRefused
+from minecraftia.water_config import DEFAULT_WATER, WaterSettings
 from minecraftia.water_map import EMPTY_FLUID
 from rapids_sim import ICE, MAGMA, SOUL, RapidsWorld
 from test_screen_dive import HELD
@@ -34,7 +38,8 @@ def block(xs, zs):
 
 
 class RapidsCase(SwimCase):
-    def build(self, water, position, *, zone_ok=lambda position: True, may_break=None, **options):
+    def build(self, water, position, *, zone_ok=lambda position: True, may_break=None,
+              break_time=lambda block: None, settings=DEFAULT_WATER, **options):
         self.clock = fx.FakeClock()
         text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
         self.profile = fx.options_profile(None, text=text + HELD)
@@ -53,7 +58,7 @@ class RapidsCase(SwimCase):
         self.current = ScreenRapids(
             self.inputs, self.world, self.profile, self.terrain, self.fluids, zone_ok=zone_ok,
             gain=lambda: self.world.gain, pitch_gain=lambda: self.world.gain, look_limits=DEFAULT_LIMITS,
-            identify=self.world.aimed, **extra)
+            identify=self.world.aimed, break_time=break_time, water=settings, **extra)
         return self.current
 
     def no_banks(self, height=LEVEL + 1):
@@ -298,6 +303,42 @@ class IceTests(RapidsCase):
             self.UNDER, holes=(), may_break=lambda *found: None)
         self.cut(lambda world: "attack" in world.keys, lambda swimmer: swimmer.leave_ice())
 
+    def frozen(self, seconds, *, ticks=20, allowed=10):
+        """Un seul trou, en (102, 100) ; glace que la session permet de casser, en ``seconds`` s estimées."""
+        self.start(holes=((102, 100),), may_break=lambda *found: None, break_time=lambda block: seconds,
+                   settings=WaterSettings(allowed))
+        self.world.break_ticks = ticks
+
+    def test_an_exit_by_breaking_is_used_when_its_known_time_fits(self):
+        self.frozen(1.0)
+        self.current.under((104, 100))
+        report = self.surfaced("emerged", "emerged")
+        self.assertEqual((report["breaking"], report["broken"]), ([104, LEVEL, 100], [104, LEVEL, 100]))
+        self.assertLess(report["dive_seconds"], 10)
+
+    def test_an_exit_by_breaking_of_unknown_or_too_long_time_is_refused(self):
+        for code, seconds, allowed in (("break_time_unknown", None, 10), ("dive_too_long", 2.5, 10),
+                                       ("dive_too_long", 1.0, 8)):
+            with self.subTest(code=code, seconds=seconds):
+                self.frozen(seconds, allowed=allowed)
+                self.refused(code, lambda swimmer: swimmer.under((104, 100)))
+
+    def test_ice_that_does_not_break_leaves_time_to_come_back(self):
+        self.frozen(1.0, ticks=10 ** 6)
+        self.current.under((104, 100))
+        report = self.surfaced("stopped", "dive_timeout")
+        self.assertEqual((self.world.column(), report["broken"]), ((102, 100), None))
+        self.assertLess(report["dive_seconds"], 10)
+
+    def test_the_breaking_time_comes_from_the_tool_in_hand(self):
+        times = BreakTimes()
+        times.record(("1.20.6", ICE, "minecraft:iron_pickaxe"), 0.04)
+        for held, expected in ((Held("minecraft:iron_pickaxe", 1), 1.0), (Held(None, 0), None), (None, None)):
+            with self.subTest(held=held):
+                control = SimpleNamespace(held_item=lambda before, held=held: held, break_times=times,
+                                          _client_version=lambda: "1.20.6")
+                self.assertEqual(ice_break_time(control, None, ICE), expected)
+
     def test_the_permission_is_the_one_of_the_session(self):
         def control(**breaking):
             found = parse_breaking({"breaking": breaking} if breaking else {}, CONFIG.zone)
@@ -310,13 +351,23 @@ class IceTests(RapidsCase):
 
 
 class EngineTests(RapidsCase):
-    def start(self):
-        self.build(block(range(101, 110), range(96, 105)), (102.5, 64.2, 100.5))
+    ICE_CELL = (107, 66, 100)
+
+    def start(self, *, frozen=False):
+        """``frozen`` : joueur sous une glace sans trou, que la session permet de casser."""
+        water = block(range(101, 110), range(96, 105))
+        if frozen:
+            self.build(water, (107.5, 63.5, 100.5), level=66, depth=5, ice=water)
+        else:
+            self.build(water, (102.5, 64.2, 100.5))
         self.control = control = ScreenControl(WaterObserver(self.world, self.profile, self.clock), self.inputs)
         control.internal, control.swim_reader = frozenset(RAPIDS_CAPABILITIES), self.world
         control.terrain, control.fluids = self.terrain, self.fluids
         gain = SimpleNamespace(degrees_per_count=self.world.gain)
         control.calibration = lambda: SimpleNamespace(yaw=gain, pitch=gain)
+        control.target_identity = self.world.aimed
+        if frozen:
+            control.breaking = parse_breaking({"breaking": {"blocks": [ICE], "require_drop": False}}, CONFIG.zone)
         patch = unittest.mock.patch("minecraftia.engine.time",
                                     SimpleNamespace(monotonic=self.clock, sleep=self.clock.advance))
         patch.start()
@@ -367,6 +418,44 @@ class EngineTests(RapidsCase):
         self.desktop.stop_file = False
         result = self.engine.reconcile()
         self.assertEqual((result["status"], result["swim"]["in_water"], len(self.keys)), ("failed", True, count))
+
+    def test_every_label_reaches_its_own_proof(self):
+        self.start()
+        for name in RAPIDS_CAPABILITIES:
+            with self.subTest(name), self.assertRaisesRegex(Uncertain, "La nage n'a pas été menée"):
+                self.control.effect_proven(SimpleNamespace(label=name), None, None)
+        self.assertEqual(set(RAPIDS_CAPABILITIES) - INVENTORY_NEUTRAL, {"swim_under_ice", "leave_ice"})
+
+    def test_broken_ice_has_its_own_proof(self):
+        self.start(frozen=True)
+        result = self.propose("leave_ice")
+        self.assertEqual((result["status"], result["swim"]["status"]), ("confirmed", "emerged"), result)
+        self.assertEqual(result["swim"]["broken"], list(self.ICE_CELL))
+        x, y, z = self.engine.observe().reading.position
+        action = SimpleNamespace(label="leave_ice")
+        self.control.effect_proven(action, None, SimpleNamespace(reading=SimpleNamespace(position=(x, y, z))))
+        for position in ((x, 64.2, z), (x, 68.0, z), (x + 1, y, z)):
+            with self.subTest(position=position), self.assertRaisesRegex(Uncertain, "glace"):
+                self.control.effect_proven(action, None, SimpleNamespace(reading=SimpleNamespace(position=position)))
+
+    def test_a_cut_while_breaking_is_reconciled_by_the_place_of_the_player(self):
+        for opened in (False, True):
+            with self.subTest(opened=opened):
+                self.start(frozen=True)
+                self.when(lambda world: "attack" in world.keys,
+                          lambda world: setattr(self.desktop, "stop_file", True))
+                result = self.propose("leave_ice")
+                self.assertEqual((result["status"], result["code"]), ("uncertain", "stopped"), result)
+                self.assertEqual((result["swim"]["breaking"], result["swim"]["broken"]), (list(self.ICE_CELL), None))
+                self.released()
+                if opened:  # la glace a cédé juste avant l'arrêt et le joueur est passé dans sa case
+                    self.world.ice.discard((107, 100))
+                    self.world.position, self.world.velocity = [107.5, 66.0, 100.5], [0.0, 0.0, 0.0]
+                self.desktop.stop_file, count = False, len(self.keys)
+                result = self.engine.reconcile()
+                self.assertEqual((result["status"], result["swim"]["broken"], len(self.keys)),
+                                 ("failed", list(self.ICE_CELL) if opened else None, count), result)
+                self.assertIsNone(self.engine.pending)
 
 
 if __name__ == "__main__":

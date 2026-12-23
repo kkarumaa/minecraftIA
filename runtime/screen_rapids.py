@@ -15,7 +15,7 @@ import time
 from functools import partial
 
 from runtime.screen_dive import RISE_AFTER, SNEAK, ScreenDiver
-from runtime.screen_swim import FORWARD, JUMP, SWIM, run_swim
+from runtime.screen_swim import JUMP, SWIM, run_swim, swim_proven
 
 from minecraftia.air_watch import AirWatch
 from minecraftia.block_break import permits
@@ -31,7 +31,14 @@ from minecraftia.bubbles import (
     pulling_columns,
 )
 from minecraftia.dive import ascent_refusal, body_columns
-from minecraftia.ice import DEFAULT_ICE_LIMITS, ceiling, ice_exit, plan_under, under_time
+from minecraftia.ice import (
+    DEFAULT_ICE_LIMITS,
+    ceiling,
+    ice_exit,
+    plan_under,
+    under_time,
+    underwater_break_time,
+)
 from minecraftia.rapids import DEFAULT_RAPIDS_LIMITS, REACHED, FallMonitor, choose_arrival, plan_crossing, plan_fall
 from minecraftia.screen_input import InputRefused, plan_smooth_look
 from minecraftia.screen_walk import angle_gap, heading
@@ -56,7 +63,8 @@ from minecraftia.swim import (
 from minecraftia.terrain import PLAYER_HEIGHT
 
 RAPIDS_CAPABILITIES = ("cross_current", "follow_fall", "leave_pull", "ride_bubbles", "swim_under_ice", "leave_ice")
-ATTACK = frozenset({"attack"})
+ICE_BREAKERS = frozenset({"swim_under_ice", "leave_ice"})  # peuvent casser de la glace : l'inventaire peut changer
+BELOW = "below"  # arrêté sous la glace à casser
 # Constantes supposées, **à qualifier** en jeu.
 TURN_TOLERANCE = 5.0  # degrés : cap d'un déplacement court sous l'eau
 TURN_SECONDS = 2.0  # s au plus pour s'orienter sous l'eau
@@ -76,17 +84,21 @@ class ScreenRapids(ScreenDiver):
     bas)."""
 
     def __init__(self, *args, rapids_limits=DEFAULT_RAPIDS_LIMITS, ice_limits=DEFAULT_ICE_LIMITS,
-                 may_break=lambda cell, block: "breaking_not_permitted", identify=lambda: None, pitch_gain=None,
-                 **options):
+                 may_break=lambda cell, block: "breaking_not_permitted", break_time=lambda block: None,
+                 identify=lambda: None, pitch_gain=None, **options):
         super().__init__(*args, **options)
         self.rapids_limits, self.ice_limits = rapids_limits, ice_limits
         self.may_break, self.identify, self.pitch_gain = may_break, identify, pitch_gain
-        self.watching, self.push, self.arrival, self.broken, self.prepared = True, None, None, None, False
+        self.break_time = break_time  # ``bloc`` -> durée de cassage sous l'eau (s), ou ``None`` : inconnue
+        self.watching, self.push, self.arrival, self.prepared = True, None, None, False
+        self.breaking = self.broken = None
 
     def report(self):
-        """Compte rendu de la nage, plus : poussée reconnue, colonne d'arrivée, glace cassée."""
+        """Compte rendu de la nage, plus : poussée reconnue, colonne d'arrivée, glace attaquée (``breaking``), glace
+        prouvée cassée (``broken``)."""
         return {**super().report(), "push": self.push,
                 "arrival": None if self.arrival is None else list(self.arrival),
+                "breaking": None if self.breaking is None else list(self.breaking),
                 "broken": None if self.broken is None else list(self.broken)}
 
     # -- aspiration reconnue pendant toute nage ordinaire --------------------------------------------------------------
@@ -371,21 +383,27 @@ class ScreenRapids(ScreenDiver):
     # -- DIF-03 : glace ------------------------------------------------------------------------------------------------
 
     def under(self, column, hint=None):
-        """Passe sous la glace du trou où flotte le joueur au trou connu ``column``."""
+        """Passe sous la glace du trou où flotte le joueur au trou connu ``column``, ou sous une glace que la session
+        permet de casser et dont la durée de cassage, connue, tient dans la plongée admise."""
         self._begin(hint)
-        limits, hole = self.ice_limits, column_of(self.last.position)
-        length = plan_under(self.terrain, self.fluids, self.last.position, column, self.level,
-                            self.water.max_dive_seconds, limits)
+        hole = column_of(self.last.position)
+        cell = plan_under(self.terrain, self.fluids, self.last.position, column, self.level,
+                          self.water.max_dive_seconds, self.ice_limits, may_break=self.may_break,
+                          break_time=self.break_time)
+        if cell is not None and self.pitch_gain is None:
+            raise SwimRefused("unknown_mouse_settings", "tangage de la souris inconnu.")
         if not swimmable(self.terrain, self.fluids, hole, self.level):
             raise SwimRefused("not_in_hole", "le joueur ne flotte pas dans un trou vu.")
         x, z = center(column)
         if not self.zone_ok((x, self.level - 1.0, z)):
             raise SwimRefused("out_of_zone", "le trou de sortie sort de la zone autorisée.")
         self._sneak_ready()
-        return self._guarded(lambda: self._under(column, hole, length))
+        return self._guarded(lambda: self._under(column, hole, cell))
 
-    def _under(self, column, hole, length):
+    def _under(self, column, hole, cell):
+        """``cell`` : glace à casser à l'arrivée ; le trou de départ est alors la seule autre issue."""
         limits, end = self.ice_limits, center(column)
+        holes = (hole, column) if cell is None else (hole,)
         reason = self._go(hole, set())
         if reason != ARRIVED:
             return self._done("stopped", reason)
@@ -409,7 +427,9 @@ class ScreenRapids(ScreenDiver):
             why = safety.step(SwimReading(reading.at, reading.position, reading.yaw, reading.health, seen), now)
             if why is None and seen is None:
                 why = "air_unknown"
-            back = min(math.dist(flat(reading.position), origin), math.dist(flat(reading.position), end))
+            back = math.dist(flat(reading.position), origin)
+            if cell is None:
+                back = min(back, math.dist(flat(reading.position), end))
             if why is None and now + under_time(back / 2, limits) > deadline:
                 why = "dive_timeout"
             return why
@@ -434,13 +454,14 @@ class ScreenRapids(ScreenDiver):
                 self._released(lambda: phase("forward", lambda position: deep(position) and math.dist(
                     flat(position), origin) >= limits.entry))
             if state["why"] is None:
-                state["why"] = self._released(lambda: self._slide(column, check))
+                state["why"] = self._released(lambda: self._slide(column, check, stop=cell is not None))
+            if state["why"] == BELOW:
+                state["why"] = self._break_ice(cell, check)
 
         def rescue():
-            """Vers le trou le plus proche, départ ou arrivée."""
+            """Vers le trou connu le plus proche."""
             here = flat(self.last.position)
-            return self._released(lambda: self._to_hole(min((hole, column),
-                                                            key=lambda to: math.dist(here, center(to)))))
+            return self._released(lambda: self._to_hole(min(holes, key=lambda to: math.dist(here, center(to)))))
 
         self._submerged(cross, rescue)
         why = state["why"]
@@ -487,16 +508,17 @@ class ScreenRapids(ScreenDiver):
                 break
         return why
 
-    def _slide(self, column, check=None):
+    def _slide(self, column, check=None, *, stop=False):
         """Glisse sous la glace vers ``column``, saut tenu ; l'avance cesse avant le centre du trou, où le saut fait
-        ressortir. ``check(lecture, heure)`` : gardes de la traversée. ``head_out`` ou le motif de la fin."""
+        ressortir. ``check(lecture, heure)`` : gardes de la traversée. ``stop`` : s'arrêter sous la glace de ``column``
+        (``below``). ``head_out`` ou le motif de la fin."""
         if not self._turn(column):
             return "look_unaligned"
         limits, end, origin = self.limits, center(column), flat(self.last.position)
         length, began = math.dist(origin, end), self.clock()
         travel = length / self.ice_limits.speed + 1.0
         glide = limits.glide_seconds * limits.speed
-        state = {"why": None, "forward": True, "rise": None, "history": []}
+        state = {"why": None, "forward": True, "rise": None, "history": [], "dropped": math.inf}
 
         def step(reading, now):
             if state["rise"] is None:
@@ -523,20 +545,27 @@ class ScreenRapids(ScreenDiver):
                     state["why"] = "path_blocked"
                     return None
                 if gone >= length - glide or now - began > travel:
-                    state["forward"] = False
+                    state["forward"], state["dropped"] = False, now
+            elif stop and now - state["dropped"] >= limits.settle:
+                state["why"] = BELOW if column_of(position) == column else "end_missed"
+                return None
             return SWIM if state["forward"] else JUMP
 
         self._hold(("jump", "forward"), step, travel + limits.rise_seconds + 1.0, "swim_under_ice")
         self._rested(state["why"], state["rise"])
         return state["why"]
 
-    def _break_ice(self, cell):
+    def _break_ice(self, cell, check=None):
         """Regard à la verticale, bloc visé relu égal à la glace attendue, puis **un** appui surveillé de « Attaquer »,
-        saut tenu. La glace n'est dite cassée que si la tête passe dans sa case."""
+        saut tenu. La glace n'est dite cassée que si la tête passe dans sa case. ``check(lecture, heure)`` : gardes
+        d'une traversée, qui rendent la main à temps pour revenir au trou de départ."""
         limits, block = self.ice_limits, self.terrain.get(cell).block
         moves, state = list(LOOK_UP), {"rise": None, "done": None, "turned": 0.0}
 
         def look(reading, now):
+            state["done"] = None if check is None else check(reading, now)
+            if state["done"] is not None:
+                return None
             if not moves:
                 return None if now - state["turned"] >= self.limits.look_settle else JUMP
             counts = round(-moves.pop() / self.pitch_gain())
@@ -546,9 +575,11 @@ class ScreenRapids(ScreenDiver):
             return JUMP
 
         self._hold(("jump",), look, TURN_SECONDS + 3.0, "ice_aim")
+        if state["done"] is not None:
+            return state["done"]
         if self.identify() != (cell, block):
             return "ice_not_targeted"
-        began = self.clock()
+        began, self.breaking = self.clock(), cell  # dès l'appui, seule une lecture dira si la glace a cédé
 
         def step(reading, now):
             if state["rise"] is not None:
@@ -556,6 +587,9 @@ class ScreenRapids(ScreenDiver):
                 return JUMP if state["done"] is None else None
             passed = reading.usable and reading.position[1] + PLAYER_HEIGHT > cell[1] + 0.05
             if not passed:
+                state["done"] = None if check is None else check(reading, now)
+                if state["done"] is not None:
+                    return None
                 if now - began > limits.break_seconds:
                     state["done"] = "no_progress"
                 elif now - self.last.at > self.limits.blind_max:
@@ -578,8 +612,7 @@ class ScreenRapids(ScreenDiver):
         self._rested(state["done"], state["rise"])
         if state["done"] == HEAD_OUT:
             self.broken = cell
-            self.terrain.cleared(cell, time.time())  # la tête y est passée ; le joueur y flotte : eau
-            self.fluids.observe(cell, "minecraft:water", time.time())
+            open_cell(self.terrain, self.fluids, cell)
         return state["done"]
 
     # -- étapes communes -----------------------------------------------------------------------------------------------
@@ -684,6 +717,41 @@ def break_refusal(control, cell, block):
     return "no_drop" if permission.require_drop else None
 
 
+def ice_break_time(control, before, block):
+    """Durée estimée (s) pour casser ``block`` sous l'eau avec l'objet réellement tenu, d'après les temps appris ;
+    ``None`` si l'objet n'est pas lu ou si rien n'est appris pour lui."""
+    held = control.held_item(before)
+    if held is None:
+        return None
+    version = control._client_version() or "unknown"
+    return underwater_break_time(control.break_times.learned((version, block, held.item)))
+
+
+def open_cell(terrain, fluids, cell):
+    """Glace prouvée cassée : la tête du joueur est passée dans sa case, où il flotte. C'est donc de l'eau."""
+    now = time.time()
+    terrain.cleared(cell, now)
+    fluids.observe(cell, "minecraft:water", now)
+
+
+def rapids_proven(control, action, after):
+    """Preuve sur la lecture distincte du moteur : celle de la nage et, si de la glace a été attaquée, une preuve propre
+    au bloc. Il n'est cassé que si le corps du joueur occupe sa case. Une demande interrompue pendant l'appui se
+    réconcilie de même : ``broken`` reste ``None`` tant que cette lecture ne le montre pas."""
+    swim_proven(control, action, after)
+    report = control.last_swim
+    if report.get("breaking") is None:
+        return
+    cell, position = tuple(report["breaking"]), after.reading.position
+    inside = (column_of(position) == (cell[0], cell[2])
+              and cell[1] + 0.05 - PLAYER_HEIGHT < position[1] < cell[1] + 1.5)  # un nageur sautille à la surface
+    if report["broken"] is not None and not inside:
+        raise Uncertain("La glace n'est pas relue cassée : le joueur n'est pas dans sa case ; relire, aucun renvoi.")
+    if inside and report["broken"] is None:
+        open_cell(control.terrain, control.fluids, cell)
+        control.last_swim = {**report, "broken": list(cell)}
+
+
 def run_rapids(control, action, before):
     """Exécute une capacité de ``RAPIDS_CAPABILITIES`` par le circuit de la nage : refus, compte rendu et preuve
     communs."""
@@ -697,7 +765,7 @@ def run_rapids(control, action, before):
         "swim_under_ice": lambda swimmer: swimmer.under((cell[0], cell[2]), hint),
         "leave_ice": lambda swimmer: swimmer.leave_ice(hint)}
     make = partial(ScreenRapids, water=control.water_settings, identify=control.target_identity,
-                   may_break=partial(break_refusal, control),
+                   may_break=partial(break_refusal, control), break_time=partial(ice_break_time, control, before),
                    pitch_gain=lambda: control.calibration().pitch.degrees_per_count)
     run_swim(control, action, before, make=make, request=requests[action.label])
 
