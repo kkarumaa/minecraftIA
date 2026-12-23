@@ -1074,7 +1074,17 @@ Si le seau échoue, il est écarté pour la suite du but et les blocs restent po
 
 ### Éteindre le joueur (LAV-03)
 
-Seulement quand `escape_fire` finit par `no_known_water` sur un sol **sûr** : c’est la preuve qu’aucune eau connue n’est accessible. Le joueur gagne au besoin une place calme (trois pas et 10 s au plus), verse l’eau dans la case de ses pieds, est relu dans cette eau, puis la reprend. `fire_first` laisse alors passer `hold_item` et `empty_bucket`, sauf si le joueur touche la lave ou le feu.
+Seulement quand `escape_fire` finit par `no_known_water` sur un sol **sûr** : c’est la preuve qu’aucune eau connue n’est accessible. Le joueur gagne au besoin une place calme (trois pas et 10 s au plus), verse l’eau dans la case de ses pieds, est relu dans cette eau, puis la reprend.
+
+**Exception à `fire_first`.** Elle ne vaut que pour deux demandes : tenir le seau d’eau, puis verser l’eau dans la case des pieds. Toutes ces conditions sont exigées :
+
+- la dernière réaction a fini par `no_known_water` sur un sol sûr ;
+- sur la lecture courante, le joueur est posé sur un sol sûr : ni contact avec la lave ou le feu, ni marge d’une lave connue ;
+- aucune eau connue n’est accessible depuis cette place.
+
+Tout autre `hold_item` ou `empty_bucket` suit la règle de B2. **Eau apprise entre-temps** : si elle est accessible, l’exception tombe, la demande est refusée sans entrée et la réaction y mène le joueur, car une eau connue éteint sans rien verser ni reprendre. Une eau vue mais inaccessible ne change rien.
+
+La règle de B2 reste entière : tant que les cartes n’ont rien appris depuis l’abandon, `fire_first` cède sa priorité à **toute** action, même si le contact est relu.
 
 Un refus (Nether, pas de seau) laisse le but continuer comme avant C2.
 
@@ -1119,7 +1129,10 @@ Tests dans `tests/test_bucket_trip.py`. Écrits pour échouer si la garde dispar
 | Urgence, focus : aucune entrée ensuite | `BucketUse._act` ; `wait` | `TakeBackTests.test_a_stop_or_a_lost_focus_during_a_request_sends_nothing_more`, `test_a_stop_or_a_lost_focus_while_the_water_flows_sends_nothing_more` ; `DouseTests.test_a_stop_or_a_lost_focus_sends_nothing_more` |
 | Case du joueur : eau seulement, et sur demande | `bucket.py`, `stand_refusal` ; `engine.py`, `plan_bucket` | `UnderfootTests.test_only_water_and_only_when_asked` |
 | Regard avant la butée verticale | `screen_bucket.py`, `ScreenBucketer._aim` | `UnderfootTests.test_one_press_each_with_the_gaze_short_of_the_vertical` |
-| Priorité du feu levée pour le seul seau, hors de la lave | `screen_fire.py`, `fire_alert` | `FirePriorityTests` |
+| Exception à `fire_first` : seulement après `no_known_water` sur un sol sûr | `douse_allowed` ; `screen_fire.py`, `fire_douses` ; `engine.py`, `Engine._propose` | `FirePriorityTests.test_the_bucket_passes_after_a_reaction_without_known_water`, `test_without_an_abandoned_reaction_nothing_passes`, `test_a_reaction_ended_without_safe_ground_does_not_open_the_way` |
+| Contact relu (lave, feu), marge d’une lave : exception levée | `douse_allowed` (`FireMap.standing_safe`) | `FirePriorityTests.test_a_contact_read_again_holds_the_bucket`, `test_the_margin_of_lava_holds_the_bucket` |
+| Seau d’eau tenu, puis eau versée aux pieds, et rien d’autre | `douse_allowed` | `FirePriorityTests.test_any_other_item_or_pour_is_held` |
+| Eau accessible apprise depuis : la réaction d’abord | `douse_allowed` (`FireMap.to_water`) | `FirePriorityTests.test_accessible_water_learnt_since_comes_before_the_bucket` |
 | But `bucket` : réagir, reprendre, aucun second clic | `bucket_run.py`, `BucketRun._pour`, `_grasp`, `_flee` | `BucketGoalFireTests` |
 | De `delegate` au monde simulé | `sub_missions.py`, `screen_goals.py` | `DelegatedBucketTests` |
 

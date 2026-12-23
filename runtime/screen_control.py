@@ -49,7 +49,7 @@ from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run
 from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_proven, note_action, run_chest
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
 from runtime.screen_dive import run_dive
-from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
+from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_douses, fire_proven, reopen_fire, run_fire
 from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
@@ -1393,6 +1393,10 @@ class ScreenControl:
         """Cause prouvée qui donne à ``escape_fire`` la priorité sur l'action ``name`` (``lava`` ou ``fire``), lue par
         ``Engine`` avant toute autre action ; ``None`` sinon."""
         return fire_alert(self, state.reading, name)
+
+    def fire_douses(self, state, name, args):
+        """Demande que ``fire_first`` laisse passer parce qu'elle sert à éteindre le joueur au seau (C2)."""
+        return fire_douses(self, state.reading, name, args)
 
     def fire_report(self):
         """Champ additif ``fire`` : compte rendu de la dernière réaction au feu ou à la lave."""

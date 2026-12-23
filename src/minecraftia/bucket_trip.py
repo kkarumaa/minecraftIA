@@ -28,9 +28,6 @@ from .terrain import SOLID, floor_level
 from .travel import aim_cells, sight, walker_view
 from .water_map import DRY, LAVA, SIDES, WATER, column_state
 
-# Demandes qui servent à s'éteindre : après une réaction sans eau connue, ``fire_first`` ne les retient pas.
-FIRE_DOUSES = frozenset({"hold_item", "empty_bucket"})
-
 # -- Constantes supposées, écrites de mémoire d'après le jeu vanilla, toutes « À QUALIFIER » en jeu ------------------
 FLOW_REACH = 7  # cases, à plat, qu'une source d'eau peut atteindre
 WASH_REACH = 6  # cases entre l'eau versée et la dernière lave à neutraliser : une de moins, par prudence
@@ -88,6 +85,24 @@ def calm_refusal(terrain, fluids, feet):
     if any(column_state(terrain, fluids, (x + dx, y, z + dz)) != "walkable" for dx, dz in ((0, 0), *SIDES)):
         return "push_unproven"
     return "fragile_near" if fragile_near(terrain, feet) else None
+
+
+def douse_allowed(report, view, name, args):
+    """La demande sert-elle à éteindre le joueur, au point de passer devant ``fire_first`` ? ``report`` : compte rendu
+    de la dernière réaction, finie par ``no_known_water`` sur un sol sûr ; ``view`` : ``FireMap`` de la lecture
+    courante. Le joueur y est posé sur un sol sûr (ni contact, ni marge d'une lave) et aucune eau connue n'y est
+    accessible : une eau apprise depuis rend la main à la réaction, qui y mène sans rien verser. Seulement tenir le
+    seau d'eau, ou verser l'eau dans la case des pieds."""
+    if (not report or report.get("reason") != "no_known_water" or report.get("on_safe_ground") is not True
+            or not isinstance(args, dict)):
+        return False
+    x, y, z = view.position
+    if name == "hold_item":
+        meant = args.get("item") == FILLED[WATER]
+    else:
+        meant = (name == "empty_bucket" and args.get("fluid") == WATER and args.get("underfoot") is True
+                 and args.get("at") == [math.floor(x), floor_level(y), math.floor(z)])
+    return meant and view.standing_safe() and view.to_water() is None
 
 
 def fragile_near(terrain, at):
@@ -458,5 +473,5 @@ class BucketUse:
             return None
 
 
-__all__ = ["FIRE_DOUSES", "BucketUse", "Wash", "Ways", "calm_refusal", "doubt_flow", "flow_seconds", "forget_flow",
+__all__ = ["BucketUse", "Wash", "Ways", "calm_refusal", "doubt_flow", "douse_allowed", "flow_seconds", "forget_flow",
            "fragile_near", "push_refusal", "to_reread", "wash_refusal"]

@@ -21,13 +21,13 @@ import test_screen_fire as fires
 from goal_sim import find_config
 from minecraftia.bucket import BUCKET, FILLED, SOURCES, BucketRequest, site_refusal, stand_refusal
 from minecraftia.bucket_trip import (
-    FIRE_DOUSES,
     MAX_CHECKS,
     STAND,
     TAKE_TRIES,
     Wash,
     calm_refusal,
     doubt_flow,
+    douse_allowed,
     forget_flow,
     push_refusal,
     wash_refusal,
@@ -35,6 +35,7 @@ from minecraftia.bucket_trip import (
 from minecraftia.engine import Stopped, plan_bucket
 from minecraftia.goals import Outcome, parse_goal
 from minecraftia.goals import run_goal as run_any_goal
+from minecraftia.lava import FireMap
 from minecraftia.screen_target import STEEP_LIMIT, aim_angles, eye_position
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.terrain import direction, traversed
@@ -527,25 +528,89 @@ class UnderfootTests(buckets.BucketCase):
 
 
 class FirePriorityTests(fires.EngineCase):
-    """``fire_first`` laisse passer le seau après une réaction sans eau connue, et alors seulement."""
+    """``fire_first`` ne laisse passer que le seau d'eau tenu puis versé aux pieds, sur un sol sûr, après une réaction
+    sans eau connue. Les cartes apprennent toujours un bloc après l'abandon : sans cela, la règle de B2 cède déjà sa
+    priorité à toute action."""
 
-    def alerts(self, *names):
-        state = self.engine.observe()
-        return [self.control.fire_alert(state, name) for name in names]
+    FEET = (105, 65, 100)  # case des pieds en ``SAFE``
+    HOLD = ("hold_item", {"item": PAIL})
+    POUR_HERE = ("empty_bucket", {"at": list(FEET), "fluid": WATER, "underfoot": True})
 
-    def test_the_bucket_passes_only_once_no_water_is_known(self):
-        self.start(fires.SAFE)
-        self.burn()
-        self.assertEqual(self.alerts(*FIRE_DOUSES), ["lava"] * len(FIRE_DOUSES))
+    def abandon(self, position=fires.SAFE, reason="no_known_water", ground=None):
+        """Vraie réaction qui finit par ``reason`` ; ``ground`` : colonnes de sol connues à ce moment. Le joueur est
+        ensuite posé en ``SAFE``, le terrain de nouveau connu, l'eau non."""
+        self.start(position)
+        self.engine.permits = lambda name, internal=False: True  # seule la priorité du feu est jugée ici
         self.forget_water()
-        self.assertEqual(self.propose()["detail_code"], "no_known_water")
-        self.terrain.placed((90, 64, 90), STONE, 2.0)  # les cartes ont appris : la réaction reprend sa priorité
-        self.assertEqual(self.alerts("swim_segment", *FIRE_DOUSES), ["lava", *[None] * len(FIRE_DOUSES)])
+        self.burn()
+        whole = dict(self.terrain.cells)
+        if ground is not None:
+            for cell in [cell for cell in whole if (cell[0], cell[2]) not in fires.LAVA_POOL | ground]:
+                del self.terrain.cells[cell]
+        self.assertEqual(self.propose()["fire"]["reason"], reason)
+        self.terrain.cells.update(whole)
+        self.terrain.placed((90, 64, 90), STONE, 2.0)
+        self.move(fires.SAFE)
+        self.burn()
+        self.keys.clear()
 
-    def test_a_player_in_the_lava_flees_first(self):
-        self.start(fires.IN_LAVA)
-        self.control.fire_given_up = (0, 0)
-        self.assertEqual(self.alerts(*FIRE_DOUSES), ["lava"] * len(FIRE_DOUSES))
+    def move(self, position):
+        self.world.position, self.world.velocity = list(position), [0.0, 0.0, 0.0]
+
+    def judged(self, *requests):
+        """Pour chaque demande, passée au vrai moteur : ``fire_first`` la retient-il ? Aucune touche n'est pressée."""
+        found = ["fire_first" in self.propose(name, **args).get("reason", "") for name, args in requests]
+        self.assertEqual(self.keys, [])
+        return found
+
+    def test_the_bucket_passes_after_a_reaction_without_known_water(self):
+        self.abandon()
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [False, False])
+
+    def test_without_an_abandoned_reaction_nothing_passes(self):
+        self.start(fires.SAFE)
+        self.engine.permits = lambda name, internal=False: True
+        self.forget_water()
+        self.burn()
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
+
+    def test_a_contact_read_again_holds_the_bucket(self):
+        self.abandon()
+        self.move(fires.IN_LAVA)
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
+        self.abandon()
+        self.terrain.placed(self.FEET, "minecraft:fire", 2.0)
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
+
+    def test_a_reaction_ended_without_safe_ground_does_not_open_the_way(self):
+        for reason, ground in (("no_safe_ground", set()), ("margin_ground", {(104, 100)})):
+            with self.subTest(reason):
+                self.abandon(fires.IN_LAVA, reason, ground)
+                self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
+
+    def test_the_margin_of_lava_holds_the_bucket(self):
+        self.abandon()
+        self.move((104.5, 65.0, 100.5))
+        here = ("empty_bucket", {**self.POUR_HERE[1], "at": [104, 65, 100]})
+        self.assertEqual(self.judged(self.HOLD, here), [True, True])
+
+    def test_any_other_item_or_pour_is_held(self):
+        self.abandon()
+        pour = self.POUR_HERE[1]
+        self.assertEqual(self.judged(
+            ("hold_item", {"item": COBBLE}), ("hold_item", {"item": FILLED[LAVA]}), ("hold_item", {"item": BUCKET}),
+            ("empty_bucket", {"at": pour["at"], "fluid": WATER}), ("empty_bucket", {**pour, "at": [106, 65, 100]}),
+            ("empty_bucket", {**pour, "fluid": LAVA}), ("fill_bucket", pour)), [True] * 7)
+
+    def test_accessible_water_learnt_since_comes_before_the_bucket(self):
+        self.abandon()
+        self.fluids.observe((115, 64, 100), WATER_ID, 2.0)  # eau vue, mais dont la surface n'est pas prouvée
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [False, False])
+        for x, z in fires.POND:
+            self.fluids.observe((x, 64, z), WATER_ID, 2.0)
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
+        result = self.propose()
+        self.assertEqual((result["status"], result["fire"]["reason"]), ("confirmed", "in_known_water"), result)
 
 
 class CarriedTests(unittest.TestCase):
@@ -567,13 +632,14 @@ class SoakSimulation(WorldSimulation):
     MOVES = (*WorldSimulation.MOVES, "empty_bucket", "fill_bucket", "scan_area")
     internal_capabilities = WorldSimulation.internal_capabilities + ("empty_bucket", "fill_bucket")
     internal = frozenset(internal_capabilities)
-    gave_up = False
+    last_fire = None
 
     def bucket_report(self):
         return self.reports.get("bucket")
 
-    def fire_alert(self, state, name=None):
-        return None if self.gave_up and name in FIRE_DOUSES else super().fire_alert(state, name)
+    def fire_douses(self, state, name, args):
+        view = FireMap(self.terrain, self.fluids, state.reading.position, lambda position: True)
+        return douse_allowed(self.last_fire, view, name, args)
 
     def _pause(self, seconds):
         super()._pause(seconds)
@@ -589,7 +655,8 @@ class SoakSimulation(WorldSimulation):
             args = {"to": [math.floor(action.target[0]), math.floor(action.target[2])], "edge": True}
         else:
             super().execute(action, before)
-            self.gave_up = self.gave_up or action.label == "escape_fire"
+            if action.label == "escape_fire":
+                self.last_fire = self.reports["fire"]
             return
         self.guard()
         began = self.world.clock

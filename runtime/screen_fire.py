@@ -19,7 +19,7 @@ from runtime.screen_swim import ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker
 
 from minecraftia.boat import seat_height
-from minecraftia.bucket_trip import FIRE_DOUSES
+from minecraftia.bucket_trip import douse_allowed
 from minecraftia.engine import FIRE_BREATHES, Stopped
 from minecraftia.lava import (
     DEFAULT_FIRE_LIMITS,
@@ -389,12 +389,19 @@ def fire_alert(control, reading, name=None):
         memory.clear()
     if name in FIRE_BREATHES and (wet or cause is None):
         return None
-    if name in FIRE_DOUSES and cause is None and control.fire_given_up is not None:
-        return None  # sans eau connue, le seau d'eau éteint (C2) : la réaction ne le retient pas
     cause = cause or memory.cause(now, reading.dimension)
     if cause is None:
         control.fire_given_up = None
     return None if control.fire_given_up == _known(control) else cause
+
+
+def fire_douses(control, reading, name, args):
+    """Seule exception à ``fire_alert`` (C2) : le seau d'eau, tenu puis versé aux pieds, quand la dernière réaction a
+    fini sans eau connue (``bucket_trip.douse_allowed``). Jugée sur la lecture courante, dans la même zone qu'elle."""
+    margin = control.swim_limits.zone_margin
+    view = FireMap(control.terrain, control.fluids, reading.position,
+                   lambda position: control.zone.contains(position, margin))
+    return douse_allowed(control.last_fire, view, name, args)
 
 
 def run_fire(control, before):

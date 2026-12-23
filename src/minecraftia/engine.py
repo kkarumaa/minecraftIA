@@ -1754,7 +1754,8 @@ class Engine:
                 raise Uncertain("L’état a changé depuis la proposition.")
             alert = getattr(self.backend, "fire_alert", None)
             cause = alert(before, name) if callable(alert) and name not in FIRE_ACTIONS else None
-            if isinstance(cause, str):
+            douses = getattr(self.backend, "fire_douses", None)  # seau d'eau versé aux pieds, sans eau connue (C2)
+            if isinstance(cause, str) and not (callable(douses) and douses(before, name, args)):
                 raise Uncertain(f"fire_first : contact prouvé avec {'la lave' if cause == 'lava' else 'le feu'} ; "
                                 "escape_fire passe avant toute autre action.")
             action = plan_observed(self.config, before, name, parameters(name, args, internal), self.opened,
