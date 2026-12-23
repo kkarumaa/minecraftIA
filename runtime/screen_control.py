@@ -91,6 +91,7 @@ from minecraftia.combat import (
 )
 from minecraftia.day_clock import finishes_before_night, sleep_advice
 from minecraftia.day_sync import decide_pause_enter
+from minecraftia.effects import EffectBook
 from minecraftia.engine import (
     REUSE_AGE,
     RULES,
@@ -114,6 +115,7 @@ from minecraftia.lava_bridge import edge_refusal
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
 from minecraftia.navigation import POSITION_ERROR, Action, angle_difference
+from minecraftia.potions import POTION_CAPABILITIES
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.route import drop_clear
 from minecraftia.sail import DEFAULT_SAIL_LIMITS
@@ -295,6 +297,7 @@ INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Pêche (docs/eau-et-bateaux.md, C3) : simulation seulement ; change l'inventaire.
 INTERNAL_QUALIFIED += FISH_CAPABILITIES
+INTERNAL_QUALIFIED += POTION_CAPABILITIES  # potions et effets (D1) : simulation seulement ; interne
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
 SCAN_CAPABILITIES = ("scan_area",)
@@ -339,6 +342,10 @@ SESSION_QUALIFICATION = {
                  "des objets de la barre en vue de jeu, tags des jars)",
     "eat": "simulation seulement (survie, lot B) : à qualifier en direct (key.use du profil maintenu EAT_SECONDS, "
            "faim lue en hausse et quantité tenue réduite de un, EAT_SETTLE)",
+    "drink_potion": "simulation seulement (D1) : à qualifier en direct (panneau des effets et couleurs de la durée, "
+                    "infobulle de la potion, DRINK_SECONDS, icône vue sous F3)",
+    "read_effects": "simulation seulement (D1) : à qualifier en direct (panneau des effets, infobulle des pièces "
+                    "d'armure enchantées)",
     "fish_once": "simulation seulement (C3) : à qualifier en direct (cadence de la bande du bouchon, couleur et "
                  "mouvement du bouchon, barre de durabilité, key.use)",
     "attack_entity": "simulation seulement (survie, lot B) : à qualifier en direct (ligne « Targeted Entity » de F3, "
@@ -1290,6 +1297,8 @@ class ScreenControl:
         self.fight_interval = None  # s de recharge imposée ; ``None`` : ``combat.hit_interval`` selon l'arme tenue
         self._eat_before = None  # ``(objet, constantes, objet tenu)`` lus avant le dernier maintien de key.use
         self.last_fish = None  # compte rendu du dernier lancer (C3)
+        # Effets (D1) : durées et icônes prouvées, sprites du client (lus au premier besoin), dernière potion.
+        self.effects, self.effect_icons, self.last_potion = EffectBook(), None, None
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1355,6 +1364,7 @@ class ScreenControl:
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item", "eat")
                           else self._attack_offered() if name in ("attack_entity", "fight_entity")
                           else fish_offered(self) if name in FISH_CAPABILITIES
+                          else self._hotbar_offered() if name in POTION_CAPABILITIES
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
@@ -1607,6 +1617,11 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "fish_once":
             run_fish(self, action, before)
+            return
+        if getattr(action, "label", None) in POTION_CAPABILITIES:
+            from runtime.screen_potion import run_potion  # import tardif : ce module importe celui-ci
+
+            run_potion(self, action, before)
             return
         if getattr(action, "label", None) == "attack_entity":
             self._attack(action, before)
@@ -1951,7 +1966,7 @@ class ScreenControl:
             raise InputRefused("pending", "L'entretien est suspendu : aucune entrée.")
         if self.batch_pending is not None:
             raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
-        if name in ("collect", CHEST_CAPABILITIES[1]):
+        if name in ("collect", CHEST_CAPABILITIES[1], *POTION_CAPABILITIES):
             return None, ()
         if name == "select_hotbar":
             self._hotbar_request(action)
@@ -2076,6 +2091,11 @@ class ScreenControl:
             return
         if action.label == "fish_once":
             fish_proven(self)
+            return
+        if action.label in POTION_CAPABILITIES:
+            from runtime.screen_potion import potion_proven  # import tardif, comme dans ``execute``
+
+            potion_proven(self)
             return
         if action.label == "attack_entity":
             self._attack_proven(action)
@@ -2817,6 +2837,10 @@ class ScreenControl:
     def fish_report(self):
         """Champ additif ``fish`` : compte rendu du dernier lancer, ou ``None``."""
         return self.last_fish or None
+
+    def potion_report(self):
+        """Champ additif ``potion`` : compte rendu de la dernière potion ou lecture d'effets (D1), ou ``None``."""
+        return None if self.last_potion is None else dict(self.last_potion)
 
     def eat_report(self):
         """Compte rendu additif ``eat`` du dernier repas, ou ``None``."""

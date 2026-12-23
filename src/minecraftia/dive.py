@@ -157,11 +157,15 @@ class DiveMonitor:
     """Descente : ``None`` pour continuer, ``reached`` ou le premier motif de remontée. ``deadline`` : heure absolue où
     la tête doit être prouvée sortie ; ``safety`` : ``SafetyWatch`` (âge, zone, santé, air bas) ; ``air`` :
     ``AirWatch`` ; ``clear(position, case basse)`` : ``ascent_refusal`` là où le joueur est réellement. Sous l'eau rien
-    n'est toléré : une lecture sans position ou sans air fait remonter."""
+    n'est toléré : une lecture sans position ou sans air fait remonter.
 
-    def __init__(self, plan, deadline, safety, air, clear, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+    ``breath(heure)`` (D1) : heure jusqu'à laquelle la respiration aquatique est prouvée, ou ``None``. Demandée à
+    **chaque** lecture : dès qu'elle manque, ``deadline``, l'échéance ordinaire, et le doute sur l'air reprennent."""
+
+    def __init__(self, plan, deadline, safety, air, clear, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS,
+                 breath=None):
         self.plan, self.deadline, self.safety, self.air, self.clear = plan, deadline, safety, air, clear
-        self.limits, self.swim = limits, swim
+        self.limits, self.swim, self.breath = limits, swim, breath or (lambda now: None)
         self.started_at, self.history = None, []
 
     def step(self, reading, now):
@@ -171,13 +175,15 @@ class DiveMonitor:
             return "unreadable"
         y, bottom = reading.position[1], plan.to[1]
         self.air.step(reading.at, head_out(reading.position, plan.level))
-        air = self.air.judge(reading.air, now)
+        breathing = self.breath(now)
+        air = self.air.judge(reading.air, now, breathing=breathing is not None)
         why = self.safety.step(replace(reading, air=air), now)
         if why is not None:
             return why
         if air is None:
             return "air_unknown"
-        if now + return_time(y, plan.level, limits, self.swim) > self.deadline:
+        deadline = self.deadline if breathing is None else max(self.deadline, breathing)
+        if now + return_time(y, plan.level, limits, self.swim) > deadline:
             return "dive_timeout"
         code = self.clear(reading.position, max(bottom, min(math.floor(y), plan.level)))
         if code is not None:

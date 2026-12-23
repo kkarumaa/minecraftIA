@@ -1030,3 +1030,59 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
+
+## D1 : effets et potions
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/effects.py` et `src/minecraftia/potions.py`, exécution dans `runtime/screen_effects.py` et `runtime/screen_potion.py`. Deux capacités **internes** : `read_effects {}` et `drink_potion {effect, seconds}`. Aucun but ne les appelle encore. Aucune potion n’est préparée.
+
+**Lire un effet (SUB-01).** Deux lectures se complètent, avec les icônes des ressources du client :
+
+- **inventaire ouvert** : icône et durée de chaque effet, à droite du fond. C’est la seule source d’une durée ;
+- **vue de jeu** : l’icône en haut à droite, relue même sous les lignes de F3. Elle dit seulement que l’effet est encore là.
+
+Effets reconnus : respiration aquatique, vision nocturne, grâce du dauphin, force de conduit, résistance au feu. La durée lue vieillit avec l’horloge. L’effet devient absent dès que l’icône manque, n’a pas été revue depuis 0,5 s, ou que la durée a été lue il y a plus de 120 s. Il ne revient que par une nouvelle lecture de l’inventaire.
+
+**Plongée.** La durée admise devient la durée restante moins 10 s, sans jamais descendre sous `water.max_dive_seconds`, que l’air du joueur suffit à couvrir. L’icône est relue à **chaque** lecture du nageur. Effet perdu ou plus lu : l’échéance ordinaire et le doute sur l’air plein reprennent à cette lecture, donc le plus souvent la remontée. La durée se lit avant d’entrer dans l’eau : `dive_to` n’ouvre jamais l’inventaire. La borne de 4 s de la remontée est inchangée : **six blocs au plus**, même avec l’effet. Le champ `swim` ajoute `breathing`.
+
+**Boire (SUB-02).** `drink_potion` part de la potion **tenue** (`hold_item` ne distingue pas les potions entre elles). Il ouvre l’inventaire, lit les effets, lit le titre de l’infobulle, referme, tient `key.use` 2 s au plus, relâche dès que l’icône apparaît, puis relit l’inventaire. `seconds` est la durée dont la sous-mission a besoin.
+
+| Lectures après le maintien | Issue |
+| --- | --- |
+| Durée de l’effet augmentée **et** objet tenu changé | `drunk` |
+| Ni l’une ni l’autre | `failed`, `effect_absent` |
+| Une seule, ou lecture manquante | incertain ; à la relecture, `failed`, état `unknown` ; jamais renvoyé |
+
+**Équipement.** `read_effects` survole le casque et les bottes. Respiration, Affinité aquatique et Agilité aquatique ne figurent dans `gear` que si leur ligne d’infobulle est lue exactement. Elles sont rendues à l’appelant et n’allongent pas la plongée.
+
+### Gardes et tests de D1
+
+**E** = `tests/test_effects.py`, **B** = `tests/test_dive_breath.py`, **P** = `tests/test_screen_potion.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Icône cachée, altérée, clignotante ou vue deux fois : absente | `effects.py`, `read_icons` | E `IconTests` |
+| Durée ou icône douteuse dans l’inventaire : absente | `effects.py`, `read_panel` | E `PanelTests` |
+| Durée qui vieillit, marge de 10 s, icône à revoir, oubli sans retour | `effects.py`, `EffectBook` | E `BookTests` |
+| Bande illisible ou autre session : oubli | `screen_effects.py`, `Breath`, `breath_of` | E `BreathTests` |
+| Air plein cru seulement avec l’effet prouvé | `air_watch.py`, `AirWatch.judge` | B `AirTests`, `MonitorTests` |
+| Limite ordinaire dès que l’effet manque, même sous l’eau | `dive.py`, `DiveMonitor.step` | B `MonitorTests`, `BreathingDiveTests` (effet perdu, illisible) |
+| Effet absent, trop court ou entamé avant la descente | `screen_dive.py`, `_admitted` | B `BreathingDiveTests` |
+| Potion inutile, autre effet, à lancer, non lue, case vide | `potions.py`, `drink_refusal` | P `DecisionTests`, `DrinkTests` |
+| Effets illisibles : rien n’est bu | `potions.py`, `drink_refusal` | P `test_effects_that_cannot_be_read_forbid_drinking` |
+| Bloc interactif ou entité visés | `screen_potion.py`, `_aim_refusal` | P `test_a_block_that_would_react_to_the_click_is_refused_before_any_input` (bloc seulement) |
+| Maintien borné, un seul, relâché dès l’icône vue | `screen_potion.py`, `_hold` | P `DrinkTests` |
+| Les deux preuves ensemble | `potions.py`, `prove_drink` | P `DecisionTests`, `DrinkTests` |
+| Enchantement exact, de la bonne pièce | `potions.py`, `enchantments` | P `NameTests`, `ReadTests` |
+| Urgence et focus : rien ne suit, avant, pendant et après le maintien | `screen_potion.py`, `screen_effects.py` | P `InterruptionTests` ; B `test_a_stop_or_a_lost_focus_while_the_icon_is_read_sends_nothing_more` |
+| Hors catalogue | `engine.py`, `Engine.permits` | P `test_it_is_internal_only` |
+
+### Limites de D1
+
+- Fenêtre trop étroite pour le grand panneau : le client n’écrit pas les durées, donc `effects_unread` et rien n’est bu.
+- Une durée infinie (`∞`) n’est pas lue : effet absent.
+- Un pack aux icônes d’une autre taille que 18 x 18 : effets absents.
+- F3 affiché au-dessus des icônes peut en cacher trop : effet absent, jamais supposé.
+- Un nom de potion ou d’enchantement hors des glyphes que lit déjà le lecteur d’infobulles (accents) reste illisible.
+- Une vraie perte d’effet sous l’eau laisse le temps de remonter de six blocs ; aucune plongée plus profonde n’est ouverte.
+
+**À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.

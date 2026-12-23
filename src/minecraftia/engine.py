@@ -394,6 +394,26 @@ INTERNAL_EVIDENCE["fish_once"] = (
     "en inventaire ; motif et ligne restée à l'eau dans le compte rendu du backend.")
 RECOIL_RECONCILE |= {"fish_once"}  # coup reçu pendant l'attente : réconciliation avec recul toléré
 FISH_SUCCESS = frozenset({"struck", "no_bite"})  # mêmes issues que ``fishing.FISH_SUCCESS`` (sans cycle d'import)
+# Effets et potions (docs/eau-et-bateaux.md, D1) : internes, simulation seulement. ``seconds`` : durée d'effet dont la
+# sous-mission a besoin ; déjà couverte, la potion n'est pas bue. ``POTION_SUCCESS`` : comme ``potions.POTION_SUCCESS``.
+POTION_ACTIONS = frozenset({"drink_potion", "read_effects"})
+POTION_SUCCESS = frozenset({"drunk", "read"})
+INTERNAL_RULES["drink_potion"] = (
+    "Boire la potion tenue si la sous-mission a besoin de son effet pendant la durée donnée.", {
+        "effect": {"type": "string", "enum": ["water_breathing", "night_vision", "fire_resistance"]},
+        "seconds": integer(1, 470)})
+INTERNAL_RULES["read_effects"] = (
+    "Lire dans l'inventaire les effets utiles, leur durée et les enchantements du casque et des bottes.", {})
+INTERNAL_EVIDENCE["drink_potion"] = (
+    "Vue de jeu, aucun bloc interactif ni entité visés ; dans l'inventaire : effets lisibles, effet absent ou trop "
+    "court, infobulle de l'objet tenu lue et égale à la potion de cet effet.",
+    "Un maintien borné de key.use, puis inventaire relu : effet présent ou prolongé et objet tenu changé (champ "
+    "« potion »). Aucun des deux : failed. Un seul : incertain, puis failed à la relecture ; jamais de renvoi.")
+INTERNAL_EVIDENCE["read_effects"] = (
+    "Vue de jeu, inventaire du profil ouvert puis refermé.",
+    "Champ « potion » : durées lues dans l'inventaire ; un effet non lu est absent, un enchantement non lu aussi.")
+GAME_VIEW_INTERNAL += ("drink_potion", "read_effects")
+RECOIL_RECONCILE |= POTION_ACTIONS
 SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
@@ -748,6 +768,20 @@ def with_fish(result, backend):
     return result
 
 
+def with_potion(result, backend):
+    """Ajoute le champ additif ``potion`` ; une issue connue qui n'est pas celle demandée devient ``failed``, comme
+    ``with_swim``."""
+    report = getattr(backend, "potion_report", None)
+    found = report() if callable(report) else None
+    if found is None:
+        return result
+    result = {**result, "potion": found}
+    if result.get("status") == "confirmed" and found.get("status") not in POTION_SUCCESS:
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('status')} : {found.get('reason')} (effet non établi)."}
+    return result
+
+
 def plan_fire(config, state):
     """Préconditions de ``escape_fire`` visibles du moteur. Le contact, le sol et l'eau relèvent du backend."""
     reading = state.reading
@@ -1095,6 +1129,10 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : pêcher exige la vue de jeu prouvée (aucun menu).")
         return Action(name, seconds=float(args.get("seconds", 45)))
+    if name in POTION_ACTIONS:
+        if reading.screen != "jeu":
+            raise Uncertain("not_game_view : boire ou lire les effets part de la vue de jeu prouvée (aucun menu).")
+        return Action(name, item=args.get("effect"), quantity=args.get("seconds"), seconds=0.0)
     if name in ("eat", "attack_entity"):
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : manger ou frapper exige la vue de jeu prouvée (aucun menu).")
@@ -1354,6 +1392,10 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le repas ou le clic.")
+    elif action.label in POTION_ACTIONS:  # comme un repas, inventaire refermé : l'effet est jugé par le backend
+        verify_motion(config, old, new, action)
+        if new.screen != "jeu":
+            raise Uncertain("La vue de jeu n'est plus prouvée après la lecture des effets.")
     elif action.label == "hold_item":
         # L'inventaire éventuellement ouvert est refermé : vue de jeu, position inchangée ; la case choisie et l'objet
         # tenu sont prouvés par le backend (``effect_proven``).
@@ -1819,6 +1861,8 @@ class Engine:
                 result = with_fire(result, self.backend)
             if ran and ran[0].label == "fish_once":
                 result = with_fish(result, self.backend)
+            if ran and ran[0].label in POTION_ACTIONS:
+                result = with_potion(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1917,6 +1961,8 @@ class Engine:
             result = with_fire(result, self.backend)
         if action.label == "fish_once":
             result = with_fish(result, self.backend)
+        if action.label in POTION_ACTIONS:
+            result = with_potion(result, self.backend)
         self._restore_held()
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)

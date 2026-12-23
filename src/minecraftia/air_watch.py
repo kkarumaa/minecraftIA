@@ -29,8 +29,11 @@ class AirWatch:
         """Secondes écoulées depuis la dernière preuve de tête hors de l'eau."""
         return math.inf if self.out_at is None else max(0.0, now - self.out_at)
 
-    def judge(self, air, now):
-        """Air en points, ou ``None`` s'il est inconnu : non lu, ou lu plein après une trop longue immersion."""
+    def judge(self, air, now, *, breathing=False):
+        """Air en points, ou ``None`` s'il est inconnu : non lu, ou lu plein après une trop longue immersion.
+        ``breathing`` : respiration aquatique prouvée à cet instant (D1) ; l'air reste alors plein et se croit."""
+        if breathing is True:
+            return air
         if air is not None and air >= FULL_AIR and self.immersed(now) > self.doubt_seconds:
             return None
         return air
