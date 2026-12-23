@@ -727,3 +727,68 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 - Une dalle ou une couche de neige ne fait jamais une berge : F3 n’en donne pas la hauteur.
 - Le courant n’est pas lu : la carte ne distingue pas une source d’une eau qui coule.
 - Les fluides de mods restent inconnus.
+
+## C4 : coffre, radeau, laisse
+
+**Partiel : simulation seulement.** Décisions pures dans `src/minecraftia/boat_chest.py`, exécution dans `runtime/screen_boat_chest.py`, garde de la reprise dans `ScreenSailer.recover`. Deux capacités **internes**, hors catalogue ; aucun but ne les appelle encore.
+
+| Capacité | Départ | Issue réussie |
+| --- | --- | --- |
+| `open_boat_chest` | À terre, immobile, mains vides, de jour ; bateau à coffre posé et prouvé par la session, visé et à portée | `opened` : menu de 27 cases lu, joueur resté à sa place ; `chest` donne `{state, used}` |
+| `transfer_boat_chest {direction, item, quantity}` | Ce menu ouvert par la session, curseur vide, de jour, pile entière | Variations opposées exactes des deux inventaires |
+
+La fermeture est la capacité `close` des coffres. Le transfert est le clic gardé de `transfer_exact`, avec la même preuve. `transfer_exact` reste refusé sur ce menu, qui n’est pas un coffre déclaré.
+
+**Bateaux et radeaux.** Pose, embarquement, navigation, descente et reprise sont celles d’A5 et A6, avec l’objet, l’entité et la hauteur assise de chaque variante. Seule la reprise d’un bateau à coffre a une condition de plus.
+
+**Ouverture.** Un clic de `key.use` **accroupi**, depuis la terre. Debout, le même clic fait monter le joueur : ce cas est reconnu (`boarded_instead`). Le dépôt ne contient aucune mesure de ce geste : il vient de la mémoire du jeu, **à qualifier**. L’ouverture à bord, par `key.inventory`, n’est pas offerte.
+
+**Preuve du coffre vide.** Casser un bateau répand son contenu. Il n’est frappé que si les 27 cases ont été lues vides :
+
+- il y a 20 s au plus (`PROOF_SECONDS`), âge contrôlé avant **chaque** coup ;
+- à la place même où le coup est visé ;
+- sans autre action depuis que le transfert, la fermeture ou la reprise.
+
+Sinon : `chest_unproven` (jamais lu, lu en partie ou oublié), `chest_not_empty`, `chest_stale` ou `chest_moved`. Le bateau est laissé et `left` donne `{item, at}`. Pendant un trajet, `boat_left` le signale déjà : `Crossing` est inchangé.
+
+**Un coffre posé par la session et jamais ouvert n’est pas prouvé vide.** L’objet peut porter un contenu, et un entonnoir ou un autre joueur peut remplir le coffre ensuite. Un trajet fait en bateau à coffre le laisse donc sur place. Pour l’éviter, un bateau sans coffre est choisi d’abord quand les deux sont portés.
+
+**Interruption.** Tout est relâché, rien ne suit. La réconciliation relit l’écran et la place du joueur, sans entrée. Un transfert non prouvé rend le contenu inconnu jusqu’à la relecture des deux inventaires.
+
+**Laisse (BAT-10) : non offerte, tirer un bateau n’est pas écrit.** Aucune donnée du client lue par le dépôt ne dit qu’un bateau s’attache. Le champ `boat.leash` donne `{offered: false, reason}` : `version_without_boat_leash` (avant 1.21, seuil de mémoire), `leash_not_in_game_data` ou `version_unknown`. Une version récente ne suffit pas à l’offrir.
+
+### Gardes et tests de C4
+
+Tests dans `tests/test_screen_boat_chest.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Coffre jamais ouvert, lu en partie, occupé, périmé ou lu ailleurs : aucun coup, place signalée | `boat_chest.py`, `strike_refusal` ; `screen_sail.py`, `_chest_guard` | `StrikeTests.test_any_other_content_leaves_the_boat_and_tells_where` |
+| Preuve jugée avant chaque coup | `screen_sail.py`, `_break` | `StrikeTests.test_a_proof_that_expires_between_two_strikes_stops_them` |
+| Vide : 27 cases toutes lues | `boat_chest.py`, `chest_state` | `RuleTests.test_only_a_whole_reading_proves_an_empty_chest`, `OpenTests.test_a_slot_not_read_leaves_the_content_unknown` |
+| Bateau posé, jamais ouvert | `boat_chest.py`, `strike_refusal` | `EngineTests.test_a_boat_placed_but_never_opened_is_not_proven_empty` |
+| Contenu annoncé par l’objet ou l’entité | `boat_chest.py`, `may_hold` | `RuleTests.test_a_container_is_named_by_the_item_or_by_the_entity` |
+| Dépôt : preuve retirée | `screen_boat_chest.py`, `chest_proven` | `EngineTests.test_a_deposit_takes_the_proof_away` |
+| Transfert non prouvé : contenu inconnu, aucun renvoi | `screen_boat_chest.py`, `_transfer` | `EngineTests.test_an_unproven_transfer_leaves_the_content_unknown_until_it_is_read_again` |
+| Autre action entre-temps : preuve oubliée | `screen_boat_chest.py`, `note_action` | `EngineTests.test_another_action_in_between_makes_the_proof_worthless` |
+| Ouverture sans effet : preuve oubliée | `screen_boat_chest.py`, `open_chest` | `OpenTests.test_a_press_without_effect_forgets_what_was_known` |
+| Bateau de la session, visé, mains vides, accroupissement maintenu, bloc visé sans menu | `screen_boat_chest.py`, `open_chest` | `OpenTests.test_refusals_press_nothing` (un cas par motif) |
+| Menu d’un autre coffre | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_the_menu_of_a_block_is_not_the_chest_of_the_boat` |
+| Joueur monté à bord reconnu | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_a_player_seated_instead_is_reported_aboard` |
+| Jour, mains vides | `boat_chest.py`, `plan_chest` | `EngineTests.test_the_chest_opens_by_day_with_empty_hands_only` |
+| Menu du bateau seulement, stock, pile entière | `boat_chest.py`, `plan_chest` ; `screen_boat_chest.py`, `_transfer` | `EngineTests.test_transfers_keep_the_rules_of_the_chests` |
+| Urgence, focus : rien ne suit, relecture seule | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_an_interruption_sends_nothing_more_then_the_menu_is_read_again`, `EngineTests.test_a_cut_opening_is_settled_by_readings_alone` |
+| Trajet : bateau laissé et signalé, une seule demande | `travel_run.py`, `Crossing._recover` | `TripTests.test_a_trip_leaves_the_boat_whose_chest_is_not_proven_empty_and_tells_where` |
+| Laisse jamais offerte | `boat_chest.py`, `leash_offer` | `RuleTests.test_the_leash_is_never_offered_without_a_proof_in_the_game_data` |
+
+Dans ces tests, le clic de transfert est remplacé par un déplacement simulé ; il est éprouvé par les tests des coffres.
+
+### Limites de C4
+
+- Entre la dernière lecture et le coup, un autre joueur ou un entonnoir peut remplir le coffre : le délai borne ce risque, il ne l’annule pas.
+- Un bateau de mod dont ni l’objet ni l’entité n’annonce un contenu (`CONTAINER_WORDS`) est tenu pour un bateau simple.
+- Un curseur resté sur une case du coffre à l’ouverture laisse le contenu inconnu : le bateau n’est alors pas repris.
+- Si une infobulle cache le titre après un transfert, celui-ci reste incertain jusqu’à la réconciliation.
+- Dans un bateau à coffre, le joueur est peut-être assis un peu en avant du centre : la place de descente est à mesurer.
+
+**À qualifier** : clic accroupi, menu de 27 cases, `PROOF_SECONDS`, `PROOF_PLACE`, `CONTAINER_WORDS`, `LEASH_VERSION`, hauteur des yeux accroupi de `tests/boat_sim.py`.

@@ -46,6 +46,7 @@ from uuid import uuid4
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
+from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_proven, note_action, run_chest
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
 from runtime.screen_inspect import check_inspect, inspect_block
@@ -282,6 +283,7 @@ INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "cl
                                "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
+INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
@@ -1220,6 +1222,7 @@ class ScreenControl:
         self.last_swim = self.swim_final = None
         # Bateau (A5) : bateau posé et prouvé par la session, dernière demande et son compte rendu.
         self.boat = self.boater = self.last_boat = None
+        self.boat_menu = None  # C4 : place du joueur à l'ouverture du coffre du bateau, tant que ce menu est le sien
         self.boat_limits, self.sail_limits = DEFAULT_BOAT_LIMITS, DEFAULT_SAIL_LIMITS
         # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
         # cartes à la dernière réaction sans issue.
@@ -1342,6 +1345,7 @@ class ScreenControl:
                           else self._swim_offered()
                           if name in WATER_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
+                          else self._swim_offered() if name == CHEST_CAPABILITIES[0]  # le transfert : menu lu
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1362,7 +1366,7 @@ class ScreenControl:
 
     def boat_report(self):
         """Champ additif ``boat`` : compte rendu de la dernière demande de bateau, bateau de la session compris."""
-        return self.last_boat
+        return boat_report(self)
 
     def fire_alert(self, state, name=None):
         """Cause prouvée qui donne à ``escape_fire`` la priorité sur l'action ``name`` (``lava`` ou ``fire``), lue par
@@ -1554,6 +1558,11 @@ class ScreenControl:
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
         if getattr(action, "label", None) not in INVENTORY_NEUTRAL:
             self.last_inventory = None  # l'inventaire peut changer : la référence d'une série de ramassages tombe
+        note_action(self, getattr(action, "label", None))
+        if getattr(action, "label", None) in CHEST_CAPABILITIES:
+            self._internal_request(action)
+            run_chest(self, action, before)
+            return
         if getattr(action, "label", None) == "walk_segment":
             self._walk(action, before)
             return
@@ -1896,7 +1905,7 @@ class ScreenControl:
             raise InputRefused("pending", "L'entretien est suspendu : aucune entrée.")
         if self.batch_pending is not None:
             raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
-        if name == "collect":
+        if name in ("collect", CHEST_CAPABILITIES[1]):
             return None, ()
         if name == "select_hotbar":
             self._hotbar_request(action)
@@ -1908,7 +1917,7 @@ class ScreenControl:
             self._survival_request(action)
             return None, ()
         if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
-                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES):
+                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, CHEST_CAPABILITIES[0]):
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -2041,6 +2050,9 @@ class ScreenControl:
             return
         if action.label in SAIL_CAPABILITIES:
             sail_proven(self, action, after)
+            return
+        if action.label in CHEST_CAPABILITIES:
+            chest_proven(self, action, after)
             return
         if action.label in FIRE_CAPABILITIES:
             fire_proven(self, after)

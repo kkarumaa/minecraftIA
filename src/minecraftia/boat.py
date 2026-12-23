@@ -105,7 +105,8 @@ class BoatSight:
 @dataclass(frozen=True)
 class SessionBoat:
     """Bateau posé **et prouvé** par la session. ``at`` : case d'eau de la pose ; ``near`` : dernière place connue.
-    ``broken`` : cassé par la session, objet pas encore en inventaire ; ``slots`` : barre rapide lue avant le coup."""
+    ``broken`` : cassé par la session, objet pas encore en inventaire ; ``slots`` : barre rapide lue avant le coup ;
+    ``chest`` : dernière lecture de son coffre (``boat_chest.ChestSeen``, C4), ``None`` : contenu inconnu."""
 
     item: str
     entity: str
@@ -115,6 +116,7 @@ class SessionBoat:
     aboard: bool = False
     broken: bool = False
     slots: tuple = ()
+    chest: object = None
 
     @property
     def kind(self):

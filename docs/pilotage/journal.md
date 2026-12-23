@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche C4 : coffre du bateau, radeau, laisse
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
+- **Objectif de la session** — Ouvrir le coffre d'un bateau, y prendre et déposer, ne jamais casser un bateau dont le coffre n'est pas prouvé vide ; laisse selon la version (BAT-08, BAT-10).
+- **Réalisé** — `boat_chest.py`, `runtime/screen_boat_chest.py` ; garde dans `ScreenSailer.recover` ; raccordements dans `engine.py`, `screen_control.py`, `screen_goals.py`, `boat.py`. `travel_run.py` inchangé. Tests : `test_screen_boat_chest` ; `boat_sim` gagne le coffre, son menu et l'œil abaissé d'un joueur accroupi. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c4--coffre-radeau-laisse).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Un coffre posé et jamais ouvert n'est pas prouvé vide : un trajet en bateau à coffre le laisse et le signale. Laisse non offerte, tirer un bateau n'est pas écrit : aucune donnée du client connue du dépôt ne la permet.
+- **Non terminé / blocages** — Aucun but n'ouvre encore le coffre d'un bateau.
+- **Passation** — À mesurer d'abord en jeu : clic accroupi sur un bateau à coffre, puis place du curseur à l'ouverture du menu.
+
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `3f7afe8`.
