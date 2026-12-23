@@ -66,15 +66,35 @@ class SimBoat:
                 self.position[axis] = there[axis]
 
 
+class SimCreature:
+    """Créature (C5) : avance à ``velocity`` (blocs/s) tant qu'elle n'est pas dans un bateau (``boat``). ``hurt`` :
+    coups reçus ; ``cooldown`` : pas avant de pouvoir remonter après une descente."""
+
+    chest = None
+
+    def __init__(self, x, z, entity="minecraft:pig", *, y=65.0, width=0.9, height=0.9, velocity=(0.0, 0.0)):
+        self.position, self.entity, self.velocity = [x, y, z], entity, velocity
+        self.width, self.height, self.boat = width, height, None
+        self.cooldown = self.hurt = 0
+        self.leashed = False
+
+    def box(self):
+        (x, y, z), half = self.position, self.width / 2
+        return x - half, y, z - half, x + half, y + self.height, z + half
+
+
 class BoatWorld(WaterWorld):
-    """``boats`` : entités présentes ; ``held`` : objet tenu et quantité ; ``entity`` : entité que pose l'objet.
+    """``boats`` : entités présentes ; ``held`` : objet tenu et quantité ; ``entity`` : entité que pose l'objet ;
+    ``creatures`` : animaux (C5), qui montent d'eux-mêmes dans un bateau sans joueur qui les touche.
 
     Anomalies : ``place`` (``nothing``, ``entity_only`` : quantité inchangée, ``count_only`` : aucune entité) ;
     ``boards`` faux : monter ne fait rien ; ``dismount`` : ``vanilla``, ``water`` (à l'eau, à côté) ou ``none``."""
 
     def __init__(self, *args, boats=(), held=("minecraft:oak_boat", 1), entity="minecraft:boat", place="normal",
-                 boards=True, dismount="vanilla", **options):
+                 boards=True, dismount="vanilla", creatures=(), **options):
         super().__init__(*args, **options)
+        # C5 : ``leads`` faux : la laisse ne fait rien ; ``leash_spot`` : où un animal attaché descend.
+        self.creatures, self.leads, self.leash_spot = list(creatures), True, (100.5, 65.0, 103.5)
         self.boats, self.held, self.entity = list(boats), held, entity
         self.place, self.boards, self.dismount = place, boards, dismount
         self.pitch, self.riding, self.stood, self.uses = 0.0, None, None, 0
@@ -95,6 +115,8 @@ class BoatWorld(WaterWorld):
         for boat in self.boats:
             boat.tick(self, self.keys if boat is self.riding else ())
             boat.damage = max(0.0, boat.damage - 1.0)
+        for creature in self.creatures:
+            self._tick_creature(creature)
         for drop in list(self.drops):  # objet ramassé à un bloc du joueur, dans la case tenue si elle est vide
             if (math.dist(drop[0][::2], self.position[::2]) <= PICKUP and abs(drop[0][1] - self.position[1]) <= 1.5
                     and self.held[0] is None):
@@ -106,9 +128,50 @@ class BoatWorld(WaterWorld):
         if carrier is None:
             super()._tick()
             return
-        x, _, z = carrier.position
+        x, z = self.along(carrier, 0.2 if self.riding is not None and self.riders(carrier) else 0.0)
         self.position = [x, carrier.seat if self.riding is not None else carrier.top, z]
         self.velocity, self.on_ground = [0.0, 0.0, 0.0], self.riding is None
+
+    # -- passagers (C5), de mémoire et à qualifier -----------------------------------------------------------------
+
+    def riders(self, boat):
+        return [creature for creature in self.creatures if creature.boat is boat]
+
+    @staticmethod
+    def along(boat, ahead):
+        """``(x, z)`` à ``ahead`` blocs du centre du bateau, dans le sens de son cap."""
+        angle = math.radians(boat.yaw)
+        return boat.position[0] - math.sin(angle) * ahead, boat.position[2] + math.cos(angle) * ahead
+
+    def _tick_creature(self, creature):
+        """Seul, un passager est au centre ; derrière le joueur ou à deux, à 0,4 bloc. Monte dans un bateau sans joueur
+        qui le touche et a une place."""
+        creature.cooldown = max(0, creature.cooldown - 1)
+        if creature.boat is None:
+            creature.position[0] += creature.velocity[0] * TICK
+            creature.position[2] += creature.velocity[1] * TICK
+            for boat in self.boats:
+                low, high = boat.box(), creature.box()
+                near = all(low[a] - margin < high[a + 3] and high[a] < low[a + 3] + margin
+                           for a, margin in enumerate((0.2, -0.01, 0.2)))
+                if (near and not creature.cooldown and boat is not self.riding
+                        and len(self.riders(boat)) < (1 if boat.chest is not None else 2)):
+                    creature.boat = boat
+                    break
+        if creature.boat is not None:
+            boat, aboard = creature.boat, self.riders(creature.boat)
+            ahead = -0.4 if boat is self.riding else 0.0 if len(aboard) == 1 else 0.4 - 0.8 * aboard.index(creature)
+            x, z = self.along(boat, ahead)
+            creature.position = [x, boat.position[1] + HEIGHT / 3, z]
+
+    def _use_on(self, creature):
+        item, count = self.held
+        if item != "minecraft:lead" or creature.leashed or not self.leads:
+            return
+        creature.leashed, self.held = True, (item, count - 1) if count > 1 else (None, 0)
+        if creature.boat is not None:
+            creature.boat, creature.cooldown, creature.velocity = None, 60, (0.0, 0.0)
+            creature.position = list(self.leash_spot)
 
     def _leave_seat(self):
         """Descente vanilla : dans le sens du **regard**, sur un bloc plein, sinon debout sur le bateau."""
@@ -138,10 +201,11 @@ class BoatWorld(WaterWorld):
         super().press(*names)
 
     def aimed(self):
-        """Bateau visé, à portée, ou ``None`` ; jamais celui où le joueur est assis."""
+        """Bateau ou créature visés, à portée, ou ``None`` ; jamais le bateau du joueur assis, ni son passager."""
         found = []
-        for boat in self.boats:
-            hit = None if boat is self.riding else ray_hit(self.eye(), self.yaw, self.pitch, (0, 0, 0), (boat.box(),))
+        for boat in (*self.boats, *self.creatures):
+            own = self.riding is not None and self.riding in (boat, getattr(boat, "boat", None))
+            hit = None if own else ray_hit(self.eye(), self.yaw, self.pitch, (0, 0, 0), (boat.box(),))
             if hit is not None and math.dist(self.eye(), hit[1]) <= REACH:
                 found.append((math.dist(self.eye(), hit[1]), boat))
         return min(found, key=lambda entry: entry[0])[1] if found else None
@@ -186,11 +250,14 @@ class BoatWorld(WaterWorld):
     def _use(self):
         self.uses += 1
         boat = self.aimed()
+        if isinstance(boat, SimCreature):
+            self._use_on(boat)
+            return
         if boat is not None and boat.chest is not None and "sneak" in self.keys:  # C4 : accroupi, il s'ouvre
             self.menu = boat if self.opens else None
             return
         if boat is not None:
-            if self.boards and self.riding is None:
+            if self.boards and self.riding is None and len(self.riders(boat)) < (1 if boat.chest is not None else 2):
                 self.riding, self.stood = boat, None
             return
         (item, count), hit = self.held, self.fluid_hit()
@@ -208,11 +275,16 @@ class BoatWorld(WaterWorld):
     def _strike(self):
         boat = self.aimed()
         self.strikes.append(boat)
+        if isinstance(boat, SimCreature):
+            boat.hurt += 1
+            return
         if boat is None or self.unbreakable:
             return
         boat.damage += 10.0
         if boat.damage > 40.0:
             self.boats.remove(boat)
+            for creature in self.riders(boat):
+                creature.boat = None
             self.spilled += [stack for stack in boat.chest or () if stack is not None]
             self.drops.append((tuple(boat.position), boat.item))
 

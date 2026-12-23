@@ -382,6 +382,26 @@ GAME_VIEW_INTERNAL += ("open_boat_chest", "transfer_boat_chest")  # offertes par
 BOAT_ACTIONS |= {"open_boat_chest"}
 BOAT_SUCCESS |= {"opened"}
 FIRE_KEEPS |= {"transfer_boat_chest"}
+# Passagers d'un bateau (docs/eau-et-bateaux.md, C5) : internes, même circuit que le bateau, champ ``boat``.
+RIDER_ACTIONS = frozenset({"load_rider", "check_rider", "unload_rider"})
+INTERNAL_RULES["load_rider"] = ("Attendre, en le regardant, qu'un animal monte dans le bateau posé par la session.", {
+    "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "seconds": {**integer(5, 60), "optional": True}})
+INTERNAL_RULES["check_rider"] = ("Relire depuis la terre si le passager est encore dans le bateau de la session.", {})
+INTERNAL_RULES["unload_rider"] = ("Faire descendre le passager du bateau avec la laisse tenue.", {})
+INTERNAL_EVIDENCE["load_rider"] = (
+    "Vue de jeu, joueur immobile à terre, bateau sans coffre posé et prouvé par la session, à portée, lu libre.",
+    "Aucune touche. Animal lu à la place du passager, coque lue devant lui, par deux lectures espacées. Autre créature "
+    "ou délai écoulé : failed.")
+INTERNAL_EVIDENCE["check_rider"] = (
+    "Vue de jeu, joueur immobile à terre, animal déjà monté par load_rider, bateau à portée.",
+    "Aucune touche. Même preuve que load_rider. Place lue libre : failed, motif rider_lost, dernière place connue.")
+INTERNAL_EVIDENCE["unload_rider"] = (
+    "Comme check_rider, laisse tenue ; animal lu juste avant l'appui.",
+    "Une impulsion de key.use, puis laisse consommée et place du passager relue libre. Sinon failed, présence à "
+    "relire.")
+GAME_VIEW_INTERNAL += tuple(sorted(RIDER_ACTIONS))
+BOAT_ACTIONS |= RIDER_ACTIONS
+BOAT_SUCCESS |= {"loaded", "rider_aboard", "unloaded"}
 # Pêche (docs/eau-et-bateaux.md, C3) : interne, simulation seulement. ``seconds`` : attente maximale d'une touche.
 INTERNAL_RULES["fish_once"] = (
     "Lancer la canne tenue vers l'eau visée, attendre la touche lue à l'écran, ramener.", {
@@ -1070,6 +1090,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         from .boat_chest import plan_chest
 
         return plan_chest(config, state, name, args)
+    if name in RIDER_ACTIONS:
+        return replace(plan_boat(config, reading, name, seconds=args.get("seconds")), item=args.get("entity"))
     if name in BOAT_ACTIONS:
         return plan_boat(config, reading, name, args.get("at"), args.get("seconds"), args.get("to"))
     if name in BUCKET_ACTIONS:

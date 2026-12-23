@@ -30,6 +30,16 @@ from minecraftia.boat import (
     seat_height,
 )
 from minecraftia.boat_chest import left_behind, strike_refusal
+from minecraftia.boat_rider import (
+    SURVEY_TOLERANCE,
+    clear_refusal,
+    dock_limits,
+    docking,
+    find_place,
+    hull_before,
+    hull_top,
+    rider_refusal,
+)
 from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, dock_point, dock_shore, gained, lane_refusal
 from minecraftia.screen_input import plan_smooth_look, resolve_binding
 from minecraftia.state import Uncertain
@@ -58,7 +68,8 @@ class ScreenSailer(ScreenBoater):
         self.pitch_gain, self.sail_limits = pitch_gain or self.gain, sail_limits
         self.why = self.last = self.health = self.swimmer = None
         self.level, self.seen_at, self.hits, self.strokes = None, -math.inf, 0, 0
-        self.left = None  # bateau laissé parce que son coffre n'est pas prouvé vide : objet et place
+        self.left = None  # bateau laissé (coffre non prouvé vide, place non prouvée libre) : objet et place
+        self.clear = None  # C5 : ``(instant, place)`` du dernier examen qui montre le bateau sans passager
 
     def report(self):
         return {**super().report(), "hits": self.hits, "strokes": self.strokes, "left": self.left}
@@ -85,6 +96,7 @@ class ScreenSailer(ScreenBoater):
         seat = self._seated(boat)
         level = self.level = surface_level(self.terrain, self.fluids, seat)
         shore = dock_shore(known_banks(self.terrain, self.fluids, seat, level, self.entries), column, level, seat)
+        limits = docking(boat, limits)
         end = center(column) if shore is None else dock_point(shore, limits)
         if not self.zone_ok((end[0], seat[1], end[1])):
             raise BoatRefused("out_of_zone", "l'arrivée sort de la zone autorisée.")
@@ -93,7 +105,7 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused(code, "le trajet n'est pas de l'eau vue avec sa marge de chaque côté.")
         self.last, self.seen_at = seat, self.clock()
         self.proof = lambda: self._reread(self.boat, level)
-        helm = Helm(end, level, shore=shore, limits=limits)
+        helm = Helm(end, level, shore=shore, limits=limits, boat_limits=dock_limits(boat, self.limits))
         self._see(helm)
         reason = self._steer(helm, keys)
         self._settle_seat(boat, level, "arrived" if reason == ARRIVED else "stopped", reason)
@@ -246,8 +258,9 @@ class ScreenSailer(ScreenBoater):
                 raise BoatRefused("still_aboard", "le joueur est dans le bateau.")
             self.boat = boat = replace(boat, aboard=False)
         self.in_boat = False
-        if not boat.broken:
-            self._chest_guard(boat)  # avant le regard, et de nouveau avant chaque coup (``_break``)
+        if not boat.broken:  # avant le regard, et de nouveau avant chaque coup (``_break``)
+            self._rider_guard(rider_refusal(boat))
+            self._chest_guard(boat)
         self.in_water = locate(self.terrain, self.fluids, reading.position, None, self.entries)[0]
         try:
             if self.in_water is True:
@@ -297,7 +310,7 @@ class ScreenSailer(ScreenBoater):
             sight = self._aimed(point)
             if sight.entity not in entities:
                 if sight.entity is not None:
-                    raise BoatRefused("other_entity", f"{sight.entity} est visé : aucun coup.")
+                    self._rider_guard("other_entity")  # passager ou créature sur le rayon du coup
                 try:
                     point, _ = self._spot(boat)  # il a pu dériver entre deux coups
                 except BoatRefused as refusal:
@@ -307,10 +320,36 @@ class ScreenSailer(ScreenBoater):
                     return True
                 self.boat = boat = replace(boat, near=(point[0], point[2]))
                 continue
+            if clear_refusal(self.clear, self.clock(), (point[0], point[2])) is not None:
+                boat, point = self._unridden(boat, point)  # ce regard a bougé : le bateau est visé de nouveau
+                continue
             self._chest_guard(boat, (point[0], point[2]))
+            self._rider_guard(rider_refusal(boat))
             self._hit(code)
         self._done("stopped", "not_broken")
         return False
+
+    def _unridden(self, boat, point):
+        """Place du passager lue libre en entier (C5), ou refus : bateau laissé et signalé."""
+        def show(aim):
+            self._float()
+            return self._aimed(aim, SURVEY_TOLERANCE)
+        try:
+            found = find_place(show, boat, (point[0], point[2]), self.limits)
+        except BoatRefused:
+            self.left = left_behind(boat)
+            raise
+        if found.creatures:
+            self._rider_guard("boat_occupied")
+        self.clear = self.clock(), found.center
+        self.boat = boat = replace(boat, near=found.center)
+        return boat, (found.center[0], point[1], found.center[1])
+
+    def _rider_guard(self, code):
+        """Un bateau occupé, ambigu ou non lu n'est jamais frappé (C5) : il est laissé et signalé."""
+        if code is not None:
+            self.left = left_behind(self.boat)
+            raise BoatRefused(code, "la place du passager n'est pas prouvée libre : aucun coup, bateau laissé.")
 
     def _chest_guard(self, boat, point=None):
         """Un bateau dont le coffre n'est pas prouvé vide n'est jamais frappé (C4) : il est laissé et signalé."""
@@ -340,9 +379,11 @@ class ScreenSailer(ScreenBoater):
         middle = boat.at[1] + self.limits.float_height + self.limits.height / 2
         if not self.zone_ok((boat.near[0], middle, boat.near[1])):
             raise BoatRefused("out_of_zone", "le bateau est hors de la zone autorisée.")
-        found, tried = [], 0
+        # C5 : dessus de la coque visé en son centre. Le rayon traverse d'abord la place du passager : lire le bateau
+        # prouve qu'aucune créature n'y est.
+        found, tried, top, creature = [], 0, hull_top(boat.at[1], self.limits), None
         for dx, dz in ((0.0, 0.0), (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)):
-            point = boat.near[0] + dx, middle, boat.near[1] + dz
+            point = boat.near[0] + dx, top, boat.near[1] + dz
             self._float()
             reading = self._read()
             if not reading.usable or math.dist(eye_of(reading.position), point) > self.sail_limits.hit_reach:
@@ -355,22 +396,33 @@ class ScreenSailer(ScreenBoater):
                 if tried == 1:
                     return point, sight
                 found.append((point, sight))
+            elif sight.entity is not None:
+                creature = sight.entity
+        if creature is not None and (found or self._hull_seen(boat, (boat.near[0], top, boat.near[1]))):
+            self._rider_guard("boat_occupied")
         if len(found) > 1:
             raise BoatRefused("ambiguous_boat", "plusieurs places montrent un bateau.")
         if not found:
             raise BoatRefused("boat_not_found", "le bateau n'est plus à sa place : dérive possible.")
         return found[0]
 
-    def _aimed(self, point):
+    def _hull_seen(self, boat, point):
+        """La coque se voit-elle devant la créature lue à la place du bateau ?"""
+        reading = self._read()
+        if not reading.usable:
+            raise BoatRefused("unreadable", "position illisible.")
+        return hull_before(self._aimed, eye_of(reading.position), boat, point) is not None
+
+    def _aimed(self, point, tolerance=None):
         """Regard prouvé vers ``point`` (un nageur ne s'immobilise pas), puis lecture complète neuve."""
-        limits = self.sail_limits
+        limits, tolerance = self.sail_limits, tolerance or self.sail_limits.aim_tolerance
         for _ in range(self.limits.max_turns + 1):
             reading = self._read()
             if not reading.usable or reading.pitch is None:
                 raise BoatRefused("unreadable", "regard illisible.")
             yaw, pitch = angles_to(eye_of(reading.position), point)[:2]
             gaps = (yaw - reading.yaw + 180.0) % 360.0 - 180.0, pitch - reading.pitch
-            if max(map(abs, gaps)) <= limits.aim_tolerance:
+            if max(map(abs, gaps)) <= tolerance:
                 break
             top = self.limits.max_turn
             counts = [round(max(-top, min(top, gap)) / gain())

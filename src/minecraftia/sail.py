@@ -12,7 +12,7 @@ Aucune capture, aucune entrée : ``runtime.screen_sail`` lit et presse les touch
 import math
 from dataclasses import dataclass
 
-from .boat import dock
+from .boat import DEFAULT_BOAT_LIMITS, dock
 from .screen_walk import heading
 from .state import Uncertain
 from .swim import center, flat, swimmable
@@ -147,8 +147,9 @@ class Helm:
     """Positions lues d'un tronçon vers ``end``. ``shore`` : accostage. Le cap n'est connu qu'après un déplacement ;
     ``forget`` l'efface après une rotation."""
 
-    def __init__(self, end, level, *, shore=None, limits=DEFAULT_SAIL_LIMITS):
-        self.end, self.level, self.shore, self.limits = end, level, shore, limits
+    def __init__(self, end, level, *, shore=None, limits=DEFAULT_SAIL_LIMITS, boat_limits=DEFAULT_BOAT_LIMITS):
+        # ``boat_limits`` : portée de la descente, réduite avec un passager (C5).
+        self.end, self.level, self.shore, self.limits, self.boat_limits = end, level, shore, limits, boat_limits
         self.seen, self.heading, self.position = [], None, None
         self.best, self.best_at = math.inf, None
 
@@ -180,7 +181,7 @@ class Helm:
     def reached(self):
         """Près du point visé ; devant une berge, là d'où ``leave_boat`` y mène."""
         if self.shore is not None:
-            return dock((self.shore,), self.position, self.level) is not None
+            return dock((self.shore,), self.position, self.level, self.boat_limits) is not None
         return self.remaining <= self.limits.arrive
 
     def lost(self, now):

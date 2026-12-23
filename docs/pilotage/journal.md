@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche C5 : passagers du bateau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Faire monter un animal, le transporter, le faire descendre, sans jamais le frapper (BAT-09).
+- **Réalisé** — `boat_rider.py`, `runtime/screen_boat_rider.py` (`load_rider`, `check_rider`, `unload_rider`, internes) ; gardes dans `ScreenSailer.recover` et `ScreenBoater.board` ; `sail.py` et `boat.py` (passager de la session, accostage plus serré) ; `Crossing._recover` ; raccordements dans `engine.py`, `screen_control.py`, `screen_goals.py`. Tests : `test_screen_boat_rider` ; `boat_sim` gagne les créatures. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c5--passagers).
+- **Vérifications** — Non lancées par l'exécutant, tests relus à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — La présence à bord n'est pas prouvable pendant la navigation : elle est dite `unverified` et relue à terre. La descente exige une laisse ; sans elle, refus motivé. `recover_boat` vise maintenant le dessus de la coque et examine la place du passager avant le premier coup.
+- **Non terminé / blocages** — Aucun but ne fait encore monter un animal, ni ne l'attire vers le bateau.
+- **Passation** — À mesurer d'abord en jeu : ce que F3 désigne en visant un animal assis dans un bateau, puis l'effet de la laisse sur lui.
+
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 
 - **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).

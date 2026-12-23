@@ -1030,3 +1030,74 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
+
+## C5 : passagers
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (BAT-09). Décisions pures dans `src/minecraftia/boat_rider.py`, exécution dans `runtime/screen_boat_rider.py`, gardes dans `ScreenSailer.recover` et `ScreenBoater.board`. Trois capacités **internes** ; aucun but de la manageuse ne les appelle encore, sauf `check_rider`, demandée par les trajets.
+
+| Capacité | Départ | Issue réussie |
+| --- | --- | --- |
+| `load_rider {entity, seconds?}` | À terre, immobile, à portée du bateau de la session, sans coffre et lu libre ; `entity` : poule, vache, chèvre, champimeuh, cochon ou mouton ; attente de 5 à 60 s, 30 par défaut | `loaded` : animal lu à bord deux fois |
+| `check_rider` | À terre, animal déjà monté par `load_rider` | `rider_aboard`. Absent : `rider_lost`, rendu `failed`, avec `lost` (animal, dernière place où il a été lu à bord) |
+| `unload_rider` | De même, une laisse en main (`hold_item`) | `unloaded` : laisse consommée **et** place relue libre |
+
+**Montée : aucune touche.** De mémoire, une créature monte d’elle-même dans un bateau **sans joueur** qui la touche : contre la berge, le bateau touche un animal qui la longe. La session attend et regarde ; elle ne pousse pas l’animal et n’écrit pas comment l’attirer. S’il ne vient pas : `not_loaded`.
+
+**Transport.** `board_boat`, `sail_segment` et `leave_boat`, comme sans passager. Pour monter, la touche vise un point de la coque devant l’animal, jamais lui. Le joueur est alors assis 0,2 bloc en avant du centre : l’accostage est plus serré et la portée de descente réduite d’autant.
+
+**Descente.** Une impulsion de `key.use`, laisse en main, sur l’animal lu juste avant. De mémoire, attacher une laisse à un animal assis le fait descendre. L’animal reste attaché au joueur. Sans laisse, refus `lead_not_held` : il n’existe pas d’autre geste offert, et le bateau n’est jamais cassé pour le libérer.
+
+### Ce qui se prouve, et ce qui ne se prouve pas
+
+F3 nomme la première entité sur le rayon du regard.
+
+- **Place libre** : neuf points du dessus de la coque, tous lus « bateau ». Bateau décalé : examen recentré, quatre examens au plus, sinon `boat_ambiguous`.
+- **À bord** : l’animal est lu au-dessus de la coque, et un point de la coque **plus proche du joueur**, dans le même plan, est lu aussi. Une créature debout devant le bateau cacherait ce point : elle donne `rider_hidden`, jamais « à bord ».
+- **Pendant la navigation, la présence n’est pas prouvable** : de mémoire, le jeu ne désigne pas les entités du véhicule où l’on est assis. Le passager est `unverified` dès que le joueur monte. Une perte en route n’est donc constatée qu’à terre, par `check_rider`, et la place rendue est la dernière où l’animal a été lu, pas celle de la perte.
+
+### Bateau jamais frappé s’il est peut-être occupé
+
+`recover_boat` refuse avant le regard si la session a un passager (`rider_aboard`, `rider_unverified`). Sinon elle examine la place entière avant le premier coup, puis vise le **dessus** de la coque en son centre : le rayon du coup traverse la place du passager, et chaque lecture qui montre le bateau la montre libre. Créature lue : `boat_occupied` ou `other_entity`. Dans tous ces cas, aucun coup de plus, bateau laissé, `left` donne `{item, at}`.
+
+Un bateau occupé par une créature inattendue n’est pas non plus utilisé : `board_boat` et `load_rider` refusent sans appui, avec leur motif.
+
+**Trajets.** Après la descente, `Crossing._recover` demande `check_rider`. Passager à bord ou non relu : bateau laissé et signalé, le trajet continue. Passager perdu : signalé, le trajet est choisi de nouveau, et le bateau est repris. Le compte rendu gagne `rider {entity, state, last_seen?}`.
+
+**Interruption.** Arrêt d’urgence, focus perdu : tout est relâché, aucune entrée ne suit. La réconciliation ne tourne pas le regard, donc ne peut pas relire la place : elle clôt en `failed` (`unload_unproven`), passager `unverified`. `check_rider` tranche ensuite.
+
+### Gardes et tests de C5
+
+Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Passager connu de la session : refus avant le regard | `boat_rider.py`, `rider_refusal` ; `screen_sail.py`, `recover` | `StrikeTests.test_a_rider_the_session_knows_is_guarded_before_the_gaze`, `RuleTests.test_a_known_rider_forbids_every_strike` |
+| Créature à bord : aucun coup, place signalée | `screen_sail.py`, `_spot` | `StrikeTests.test_any_creature_aboard_leaves_the_boat_and_tells_where` |
+| Place examinée en entier avant le premier coup | `screen_sail.py`, `_unridden` | `StrikeTests.test_small_creatures_away_from_the_middle_are_found_before_the_first_strike` |
+| Créature montée, ou passée devant, entre deux coups | `screen_sail.py`, `_break` | `StrikeTests.test_a_creature_that_boards_between_two_strikes_stops_them`, `test_an_animal_before_the_boat_at_the_moment_of_the_strike_is_not_struck` |
+| Examen trop vieux ou fait ailleurs : refait | `boat_rider.py`, `clear_refusal` | `StrikeTests.test_an_old_proof_is_made_again_before_the_next_strike`, `RuleTests.test_the_proof_of_a_free_place_ages_and_belongs_to_one_place` |
+| Entité non lue : aucun coup | `screen_sail.py`, `_aimed` | `StrikeTests.test_an_entity_not_read_after_a_strike_stops_them` |
+| Place non lue en entier : jamais dite libre | `boat_rider.py`, `find_place` | `RuleTests.test_a_place_not_read_whole_is_never_free`, `test_a_boat_a_little_aside_is_centred_again` |
+| Créature inattendue : bateau non utilisé | `boat_rider.py`, `board_point` ; `screen_boat.py`, `_find` | `BoardTests.test_a_boat_with_an_unexpected_creature_is_not_used` |
+| Appui sur la coque, jamais sur le passager ; passager absent ou remplacé | `boat_rider.py`, `board_point`, `hull_before` | `BoardTests.test_the_player_boards_beside_the_rider_by_pressing_on_the_hull`, `test_a_rider_absent_or_replaced_is_told_before_any_press` |
+| Animal devant le bateau : jamais « à bord » | `boat_rider.py`, `hull_before` ; `screen_boat_rider.py`, `_occupant` | `LoadTests.test_an_animal_standing_before_the_boat_is_not_aboard`, `CheckTests.test_what_is_not_read_stays_unverified` |
+| Autre créature montée ; attente bornée | `screen_boat_rider.py`, `load` | `LoadTests.test_another_creature_makes_the_boat_unusable`, `test_the_wait_is_bounded` |
+| Refus sans appui, un cas par motif | `screen_boat_rider.py`, `_ready`, `load`, `unload` | `LoadTests.test_refusals_press_nothing`, `UnloadTests.test_refusals_press_nothing` |
+| Animal relu juste avant l’appui | `screen_boat_rider.py`, `unload` | `UnloadTests.test_the_animal_must_be_read_just_before_the_press` |
+| Laisse consommée et place libre, ensemble | `screen_boat_rider.py`, `_prove_unload` | `UnloadTests.test_an_animal_still_aboard_is_never_said_down`, `test_an_empty_boat_without_the_lead_used_is_a_lost_rider`, `test_a_lead_without_effect_is_a_known_failure`, `test_an_animal_that_hides_the_boat_proves_nothing` |
+| Présence inconnue dès que le joueur est assis | `screen_boat.py`, `_prove_board` | `EngineTests.test_an_animal_is_loaded_carried_and_unloaded_then_the_boat_is_taken_back` |
+| Passager perdu : signalé, dernière place | `screen_boat_rider.py`, `_told` | `CheckTests.test_a_rider_lost_on_the_way_is_told_with_its_last_place`, `EngineTests.test_a_rider_lost_on_the_way_is_a_failure_then_the_boat_is_free_again` |
+| Trajet : bateau occupé laissé ; perte signalée, trajet revu | `travel_run.py`, `Crossing._recover`, `_rider_gone` | `TripTests.test_a_trip_leaves_the_boat_with_its_rider`, `test_a_rider_lost_on_the_way_is_told_and_the_trip_goes_on` |
+| Urgence, focus : rien ne suit, relecture seule | `screen_boat_rider.py`, `load`, `_prove_unload` | `LoadTests.test_an_emergency_stop_or_a_lost_focus_ends_the_wait`, `UnloadTests.test_a_cut_press_sends_nothing_more_and_the_rider_stays_unverified`, `EngineTests.test_a_cut_press_is_closed_without_any_input` |
+| Hors catalogue, durée bornée | `engine.py`, `Engine.permits`, `INTERNAL_RULES` | `EngineTests.test_internal_only_and_bounded` |
+
+### Limites de C5
+
+- Entre la lecture et le coup, une créature peut encore monter ou passer : le risque est réduit à cet intervalle, pas annulé.
+- Une créature plus basse que le bord de la coque n’est pas vue. Pendant la série de coups, seul le centre est relu.
+- Un second animal de la même espèce n’est pas toujours distingué du premier : le bateau est alors plein et l’embarquement échoue (`not_boarded`).
+- De mémoire, un animal descendu peut remonter après environ 3 s s’il touche encore le bateau. Il faut l’éloigner, ou reprendre le bateau aussitôt.
+- Un bateau à coffre n’a qu’une place : `one_seat`.
+- Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` n’en tient pas compte.
+
+**À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.

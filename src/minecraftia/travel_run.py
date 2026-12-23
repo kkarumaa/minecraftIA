@@ -111,6 +111,7 @@ class Crossing:
         self.boat_off = self.recovering = False  # bateau abandonné pour ce but ; reprise en cours
         self.launches = self.sail_failures = self.recoveries = 0
         self.boat_left = None  # bateau laissé sur place
+        self.rider = None  # C5 : passager du bateau à la fin d'une traversée (``aboard``, ``lost``, ``unverified``)
         # Lave et eaux difficiles (B3).
         self.escapes = self.seat_burns = 0  # réactions au feu menées ; pas interrompus par le feu, joueur assis
         self.passage, self.passages = None, []  # passage de blocs en cours ; comptes rendus des passages
@@ -153,7 +154,8 @@ class Crossing:
         return {"in_water": False if self.aboard else self.wet, "in_boat": None if unknown else self.aboard,
                 "modes": list(self.modes), "boat_left": self.boat_left or self._moored(),
                 **({"lava_passages": [dict(entry) for entry in self.passages]} if self.passages else {}),
-                **({"fire_escapes": self.escapes} if self.escapes else {})}
+                **({"fire_escapes": self.escapes} if self.escapes else {}),
+                **({"rider": dict(self.rider)} if self.rider else {})}
 
     @property
     def used(self):
@@ -479,6 +481,11 @@ class Crossing:
         if boat is None:
             self.recovering = False
             return False
+        if getattr(boat, "rider", None) is not None:  # C5 : jamais repris tant que le passager y est peut-être
+            if self._rider_gone(boat.rider):
+                return True  # perdu en route : signalé, et le trajet est choisi de nouveau
+            self.boat_left, self.recovering, self.boat_off = self._moored(), False, True
+            return False
         if self.recoveries < MAX_RECOVERIES and self.run.time_left() >= RECOVER_MARGIN:
             self.recoveries += 1
             done, found = self._boat_act("recover_boat", {})
@@ -492,6 +499,17 @@ class Crossing:
                 return True
         self.boat_left, self.recovering, self.boat_off = self._moored(), False, True
         return False
+
+    def _rider_gone(self, rider):
+        """Relit le passager depuis la terre (``check_rider``, aucune touche). Vrai seulement s'il est constaté absent ;
+        ``self.rider`` garde ce qui en est su pour le compte rendu."""
+        offered, state, lost = getattr(self.run.env, "rider_offered", None), "unverified", None
+        if callable(offered) and offered():
+            done, found = self._boat_act("check_rider", {})
+            lost = found.get("lost")
+            state = "aboard" if done else "lost" if lost else "unverified"
+        self.rider = {"entity": rider.entity, "state": state, **({"last_seen": lost["last_seen"]} if lost else {})}
+        return state == "lost"
 
     def _follow(self, boat):
         """Se rapproche du bateau qui a dérivé, ou de l'objet tombé à l'eau : entrer dans l'eau, puis nager."""

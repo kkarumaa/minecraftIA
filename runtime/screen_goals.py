@@ -344,6 +344,10 @@ class ScreenGoalEnv:
                     for name in ("place_boat", "board_boat", "sail_segment", "leave_boat", "recover_boat"))
                 and "hold_item" in getattr(self.control, "internal", ()))
 
+    def rider_offered(self):
+        """Relire le passager du bateau est offert (C5) ; sinon sa présence reste inconnue et le bateau est laissé."""
+        return self.engine.permits("check_rider", internal=True)
+
     def boat_carried(self):
         """Bateau lu dans la barre rapide, ou dans le dernier inventaire complet encore valable ; sinon ``None``."""
         read = getattr(self.control.observer, "last_read", None)
