@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 1b7adb2442fdc68fc6fa87e28fab5c0d5bf3ca1f
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -38,7 +37,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Trident d'un noyé et rayon d'un gardien : un coup reçu d'une cible non montrée fait fuir vers une berge connue, jamais de poursuite. Dans l'eau, seules les créatures hostiles vanilla connues sont frappées. Avant un combat à terre, des bulles manquantes sans terre ferme prouvée donnent le refus `breathe_first`.
 - **Non terminé / blocages** — Aucun but n'appelle encore ce combat. Toutes les bornes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : la portée de « Targeted Entity » dans l'eau et la durée d'une lecture complète en flottant.
-=======
+
 ## 2026-12-23 — Eau et bateaux, tâche C5 : passagers du bateau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -48,7 +47,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — La présence à bord n'est pas prouvable pendant la navigation : elle est dite `unverified` et relue à terre. La descente exige une laisse ; sans elle, refus motivé. `recover_boat` vise maintenant le dessus de la coque et examine la place du passager avant le premier coup.
 - **Non terminé / blocages** — Aucun but ne fait encore monter un animal, ni ne l'attire vers le bateau.
 - **Passation** — À mesurer d'abord en jeu : ce que F3 désigne en visant un animal assis dans un bateau, puis l'effet de la laisse sur lui.
->>>>>>> ac0fce88876d5eb9d5853adc95063906a98dcd56
 
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 

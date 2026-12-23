@@ -1058,7 +1058,6 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
 
-<<<<<<< 1b7adb2442fdc68fc6fa87e28fab5c0d5bf3ca1f
 ## D2 : combat dans l'eau
 
 **Partiel : simulation seulement, rien n'a été essayé dans Minecraft.** `fight_entity` accepte un joueur lu dans une eau **vue** (SUB-03), avec la permission `fighting` existante et elle seule. Décisions pures dans `src/minecraftia/water_combat.py`, exécution dans `runtime/screen_water_combat.py` (`ScreenWaterFighter`, sous-classe de `ScreenSwimmer`). Le combat à terre garde son propre code ; seul ajout avant lui, le refus `breathe_first` ci-dessous. Aucun but n'appelle encore ce combat.
@@ -1122,7 +1121,7 @@ Une baisse de santé face à une cible montrée n'arrête pas le combat tant que
 - `gone` ne prouve pas la mort de la créature.
 
 **À qualifier**, aucune valeur mesurée : `WaterFightLimits`, `HOSTILE`, la portée de « Targeted Entity » dans l'eau et la visée d'une cible par un nageur qui monte et descend.
-=======
+
 ## C5 : passagers
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (BAT-09).
@@ -1205,4 +1204,3 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 - Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` n’en tient pas compte.
 
 **À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
->>>>>>> ac0fce88876d5eb9d5853adc95063906a98dcd56
