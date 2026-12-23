@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 04deaa6639a5bcfc7afe2d5deb28d38025290868
+## 2026-12-23 — Eau et bateaux, tâche A7 : documentation et procédure d’essai, livraison A
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
+- **Objectif de la session** — Mettre la documentation de la livraison A en accord avec le code et écrire la procédure d’essai en jeu.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md) (statut, conception commune, motifs, constantes, exigences, limites d’A5) ; [procédure A](../execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu), 10.104 à 10.117 ; `manager.md`, `README.md` (`move_to`, `water`) ; `deplacement.md` (DE1 remplace QD7 pour l’eau) ; `etat.md`. Aucun code ni test modifié.
+- **Vérifications** — Relecture face au code. Suite non lancée par l'exécutant : le service l'exécute sur le commit candidat. Partiel : simulation seulement ; la procédure n’a pas été jouée.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Toutes les constantes de la livraison A restent à mesurer. La procédure de la livraison B reste à écrire.
+- **Passation** — Demander l’accord du joueur, puis jouer 10.105 (ligne « Targeted Fluid » depuis la berge).
+=======
 ## 2026-12-23 — Eau et bateaux, tâche C4 : coffre du bateau, radeau, laisse
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -27,6 +38,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Un coffre posé et jamais ouvert n'est pas prouvé vide : un trajet en bateau à coffre le laisse et le signale. Laisse non offerte, tirer un bateau n'est pas écrit : aucune donnée du client connue du dépôt ne la permet.
 - **Non terminé / blocages** — Aucun but n'ouvre encore le coffre d'un bateau.
 - **Passation** — À mesurer d'abord en jeu : clic accroupi sur un bateau à coffre, puis place du curseur à l'ouverture du menu.
+>>>>>>> 0c6ecef8b5205db5429dce243795512ddcedd7e2
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 
