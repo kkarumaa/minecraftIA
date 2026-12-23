@@ -48,6 +48,7 @@ from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
+from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_request, run_fish
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
@@ -284,6 +285,8 @@ INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "cl
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
+# Pêche (docs/eau-et-bateaux.md, C3) : simulation seulement ; change l'inventaire.
+INTERNAL_QUALIFIED += FISH_CAPABILITIES
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
 SCAN_CAPABILITIES = ("scan_area",)
@@ -328,6 +331,8 @@ SESSION_QUALIFICATION = {
                  "des objets de la barre en vue de jeu, tags des jars)",
     "eat": "simulation seulement (survie, lot B) : à qualifier en direct (key.use du profil maintenu EAT_SECONDS, "
            "faim lue en hausse et quantité tenue réduite de un, EAT_SETTLE)",
+    "fish_once": "simulation seulement (C3) : à qualifier en direct (cadence de la bande du bouchon, couleur et "
+                 "mouvement du bouchon, barre de durabilité, key.use)",
     "attack_entity": "simulation seulement (survie, lot B) : à qualifier en direct (ligne « Targeted Entity » de F3, "
                      "un clic court de key.attack, ATTACK_SETTLE, entité visée relue)",
     "fight_entity": "simulation seulement (survie, lot C) : à qualifier en direct (coups enchaînés vérifiés un à un, "
@@ -1272,6 +1277,7 @@ class ScreenControl:
         self.last_fight = None  # ``FightResult`` du dernier combat enchaîné (lot C)
         self.fight_interval = None  # s de recharge imposée ; ``None`` : ``combat.hit_interval`` selon l'arme tenue
         self._eat_before = None  # ``(objet, constantes, objet tenu)`` lus avant le dernier maintien de key.use
+        self.last_fish = None  # compte rendu du dernier lancer (C3)
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1336,6 +1342,7 @@ class ScreenControl:
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item", "eat")
                           else self._attack_offered() if name in ("attack_entity", "fight_entity")
+                          else fish_offered(self) if name in FISH_CAPABILITIES
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
@@ -1574,6 +1581,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "eat":
             self._eat(action, before)
+            return
+        if getattr(action, "label", None) == "fish_once":
+            run_fish(self, action, before)
             return
         if getattr(action, "label", None) == "attack_entity":
             self._attack(action, before)
@@ -1904,6 +1914,9 @@ class ScreenControl:
         if name == "hold_item":
             self._hold_request(action)
             return None, ()
+        if name in FISH_CAPABILITIES:
+            fish_request(self)
+            return None, ()
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
@@ -2015,6 +2028,10 @@ class ScreenControl:
             return
         if action.label == "eat":
             self._eat_proven(action, after)
+            return
+        if action.label == "fish_once":
+            if not self.last_fish:  # lancer jamais mené par cette session
+                raise Uncertain("Aucun compte rendu du lancer : relire, aucun renvoi.")
             return
         if action.label == "attack_entity":
             self._attack_proven(action)

@@ -130,7 +130,7 @@ NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observati
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 # Valeurs de « kind » d'un but de sous-mission.
-GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to")
+GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to", "fish")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -271,8 +271,12 @@ def parse_goal(goal, config):
     (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est jamais ouvert hors de la
     configuration."""
     if not isinstance(goal, dict) or goal.get("kind") not in GOAL_KINDS:
-        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks ou move_to.")
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks, fish ou move_to.")
     kind = goal["kind"]
+    if kind == "fish":  # pêche (docs/eau-et-bateaux.md, C3) : import tardif, sans cycle
+        from .fish_run import parse_fish_goal
+
+        return parse_fish_goal(goal, config)
     if kind == "move_to":  # trajet vers une case (docs/eau-et-bateaux.md, A4) : import tardif, sans cycle
         from .move_run import parse_move_goal
 
@@ -1924,6 +1928,10 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
             from .place_plan import PlacePlanRun
 
             run = PlacePlanRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        elif type(parsed).__name__ == "FishGoal":  # pêche (docs/eau-et-bateaux.md, C3)
+            from .fish_run import MAX_FISH_ACTIONS, FishRun
+
+            run = FishRun(parsed, env, max_actions=MAX_FISH_ACTIONS, max_seconds=max_seconds, poll=poll)
         elif type(parsed).__name__ == "MoveGoal":  # trajet (docs/eau-et-bateaux.md, A4)
             from .move_run import MAX_MOVE_ACTIONS, MoveRun
 

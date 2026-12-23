@@ -293,6 +293,15 @@ class ScreenGoalEnv:
         items += [cell[0] for cell in getattr(known, "slots", ()) if cell]
         return next((item for item in items if boat_kind(item) is not None), None)
 
+    # -- pêche (docs/eau-et-bateaux.md, C3) ------------------------------------------------------------------
+
+    def fish_offered(self):
+        return self.engine.permits("fish_once", internal=True)
+
+    def fish_report(self):
+        """Compte rendu du dernier lancer (``ScreenControl.last_fish``), ou ``None``."""
+        return getattr(self.control, "last_fish", None)
+
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
         return (all(self.engine.permits(name, internal=True) for name in ("pillar_up", "pillar_down"))

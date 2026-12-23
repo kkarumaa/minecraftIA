@@ -34,6 +34,7 @@ from .collect_run import CollectRun, announce_collect
 from .crafting_plan import PlanTooLarge, bill_of_materials
 from .engine import ITEM, Stopped
 from .explore import FindGoal, announce_find
+from .fish_run import FishGoal, FishRun, announce_fish
 from .goals import (
     ASYNC_POLL,
     CHOICE_ALLOWANCE,
@@ -221,6 +222,12 @@ class SubMissionMixin:
             env = self.goal_env_factory(self.goal_performer)
             announce = announce_find(parsed)
             run = FindRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS,
+                          max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, FishGoal):  # pêche (docs/eau-et-bateaux.md, C3) : ni recettes, ni choix, ni heure
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_fish(parsed)
+            run = FishRun(parsed, env, max_actions=announce["actions_bound"],
                           max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         if isinstance(parsed, MoveGoal):  # trajet (docs/eau-et-bateaux.md, A4) : ni recettes, ni choix, ni heure

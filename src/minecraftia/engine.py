@@ -362,6 +362,16 @@ INTERNAL_EVIDENCE["escape_fire"] = (
     "depuis peu ; sol sûr connu, puis eau connue, atteignables par des cases vues.",
     "Lecture distincte, touches relâchées : joueur dans une eau vue, tête hors de l'eau. Sans sol sûr ou sans eau "
     "connue : refus sans entrée, ou failed avec son motif. Les flammes à l'écran ne sont pas lues.")
+# Pêche (docs/eau-et-bateaux.md, C3) : interne, simulation seulement. ``seconds`` : attente maximale d'une touche.
+INTERNAL_RULES["fish_once"] = (
+    "Lancer la canne tenue vers l'eau visée, attendre la touche lue à l'écran, ramener.", {
+        "seconds": {**integer(10, 60), "optional": True}})
+GAME_VIEW_INTERNAL += ("fish_once",)
+INTERNAL_EVIDENCE["fish_once"] = (
+    "Vue de jeu, canne tenue et peu usée, santé lue au-dessus du seuil, eau visée (ligne de fluide de F3), aucun "
+    "bouchon déjà visible.",
+    "Une impulsion de key.use, touche lue sur le bouchon, une seconde impulsion, bouchon disparu. Le gain se relit "
+    "en inventaire ; motif et ligne restée à l'eau dans le compte rendu du backend.")
 SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
@@ -979,6 +989,10 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return Action("select_hotbar", quantity=args["slot"], seconds=0.0)
     if name == "inspect_block":
         return plan_inspect_block(config, reading, args["target"])
+    if name == "fish_once":
+        if reading.screen != "jeu":
+            raise Uncertain("not_game_view : pêcher exige la vue de jeu prouvée (aucun menu).")
+        return Action(name, seconds=float(args.get("seconds", 45)))
     if name in ("eat", "attack_entity"):
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : manger ou frapper exige la vue de jeu prouvée (aucun menu).")
@@ -1221,6 +1235,11 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
+    elif action.label == "fish_once":
+        # Ni déplacement ni rotation ; la touche et la ligne ramenée sont jugées par le backend (``effect_proven``).
+        verify_motion(config, old, new, action)
+        if new.screen != "jeu":
+            raise Uncertain("La vue de jeu n'est plus prouvée après le lancer.")
     elif action.label == "eat":
         # Le repas ne déplace pas le joueur : vue de jeu, position et caméra stables ; l'effet est jugé par le backend
         # (``effect_proven``). Un recul (coup reçu) rend la preuve incertaine (sauf réconciliation après dégât).

@@ -727,3 +727,44 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 - Une dalle ou une couche de neige ne fait jamais une berge : F3 n’en donne pas la hauteur.
 - Le courant n’est pas lu : la carte ne distingue pas une source d’une eau qui coule.
 - Les fluides de mods restent inconnus.
+
+## C3 : pêche
+
+**Simulation seulement : rien n'a été essayé dans Minecraft.** But `{"kind": "fish", "quantity": n, "item"?: id, "seconds"?: s}` (PEC-01) : `quantity` 1 à 64, `seconds` 60 à 600 (300 par défaut). Sans `item`, seuls `cod`, `salmon`, `tropical_fish` et `pufferfish` comptent ; les autres gains sont rendus dans `other`.
+
+Le joueur doit **déjà viser l'eau** : le but ne tourne pas le regard et ne se déplace pas. Il tient la canne (`hold_item`), lit l'inventaire, puis enchaîne la capacité interne `fish_once` (`fishing.py`, `runtime/screen_fishing.py`) : une impulsion de `key.use`, suivi du bouchon, une seconde impulsion, puis relecture de l'inventaire. Un succès n'est compté que sur un gain relu après un ferrage.
+
+**Touche.** La tête rouge du bouchon est cherchée devant le joueur, hors du carré du viseur (les axes de F3 y dessinent un trait rouge). Après 2,5 s et 6 images stables, une touche est une descente sur 2 images consécutives. Au-delà de 0,35 s entre deux images, aucune conclusion.
+
+**Cadence.** Seule la bande du bouchon est capturée. La lecture réduite de F3, comparable, a été mesurée à 11 ms en jeu : la cadence est jugée suffisante pour une touche de 1 à 2 s, mais celle de la bande du bouchon n'a pas été mesurée.
+
+La capacité n'est offerte qu'avec la vue de jeu, l'échelle d'interface connue, la capture par bande et les sprites de santé. La lisibilité du bouchon ne se sait qu'à l'eau : sinon arrêt motivé, sans ferrage.
+
+### Gardes et tests de C3
+
+Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signalée (`line_in_water`).
+
+| Garde | Motif | Tests |
+| --- | --- | --- |
+| Canne tenue et eau visée avant de lancer | `rod_not_held`, `water_not_targeted` | `test_fishing.py` : `CastTests.test_refusals_send_nothing` |
+| Santé basse ou illisible, dégât | `low_health`, `health_unknown`, `damage_taken` | `test_refusals_send_nothing`, `test_health_and_water_watched_while_waiting`, `test_damage_just_before_the_strike` |
+| Canne presque usée (barre sous 3 px sur 13) | `rod_worn`, `rod_wear_unreadable` | `test_refusals_send_nothing`, `RodWearTests` |
+| Bouchon déjà visible avant le lancer | `line_already_out` | `test_refusals_send_nothing` |
+| Bouchon absent, ambigu, perdu, scène sombre | `bobber_unreadable`, `bobber_ambiguous`, `bobber_lost`, `too_dark` | `test_stops_without_striking`, `BobberTests` |
+| Images trop espacées, vue déplacée | `frames_too_sparse`, `view_moved` | `test_stops_without_striking` |
+| Une image isolée n'est pas une touche | (aucune prise) | `test_single_dipped_frame_is_not_a_bite`, `test_idle_bobbing_is_not_a_bite` |
+| Visée perdue pendant l'attente | `water_lost` | `test_health_and_water_watched_while_waiting` |
+| Arrêt d'urgence, perte de focus | `stopped`, `focus_lost` | `test_emergency_and_focus_send_nothing_more`, `ScreenRunTests` |
+| Bouchon encore là après la traction | `line_not_reeled` | `test_line_not_reeled` |
+| Inventaire plein | `inventory_full` | `test_fish_goal.py` : `test_full_inventory_never_casts` |
+| Gain relu, objet demandé | `no_gain`, `quantity_reached` | `test_fish_goal.py` : `RunTests`, `CatchTests` |
+| Durée, lancers sans touche | `budget_exhausted`, `no_bite` | `test_duration_reached_stops_casting`, `test_no_bite_and_duration` |
+
+### À qualifier et limites
+
+- Constantes en tête de `fishing.py` et `fish_run.py` : couleur et taille du bouchon, descente d'une touche, délais, zone lue, barre de durabilité.
+- Un bouchon qui plonge entièrement sous l'eau, ou qui tombe dans le carré du viseur, n'est pas ferré : arrêt `bobber_lost`, `bobber_unreadable` ou `bobber_ambiguous`.
+- La nuit, sous la pluie ou avec un décor rouge, la lecture peut être refusée.
+- Une canne rangée dont l'icône n'est pas identifiée donne `rod_not_held`.
+- La santé et la visée sont relues chaque seconde, pas à chaque image.
+- Les prises de mods ne comptent qu'avec `item`.
