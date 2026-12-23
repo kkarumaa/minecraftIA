@@ -46,6 +46,7 @@ from uuid import uuid4
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_dive import run_dive
+from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
@@ -99,6 +100,7 @@ from minecraftia.engine import (
 from minecraftia.explore import scan_plan
 from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_cells, hotbar_summary, plan_hold
 from minecraftia.interactions import sleep_blocker
+from minecraftia.lava import FireMemory
 from minecraftia.level_time import LevelTimeError, read_level_time, written_levels
 from minecraftia.menu_roles import slot_state
 from minecraftia.navigation import POSITION_ERROR, Action, angle_difference
@@ -269,6 +271,9 @@ SWEEP_PITCH = 12.0
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
                                "inspect_block", "pillar_up", "pillar_down", *SWIM_CAPABILITIES})
+# Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
+INTERNAL_QUALIFIED += FIRE_CAPABILITIES
+INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -1204,6 +1209,9 @@ class ScreenControl:
         self.swim_limits, self.swim_reader = DEFAULT_SWIM_LIMITS, None
         self.water_settings = DEFAULT_WATER  # clé ``water`` de la session (A3 : durée maximale d'une plongée)
         self.last_swim = self.swim_final = None
+        # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
+        # cartes à la dernière réaction sans issue.
+        self.fire_memory, self.last_fire, self.fire_final, self.fire_given_up = FireMemory(), None, None, None
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
@@ -1320,6 +1328,7 @@ class ScreenControl:
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
                           else self._swim_offered() if name in SWIM_CAPABILITIES
+                          else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1337,6 +1346,15 @@ class ScreenControl:
     def swim_report(self):
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
         return self.last_swim
+
+    def fire_alert(self, state):
+        """Cause prouvée qui donne la priorité à ``escape_fire`` (``lava`` ou ``fire``), lue par ``Engine`` avant toute
+        autre action ; ``None`` sinon."""
+        return fire_alert(self, state.reading)
+
+    def fire_report(self):
+        """Champ additif ``fire`` : compte rendu de la dernière réaction au feu ou à la lave."""
+        return self.last_fire
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -1487,6 +1505,8 @@ class ScreenControl:
     def validate(self, action, before):
         """Refuse avant toute entrée une action sans plan qualifié ou dont le plan sort des bornes. Le
         ``transfer_exact`` du catalogue n'a pas de plan fixé d'avance : sa case source vient de l'observation."""
+        if getattr(action, "label", None) in FIRE_CAPABILITIES:
+            return  # prioritaire (B2) : aucun effet en attente ne retient la fuite ; ``run_fire`` porte ses refus
         if self.stack_pending is not None:  # un clic de case reste sans preuve : aucune autre entrée (jamais de renvoi)
             raise InputRefused("pending", "Un clic de case reste sans preuve : réconcilier d'abord, aucune entrée.")
         if getattr(action, "label", None) == "break_block":
@@ -1546,6 +1566,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "scan_area":
             self._scan_area(action, before)
+            return
+        if getattr(action, "label", None) in FIRE_CAPABILITIES:
+            run_fire(self, before)
             return
         if getattr(action, "label", None) in SWIM_CAPABILITIES:
             self._internal_request(action)
@@ -1979,6 +2002,9 @@ class ScreenControl:
             return
         if action.label in SWIM_CAPABILITIES:
             swim_proven(self, action, after)
+            return
+        if action.label in FIRE_CAPABILITIES:
+            fire_proven(self, after)
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -3525,6 +3551,7 @@ class ScreenControl:
         """Crochet de ``Engine.reconcile`` : relit sans aucun bouton l'effet du dernier clic de case resté sans preuve
         (pointeur garé d'abord), avant que le moteur relise les deux inventaires. Jamais de renvoi."""
         reopen_swim(self)
+        reopen_fire(self)
         if self.stack_pending is not None:
             self.reconcile_stack()
         if self.batch_pending is not None:

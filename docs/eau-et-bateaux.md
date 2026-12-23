@@ -140,6 +140,65 @@ Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 b
 
 `tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
 
+## B2 : lave, marge et réaction d’urgence
+
+**Simulation seulement** : rien n’a été essayé dans Minecraft. Décisions pures dans `src/minecraftia/lava.py`, exécution dans `runtime/screen_fire.py`. Aucun but ni trajet n’appelle encore la réaction, et la marche n’applique pas encore la marge : ce raccordement est la tâche B3.
+
+### Marge (LAV-01)
+
+`lava.lava_refusal` est la seule règle, commune à la marche, à la nage et au bateau. `water_map.near_lava` l’applique : la nage et la plongée l’ont donc sans changement de leur code.
+
+| Motif | Case refusée |
+| --- | --- |
+| `lava_near` | Lave connue dans la case ou une voisine, diagonales comprises (`LAVA_MARGIN` = 1). |
+| `lava_doubt` | Fluide inconnu à deux cases au plus d’une lave connue (`DOUBT_MARGIN` = 2), ou case voisine d’une case douteuse qui touche la lave. |
+
+Un bloc plein connu n’est pas douteux, à condition de fournir la carte du terrain. `near_lava` ne l’a pas : il refuse alors aussi un sol proche de la lave, et ne voit pas le doute d’une voisine **jamais vue**. B3 doit appeler `margin_refusal(terrain, fluides, cases)`, qui juge les deux.
+
+### Réaction (LAV-03)
+
+`escape_fire {}` est **interne**, absente du catalogue. Issue réussie : `extinguished`, le joueur étant relu dans une eau vue pendant 0,1 s, puis tête hors de l’eau.
+
+1. **Preuve.** Le corps, à la position lue, touche une case où de la lave ou un bloc de feu a été lu. Le contact est retenu 15 s (lave) ou 8 s (feu), dans la même dimension, jusqu’à l’eau. Sinon : `not_burning`, sans entrée.
+2. **Sortie** vers le sol sûr connu le plus proche, hors de la marge. Le trajet passe par la lave vue et par les bords connus, même dans la marge : c’est le seul cas permis.
+3. **Extinction** dans l’eau de surface connue la plus proche, par des sols sûrs, puis remontée bornée d’A2.
+
+Chaque tronçon est borné, puis relu touches relâchées ; le trajet est recalculé depuis cette lecture. Douze tronçons au plus. Une colonne où l’avance manque est écartée pour la suite de la demande. La baisse de santé n’arrête pas la fuite.
+
+| Issue connue, non réussie | Sens |
+| --- | --- |
+| `no_safe_ground` | Aucun sol sûr connu atteignable. Refus sans entrée si rien n’a été pressé. |
+| `no_known_water` | Aucune eau connue atteignable. Joueur sorti de la lave : état `burning`. |
+| `path_refused`, `legs_spent` | Pas de ligne droite sûre, ou tronçons épuisés. |
+| `unreadable`, `stale`, `out_of_zone`, `dead` | Arrêt : tout est relâché, aucune entrée ensuite. |
+
+**Priorité.** Tant que le contact est prouvé ou retenu, le moteur refuse toute autre action en vue de jeu (`fire_first`). Un effet incertain d’une autre action ne retient pas la fuite : il est mis de côté, puis redevient l’effet en attente. Après une des quatre premières issues ci-dessus, les autres actions redeviennent possibles **tant que les cartes n’ont rien appris** : l’appelant peut chercher un sol ou de l’eau. Arrêt d’urgence et focus perdu passent avant tout : relâchement immédiat, aucune entrée ensuite, réconciliation par simple relecture.
+
+Le champ additif `fire` porte `status`, `reason`, `cause`, `in_lava`, `in_water` (`null` : non prouvé), `head_out`, `extinguished`, `on_safe_ground`, tronçons, lectures et santé au début et à la fin.
+
+### Gardes et tests de B2
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Marge, diagonales, case douteuse | `lava.lava_refusal`, `water_map.near_lava` | `test_lava` : `MarginTests` |
+| Contact prouvé, durée retenue | `lava.burning_contact`, `lava.FireMemory` | `ContactTests` ; `test_screen_fire` : `KnownFailureTests` |
+| Sol et eau sûrs, zone, ligne droite | `lava.FireMap` | `RouteTests` ; `EscapeTests` |
+| Lecture, zone, mort ; tronçon borné, passage empêché | `lava.FireWatch`, `lava.RunMonitor` | `MonitorTests` ; `StopTests` |
+| Sans sol ou sans eau : jamais réussi | `ScreenFire._give_up`, `engine.with_fire` | `KnownFailureTests`, `EngineTests` |
+| Urgence, focus, exception : rien ne suit | `ScreenFire._guarded`, `ScreenSwimmer._hold` | `InterruptionTests` |
+| Priorité, effet en attente gardé | `engine._propose`, `engine.propose`, `screen_fire.fire_alert` | `EngineTests` |
+
+### Limites de B2
+
+- **Les flammes à l’écran ne sont pas lues**, ni l’icône d’un effet. F3 ne dit pas que le joueur brûle. Un joueur en feu sans contact lu (flèche enflammée, éclair, lave jamais vue) n’est donc pas reconnu ; une baisse de santé seule ne prouve rien.
+- L’extinction est **déduite** : joueur relu dans une eau vue. La pluie, un chaudron ou la résistance au feu ne sont pas reconnus. Dans le Nether, sans eau, l’issue est `no_known_water`.
+- La hauteur d’une lave qui coule n’est pas lue : seul le bas de sa case compte comme contact prouvé.
+- Le sol visé est à la hauteur de la surface de la lave ou juste au-dessus ; l’eau, au niveau du joueur ou un bloc plus bas. Aucune marche n’est montée ou descendue pendant la fuite.
+- Une lave ou une eau couverte ou modifiée depuis la dernière lecture n’est pas revue avant le départ.
+- `tests/lava_sim.py` suit le jeu vanilla **de mémoire** : il éprouve les règles, il ne mesure rien.
+
+**À qualifier** : `LAVA_MARGIN`, `DOUBT_MARGIN`, hauteurs des fluides, `BURN_SECONDS`, toutes les bornes de `FireLimits` (vitesses, glissades, délais) et `FIRE_SPAN`.
+
 ## Conception des tâches suivantes
 
 Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.

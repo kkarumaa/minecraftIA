@@ -199,8 +199,11 @@ def _around(cell):
 
 
 def near_lava(fluids, cell):
-    """De la lave est-elle connue dans la case ou contre l'une de ses six faces ?"""
-    return any(fluids.state(other) == LAVA for other in _around(cell))
+    """La case est-elle dans la marge d'une lave connue ? Oui si de la lave est vue dans la case ou contre l'une de ses
+    six faces, ou si la règle commune ``lava.lava_refusal`` (LAV-01) la refuse : diagonales, case douteuse."""
+    from .lava import lava_refusal  # import tardif : ``lava`` importe ce module
+
+    return any(fluids.state(other) == LAVA for other in _around(cell)) or lava_refusal(fluids, cell) is not None
 
 
 def column_state(terrain, fluids, feet):
