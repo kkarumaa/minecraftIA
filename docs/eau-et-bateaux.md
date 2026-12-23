@@ -162,14 +162,47 @@ Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 b
 - **Distance d’arrêt.** `ice.stopping_distance(vitesse, bloc)` est pure ; B3 la raccordera aux trajets à pied.
 - **Air.** Seuils d’A3 : air à 10 ou moins, inconnu ou lu plein après 2 s d’immersion, une seule lecture perdue, dégât ou échéance mettent fin au passage dans une chute ou sous la glace.
 
-| Garde | Test (`test_screen_rapids`, `test_rapids`) |
-| --- | --- |
-| Ligne, ceinture, sortie ; arrivée en biais ; courant trop fort | `CurrentTests`, `ArrivalTests` |
-| Hauteur, eau vue, côté ouvert, sortie ; air bas dans la chute | `FallTests` |
-| Fond connu, poussée mesurée, colonne évitée ou quittée | `BubbleTests` (les deux fichiers) |
-| Trou connu, retour compté, permission de cassage, bloc visé | `IceTests`, `StoppingTests` |
-| Urgence et focus : rien ne suit | `test_an_interruption_*` |
-| Internes, refus motivés, réconciliation | `EngineTests` |
+### Gardes et tests de B1
+
+Les tests sont dans `tests/test_screen_rapids.py`, sauf ceux marqués ◆, dans `tests/test_rapids.py`.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Eau non vue, bord de chute ou lave près de la ligne ; sortie inconnue ; hors zone | `rapids.py`, `belt_refusal` et `plan_crossing` ; `screen_rapids.py`, `ScreenRapids.cross` | `CurrentTests.test_refusals_press_nothing` |
+| Arrivée en biais selon la dérive mesurée | `rapids.py`, `choose_arrival` | ◆ `ArrivalTests.test_a_current_that_forbids_the_straight_line_is_crossed_downstream` |
+| Courant trop fort : jamais une arrivée inventée | `rapids.py`, `choose_arrival` ; `screen_rapids.py`, `ScreenRapids._reach` | ◆ `ArrivalTests.test_no_arrival_is_invented_against_a_stronger_current` ; `CurrentTests.test_a_current_too_strong_is_never_a_crossing` |
+| Chute trop haute, non vue, sans côté ouvert ou sans sortie connue | `rapids.py`, `plan_fall` | `FallTests.test_refusals_press_nothing` |
+| Air bas ou inconnu, dégât, lecture perdue dans la chute | `rapids.py`, `FallMonitor.step` | `FallTests.test_low_air_in_the_fall_leaves_it_by_the_open_side`, `FallTests.test_every_alarm_in_the_fall_leaves_it_by_the_open_side` |
+| Avance insuffisante dans la chute | `rapids.py`, `FallMonitor.step` | `FallTests.test_an_obstacle_that_was_not_seen_ends_the_climb` |
+| Touche de descente qui bascule | `screen_rapids.py`, `ScreenRapids._sneak_ready` | `FallTests.test_a_sneak_key_that_toggles_is_refused`, `IceTests.test_a_sneak_key_that_toggles_is_refused` |
+| Touche de descente encore lue tenue : essais bornés | `screen_rapids.py`, `ScreenRapids._released` | `FallTests.test_sneak_still_read_as_held_only_delays_the_way_out`, `FallTests.test_a_sneak_key_that_never_lets_go_is_reported` |
+| Colonne qui aspire connue : évitée | `bubbles.py`, `column_kind` ; `rapids.py`, `belt_refusal` | `BubbleTests.test_a_known_pulling_column_is_avoided` ; ◆ `BubbleTests.test_the_floor_seen_under_seen_water_names_the_column` |
+| Poussée inattendue reconnue, colonne quittée | `bubbles.py`, `PushMeter.step` ; `screen_rapids.py`, `ScreenRapids._hold` et `_escape` | ◆ `BubbleTests.test_only_a_speed_the_keys_do_not_explain_is_a_push` ; `BubbleTests.test_an_unexpected_pull_is_recognised_and_left_at_once` |
+| Sans eau calme connue : remontée seule | `bubbles.py`, `calm_column` ; `screen_rapids.py`, `ScreenRapids._escape` | `BubbleTests.test_without_calm_water_the_player_only_rises` |
+| Colonne qui remonte : fond vu et poussée mesurée | `screen_rapids.py`, `ScreenRapids.ride` | `BubbleTests.test_refusals_press_nothing`, `BubbleTests.test_a_push_that_is_not_measured_ends_with_an_ordinary_rise` |
+| Air bas : jamais d’attente dans les bulles | `screen_rapids.py`, `ScreenRapids._ride_stop` | `BubbleTests.test_low_air_never_waits_for_the_bubbles` |
+| Trou de sortie connu, passage vu, retour compté | `ice.py`, `plan_under` et `under_time` | `IceTests.test_refusals_press_nothing` ; ◆ `StoppingTests.test_the_way_back_is_counted` |
+| Sortie par cassage : durée connue, qui tient dans la plongée | `ice.py`, `plan_under` ; `screen_rapids.py`, `ice_break_time` | `IceTests.test_an_exit_by_breaking_of_unknown_or_too_long_time_is_refused`, `IceTests.test_the_breaking_time_comes_from_the_tool_in_hand` |
+| Glace qui ne cède pas : temps du retour gardé | `screen_rapids.py`, `ScreenRapids._under` (`check`) et `_break_ice` | `IceTests.test_ice_that_does_not_break_leaves_time_to_come_back` |
+| Air bas ou inconnu, dégât, lecture perdue sous la glace | `screen_rapids.py`, `ScreenRapids._under` (`check`) | `IceTests.test_low_air_under_the_ice_goes_to_the_nearest_hole`, `IceTests.test_every_alarm_under_the_ice_goes_to_a_hole` |
+| Permission de cassage existante | `ice.py`, `ice_exit` ; `screen_rapids.py`, `break_refusal` | `IceTests.test_the_ice_is_broken_only_with_the_permission`, `IceTests.test_the_permission_is_the_one_of_the_session` |
+| Trou connu préféré au cassage | `ice.py`, `ice_exit` | `IceTests.test_a_known_hole_is_preferred_to_breaking` |
+| Seule la glace attendue est attaquée | `screen_rapids.py`, `ScreenRapids._break_ice` | `IceTests.test_another_block_in_sight_is_never_attacked` |
+| Distance d’arrêt jamais sous-estimée | `ice.py`, `stopping_distance` | ◆ `StoppingTests.test_the_distance_covers_a_simulated_slide`, `StoppingTests.test_ice_needs_more_room_than_ground_and_an_unknown_block_the_most` |
+| Preuve propre à ces capacités, jamais celle des lots de clics | `screen_control.py`, `ScreenControl.effect_proven` | `EngineTests.test_every_label_reaches_its_own_proof` |
+| Glace cassée prouvée par la place du joueur, même après une coupure | `screen_rapids.py`, `rapids_proven` | `EngineTests.test_broken_ice_has_its_own_proof`, `EngineTests.test_a_cut_while_breaking_is_reconciled_by_the_place_of_the_player` |
+| Internes, hors catalogue | `engine.py`, `Engine.permits` | `EngineTests.test_they_are_internal_only` |
+
+**Coupures.** Arrêt d’urgence et focus perdu (un même test couvre les deux) : tout est relâché, plus aucune touche. Erreur imprévue : tout est relâché et l’issue reste `interrupted`. La chute et le passage sous la glace ont en plus une sortie de secours, tête prouvée hors de l’eau (`ScreenRapids._submerged`). Les autres s’en remettent à `ScreenSwimmer._hold`, qui dans cette version ne fait pas remonter après une erreur.
+
+| Capacité | Urgence et focus | Erreur imprévue |
+| --- | --- | --- |
+| `cross_current` | `CurrentTests.test_an_interruption_in_the_current` | `CurrentTests.test_an_error_in_the_current_releases_everything` |
+| `follow_fall` | `FallTests.test_an_interruption_in_the_fall` | `FallTests.test_an_error_in_the_fall_still_leaves_it` |
+| `leave_pull` | `BubbleTests.test_an_interruption_while_leaving_the_column` | `BubbleTests.test_an_error_while_leaving_the_column_releases_everything` |
+| `ride_bubbles` | `BubbleTests.test_an_interruption_while_riding` | `BubbleTests.test_an_error_while_riding_releases_everything` |
+| `swim_under_ice` | `IceTests.test_an_interruption_under_the_ice` | `IceTests.test_an_error_under_the_ice_still_goes_to_a_hole` |
+| `leave_ice` | `IceTests.test_an_interruption_while_breaking` | `IceTests.test_an_error_while_breaking_releases_everything` |
 
 **À qualifier**, aucune valeur mesurée : `RapidsLimits`, `IceLimits`, `SLIPPERINESS`, `REACTION`, les bornes de `bubbles.py` (`SETTLE`, `WINDOW`, `EXPECTED`) et celles en tête de `screen_rapids.py`. Les poussées de `tests/rapids_sim.py` sont écrites de mémoire.
 

@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_control import INTERNAL_QUALIFIED, INVENTORY_NEUTRAL, InputAborted, ScreenControl
-from runtime.screen_rapids import RAPIDS_CAPABILITIES, ScreenRapids, break_refusal, ice_break_time
+from runtime.screen_rapids import RAPIDS_CAPABILITIES, ScreenRapids, break_refusal, ice_break_time, rapids_proven
 
 import screen_fixtures as fx
 from minecraftia.block_break import parse_breaking
@@ -26,7 +26,7 @@ from minecraftia.swim import SwimRefused
 from minecraftia.water_config import DEFAULT_WATER, WaterSettings
 from minecraftia.water_map import EMPTY_FLUID
 from rapids_sim import ICE, MAGMA, SOUL, RapidsWorld
-from test_screen_dive import HELD
+from test_screen_dive import HELD, DiveCase
 from test_screen_swim import CONFIG, LEVEL, SwimCase, WaterObserver
 from water_sim import STONE
 
@@ -39,10 +39,10 @@ def block(xs, zs):
 
 class RapidsCase(SwimCase):
     def build(self, water, position, *, zone_ok=lambda position: True, may_break=None,
-              break_time=lambda block: None, settings=DEFAULT_WATER, **options):
+              break_time=lambda block: None, settings=DEFAULT_WATER, crouch=HELD, **options):
         self.clock = fx.FakeClock()
         text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
-        self.profile = fx.options_profile(None, text=text + HELD)
+        self.profile = fx.options_profile(None, text=text + crouch)
         codes = {resolve_binding(self.profile, f"key.{name}"): name for name in NAMES}
         self.world = RapidsWorld(self.clock, water, position, codes=codes, **options)
         self.terrain, self.fluids = self.world.maps()
@@ -78,11 +78,37 @@ class RapidsCase(SwimCase):
             request(self.current)
         self.assertEqual((caught.exception.code, self.keys), (code, []))
 
-    def cut(self, condition, request):
+    def fails(self, condition, request, *, risen=False):
+        """Une lecture lève une erreur imprévue, au premier pas où ``condition`` est vraie. ``risen`` : la capacité a sa
+        propre sortie de secours, tête prouvée hors de l'eau."""
+        def broken(now):
+            self.world.blind = lambda now: False
+            raise RuntimeError("panne")
+        self.when(condition, lambda world: setattr(world, "blind", broken))
+        with self.assertRaises(InputAborted) as caught:
+            request(self.current)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("error", True))
+        (self.surfaced if risen else self.ends)("interrupted", "error")
+
+    def alarms(self, start, condition, request, after):
+        """Air non lu, dégât, lecture perdue : la demande s'arrête avec ce motif, tête ressortie ; ``after`` : suite."""
+        def blind(world):
+            until = self.clock() + 0.3
+            world.blind = lambda now: now < until
+        for reason, effect in (("air_unknown", lambda world: setattr(world, "shown_air", lambda air: None)),
+                               ("damage", lambda world: setattr(world, "health", 19)), ("unreadable", blind)):
+            with self.subTest(reason):
+                start()
+                self.when(condition, effect)
+                request(self.current)
+                self.surfaced("stopped", reason)
+                after()
+
+    def cut(self, condition, request, start=None):
         """Arrêt d'urgence, puis focus perdu, au premier pas où ``condition`` est vraie : rien ne suit."""
         for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
             with self.subTest(code):
-                swimmer, times = self.start(), []
+                swimmer, times = (start or self.start)(), []
 
                 def change(world, attribute=attribute, times=times):
                     times.append(self.clock())
@@ -135,6 +161,11 @@ class CurrentTests(RapidsCase):
         self.cut(lambda world: "forward" in world.keys and world.position[0] > 104,
                  lambda swimmer: swimmer.cross(self.GOAL))
 
+    def test_an_error_in_the_current_releases_everything(self):
+        self.start()
+        self.fails(lambda world: "forward" in world.keys and world.position[0] > 104,
+                   lambda swimmer: swimmer.cross(self.GOAL))
+
 
 class FallTests(RapidsCase):
     """DIF-01 : bassin à 64, chute de trois blocs en (106, 100), bassin haut à 67."""
@@ -183,6 +214,44 @@ class FallTests(RapidsCase):
     def test_an_interruption_in_the_fall(self):
         self.cut(lambda world: world.position[1] > 65.3 and world.column() == (106, 100),
                  lambda swimmer: swimmer.fall(self.UP))
+
+    def test_an_error_in_the_fall_still_leaves_it(self):
+        self.start()
+        self.fails(lambda world: world.position[1] > 65.3 and world.column() == (106, 100),
+                   lambda swimmer: swimmer.fall(self.UP), risen=True)
+        self.assertLess(self.world.position[0], 106)
+
+    def test_every_alarm_in_the_fall_leaves_it_by_the_open_side(self):
+        self.alarms(self.start, lambda world: world.position[1] > 65.3 and world.column() == (106, 100),
+                    lambda swimmer: swimmer.fall(self.UP), lambda: self.assertLess(self.world.position[0], 106))
+
+    def test_an_obstacle_that_was_not_seen_ends_the_climb(self):
+        self.start(hidden={(106, 66, 100)}).fall(self.UP)
+        self.surfaced("stopped", "path_blocked")
+        self.assertLess(self.world.position[1], 66)
+
+    def test_a_sneak_key_that_toggles_is_refused(self):
+        self.start(self.HIGH, crouch="toggleCrouch:true\n")
+        self.refused("sneak_toggled", lambda swimmer: swimmer.fall(self.DOWN))
+
+    keep_sneak = DiveCase.keep_sneak
+
+    def test_sneak_still_read_as_held_only_delays_the_way_out(self):
+        self.start(self.HIGH)
+        self.keep_sneak(0.3)
+        self.current.fall(self.DOWN)
+        self.surfaced("descended", "reached")
+
+    def test_a_sneak_key_that_never_lets_go_is_reported(self):
+        self.start(self.HIGH)
+        self.keep_sneak(float("inf"))
+        with self.assertRaises(InputAborted) as caught:
+            self.current.fall(self.DOWN)
+        self.assertEqual((caught.exception.code, caught.exception.emitted), ("modifiers_held", True))
+        self.ends("interrupted", "modifiers_held")
+        sneak = self.pressed("sneak")[0]
+        self.assertEqual([entry for entry in self.keys if entry[0] > sneak and entry[2]], [])
+        self.assertLess(self.clock() - sneak, 7)
 
 
 class BubbleTests(RapidsCase):
@@ -239,6 +308,24 @@ class BubbleTests(RapidsCase):
 
     def test_an_interruption_while_leaving_the_column(self):
         self.cut(lambda world: "forward" in world.keys, lambda swimmer: swimmer.leave_pull())
+
+    def test_an_error_while_leaving_the_column_releases_everything(self):
+        self.start()
+        self.fails(lambda world: "forward" in world.keys, lambda swimmer: swimmer.leave_pull())
+
+    def test_an_interruption_while_riding(self):
+        self.cut(lambda world: world.position[1] > 60.5, lambda swimmer: swimmer.ride(),
+                 lambda: self.start(SOUL, 59.2))
+
+    def test_an_error_while_riding_releases_everything(self):
+        self.start(SOUL, 59.2)
+        self.fails(lambda world: world.position[1] > 60.5, lambda swimmer: swimmer.ride())
+
+    def test_without_calm_water_the_player_only_rises(self):
+        water = block(range(101, 110), range(96, 105))
+        self.build(water, (105.5, 62.8, 100.5), depth=6, floors=dict.fromkeys(water, MAGMA)).leave_pull()
+        self.surfaced("stopped", "no_calm_water")
+        self.assertEqual(self.pressed("forward"), [])
 
 
 class IceTests(RapidsCase):
@@ -302,6 +389,23 @@ class IceTests(RapidsCase):
         self.start_plain, self.start = self.start, lambda: self.start_plain(
             self.UNDER, holes=(), may_break=lambda *found: None)
         self.cut(lambda world: "attack" in world.keys, lambda swimmer: swimmer.leave_ice())
+
+    def test_an_error_while_breaking_releases_everything(self):
+        self.start(self.UNDER, holes=(), may_break=lambda *found: None)
+        self.fails(lambda world: "attack" in world.keys, lambda swimmer: swimmer.leave_ice())
+
+    def test_an_error_under_the_ice_still_goes_to_a_hole(self):
+        self.start()
+        self.fails(lambda world: world.position[0] > 103.2, lambda swimmer: swimmer.under((105, 100)), risen=True)
+        self.assertIn(self.world.column(), self.HOLES)
+
+    def test_every_alarm_under_the_ice_goes_to_a_hole(self):
+        self.alarms(self.start, lambda world: world.position[0] > 103.2, lambda swimmer: swimmer.under((105, 100)),
+                    lambda: self.assertIn(self.world.column(), self.HOLES))
+
+    def test_a_sneak_key_that_toggles_is_refused(self):
+        self.start(crouch="toggleCrouch:true\n")
+        self.refused("sneak_toggled", lambda swimmer: swimmer.under((105, 100)))
 
     def frozen(self, seconds, *, ticks=20, allowed=10):
         """Un seul trou, en (102, 100) ; glace que la session permet de casser, en ``seconds`` s estimées."""
@@ -421,9 +525,16 @@ class EngineTests(RapidsCase):
 
     def test_every_label_reaches_its_own_proof(self):
         self.start()
+        before = self.engine.observe()
+        after = self.engine.observe()
         for name in RAPIDS_CAPABILITIES:
-            with self.subTest(name), self.assertRaisesRegex(Uncertain, "La nage n'a pas été menée"):
-                self.control.effect_proven(SimpleNamespace(label=name), None, None)
+            with self.subTest(name), unittest.mock.patch(
+                    "runtime.screen_control.rapids_proven", wraps=rapids_proven) as proof:
+                action = SimpleNamespace(label=name)
+                # Aucune demande menée : refus de la preuve de la nage, pas celui de la preuve des lots de clics.
+                with self.assertRaisesRegex(Uncertain, "La nage n'a pas été menée"):
+                    self.control.effect_proven(action, before, after)
+                proof.assert_called_once_with(self.control, action, after)
         self.assertEqual(set(RAPIDS_CAPABILITIES) - INVENTORY_NEUTRAL, {"swim_under_ice", "leave_ice"})
 
     def test_broken_ice_has_its_own_proof(self):
