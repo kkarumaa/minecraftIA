@@ -1030,3 +1030,67 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
+
+## D2 : combat dans l'eau
+
+**Partiel : simulation seulement, rien n'a été essayé dans Minecraft.** `fight_entity` accepte un joueur lu dans une eau **vue** (SUB-03), avec la permission `fighting` existante et elle seule. Décisions pures dans `src/minecraftia/water_combat.py`, exécution dans `runtime/screen_water_combat.py` (`ScreenWaterFighter`, sous-classe de `ScreenSwimmer`). Le combat à terre garde son propre code ; seul ajout avant lui, le refus `breathe_first` ci-dessous. Aucun but n'appelle encore ce combat.
+
+**Déroulement.** Le saut est tenu pendant tout le combat : le joueur remonte, puis garde la tête hors de l'eau. Il tourne le regard, mais n'avance **jamais** vers la cible. Avant chaque coup, une lecture complète montre la cible ; au-delà de 0,5 s, elle est refaite. L'arme est choisie dans la barre rapide comme à terre, puis lue en main avant le premier coup (`weapon_unproven` sinon). Coups, durée et recherche du regard gardent les bornes de `combat.py` : 20 coups et 30 s au plus.
+
+**Créatures.** Dans l'eau, l'entité doit être autorisée par `fighting` **et** figurer dans `HOSTILE` (créatures hostiles vanilla, noyé et gardiens compris). Animaux, neutres et entités de mods : refus `not_hostile`, sans entrée.
+
+**Respirer d'abord.** Air à 10 ou moins, non lu, ou lu plein sous l'eau sans tête prouvée sortie depuis 2 s : aucun coup. Le combat reprend quand une lecture montre la tête sortie et l'air à 16 ou plus. Au bout de 4 s sans tête sortie (`not_surfaced`) ou de 10 s sans air suffisant (`low_air`, `air_unknown`), il est abandonné. Le temps passé à respirer compte dans la durée du combat.
+
+**Fuite.** La tête ressort toujours d'abord.
+
+| Arrêt | Issue gagnée |
+| --- | --- |
+| `low_health` : santé sous le seuil `survival` | Berge connue, dans l'ordre de `leave_water` (au ras de l'eau, puis la plus proche), 30 s au plus ; sans berge connue, la surface |
+| `hurt_unseen` : santé en baisse alors que la dernière lecture ne montre pas la cible | De même |
+| `low_air`, `air_unknown`, `health_unknown`, `not_surfaced` | La surface |
+
+Une baisse de santé face à une cible montrée n'arrête pas le combat tant que le seuil est respecté : ce sont les coups échangés, rendus dans `damage_taken`. Pendant la fuite, coups reçus et santé basse n'arrêtent plus le joueur ; air, tête, zone et lisibilité restent gardés.
+
+**Trident d'un noyé, rayon d'un gardien : fuite, jamais de poursuite.** F3 ne montre une entité qu'à portée de coup (de mémoire, à qualifier). Une créature à distance n'est donc pas visée : au départ, refus `entity_not_targeted` ; en combat, recherche bornée du regard, puis `gone` ou `lost_target`. Si elle blesse le joueur pendant ce temps : `hurt_unseen` et fuite.
+
+**Compte rendu.** Le champ `fight` garde sa forme et gagne `in_water` (`null` : non prouvé), `head_out`, `breaths` et `escape` (`{goal, status, reason, bank}`). Comme à terre, un combat fini ou abandonné est `confirmed`, son issue étant dans `fight.status`, et rien n'est en attente. Une fin non prouvée est `uncertain`. À la fin, les touches sont relâchées : si `in_water` n'est pas `false`, l'appelant doit enchaîner `leave_water` ou `stay_afloat`.
+
+**Interruption.** Arrêt d'urgence et focus perdu : tout est relâché, rien ne suit, `in_water` le signale ; une relecture sans entrée réconcilie. Erreur imprévue : une remontée bornée, comme pour la nage.
+
+**Où se mène le combat.** Dans l'eau si `swim.locate` y lit le joueur. À terre s'il est assis dans le bateau de la session, ou posé au-dessus de la surface. Si des bulles manquent alors que ni l'eau ni la terre ferme ne sont prouvées, le combat est refusé (`breathe_first`).
+
+### Gardes et tests de D2
+
+**W** = `tests/test_water_combat.py`, **S** = `tests/test_screen_water_combat.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n'a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Permission `fighting`, entité autorisée et visée | `screen_water_combat.py`, `run_water_fight` | S `RefusalTests.test_without_the_permission_nothing_is_pressed`, `test_other_entities_are_refused_without_input` |
+| Créature hostile connue | `water_combat.py`, `entity_refusal` | W `EntityTests` ; S `RefusalTests.test_other_entities_are_refused_without_input` |
+| Cible montrée avant chaque coup | `screen_water_combat.py`, `_seek` | S `StopTests.test_a_lost_target_is_never_struck` |
+| Lecture encore récente à l'appui | `screen_water_combat.py`, `_round` | S `StopTests.test_a_reading_grown_old_before_the_press_is_taken_again` |
+| Air bas ou inconnu : aucun coup avant tête sortie et air prouvé | `water_combat.py`, `FightWatch._judge_air` | W `WatchTests.test_air_must_be_proven_and_the_head_out_before_fighting_again`, `test_a_full_air_is_doubted_after_two_seconds_under_water` ; S `BreathTests` |
+| Remontée et attente de l'air bornées | `water_combat.py`, `FightWatch._judge_air` | S `BreathTests.test_an_air_that_does_not_come_back_ends_the_fight_at_the_surface`, `test_a_head_that_never_comes_out_is_uncertain_and_never_strikes` |
+| Santé basse : fuite vers une berge connue | `water_combat.py`, `FightWatch._judge_health`, `escape_goal` | S `FlightTests.test_low_health_leads_to_a_known_bank_despite_new_wounds`, `test_a_low_health_at_the_start_allows_no_blow` |
+| La fuite continue malgré les coups, bornée en durée | `water_combat.py`, `FleeWatch` | W `FlightTests.test_wounds_do_not_stop_a_flight_but_air_and_time_do` ; S `FlightTests` |
+| Sans berge connue : surface | `water_combat.py`, `escape_goal` | S `FlightTests.test_without_a_known_bank_the_surface_is_the_way_out` |
+| Blessé par une cible non montrée : fuite | `water_combat.py`, `FightWatch._judge_health` | S `FlightTests.test_a_wound_from_a_target_that_is_not_shown_makes_the_player_flee` |
+| Aucune avance vers la cible | `screen_water_combat.py`, `_round` | S `VictoryTests.test_hostile_creatures_are_struck_until_gone_with_the_head_out` |
+| Arme prouvée en main avant le premier coup | `screen_water_combat.py`, `_strike` | S `VictoryTests.test_a_weapon_that_is_not_proven_allows_no_blow` |
+| Coups et durée bornés | `combat.py`, `FightMachine` ; `screen_water_combat.py`, `_judge` | S `StopTests.test_blows_and_time_are_bounded` |
+| Zone, santé non lue, lectures perdues ou vieilles | `water_combat.py`, `FightWatch.step` | W `WatchTests` ; S `StopTests.test_the_zone_and_an_unknown_health_stop_it` |
+| Urgence, focus : rien ne suit, puis relecture seule | `screen_swim.py`, `_hold` ; `screen_water_combat.py`, `_full`, `water_fight_proven` | S `InterruptionTests` (coup, respiration, recherche, fuite) |
+| Erreur imprévue : remontée seule | `screen_swim.py`, `_rise_after` | S `InterruptionTests.test_an_unexpected_error_is_followed_by_a_bounded_rise_only` |
+| Eau non vue et bulles manquantes : refus | `screen_water_combat.py`, `refuse_unseen_water` | S `RefusalTests.test_bubbles_missing_in_unseen_water_mean_breathing_first` |
+| Combat à terre inchangé, joueur en mouvement refusé | `screen_water_combat.py`, `fights_in_water` ; `engine.py`, `plan_observed` | S `LandTests` ; `tests/test_screen_fight.py` inchangé |
+
+### Limites de D2
+
+- Pendant une lecture complète (environ 0,16 s mesurés à terre), aucune autre garde ne joue.
+- Un joueur qui tombe à l'eau pendant un combat commencé à terre n'est pas repris par ce combat.
+- Dans une eau non vue et l'air encore plein, rien ne distingue un joueur posé au fond d'un joueur à terre : le combat à terre s'y mène.
+- Sous une eau couverte ou un plafond, la remontée échoue : `not_surfaced`, puis l'appelant décide.
+- La fatigue infligée par un grand gardien et les épines d'un gardien ne sont pas lues : seule la santé compte.
+- `gone` ne prouve pas la mort de la créature.
+
+**À qualifier**, aucune valeur mesurée : `WaterFightLimits`, `HOSTILE`, la portée de « Targeted Entity » dans l'eau et la visée d'une cible par un nageur qui monte et descend.

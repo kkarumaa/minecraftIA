@@ -61,6 +61,7 @@ from runtime.screen_survey import survey
 from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
+from runtime.screen_water_combat import fights_in_water, refuse_unseen_water, run_water_fight, water_fight_proven
 
 from minecraftia.block_break import (
     DEFAULT_BREAK_LIMITS,
@@ -97,6 +98,7 @@ from minecraftia.engine import (
     TARGET_FIELDS,
     TARGET_RETRIES,
     TARGET_RETRY_DELAY,
+    WATER_FIGHT,
     Engine,
     Observation,
     Stopped,
@@ -1377,6 +1379,10 @@ class ScreenControl:
         """Zone de la session, donnée par ``Engine`` : surveillée à chaque lecture pendant la nage."""
         self.zone = zone
 
+    def fights_in_water(self, state):
+        """Un ``fight_entity`` demandé sur ``state`` se mène-t-il dans l'eau (D2) ? Lu par ``Engine`` au plan."""
+        return fights_in_water(self, state.reading)
+
     def swim_report(self):
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
         return self.last_swim
@@ -1612,6 +1618,10 @@ class ScreenControl:
             self._attack(action, before)
             return
         if getattr(action, "label", None) == "fight_entity":
+            if action.kind in WATER_FIGHT.values():  # joueur dans une eau vue (D2)
+                run_water_fight(self, action, before)
+                return
+            refuse_unseen_water(self, before)
             self._fight(action, before)
             return
         if getattr(action, "label", None) == "scan_area":
@@ -2081,6 +2091,9 @@ class ScreenControl:
             self._attack_proven(action)
             return
         if action.label == "fight_entity":
+            if getattr(action, "kind", None) in WATER_FIGHT.values():
+                water_fight_proven(self, action, after)
+                return
             self._fight_proven(action)
             return
         if action.label == "scan_area":
