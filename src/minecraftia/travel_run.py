@@ -16,6 +16,7 @@ Sans carte des fluides ou sans nage offerte, ``next`` est exactement ``route.nex
 import math
 
 from .boat import seat_height
+from .boat_chest import EMPTY, UNREAD, item_may_hold, may_hold
 from .bubbles import LIFTS, column_kind, eyes_under, pulling_columns
 from .bucket_trip import BucketUse, Wash, Ways
 from .dive import body_columns
@@ -48,7 +49,10 @@ MAX_BOAT_FAILURES = 2  # poses ou embarquements manqués avant de renoncer au ba
 MAX_RECOVERIES = 6  # demandes de reprise du bateau par but
 MAX_FOLLOW = 8.0  # blocs : plus loin, un bateau qui dérive est laissé
 RECOVER_MARGIN = 30.0  # s de but restantes sous lesquelles le bateau est laissé
-BOAT_DONE = ("placed", "boarded", "arrived", "landed", "recovered")
+BOAT_DONE = ("placed", "boarded", "arrived", "landed", "recovered", "opened")
+MAX_OPENINGS = 2  # ouvertures du coffre d'un bateau par but (C6)
+CHEST_SECONDS = 15.0  # s de but gardées en plus pour ouvrir, lire et refermer ce coffre
+MAX_CLOSES = 2  # demandes de fermeture d'un menu ouvert par le trajet
 FOLLOWED = ("out_of_reach", "boat_not_found", "item_missing", "not_in_water")
 
 # Lave et eaux difficiles (B3).
@@ -92,7 +96,10 @@ class Crossing:
     """État des trajets d'un but. ``wet`` : ``False`` (rien ne dit le joueur dans l'eau), ``True`` ou ``None``."""
 
     def __init__(self, run):
+        from .boat_build import BoatBuilder  # import tardif : il emploie le but ``craft`` de ``goals``
+
         self.run = run
+        self.walk_only = False  # trajet d'une fabrication (C6) : à pied seulement
         self.wet, self.landed_at = False, None
         self.modes, self.looks, self.entered, self.failures = [], 0, 0, 0
         self.request = None  # ``(bloc, options)`` du dernier trajet demandé
@@ -113,6 +120,10 @@ class Crossing:
         self.launches = self.sail_failures = self.recoveries = 0
         self.boat_left = None  # bateau laissé sur place
         self.rider = None  # C5 : passager du bateau à la fin d'une traversée (``aboard``, ``lost``, ``unverified``)
+        # Bateau fabriqué, coffre lu avant la reprise (C6).
+        self.builder = BoatBuilder(self)
+        self.openings, self.chest = 0, None  # ouvertures du coffre ; ce qui en est su, ``{state, reason}``
+        self.menu_left_open = None  # menu que le trajet n'a pas pu refermer, ou peut-être resté ouvert
         # Lave et eaux difficiles (B3).
         self.escapes = self.seat_burns = 0  # réactions au feu menées ; pas interrompus par le feu, joueur assis
         self.passage, self.passages = None, []  # passage de blocs en cours ; comptes rendus des passages
@@ -157,7 +168,11 @@ class Crossing:
                 "modes": list(self.modes), "boat_left": self.boat_left or self._moored(),
                 **({"lava_passages": [dict(entry) for entry in self.passages]} if self.passages else {}),
                 **({"fire_escapes": self.escapes} if self.escapes else {}),
-                **({"rider": dict(self.rider)} if self.rider else {}), **self.bucket.report()}
+                **({"rider": dict(self.rider)} if self.rider else {}),
+                **({"boat_built": dict(self.builder.entry)} if self.builder.entry else {}),
+                **({"boat_chest": dict(self.chest)} if self.chest else {}),
+                **({"menu_left_open": dict(self.menu_left_open)} if self.menu_left_open else {}),
+                **self.bucket.report()}
 
     @property
     def used(self):
@@ -222,7 +237,7 @@ class Crossing:
         neutralisée au seau (C2), selon la durée estimée. ``Uncertain`` avec les motifs si la session ne permet ni
         l'un ni l'autre."""
         env = self.run.env
-        if not self._lava_known():
+        if self.walk_only or not self._lava_known():
             raise error
         ask = getattr(env, "passage_blocks", None)
         found = ask() if callable(ask) else "placing_not_permitted"
@@ -386,8 +401,13 @@ class Crossing:
         if self.boat_off or self.recovering or not callable(offered) or not offered():
             return None
         if boat is not None:
-            return None if boat.broken or boat.aboard else BoatPlan(tuple(self._moored()["at"]))
-        return BoatPlan() if self.launches < MAX_LAUNCHES and env.boat_carried() is not None else None
+            return None if boat.broken or boat.aboard else BoatPlan(tuple(self._moored()["at"]), chest=may_hold(boat))
+        item = self._carried() if self.launches < MAX_LAUNCHES else None
+        return None if item is None else BoatPlan(chest=item_may_hold(item))
+
+    def _carried(self):
+        """Bateau lu en inventaire, ou celui que ce but vient de fabriquer et de prouver."""
+        return self.run.env.boat_carried() or self.builder.built
 
     def _boat_seen(self, name, outcome):
         """Où est le joueur d'après le compte rendu ``boat`` : bateau, eau ou sol, ou ``None`` : à relire."""
@@ -446,13 +466,15 @@ class Crossing:
         if name == "place_boat":
             self.launches += 1
             try:
-                self.run.act("hold_item", {"item": self.run.env.boat_carried()})
+                self.run.act("hold_item", {"item": self._carried()})
             except _Stop as stop:
                 if stop.status != "blocked" or stop.reason in EMERGENCY or "vitals" in stop.evidence:
                     raise
                 self.boat_off = True
                 return
         done, _found = self._boat_act(name, {} if at is None else {"at": list(at)})
+        if done and name == "place_boat":
+            self.builder.built = None  # posé : la session le connaît, et la reprise le rend à l'inventaire
         if not done:
             self.sail_failures += 1
             self.boat_off = self.sail_failures >= MAX_BOAT_FAILURES  # un autre moyen ; le bateau posé est repris
@@ -504,7 +526,13 @@ class Crossing:
                 return True  # perdu en route : signalé, et le trajet est choisi de nouveau
             self.boat_left, self.recovering, self.boat_off = self._moored(), False, True
             return False
-        if self.recoveries < MAX_RECOVERIES and self.run.time_left() >= RECOVER_MARGIN:
+        holds = may_hold(boat) and not boat.broken  # C6 : repris seulement si son coffre vient d'être lu vide
+        ready = self.recoveries < MAX_RECOVERIES and self.run.time_left() >= RECOVER_MARGIN
+        if ready and holds:
+            ready = self._chest_ready()
+            if self.aboard:  # l'ouverture a fait monter le joueur : il descend d'abord (``_sail``)
+                return True
+        if ready:
             self.recoveries += 1
             done, found = self._boat_act("recover_boat", {})
             if done:
@@ -513,10 +541,102 @@ class Crossing:
             reason = found.get("reason")
             if reason is None and self._rest():  # refusé par le moteur seul : état changé, joueur qui bouge
                 return True
-            if reason in FOLLOWED and self._follow(self._boat()):
+            if holds and str(reason).startswith("chest_") and self.openings < MAX_OPENINGS:
+                return True  # preuve périmée, ou bateau déplacé : le coffre est relu une fois
+            boat = self._boat()
+            # Un coffre ne se relit que de la terre : un tel bateau n'est suivi à la nage qu'une fois cassé.
+            apart = boat is None or boat.broken or not may_hold(boat)
+            if reason in FOLLOWED and apart and self._follow(boat):
                 return True
         self.boat_left, self.recovering, self.boat_off = self._moored(), False, True
         return False
+
+    def _chest_ready(self):
+        """Ouvre, lit et referme le coffre du bateau, dans le même tour. Vrai seulement s'il est lu vide en entier.
+        Sinon ``self.chest`` garde l'état lu et le motif : le bateau est laissé, le trajet continue."""
+        offered, state = getattr(self.run.env, "boat_chest_offered", None), None
+        code = "chest_not_offered" if not callable(offered) or not offered() else \
+            None if self.wet is False else "not_ashore"
+        while code is None:
+            if self.openings >= MAX_OPENINGS:
+                code = "chest_unread"
+            elif self.run.time_left() < RECOVER_MARGIN + CHEST_SECONDS:
+                code = "budget"
+            else:
+                self.openings += 1
+                state, code = self._open_chest()
+                if state == EMPTY or self.aboard:
+                    break
+        self.chest = {"state": state, "reason": code}
+        return state == EMPTY and code is None and not self.aboard
+
+    def _open_chest(self):
+        """Une ouverture, puis la fermeture : ``(état lu, motif)``. Motif ``None`` : coffre vide, ou nouvel essai
+        possible (case non lue, refus du moteur sans entrée). Le menu est refermé quelle que soit l'issue, sauf après un
+        arrêt d'urgence ou une perte de focus : il est alors signalé, sans aucune entrée."""
+        from .goals import _Stop  # import tardif : ``goals`` importe ce module
+
+        try:
+            done, found = self._boat_act("open_boat_chest", {})
+        except (_Stop, Uncertain) as error:
+            code = "stopped" if type(error).__name__ == "Stopped" else \
+                getattr(error, "code", "") or getattr(error, "reason", "")
+            self.cut = self.cut or (code if code in EMERGENCY else False)
+            if self.cut:
+                if self.pending or getattr(error, "status", "") == "uncertain":  # la touche est peut-être partie
+                    self.menu_left_open = {"menu": "boat_chest", "reason": self.cut, "proven": False}
+                raise
+            try:
+                self._leave_menu("boat_chest")
+            except _Stop:
+                if self.cut:
+                    raise
+                raise error from None  # le menu reste signalé (``menu_left_open``), le premier motif est gardé
+            raise
+        self._leave_menu("boat_chest")
+        if not done:
+            if found.get("reason") is None:
+                self._rest()
+            return None, found.get("reason")
+        chest = found.get("chest")
+        state = (chest.get("state") if isinstance(chest, dict) else None) or UNREAD
+        return state, None if state in (EMPTY, UNREAD) else "chest_not_empty"
+
+    def _leave_menu(self, menu):
+        """Retour **prouvé** à la vue de jeu : ``close`` seulement si une lecture montre encore un menu, ``MAX_CLOSES``
+        fois au plus, et jamais tant qu'un effet reste incertain. Sinon le but s'arrête et signale ce menu."""
+        env, run, rest = self.run.env, self.run, False
+        for attempt in range(MAX_CLOSES + 1):
+            status = "blocked"
+            try:
+                wait = getattr(env, "wait", None)
+                if rest and callable(wait):
+                    wait(REST)
+                rest = True
+                if self.pending and not self._settle():
+                    continue
+                if run.read(env.observe).reading.screen == "jeu":
+                    self.menu_left_open = None
+                    return
+                if attempt < MAX_CLOSES:
+                    run.actions += 1
+                    outcome = env.propose("close", {})
+                    run.steps.append({"n": run.actions, "name": "close", "args": {}, "status": outcome.status,
+                                      **({} if outcome.status == "confirmed" else {"reason": outcome.reason})})
+                    self.cut = outcome.code if outcome.code in EMERGENCY else False
+                    self.pending = outcome.status == "uncertain" and not self.cut
+                    status = "uncertain" if outcome.status == "uncertain" else "blocked"
+                    rest = outcome.status != "confirmed"
+            except Uncertain as error:  # lecture perdue : nouvel essai ; arrêt ou focus perdu : plus aucune entrée
+                code = "stopped" if type(error).__name__ == "Stopped" else getattr(error, "code", "")
+                self.cut = code if code in EMERGENCY else False
+            if self.cut:
+                self.menu_left_open = {"menu": menu, "reason": self.cut}
+                raise _stop(status, "effect_unverified" if status == "uncertain" else self.cut, step="close",
+                            code=self.cut)
+        self.menu_left_open = {"menu": menu, "reason": "close_unproven"}
+        status, reason = ("uncertain", "effect_unverified") if self.pending else ("blocked", "unexpected_screen")
+        raise _stop(status, reason, step="close", detail="Le menu ouvert par le trajet n'a pas pu être refermé.")
 
     def _rider_gone(self, rider):
         """Relit le passager depuis la terre (``check_rider``, aucune touche). Vrai seulement s'il est constaté absent ;
@@ -599,6 +719,8 @@ class Crossing:
             return self._bridge(position, reading, error)
         if trip.action[0] in ("enter_water", "place_boat", "board_boat") and self._night_refuses(reading, trip.exit):
             trip = self._plan(position, modes=(WALK,), boat=None)
+        if self.builder.consider(trip, reading):  # C6 : fabriquer un bateau d'abord est estimé plus court
+            return None
         name, to = trip.action
         if name in ("place_boat", "board_boat"):
             self._launch(name, to, trip.exit)
@@ -618,6 +740,8 @@ class Crossing:
     def _plan(self, position, **changes):
         block, options = self.request
         env = self.run.env
+        if self.walk_only:
+            changes = {**changes, "modes": (WALK,), "boat": None, "guess": False}
         closed = {cell for cell, place in self.closed.items() if math.dist(place, position) < SAME_PLACE}
         if not changes.get("wet") and (self.looks >= MAX_LOOKS or not self._scan_offered()):
             changes.setdefault("guess", False)
@@ -808,6 +932,9 @@ class Crossing:
 
     def step(self):
         """Un pas dans l'eau ou en bateau ; faux si le joueur est à terre (le but mène)."""
+        if self.builder.run is not None:  # fabrication en cours (C6) : le but ``craft`` mène jusqu'à sa fin
+            self.builder.step()
+            return True
         if self.aboard:
             self._sail()
             return True
@@ -978,6 +1105,9 @@ class Crossing:
 
     def reach_shore(self):
         """Avant une annulation par la manageuse : mise au sec d'au plus ``LEAVE_SLICE`` s, puis le but rend la main."""
+        if self.builder.run is not None:
+            self.builder.run.reach_shore()
+            return
         if self.wet is not False and not self.cut:
             self.until = self.run.env.now() + min(LEAVE_SLICE, max(self.run.time_left(), MIN_RESCUE))
             while self.save():

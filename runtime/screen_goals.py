@@ -359,6 +359,36 @@ class ScreenGoalEnv:
         # Sans coffre d'abord : un trajet laisse sur place un bateau dont le coffre n'est pas prouvé vide (C4).
         return min((item for item in items if boat_kind(item) is not None), key=item_may_hold, default=None)
 
+    def _qualified(self, *names):
+        """Actions du catalogue que la session exécute. Jugé hors de l'écran courant : ``close`` n'est offert que sous
+        un menu, et rien ne s'ouvre qui ne puisse être refermé."""
+        qualified = getattr(self.control, "qualified", None)
+        return qualified is None or set(names) <= set(qualified)
+
+    def boat_chest_offered(self):
+        """Ouvrir le coffre du bateau est offert, et le refermer aussi (C6) ; sinon le bateau est laissé."""
+        return self.engine.permits("open_boat_chest", internal=True) and self._qualified("close")
+
+    def craft_offered(self):
+        """Le but ``craft`` peut être mené pendant un trajet (C6) : établi déclaré, visé, ouvert, employé, refermé."""
+        return (bool(self.config.crafting_tables) and "craft" in getattr(self.control, "internal", ())
+                and self._qualified("target", "open", "close"))
+
+    def boat_materials(self):
+        """Piles **lues** du joueur : dernier inventaire complet encore valable, sinon barre rapide ; ``None`` si rien
+        n'est lu. Case non lue : ``False``. Aucun menu n'est ouvert pour cela."""
+        known = self.known_inventory()
+        if known is not None:
+            return tuple(None if cell is None else tuple(cell) if cell and type(cell[1]) is int else False
+                         for cell in known.slots)
+        hotbar = getattr(getattr(self.control.observer, "last_read", None), "hotbar", None)
+        if hotbar is None:
+            return None
+        return tuple(False if not slot.item.ok else None if slot.item.value is None
+                     else (slot.item.value, slot.count.value)
+                     if slot.count.ok and type(slot.count.value) is int and slot.count.value > 0 else False
+                     for slot in hotbar.slots)
+
     # -- pêche (docs/eau-et-bateaux.md, C3) ------------------------------------------------------------------
 
     def fish_offered(self):

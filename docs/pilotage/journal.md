@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche C6 : bateau fabriqué en trajet, bateau à coffre repris
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Fabriquer un bateau quand il ferait gagner du temps (BAT-11), reprendre un bateau à coffre lu vide (BAT-08), compter les regards de C5 dans le choix du moyen (BUT-02).
+- **Réalisé** — `boat_build.py` (décision, but `craft` mené pendant le trajet) ; raccordements dans `travel.py` (`Pace`, `walk_to`), `travel_run.py`, `move_run.py`, `screen_goals.py`. Tests : `test_travel_workshop.py`, deux ajouts dans `test_travel_boat.py`. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
+- **Attendus de tests changés** — Le lac de `test_travel_boat.py` passe de 28 à 34 cases : avec les regards de C5, la nage l'emporte désormais à 28. Seules les places suivent, là et dans `test_screen_boat_chest.py` et `test_screen_boat_rider.py`.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Seul `move_to` fabrique un bateau, une fois au plus par but. Un effet incertain arrête le but. Un bateau à coffre n'est pas suivi à la nage.
+- **Non terminé / blocages** — Le trajet n'ouvre pas l'inventaire : seuls les matériaux déjà lus comptent.
+- **Passation** — À mesurer d'abord en jeu : la durée d'un regard sur le bateau (`SURVEY_LOOK_SECONDS`). Elle décide du seuil entre nage et bateau.
+
 ## 2026-12-23 — Eau et bateaux, tâche C2 : seau en trajet
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ebaff50`.

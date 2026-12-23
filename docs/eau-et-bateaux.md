@@ -1201,7 +1201,7 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 - Un second animal de la même espèce n’est pas toujours distingué du premier : le bateau est alors plein et l’embarquement échoue (`not_boarded`).
 - De mémoire, un animal descendu peut remonter après environ 3 s s’il touche encore le bateau. Il faut l’éloigner, ou reprendre le bateau aussitôt.
 - Un bateau à coffre n’a qu’une place : `one_seat`.
-- Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` n’en tient pas compte.
+- Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` les compte depuis [C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
 
 **À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
 
@@ -1355,3 +1355,82 @@ Tests dans `tests/test_bucket_trip.py`. Écrits pour échouer si la garde dispar
 - Un joueur assis dans un bateau n’emploie pas le seau.
 
 **À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `bucket_trip.py`.
+
+## C6 : bateau fabriqué pendant un trajet, bateau à coffre repris
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (BAT-11, BAT-08, BUT-02). Décision et enchaînement de la fabrication dans `src/minecraftia/boat_build.py`, porté par `Crossing` ; coffre du bateau dans `Crossing._recover`. Aucune capacité nouvelle, aucun format de but changé, manageuse jamais sollicitée.
+
+### Fabriquer le bateau
+
+Le but `move_to` fabrique un bateau quand il n’en a aucun et que l’ensemble est estimé **strictement** plus court que le trajet sans bateau : marche vers l’établi, fabrication, puis trajet en bateau depuis l’établi. Même état, même réponse.
+
+- **Matériaux** : piles lues dans le dernier inventaire complet encore valable, sinon dans la barre rapide. Rien de lu, case non identifiée ou quantité insuffisante : pas de fabrication. Aucun menu n’est ouvert pour le savoir, rien n’est récolté ni pris dans un coffre.
+- **Établi** : déclaré dans la configuration, atteint à pied par des colonnes connues. Jamais posé, jamais rejoint à la nage.
+- **Bateau** : sans coffre ; le moins de recettes d’abord, puis l’ordre des noms.
+- **Conditions** : pas de nuit, mains non lues pleines, temps restant au moins égal à la durée estimée plus 30 s.
+
+La fabrication est le but `craft` existant, avec ses preuves, un pas par tour. Ses pas comptent dans le but.
+
+| Issue | Suite |
+| --- | --- |
+| Réussie | Trajet choisi de nouveau, avec le bateau |
+| Échec connu, ou temps restant sous 30 s | Établi refermé, trajet choisi sans bateau. **Aucun second essai pour ce but** |
+| Effet incertain | Le but s’arrête `uncertain`, rien n’est renvoyé |
+| Arrêt d’urgence, focus perdu | Aucune entrée ensuite |
+| Annulation par la manageuse | Établi refermé, puis la main est rendue |
+
+Seul `move_to` fabrique : les autres buts ont besoin des matériaux ou de la place d’inventaire.
+
+### Reprendre un bateau à coffre
+
+Après la descente, et dans un même tour : `open_boat_chest`, lecture, `close`, puis `recover_boat` si les 27 cases sont lues vides. Deux ouvertures au plus par but, pour une case non lue, un refus sans entrée ou une preuve périmée. Ce comportement remplace celui décrit en [C4](#c4--coffre-radeau-laisse), où ce bateau était toujours laissé.
+
+Occupé, non lu, joueur dans l’eau, ouverture non offerte ou refusée : le bateau est laissé, `boat_left` donne sa place et le trajet réussit. Un tel bateau n’est pas suivi à la nage : son coffre ne se lit que de la terre.
+
+**Menu.** Il est refermé quelle que soit l’issue de l’ouverture, sur une lecture qui le montre encore, par deux demandes de fermeture au plus. Toujours ouvert : le but s’arrête (`unexpected_screen`). Après un arrêt d’urgence ou une perte de focus, aucune entrée ne part.
+
+### Compte rendu
+
+| Champ additif | Contenu |
+| --- | --- |
+| `boat_built` | `{item, table, status, reason}` ; `status` : `built`, `failed`, `uncertain` ou `abandoned` |
+| `boat_chest` | `{state, reason}` ; `state` : `empty`, `occupied`, `unread` ou `null` ; `reason` : `chest_not_empty`, `chest_unread`, `chest_not_offered`, `not_ashore`, `budget`, ou le motif de l’ouverture |
+| `menu_left_open` | `{menu, reason}` : menu non refermé ; `proven` faux : l’appui a pu l’ouvrir, rien ne l’a relu |
+
+### Regards de C5 dans le choix du moyen
+
+`Pace.survey` compte les neuf regards de l’examen du bateau, à l’embarquement et à la reprise : 4,5 s en tout, avec `SURVEY_LOOK_SECONDS` = 0,25 s par regard. Le bateau coûte donc 26,5 s fixes au lieu des 22 s données en [A6](#a6--ce-qui-est-livré). Sur un lac droit, il l’emporte à partir d’une trentaine de cases de large, au lieu d’une vingtaine. Une fabrication d’une recette ajoute 7 s : le seuil passe à une cinquantaine de cases.
+
+**À mesurer en premier en jeu : `SURVEY_LOOK_SECONDS`.** 0,25 s est une estimation basse (lecture complète mesurée à 0,16 s, plus une petite rotation). À 0,8 s, estimation d’un regard de balayage, le seuil monterait à une soixantaine de cases et la fabrication ne servirait presque jamais.
+
+**Attendus de tests changés pour cette raison.** Le lac de `tests/test_travel_boat.py` passe de 28 à 34 cases, car à 28 la nage est devenue la plus rapide. Seules les places du bateau et des berges suivent, là et dans `test_screen_boat_chest.py` et `test_screen_boat_rider.py`. Issues, motifs et ordre des pas sont inchangés, aucune tolérance n’est élargie.
+
+### Gardes et tests de C6
+
+Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Matériaux lus, en quantité suffisante | `boat_build.py`, `craftable` ; `screen_goals.py`, `boat_materials` | `MaterialTests`, `ScreenEnvTests.test_materials_come_only_from_what_was_read` |
+| Établi déclaré, présent, atteint à pied ; mains, nuit, durée | `boat_build.py`, `BoatBuilder.consider` ; `travel.py`, `walk_to` | `CraftTripTests.test_without_a_reason_to_build_the_trip_is_the_same_as_before` (un cas par motif) |
+| Échec : établi refermé, un seul essai | `boat_build.py`, `BoatBuilder._end` | `CraftTripTests.test_a_known_failure_closes_the_table_and_the_trip_goes_on_without_a_boat`, `test_a_boat_that_cannot_be_held_is_not_built_again` |
+| Effet incertain jamais renvoyé | `boat_build.py`, `BoatBuilder._end` | `CraftTripTests.test_an_uncertain_craft_ends_the_goal_and_is_never_sent_again` |
+| Temps épuisé, annulation : établi refermé | `boat_build.py`, `BoatBuilder.step`, `abort` | `CraftTripTests.test_too_little_time_left_gives_the_boat_up_and_closes_the_table`, `test_a_cancelled_goal_closes_the_table` |
+| Urgence, focus, fin du service : aucune entrée, établi signalé | `boat_build.py`, `BoatBuilder._left_open` | `CraftTripTests.test_an_emergency_stop_or_a_lost_focus_sends_nothing_more_and_tells_the_open_table`, `test_the_end_of_the_service_sends_nothing_and_tells_the_open_table` |
+| Coffre repris seulement s’il est lu vide | `travel_run.py`, `Crossing._chest_ready` | `ChestTripTests.test_an_empty_chest_is_opened_read_closed_then_the_boat_is_taken_back`, `test_an_occupied_or_unread_chest_leaves_the_boat` |
+| Conditions non réunies : bateau laissé, essais bornés | `travel_run.py`, `Crossing._chest_ready` | `ChestTripTests.test_conditions_that_are_not_met_leave_the_boat`, `test_a_player_in_the_water_never_opens_the_chest` |
+| Menu refermé après toute ouverture, sinon signalé | `travel_run.py`, `Crossing._leave_menu` | `ChestTripTests.test_a_menu_that_is_not_the_chest_is_closed_too`, `test_a_close_that_fails_is_tried_again_then_told` |
+| Ouverture incertaine : relue, jamais renvoyée | `travel_run.py`, `Crossing._open_chest` | `ChestTripTests.test_an_uncertain_opening_is_read_again_never_sent_again` |
+| Urgence, focus : aucune entrée, menu signalé | `travel_run.py`, `Crossing._open_chest`, `_leave_menu` | `ChestTripTests.test_an_emergency_stop_or_a_lost_focus_sends_nothing_more_and_tells_the_menu` |
+| Rien ne s’ouvre qui ne puisse être refermé | `screen_goals.py`, `_qualified` | `ScreenEnvTests.test_nothing_is_opened_that_the_session_cannot_close` |
+| Regards de C5 comptés | `travel.py`, `Pace.survey` | `test_travel_boat.py` : `ChoiceTests.test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering` |
+
+### Limites de C6
+
+- Le trajet n’ouvre pas l’inventaire. Des matériaux rangés hors de la barre rapide et jamais lus par la session ne servent pas.
+- L’établi ne s’ouvre que mains vides, règle existante. Tenir un objet empêche donc la fabrication.
+- Deux essences possibles pour un même ingrédient demanderaient un choix : la fabrication est alors écartée ou échoue, et le trajet reprend sans bateau.
+- Sans aucun trajet connu à pied ou à la nage, un bateau n’est pas fabriqué pour en ouvrir un.
+- La comparaison ne sait pas si l’établi est réellement là avant de le viser : un établi disparu mais jamais revu coûte le détour.
+
+**À qualifier**, aucune valeur mesurée : `SURVEY_LOOK_SECONDS`, `Pace.chest`, `Pace.bench`, `Pace.craft`, `CRAFT_MARGIN`, `CRAFT_ACTIONS`, `CLOSE_RESERVE`, `MAX_OPENINGS`, `CHEST_SECONDS`, `MAX_CLOSES`.

@@ -66,6 +66,9 @@ class MoveRun(GoalRun):
     """Machine à états d'un but ``move_to``. Phases : ``start``, ``move`` (un pas de marche, un regard ou un pas de nage
     par tour ; dans l'eau, ``Crossing.step`` mène)."""
 
+    # C6 : ce but peut fabriquer un bateau. Les autres non : ils ont besoin des matériaux ou de la place d'inventaire.
+    builds_boat = True
+
     def __init__(self, goal, env, *, max_actions=MAX_MOVE_ACTIONS, max_seconds=1800.0, poll=1.0, **_ignored):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.setbacks = self.refusals = 0
@@ -80,15 +83,18 @@ class MoveRun(GoalRun):
             raise _Stop("blocked", "budget_exhausted", seconds_budget=self.goal.seconds)
 
     def _close_on_block(self, stop, key="close_on_block", cancelled=False):
-        """Aucun menu n'est ouvert par ce but : rien à fermer."""
+        """Rien à fermer ici : le trajet referme lui-même les menus qu'il ouvre (C6)."""
         return stop
 
     def abort(self, reason, status="blocked", *, close_menu=False, **evidence):
+        if self.report is None:
+            self.trip.builder.abort(reason, close_menu)  # fabrication en cours : son établi est refermé, ou signalé
         return super().abort(reason, status, close_menu=False, **evidence)
 
     def _finish(self, stop):
         """Motif de BUT-05, position finale relue, et toujours ``in_water``, ``in_boat``, moyens et bateau laissé."""
         crossing, position = self.trip, self.position
+        crossing.builder.abort(stop.reason, stop.reason not in ("stopped", "focus_lost"))  # sans effet sinon
         if stop.reason in BUDGETS:
             stop.evidence.setdefault("budget", stop.reason)
             stop.reason = "budget_exhausted"

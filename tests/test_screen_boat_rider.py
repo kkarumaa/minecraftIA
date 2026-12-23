@@ -554,7 +554,8 @@ class RiderEnv(ferries.FerryEnv):
     def __init__(self, gone=False):
         super().__init__(ferries.LAKE, position=ferries.WEST, carried=False)
         self.gone = gone
-        self.boat = SessionBoat(OAK, ENTITY, (90, LEVEL, 100), (90.5, 100.5), rider=seen())
+        # C6 : lac élargi (``test_travel_boat.LAKE``), le bateau est toujours à trois cases de la berge.
+        self.boat = SessionBoat(OAK, ENTITY, (86, LEVEL, 100), (86.5, 100.5), rider=seen())
 
     def rider_offered(self):
         return True
@@ -564,7 +565,7 @@ class RiderEnv(ferries.FerryEnv):
             return self.done("rider_aboard", False)
         self.boat = replace(self.boat, rider=None)
         found = ferries.told("stopped", "rider_lost", False)
-        found.data["boat"]["lost"] = {"entity": PIG, "last_seen": [90, LEVEL, 100]}
+        found.data["boat"]["lost"] = {"entity": PIG, "last_seen": [86, LEVEL, 100]}
         return found
 
 
@@ -574,7 +575,7 @@ class TripTests(unittest.TestCase):
         found = ferries.move(env)
         self.assertEqual(found.status, "succeeded", found.evidence)
         self.assertEqual((env.names().count("check_rider"), env.names().count("recover_boat")), (1, 0))
-        self.assertEqual(found.evidence["boat_left"], {"item": OAK, "at": [115, LEVEL, 100]})
+        self.assertEqual(found.evidence["boat_left"], {"item": OAK, "at": [117, LEVEL, 100]})
         self.assertEqual(found.evidence["rider"], {"entity": PIG, "state": "aboard"})
 
     def test_a_rider_lost_on_the_way_is_told_and_the_trip_goes_on(self):
@@ -585,7 +586,7 @@ class TripTests(unittest.TestCase):
         self.assertEqual(names[names.index("check_rider") + 1], "recover_boat")
         self.assertIsNone(found.evidence["boat_left"])
         self.assertEqual(found.evidence["rider"],
-                         {"entity": PIG, "state": "lost", "last_seen": [90, LEVEL, 100]})
+                         {"entity": PIG, "state": "lost", "last_seen": [86, LEVEL, 100]})
 
 
 assert issubclass(ScreenSailer, boats.ScreenBoater)  # ``board`` et ``recover`` : mêmes gardes pour les deux

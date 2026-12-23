@@ -412,7 +412,7 @@ class TripTests(unittest.TestCase):
                                                     code="precondition")]}
         found = ferries.move(env)
         self.assertEqual((found.status, env.names().count("recover_boat")), ("succeeded", 1), found.evidence)
-        self.assertEqual(found.evidence["boat_left"], {"item": OAK, "at": [115, LEVEL, 100]})
+        self.assertEqual(found.evidence["boat_left"], {"item": OAK, "at": [117, LEVEL, 100]})  # C6 : lac élargi
 
 
 assert ASHORE == (100.5, 65.0, 100.5)  # place du joueur dans ces tests
