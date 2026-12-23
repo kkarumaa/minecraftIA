@@ -389,6 +389,19 @@ class SeatedTests(unittest.TestCase):
         self.assertEqual(names[left:left + 3], ["leave_boat", "recover_boat", "escape_fire"])
         self.assertTrue(all(args["to"][0] <= 92 for name, args in env.log[:left] if name == "sail_segment"), env.log)
 
+    def test_the_bank_reached_is_the_nearest_wherever_the_goal_is(self):
+        """Le but est toujours à l'est : il n'attire jamais le bateau vers une berge plus lointaine."""
+        first, last = min(LAKE)[0], max(LAKE)[0]
+        for x in (90.5, 92.5, 96.5, 98.5, 103.5, 110.5):
+            with self.subTest(x):
+                west, east = x - first, last + 1 - x  # blocs jusqu'à chaque berge
+                self.assertGreater(abs(west - east), 3.0)  # aucune égalité : la plus proche est sans ambiguïté
+                env = self.ferry(x)
+                goal(env, EAST, 600).run()
+                before = env.log[:env.names().index("leave_boat")]
+                reached = [args["to"][0] for name, args in before if name == "sail_segment"][-1]
+                self.assertEqual(reached, first if west < east else last, env.log)
+
     def test_a_sail_cut_by_the_damage_goes_on(self):
         env = self.ferry()
 

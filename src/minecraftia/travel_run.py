@@ -487,7 +487,9 @@ class Crossing:
             self.aboard, self.recovering, self.wet = False, True, self.locate(reading)
             return
         position, trip = tuple(reading.position), None
-        nearest = {"reach": 0.0, "arrive": lambda point: True}
+        # Portée infinie : l'estimation du calcul (``Ground.estimate``) est nulle. Sinon elle vise le but, et une berge
+        # plus lointaine mais de son côté passerait avant la plus proche.
+        nearest = {"reach": math.inf, "arrive": lambda point: True}
         for ashore in (nearest,) if self.burning() else ({}, nearest):
             try:
                 trip = self._plan(position, boat=BoatPlan(aboard=True), modes=(*MODES, BOAT), **ashore)

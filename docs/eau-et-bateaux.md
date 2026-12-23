@@ -1425,11 +1425,14 @@ Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échou
 | Rien ne s’ouvre qui ne puisse être refermé | `screen_goals.py`, `_qualified` | `ScreenEnvTests.test_nothing_is_opened_that_the_session_cannot_close` |
 | Regards de C5 comptés | `travel.py`, `Pace.survey` | `test_travel_boat.py` : `ChoiceTests.test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering` |
 
+**Défaut de B3 corrigé.** Le lac élargi l’a révélé. Pour un joueur assis qui brûle, le calcul de la berge la plus proche gardait une estimation tournée vers le but : une berge plus lointaine, mais du côté du but, pouvait passer devant. `Crossing._sail` annule maintenant cette estimation. Test : `test_lava_travel.py`, `SeatedTests.test_the_bank_reached_is_the_nearest_wherever_the_goal_is` (six places, but toujours à l’est).
+
 ### Limites de C6
 
 - Le trajet n’ouvre pas l’inventaire. Des matériaux rangés hors de la barre rapide et jamais lus par la session ne servent pas.
 - L’établi ne s’ouvre que mains vides, règle existante. Tenir un objet empêche donc la fabrication.
 - Deux essences possibles pour un même ingrédient demanderaient un choix : la fabrication est alors écartée ou échoue, et le trajet reprend sans bateau.
+- Un trajet se cherche à 64 colonnes au plus de son départ (`route.ROUTE_RADIUS`). Si l’établi est plus loin que cela de l’arrivée, rien n’est fabriqué, même si le joueur, lui, est assez près. Avec le seuil d’une cinquantaine de cases, la fabrication ne sert donc qu’entre ces deux bornes.
 - Sans aucun trajet connu à pied ou à la nage, un bateau n’est pas fabriqué pour en ouvrir un.
 - La comparaison ne sait pas si l’établi est réellement là avant de le viser : un établi disparu mais jamais revu coûte le détour.
 

@@ -32,7 +32,9 @@ PLANKS, LOG = "minecraft:oak_planks", "minecraft:oak_log"
 CHEST, CHEST_ENTITY = "minecraft:oak_chest_boat", "minecraft:chest_boat"
 WIDE = Zone((118.5, 65.0, 100.5), (80, 55, 96), (157, 80, 106), 64, 2)
 BOX, ROWS = (80, 157, 96, 105), range(96, 106)
-HERE, THERE, TABLE = (86.5, 65.0, 100.5), (149, 65, 100), (84, 65, 102)
+# L'arrivée reste à 64 colonnes au plus (``route.ROUTE_RADIUS``) de chaque place d'où un trajet est cherché, celle de
+# l'établi comprise (x = 84 au plus loin) : au-delà, aucun trajet ne se calcule, à la nage comme en bateau.
+HERE, THERE, TABLE = (86.5, 65.0, 100.5), (148, 65, 100), (84, 65, 102)
 SEA, BROOK = river(88, 147, ROWS), river(88, 95, ROWS)
 STATION = ("target", "open", "craft", "close")
 CODES = ("stopped", "focus_lost")
@@ -168,6 +170,22 @@ class CraftTripTests(TripCase):
         env = WorkshopEnv(table=(82, 65, 104))
         self.ends(goal(env).run(), "succeeded", "arrived", modes=["walk", "boat"])
         self.assertEqual(env.names()[:2], ["walk_segment", "target"])
+
+    def test_the_way_to_the_table_and_the_craft_are_counted(self):
+        """Durées estimées, établi à quelques pas. Nage : marche 0,2, entrée 9, 59 cases 45,8, sortie 6 = 61,0 s.
+        Bateau : marche 0,7, établi 4, recette 3, retour à la rive 0,8, pose et embarquement 11,25, 56 cases 24,5,
+        descente et reprise 15,25 = 59,4 s."""
+        table = (82, 65, 104)
+        env = WorkshopEnv(table=table)
+        run = goal(env)
+        run.trip.request = THERE, run._options()
+        builder, reading = run.trip.builder, env.observe().reading
+        built, swum = builder._seconds(env, reading, table, 1), run.trip._plan(HERE).seconds
+        self.assertAlmostEqual(built, 59.4, delta=0.5)
+        self.assertAlmostEqual(swum, 61.0, delta=0.5)
+        beside = WorkshopEnv()
+        self.assertLess(builder._seconds(beside, beside.observe().reading, TABLE, 1), built)  # sans détour
+        self.assertGreater(builder._seconds(env, reading, table, 2), swum)  # une recette de plus : la nage l'emporte
 
     def test_a_boat_that_is_not_seen_in_the_hotbar_is_still_used(self):
         env = WorkshopEnv()
