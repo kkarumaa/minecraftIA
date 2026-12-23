@@ -12,6 +12,7 @@ from dataclasses import replace
 
 from runtime.screen_boat import OPEN, ScreenBoater
 from runtime.screen_swim import feed_fluids
+from runtime.screen_tracker import aimed_block
 
 from minecraftia.block_place import angles_to, held_from_hotbar
 from minecraftia.boat import BoatRefused, eye_of
@@ -186,8 +187,10 @@ class ScreenBucketer(ScreenBoater):
 
 # -- raccordement à ``ScreenControl`` -------------------------------------------------------------------------
 
-def bucket_sight(control, read):
-    """``BucketSight`` d'une lecture complète (``ScreenRead``)."""
+def bucket_sight(control, read, aimed=None):
+    """``BucketSight`` d'une lecture complète (``ScreenRead``). ``aimed`` : ``(bloc, identifiant)`` de la lecture
+    réduite qui la précède (``aimed_block``). La lecture complète ne nomme que les stations : tout autre bloc visé sans
+    cet identifiant, ou lu ailleurs, reste non lu (``block_known`` faux)."""
     f3, hotbar = getattr(read, "f3", None), getattr(read, "hotbar", None)
 
     def value(name):
@@ -204,6 +207,8 @@ def bucket_sight(control, read):
     block_read, block = value("target_block")
     type_read, block_id = value("target_type")
     entity_known, entity = value("target_entity")
+    if block is not None and type_read and block_id is None and aimed is not None and aimed[0] == tuple(block):
+        block_id = aimed[1]
     known = block_read and type_read and (block is None) == (block_id is None)
     return BucketSight(
         read.observation.captured_at, control._game_view(read), None if position is None else tuple(position),
@@ -230,10 +235,12 @@ def run_bucket(control, action, before):
             raise BucketRefused(f"look_{found.status}", f"regard vers la case : {found.reason}.")
 
     def scan(since):
+        # Identifiant lu d'abord : la lecture complète reste la dernière avant l'appui. Après lui, il ne sert plus.
+        aimed = None if control.bucketer.pressed else aimed_block(control)
         read = control.observer.observe_report(not_before=max(0.0, since))
         if getattr(read, "f3", None) is not None:
             feed_fluids(control, read.f3, time.time())
-        return bucket_sight(control, read)
+        return bucket_sight(control, read, aimed)
 
     control.bucketer = ScreenBucketer(control.inputs, scan, look, control.observer.profile, control.terrain,
                                       control.fluids, zone_ok=control.zone.contains, limits=control.bucket_limits)

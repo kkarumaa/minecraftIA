@@ -16,8 +16,10 @@ sys.path.insert(0, str(ROOT / "tests"))
 from runtime.screen_boat import ScreenBoater
 from runtime.screen_bucket import BUCKET_CAPABILITIES, ScreenBucketer, bucket_sight
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
+from runtime.screen_tracker import aimed_block
 
 import screen_fixtures as fx
+import test_screen_track as tracks
 from boat_sim import SimBoat
 from bucket_sim import BucketWorld
 from minecraftia.bucket import (
@@ -35,7 +37,8 @@ from minecraftia.bucket import (
     judge,
     pour_zone,
 )
-from minecraftia.engine import RULES, Engine, plan_bucket
+from minecraftia.engine import RULES, Engine, Stopped, plan_bucket
+from minecraftia.screen_f3 import DEFAULT_FORMAT, read_f3
 from minecraftia.screen_input import InputRefused, resolve_binding
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.water_map import LAVA, WATER
@@ -494,13 +497,15 @@ def known(value):
 
 
 class BucketObserver(WaterObserver):
-    """``WaterObserver`` dont les lectures complètes portent les lignes de F3 et la barre rapide utiles au seau."""
+    """``WaterObserver`` dont les lectures complètes portent les lignes de F3 et la barre rapide utiles au seau. Comme
+    la vraie lecture (``F3Format.block_type``), ``target_type`` ne nomme que les stations : ``None`` valide ailleurs."""
 
     def observe(self, *, not_before=0.0):
         state, sight = super().observe(), self.world.sight()
+        kind = None if sight.block_id is None else DEFAULT_FORMAT.block_type(sight.block_id)
         self.last_read.f3 = SimpleNamespace(
             position=field(sight.position), yaw=field(sight.yaw), pitch=field(sight.pitch), dimension=known(DIMENSION),
-            target_block=known(sight.block), target_type=known(sight.block_id), target_entity=known(sight.entity),
+            target_block=known(sight.block), target_type=known(kind), target_entity=known(sight.entity),
             target_fluid=field(sight.fluid))
         self.last_read.hotbar = SimpleNamespace(selected=known(0), slots=tuple(
             SimpleNamespace(item=known(item), count=known(count)) for item, count in self.world.slots))
@@ -523,6 +528,15 @@ class EngineTests(BucketCase):
             self.turn(*to)
             return SimpleNamespace(status="aligned", reason="", impulses=1)
         control.look_by = look_by
+        self.aim = lambda block, name: (block, name)  # ce que la lecture réduite dit du bloc visé
+        self.aims = []  # clics déjà faits à chaque lecture réduite
+
+        def track():
+            self.aims.append(self.world.uses)
+            block = self.world.block_hit()
+            seen, name = self.aim(block, None if block is None else self.world.block(block))
+            return SimpleNamespace(usable=True, target_block=field(seen), target_id=field(name))
+        control._tracker = SimpleNamespace(layout=None, read=track)
         patch = unittest.mock.patch("minecraftia.engine.time",
                                     SimpleNamespace(monotonic=self.clock, sleep=self.clock.advance))
         patch.start()
@@ -550,7 +564,62 @@ class EngineTests(BucketCase):
                 self.assertEqual((result["status"], result.get("bucket", {}).get("status")), ("confirmed", status),
                                  result)
                 self.assertEqual((self.presses(), self.engine.pending), (1, None))
+                self.assertEqual(set(self.aims), {0})  # le bloc visé n'est nommé qu'avant l'appui
         self.assertEqual(self.control.fluids.state(AT), LAVA)  # la lave versée entre dans la carte
+
+    REQUESTS = (("fill_bucket", lambda case: case.source()), ("empty_bucket", lambda case: case.pit()))
+
+    def held_back(self, code, name):
+        """Demande refusée avant toute entrée, rien en attente."""
+        result = self.propose(name, fluid=WATER)
+        self.assertEqual((result["status"], result["bucket"]["reason"], result["bucket"]["pressed"]),
+                         ("refused", code, False), result)
+        self.assertEqual((self.keys, self.world.uses, self.engine.pending), ([], 0, None))
+
+    def test_an_aim_that_is_unread_interactive_doubtful_or_an_entity_presses_nothing(self):
+        def beside(block):
+            return lambda: self.world.ids.__setitem__(BESIDE, block)
+
+        def reads(aim):
+            return lambda: setattr(self, "aim", aim)
+
+        def unreadable(block, name):
+            raise Uncertain("bande illisible")
+
+        def entity():
+            pig = SimBoat(102.5, 65.0, 100.5, "minecraft:pig")
+            pig.tick = lambda *_: None
+            self.world.boats.append(pig)
+        cases = (("target_unread", reads(lambda block, name: (block, None))),
+                 ("target_unread", reads(lambda block, name: (None, None))),
+                 ("target_unread", reads(lambda block, name: ((104, 64, 101), name))),
+                 ("target_unread", reads(unreadable)),
+                 ("interactive_target", beside("minecraft:chest")),  # nommé par la lecture complète
+                 ("interactive_target", beside("minecraft:barrel")),  # par la lecture réduite seule
+                 ("interactive_target", beside("minecraft:oak_door")),
+                 ("support_refused", beside("minecraft:lectern")),
+                 ("support_refused", beside("autre:machine")),
+                 ("entity_in_the_way", entity))
+        for name, prepare in self.REQUESTS:
+            for index, (code, change) in enumerate(cases):
+                with self.subTest(name=name, code=code, index=index):
+                    self.start(prepare)
+                    change()
+                    self.held_back(code, name)
+
+    def test_a_stop_or_a_lost_focus_while_the_block_is_named_presses_nothing(self):
+        for name, prepare in self.REQUESTS:
+            for code, error in (("stopped", Stopped("F8")), ("focus_lost", FocusLost("fenêtre"))):
+                with self.subTest(name=name, code=code):
+                    self.start(prepare)
+
+                    def cut(block, seen, error=error):
+                        if self.turns:  # regard déjà posé : dernière lecture avant l'appui
+                            raise error
+                        return block, seen
+                    self.aim = cut
+                    self.held_back(code, name)
+                    self.assertEqual(self.turns, 1)
 
     def test_internal_only(self):
         self.start(lambda case: case.source())
@@ -637,14 +706,14 @@ class EngineTests(BucketCase):
 
     def test_a_full_reading_is_never_completed_by_a_guess(self):
         fields = {"position": known(ASHORE), "yaw": known(0.0), "pitch": known(0.0), "target_entity": known(None),
-                  "target_fluid": known((AT, WATER_ID)), "target_block": known(BESIDE), "target_type": known(STONE)}
+                  "target_fluid": known((AT, WATER_ID)), "target_block": known(BESIDE), "target_type": known(None)}
 
-        def sight(**changes):
+        def sight(aimed=(BESIDE, STONE), **changes):
             slots = (SimpleNamespace(item=known(BUCKET), count=known(2)), SimpleNamespace(item=known(None), count=None),
                      SimpleNamespace(item=field(None), count=known(1)))
             read = SimpleNamespace(observation=SimpleNamespace(captured_at=1.0), f3=SimpleNamespace(
                 **{**fields, **changes}), hotbar=SimpleNamespace(selected=known(0), slots=slots))
-            return bucket_sight(SimpleNamespace(_game_view=lambda _: True), read)
+            return bucket_sight(SimpleNamespace(_game_view=lambda _: True), read, aimed)
         seen, unread = sight(), field(None)
         self.assertEqual((seen.usable, seen.fluid, seen.block_known, seen.block_id, seen.slots),
                          (True, (AT, WATER_ID), True, STONE, ((BUCKET, 2), (None, 0), None)))
@@ -654,6 +723,35 @@ class EngineTests(BucketCase):
         self.assertFalse(sight(target_entity=unread).entity_known)
         self.assertFalse(sight(target_block=unread).block_known)
         self.assertFalse(sight(target_type=unread).block_known)
+        for aimed in (None, (AT, STONE)):  # identifiant non lu, ou lu sur une autre case
+            self.assertFalse(sight(aimed=aimed).block_known)
+        self.assertEqual(sight(target_type=known("chest")).block_id, "chest")
+        nothing = sight(target_block=known(None))
+        self.assertEqual((nothing.block_known, nothing.block, nothing.block_id), (True, None, None))
+
+
+class AimedBlockTests(unittest.TestCase):
+    """Vrais lecteurs de F3, complet et réduit, sur une même image dessinée."""
+
+    def sight(self, block):
+        full = tracks.frame(right=[*tracks.RIGHT[:5], block])
+        f3 = read_f3(full, tracks.profile(), captured_at=tracks.T, font=tracks.FONT, style=tracks.STYLE)
+        control = SimpleNamespace(_tracker=None, observer=tracks._Observer(full), _game_view=lambda _: True)
+        read = SimpleNamespace(observation=SimpleNamespace(captured_at=tracks.T), f3=f3, hotbar=None)
+        return f3.target_type, bucket_sight(control, read), bucket_sight(control, read, aimed_block(control))
+
+    def test_the_real_readers_name_an_ordinary_block_together(self):
+        for block in (STONE, "minecraft:barrel"):
+            with self.subTest(block):
+                kind, alone, both = self.sight(block)
+                self.assertEqual((kind.ok, kind.value), (True, None))  # lu, mais jamais nommé
+                self.assertFalse(alone.block_known)
+                self.assertEqual((both.block_known, both.block, both.block_id), (True, (12, 65, -10), block))
+
+    def test_the_full_reading_names_a_station_by_itself(self):
+        kind, alone, both = self.sight("minecraft:chest")
+        self.assertEqual((kind.value, alone.block_known, alone.block_id, both.block_id),
+                         ("chest", True, "chest", "chest"))
 
 
 if __name__ == "__main__":

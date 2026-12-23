@@ -1008,6 +1008,8 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 
 **Déroulement.** Le but regarde les cases inconnues dont dépend la décision (`scan_area`), refuse si la case est interdite, s’approche par le calcul de trajet commun, tient le seau (`hold_item`), relit l’objet tenu, puis fait une seule demande. Avant l’unique impulsion de `key.use`, une lecture complète montre encore la source, ou la face d’appui et la case sans fluide.
 
+**Bloc visé (corrigé en C8).** La lecture complète ne nomme que coffre, établi, four et lit : pour tout autre bloc, `target_type` est valide mais vide (`F3Format.block_type`). Le seau prenait ce vide pour une visée non lue et aurait toujours refusé devant de la pierre. L’identifiant vient maintenant d’une lecture réduite (`aimed_block`, partagée avec les potions), faite juste avant chaque lecture complète qui précède l’appui, et retenu seulement si les deux désignent la même case. Bloc plein ordinaire, ou rien de visé : permis. Visée ou identifiant non lus : `target_unread`. Bloc interactif : `interactive_target`. Tout autre bloc (pupitre, chaudron, bloc de mod) : `support_refused`. Après l’appui, cette lecture n’est plus faite : la preuve n’en dépend pas.
+
 **Preuve.** Objet tenu changé **et** source disparue ou apparue, sur une même lecture. La règle tient dans une seule fonction, `bucket.judge`. F3 distingue une source (`minecraft:water`) d’une eau qui coule (`minecraft:flowing_water`) : c’est la source qui est jugée. Avec une pile de seaux vides, la quantité tenue baisse de un et un seau plein de plus apparaît dans une case libre de la barre rapide ; sans case libre lue, la demande est refusée.
 
 | Lectures après l’appui | Issue |
@@ -1046,6 +1048,10 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 | Bassin sans renouvellement connu : deux preuves | `bucket.py`, `renewal` | S `RenewingTests.test_the_ordinary_proof_is_kept_without_a_known_renewal` |
 | Lave et vidage : jamais l’exception | `bucket.py`, `renewal` | S `RenewingTests.test_lava_and_pouring_always_need_both_proofs` |
 | Source relue juste avant l’appui, entité, bloc interactif, objet tenu | `bucket.py`, `sight_refusal` | S `FillTests.test_refusals_press_nothing` (un cas par motif) |
+| Bloc plein ordinaire nommé par la lecture réduite : permis (C8) | `screen_bucket.py`, `bucket_sight` ; `screen_tracker.py`, `aimed_block` | S `EngineTests.test_filling_and_emptying_are_confirmed_by_the_engine`, `AimedBlockTests.test_the_real_readers_name_an_ordinary_block_together` |
+| Identifiant non lu, ou lu sur une autre case : `target_unread` (C8) | `screen_bucket.py`, `bucket_sight` | S `EngineTests.test_an_aim_that_is_unread_interactive_doubtful_or_an_entity_presses_nothing`, `test_a_full_reading_is_never_completed_by_a_guess` |
+| Bloc interactif ou douteux que la lecture complète ne nomme pas (C8) | `bucket.py`, `sight_refusal` ; `screen_bucket.py`, `bucket_sight` | S `EngineTests.test_an_aim_that_is_unread_interactive_doubtful_or_an_entity_presses_nothing` |
+| Urgence ou focus perdu pendant la lecture réduite : aucune entrée (C8) | `screen_tracker.py`, `aimed_block` | S `EngineTests.test_a_stop_or_a_lost_focus_while_the_block_is_named_presses_nothing` |
 | Case où verser libre, face d’appui prouvée | `bucket.py`, `sight_refusal` | S `EmptyTests.test_refusals_press_nothing` |
 | Eau dans le Nether | `bucket.py`, `site_refusal` ; `engine.py`, `plan_bucket` ; `bucket_run.py`, `BucketRun._start` | S `EmptyTests.test_water_is_never_poured_in_the_nether`, `EngineTests.test_the_engine_refuses_lava_without_a_request_the_nether_and_the_zone` ; G `test_water_in_the_nether_is_refused_before_any_input` |
 | Lave : demande explicite | `bucket_run.py`, `parse_bucket_goal` ; `engine.py`, `plan_bucket` ; `bucket.py`, `site_refusal` | G `ParseTests.test_everything_else_is_refused_with_its_reason` ; S `EngineTests` (même test), `LavaTests.test_only_on_an_explicit_request` |
@@ -1072,6 +1078,7 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - Seuls des blocs `minecraft:` pleins servent d’appui. Une dimension de mod où l’eau s’évapore n’est pas reconnue d’avance.
 - Dans la carte, une lave ramassée reste de la lave tant qu’une lecture ne désigne pas sa case.
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
+- Chaque lecture complète qui précède l’appui est elle-même précédée d’une lecture réduite, étalonnage compris : durée ajoutée non mesurée en jeu. Un bloc remplacé sur la même case entre les deux lectures ne serait pas vu.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
 
