@@ -50,7 +50,15 @@ from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_pro
 from runtime.screen_boat_rider import RIDER_CAPABILITIES, run_rider
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
 from runtime.screen_dive import run_dive
-from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_douses, fire_proven, reopen_fire, run_fire
+from runtime.screen_fire import (
+    FIRE_CAPABILITIES,
+    fire_alert,
+    fire_douses,
+    fire_proven,
+    reopen_fire,
+    run_fire,
+    watch_fire,
+)
 from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
@@ -1246,8 +1254,8 @@ class ScreenControl:
         self.boat = self.boater = self.last_boat = None
         self.boat_menu = None  # C4 : place du joueur à l'ouverture du coffre du bateau, tant que ce menu est le sien
         self.boat_limits, self.sail_limits = DEFAULT_BOAT_LIMITS, DEFAULT_SAIL_LIMITS
-        # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
-        # cartes à la dernière réaction sans issue.
+        # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``,
+        # dernière réaction sans issue (``screen_fire.GivenUp``).
         self.fire_memory, self.last_fire, self.fire_final, self.fire_given_up = FireMemory(), None, None, None
         # Seau (C1) : dernière demande et son compte rendu.
         self.bucketer = self.last_bucket = None
@@ -1452,7 +1460,7 @@ class ScreenControl:
 
     def observe(self):
         if self._open_ended_at is None:
-            return self.observer.observe()
+            return watch_fire(self, self.observer.observe())
         ended_at = self._open_ended_at
         not_before = ended_at + self.open_settle + NOT_BEFORE_MARGIN
         previous = self.observer.last_read
@@ -1477,7 +1485,7 @@ class ScreenControl:
         if (since is None or observe_since is None or self._open_ended_at is not None
                 or getattr(self.observer, "clock", None) is not self.inputs.clock):
             return None
-        return observe_since(since, REUSE_AGE)
+        return watch_fire(self, observe_since(since, REUSE_AGE))
 
     def _look_proof(self):
         """``proof_after`` ou ``None`` si cette lecture n'est pas utilisable par le moteur (une lecture neuve suit)."""

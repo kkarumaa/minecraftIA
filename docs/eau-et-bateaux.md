@@ -478,7 +478,12 @@ Chaque tronçon est borné, puis relu touches relâchées ; le trajet est recalc
 
 **La session ne se fige pas :**
 
-- `no_safe_ground`, `margin_ground`, `no_known_water`, `path_refused`, `legs_spent`, `out_of_zone`, raccourci ou réglages de souris inconnus : la réaction cède sa priorité **tant que les cartes n’ont rien appris**. L’appelant peut alors chercher un sol ou de l’eau.
+- `no_safe_ground`, `margin_ground`, `no_known_water`, `path_refused`, `legs_spent`, `out_of_zone`, raccourci ou réglages de souris inconnus : la réaction cède sa priorité **tant que rien de nouveau n’est lu**. L’appelant peut alors chercher un sol ou de l’eau. Est nouveau (B5) :
+  - une case apprise par les cartes ;
+  - un contact relu **ailleurs**, dans une colonne `(x, z)` où la réaction n’a pas encore échoué avec ces cartes. Les trajets se cherchent depuis la colonne du joueur : dans la même, la réponse serait la même. S’enfoncer dans la lave ne change donc pas de place ;
+  - un contact relu **après une lecture sans contact**, même au même endroit.
+- La priorité rendue le reste jusqu’à la réaction suivante. Les nouveaux contacts la rendent trois fois au plus (`FIRE_RENEWALS`) tant que les cartes ne changent pas et que le joueur est tenu pour en feu ; ensuite elle reste cédée. Entre deux colonnes déjà essayées, elle n’est pas rendue. L’extinction ou l’expiration du contact efface ce compte.
+- Une lecture manquée (position illisible, menu, autre dimension) n’est ni un contact ni une sortie. À bord d’un bateau, un nouveau contact ne rend rien : la réaction y est impossible (B3).
 - Un effet incertain d’une autre action ne retient pas la fuite : il attend de côté, puis redevient l’effet en attente. Si le contact était prouvé et que sa preuve ordinaire échoue, `reconcile` le clôt sur une lecture distincte : `failed`, `effect: "unknown"`, motif `left_by_fire`. Il faut relire la cible avant toute reprise.
 - Exception : un effet d’inventaire (`transfer_exact`, `craft`, `smelt`, `collect`) n’est jamais clos ainsi, pour ne rien dupliquer. Il laisse passer la fuite et la respiration, pas le reste.
 
@@ -535,6 +540,16 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 | Contact expiré | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_an_expired_contact_holds_nothing` |
 | Réaction impossible : priorité cédée | `screen_fire.py`, `run_fire` | F `BreathingTests.test_a_reaction_that_cannot_run_gives_way` |
 | Sans issue : priorité cédée, cartes inchangées | `screen_fire.py`, `fire_alert` | F `EngineTests.test_it_gives_way_only_while_the_maps_offer_nothing_more` |
+| Contact relu dans une autre colonne : priorité rendue, jusqu’à la réaction | `screen_fire.py`, `_gives_way` | F `NewContactTests.test_a_contact_read_in_another_column_gives_the_priority_back` |
+| Contact relu après une lecture sans contact : priorité rendue | `screen_fire.py`, `_gives_way`, `watch_fire` ; `screen_control.py`, `ScreenControl.observe`, `proof_after` | F `NewContactTests.test_a_contact_read_after_a_reading_without_contact_gives_the_priority_back`, `test_a_way_out_read_without_any_request_counts` |
+| Même contact, même colonne : priorité toujours cédée | `screen_fire.py`, `_gives_way` | F `NewContactTests.test_the_same_contact_never_gives_it_back` |
+| Lecture manquée : ni contact ni sortie | `screen_fire.py`, `_situated` | F `NewContactTests.test_a_missed_reading_is_neither_a_contact_nor_a_way_out` |
+| Va-et-vient entre deux colonnes : une réaction dans chacune | `screen_fire.py`, `_note_end` | F `NewContactTests.test_a_player_going_back_and_forth_between_two_columns_reacts_once_in_each` |
+| Entrées et sorties, colonnes toujours nouvelles : bornées | `screen_fire.py`, `_gives_way` (`FIRE_RENEWALS`) | F `NewContactTests.test_a_player_going_in_and_out_reacts_a_bounded_number_of_times`, `test_ever_new_columns_are_bounded_too` |
+| Priorité rendue : réaction impossible, elle cède encore | `screen_fire.py`, `run_fire` | F `NewContactTests.test_a_reaction_that_cannot_run_gives_way_again_after_each_new_contact` |
+| Priorité rendue : respirer d’abord | `screen_fire.py`, `fire_alert` | F `NewContactTests.test_breathing_in_seen_water_still_comes_first` |
+| Priorité rendue : urgence et focus, rien ne suit | `screen_swim.py`, `ScreenSwimmer._hold` | F `NewContactTests.test_a_stop_or_a_lost_focus_during_the_reaction_given_back_sends_nothing_more` |
+| Nouveau contact à bord : rien n’est rendu | `screen_fire.py`, `_gives_way` | `test_lava_engine.py`, `SeatedFireTests.test_a_new_contact_aboard_never_gives_the_priority_back_to_a_reaction_that_cannot_run` |
 | Lecture perdue : la session continue | `screen_fire.py`, `fire_proven` | F `BreathingTests.test_lost_readings_leave_a_session_that_goes_on` |
 | Fuite interrompue : respiration permise | `engine.py`, `Engine._sets_aside` | F `BreathingTests.test_an_interrupted_reaction_does_not_hold_the_breathing` |
 | Effet en attente : ne retient pas la fuite, jamais oublié | `engine.py`, `Engine.propose` | F `EngineTests.test_an_uncertain_effect_does_not_hold_the_reaction_and_is_not_forgotten` |
@@ -768,6 +783,7 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `BURN_SECONDS` | lave 15 s, feu 8 s, `lava.py` | Durée de brûlure après le dernier contact | B2 |
 | `FireLimits` : lave 0,7 bloc/s, sol 4,3, glissades 0,3 et 0,1, portée 24 colonnes, 12 tronçons, fenêtres, caps et délais | supposées, `lava.py` | Vitesse dans la lave, glissade, sortie, entrée dans l’eau | B2 |
 | `FIRE_SPAN`, `PROOF_DRIFT` | 48 blocs, `engine.py` ; 1,5 bloc, `runtime/screen_fire.py` | Distance parcourue pendant une fuite, écart à la relecture | B2 |
+| `FIRE_RENEWALS` | 3, `runtime/screen_fire.py` | Nouveaux contacts réels d’un joueur poussé par une lave qui coule | B5 |
 | `MAX_GAPS`, `MAX_COLUMNS`, `ROW_TOLERANCE`, `OVERHANG`, `WALK_SECONDS`, `PLACE_SECONDS`, `HOLD_SECONDS`, `FLAMMABLE` | 6, 12, 0,35 et 0,1 bloc, 2, 10 et 6 s, liste, `lava_bridge.py` | Pose accroupie au bord, durées | B3 |
 | `SPEED_WINDOW`, `ICE_STOP_SECONDS` | 0,25 s et 5 s, `footing.py` | Arrêt constaté sur la glace | B3 |
 | `MAX_ESCAPES`, `MAX_SEAT_BURNS`, `MAX_PASSAGES`, `PASSAGE_MARGIN` | 3, 8, 3, 30 s, `travel_run.py` | Réactions et passages réels | B3 |
@@ -843,7 +859,7 @@ Tous les tests cités existent, dans `tests/` ; ce sont des simulations.
 | DIF-03 glace | `ice.py`, `footing.py`, `runtime/screen_rapids.py`, `runtime/screen_walk.py` | B1, B3 | `test_rapids.py` : `StoppingTests` ; `test_screen_rapids.py` : `IceTests`, `EngineTests` ; `test_hard_travel.py` : `IceWalkTests` ; `test_lava_engine.py` : `BackendWalkTests` |
 | LAV-01 marge | `lava.py`, `water_map.py`, `travel.py`, `sail.py` | B2, B3 | `test_lava.py` : `MarginTests` ; `test_lava_travel.py` : `MarginTests` ; `test_lava_engine.py` : `BackendWalkTests` |
 | LAV-02 franchir par un passage (la neutralisation au seau relève de C2) | `lava_bridge.py`, `travel.py`, `travel_run.py`, `block_place.py` | B3 | `test_lava_travel.py` : `PassageTests`, `PassageRuleTests` ; `test_lava_engine.py` : `PassageBlockTests`, `EdgePlaceTests` |
-| LAV-03 réaction au feu | `lava.py`, `runtime/screen_fire.py`, `engine.py`, `goals.py`, `travel_run.py` | B2, B3 | `test_lava.py` : `ContactTests`, `RouteTests`, `MonitorTests` ; `test_screen_fire.py` : `EscapeTests`, `KnownFailureTests`, `MarginGroundTests`, `StopTests`, `InterruptionTests`, `BreathingTests`, `EngineTests` ; `test_lava_travel.py` : `EscapeTests`, `SeatedTests` ; `test_lava_engine.py` : `SeatedFireTests` ; `test_travel_delegate.py` : `DelegatedTravelTests` |
+| LAV-03 réaction au feu | `lava.py`, `runtime/screen_fire.py`, `engine.py`, `goals.py`, `travel_run.py` | B2, B3, B5 | `test_lava.py` : `ContactTests`, `RouteTests`, `MonitorTests` ; `test_screen_fire.py` : `EscapeTests`, `KnownFailureTests`, `MarginGroundTests`, `StopTests`, `InterruptionTests`, `BreathingTests`, `EngineTests`, `NewContactTests` ; `test_lava_travel.py` : `EscapeTests`, `SeatedTests` ; `test_lava_engine.py` : `SeatedFireTests` ; `test_travel_delegate.py` : `DelegatedTravelTests` |
 | DOC-01, ACC-01 (livraison B) | documentation et recette | B4 | Aucun test : relecture face au code ; [procédure B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu), non jouée |
 | REG-01, TST-01 | tout le chantier | A1 à A8 | Suite complète du projet à chaque tâche |
 
@@ -1293,7 +1309,7 @@ Seulement quand `escape_fire` finit par `no_known_water` sur un sol **sûr** : c
 
 Tout autre `hold_item` ou `empty_bucket` suit la règle de B2. **Eau apprise entre-temps** : si elle est accessible, l’exception tombe, la demande est refusée sans entrée et la réaction y mène le joueur, car une eau connue éteint sans rien verser ni reprendre. Une eau vue mais inaccessible ne change rien.
 
-La règle de B2 reste entière : tant que les cartes n’ont rien appris depuis l’abandon, `fire_first` cède sa priorité à **toute** action, même si le contact est relu.
+La règle de [B2](#b2--lave-marge-et-réaction-durgence) reste entière : tant que rien de nouveau n’est lu depuis l’abandon, `fire_first` cède sa priorité à **toute** action. Un contact relu ailleurs, ou après une lecture sans contact, la lui rend même si les cartes n’ont pas changé (B5) : le seau est alors retenu tant que le joueur n’est pas relu sur un sol sûr.
 
 Un refus (Nether, pas de seau) laisse le but continuer comme avant C2.
 
@@ -1340,6 +1356,7 @@ Tests dans `tests/test_bucket_trip.py`. Écrits pour échouer si la garde dispar
 | Regard avant la butée verticale | `screen_bucket.py`, `ScreenBucketer._aim` | `UnderfootTests.test_one_press_each_with_the_gaze_short_of_the_vertical` |
 | Exception à `fire_first` : seulement après `no_known_water` sur un sol sûr | `douse_allowed` ; `screen_fire.py`, `fire_douses` ; `engine.py`, `Engine._propose` | `FirePriorityTests.test_the_bucket_passes_after_a_reaction_without_known_water`, `test_without_an_abandoned_reaction_nothing_passes`, `test_a_reaction_ended_without_safe_ground_does_not_open_the_way` |
 | Contact relu (lave, feu), marge d’une lave : exception levée | `douse_allowed` (`FireMap.standing_safe`) | `FirePriorityTests.test_a_contact_read_again_holds_the_bucket`, `test_the_margin_of_lava_holds_the_bucket` |
+| Nouveau contact, cartes inchangées (B5) : seau retenu, puis permis sur un sol sûr | `screen_fire.py`, `_gives_way`, `fire_douses` | `FirePriorityTests.test_a_new_contact_with_unchanged_maps_holds_the_bucket_until_the_player_is_safe_again` |
 | Seau d’eau tenu, puis eau versée aux pieds, et rien d’autre | `douse_allowed` | `FirePriorityTests.test_any_other_item_or_pour_is_held` |
 | Eau accessible apprise depuis : la réaction d’abord | `douse_allowed` (`FireMap.to_water`) | `FirePriorityTests.test_accessible_water_learnt_since_comes_before_the_bucket` |
 | But `bucket` : réagir, reprendre, aucun second clic | `bucket_run.py`, `BucketRun._pour`, `_grasp`, `_flee` | `BucketGoalFireTests` |

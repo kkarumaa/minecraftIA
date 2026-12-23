@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Lave et eaux difficiles, tâche B5 : priorité rendue après un nouveau contact
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Corriger un défaut de B2 relevé pendant C2 : après une réaction au feu sans issue, un nouveau contact ne rendait pas sa priorité à `escape_fire` tant que les cartes n'avaient rien appris (LAV-03).
+- **Réalisé** — Défaut confirmé dans `fire_alert` : seule la taille des cartes était comparée. `screen_fire.py` retient maintenant les colonnes essayées et les sorties lues (`GivenUp`, `watch_fire`, `_gives_way`, `_note_end`) ; `screen_control.py` y passe ses lectures (`observe`, `proof_after`). Tests : `NewContactTests` dans `test_screen_fire.py`, un ajout dans `test_lava_engine.py` et un dans `test_bucket_trip.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#b2--lave-marge-et-réaction-durgence).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — « Ailleurs » est une autre colonne `(x, z)`, celle d'où les trajets sont cherchés. Trois priorités rendues au plus par de nouveaux contacts, cartes inchangées et joueur toujours en feu.
+- **Non terminé / blocages** — Au-delà de cette borne, un contact vraiment nouveau ne rend plus la priorité avant que les cartes changent ou que le feu s'éteigne.
+- **Passation** — Voir en jeu si le courant d'une lave qui coule change souvent la colonne du joueur : `FIRE_RENEWALS` est à qualifier.
+
 ## 2026-12-23 — Eau et bateaux, tâche C2 : seau en trajet
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ebaff50`.

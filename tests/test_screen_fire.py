@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
-from runtime.screen_fire import ScreenFire
+from runtime.screen_fire import FIRE_RENEWALS, ScreenFire
 
 import screen_fixtures as fx
 from lava_sim import LAVA_ID, LavaWorld
@@ -586,6 +586,161 @@ class EngineTests(EngineCase):
         self.assertEqual((result["status"], result["fire"]["status"]), ("confirmed", "extinguished"), result)
         self.assertIs(self.engine.pending, held)
         self.assertEqual(self.propose("swim_segment", to=[109, 100])["status"], "refused")
+
+
+class NewContactTests(EngineCase):
+    """B5 : après une réaction sans issue, cartes inchangées, un nouveau contact rend la priorité à ``escape_fire`` ; le
+    même contact, au même endroit, ne la rend pas."""
+
+    HERE, BESIDE, FURTHER = IN_LAVA, (102.5, 64.2, 100.5), (101.5, 64.2, 100.5)
+
+    def abandon(self, **options):
+        """Réaction refusée dans la lave, en ``HERE`` : ni sol ni eau connus, aucune touche pressée."""
+        self.start(**options)
+        self.world.health = 1000  # les règles seules sont jugées ici, pas la durée de survie
+        self.forget_ground()
+        self.forget_water()
+        self.react()
+
+    def react(self):
+        result = self.propose()
+        self.assertEqual((result["status"], result["detail_code"]), ("refused", "no_safe_ground"), result)
+
+    def move(self, position):
+        self.world.position, self.world.velocity = list(position), [0.0, 0.0, 0.0]
+
+    def held(self):
+        return "fire_first" in self.other_action()
+
+    def reactions(self, *places):
+        """Réactions menées chaque fois que ``fire_first`` l'exige, le joueur passant par ``places``."""
+        count = 0
+        for place in places:
+            self.move(place)
+            if self.held():
+                self.react()
+                count += 1
+            self.assertFalse(self.held(), "la session resterait figée")
+        self.assertEqual(self.keys, [])
+        return count
+
+    def test_a_contact_read_in_another_column_gives_the_priority_back(self):
+        self.abandon()
+        self.assertFalse(self.held())
+        self.move(self.BESIDE)
+        self.assertEqual((self.held(), self.held()), (True, True))  # rendue jusqu'à la réaction, pas une seule lecture
+        self.react()
+        self.assertFalse(self.held())
+
+    def test_a_contact_read_after_a_reading_without_contact_gives_the_priority_back(self):
+        self.abandon()
+        self.move(SAFE)
+        self.assertFalse(self.held())  # contact seulement retenu : rien de nouveau
+        self.move(self.HERE)
+        self.assertTrue(self.held())
+        self.react()
+        self.assertFalse(self.held())
+
+    def test_a_way_out_read_without_any_request_counts(self):
+        def fresh():
+            self.engine.observe()
+
+        def reused():  # lecture de confirmation déjà prise par le backend
+            self.inputs.last_input_end = self.clock()
+            self.control.observer.observe_since = lambda since, age: self.control.observer.observe()
+            self.assertIsNotNone(self.control.proof_after())
+        for read in (fresh, reused):
+            with self.subTest(read.__name__):
+                self.abandon()
+                self.move(SAFE)
+                read()
+                self.move(self.HERE)
+                self.assertTrue(self.held())
+
+    def test_the_same_contact_never_gives_it_back(self):
+        self.abandon()
+        self.assertEqual(self.reactions(*[self.HERE] * 5), 0)
+        self.assertEqual(self.reactions((103.2, 63.0, 100.7)), 0)  # enfoncé dans la lave, même colonne
+
+    def test_a_missed_reading_is_neither_a_contact_nor_a_way_out(self):
+        for change in ({"position": None}, {"screen": "autre"}, {"dimension": "minecraft:the_nether"}):
+            with self.subTest(change):
+                self.abandon()
+                for place in (SAFE, self.BESIDE):
+                    self.move(place)
+                    state = self.control.observer.observe()
+                    missed = replace(state, reading=replace(state.reading, **change))
+                    with unittest.mock.patch.object(self.control.observer, "observe", return_value=missed):
+                        self.assertIsNone(self.control.fire_alert(self.control.observe(), "swim_segment"))
+                self.move(self.HERE)
+                self.assertFalse(self.held())
+
+    def test_a_player_going_back_and_forth_between_two_columns_reacts_once_in_each(self):
+        self.abandon()
+        self.assertEqual(self.reactions(*(self.BESIDE, self.HERE) * 6), 1)
+
+    def test_a_player_going_in_and_out_reacts_a_bounded_number_of_times(self):
+        self.abandon()
+        self.assertEqual(self.reactions(*(SAFE, self.HERE) * 6), FIRE_RENEWALS)
+        self.move(SAFE)
+        self.clock.advance(15.1)  # plus rien ne prouve que le joueur brûle
+        self.assertFalse(self.held())
+        self.move(self.HERE)
+        self.assertTrue(self.held())
+
+    def test_ever_new_columns_are_bounded_too(self):
+        self.abandon()
+        columns = [(x + 0.5, 64.2, z + 0.5) for z in (99, 100, 101) for x in (101, 102, 103)]
+        self.assertEqual(self.reactions(*columns), FIRE_RENEWALS)
+
+    def test_a_reaction_that_cannot_run_gives_way_again_after_each_new_contact(self):
+        def unknown_mouse():
+            raise InputRefused("unknown_mouse_settings", "sensibilité inconnue")
+        self.start()
+        self.forget_water()
+        self.control.calibration = unknown_mouse
+        for place in (self.HERE, self.BESIDE):
+            self.move(place)
+            self.assertTrue(self.held())
+            self.assertEqual(self.propose()["detail_code"], "unknown_mouse_settings")
+            self.assertFalse(self.held())
+        self.assertEqual(self.keys, [])
+
+    def test_breathing_in_seen_water_still_comes_first(self):
+        self.start(depth=2)
+        self.world.health = 1000
+        self.forget_ground()
+        self.terrain.placed((110, 64, 100), "minecraft:fire", 2.0)
+        self.react()
+        self.move((110.0, 63.0, 100.5))  # tête sous l'eau vue, au contact d'un feu : nouveau contact
+        self.assertTrue(self.held())
+        self.assertNotIn("fire_first", self.propose("stay_afloat", seconds=5).get("reason", ""))
+
+    def test_the_reaction_given_back_takes_the_player_out_again(self):
+        self.start()
+        self.world.health = 1000
+        self.forget_water()
+        for _ in range(2):
+            self.move(self.HERE)
+            self.assertTrue(self.held())
+            result = self.propose()
+            self.assertEqual((result["fire"]["reason"], result["fire"]["in_lava"]), ("no_known_water", False), result)
+            self.assertFalse(self.world.in_lava)
+            self.assertFalse(self.held())
+
+    def test_a_stop_or_a_lost_focus_during_the_reaction_given_back_sends_nothing_more(self):
+        for attribute in ("stop_at", "lost_focus_at"):
+            with self.subTest(attribute):
+                self.start()
+                self.forget_water()
+                self.assertEqual(self.propose()["fire"]["reason"], "no_known_water")
+                self.move(self.HERE)
+                self.assertTrue(self.held())
+                self.when(lambda world: "forward" in world.keys,
+                          lambda world, attribute=attribute: setattr(self.desktop, attribute, self.clock()))
+                self.assertEqual(self.propose()["status"], "uncertain")
+                self.assertEqual(self.pressed_after(), [])
+                self.released()
 
 
 if __name__ == "__main__":

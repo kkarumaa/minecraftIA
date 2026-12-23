@@ -582,6 +582,18 @@ class FirePriorityTests(fires.EngineCase):
         self.terrain.placed(self.FEET, "minecraft:fire", 2.0)
         self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
 
+    def test_a_new_contact_with_unchanged_maps_holds_the_bucket_until_the_player_is_safe_again(self):
+        self.start(fires.SAFE)
+        self.engine.permits = lambda name, internal=False: True
+        self.forget_water()
+        self.burn()
+        self.assertEqual(self.propose()["fire"]["reason"], "no_known_water")
+        self.keys.clear()
+        self.move(fires.IN_LAVA)
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE), [True, True])
+        self.move(fires.SAFE)
+        self.assertEqual(self.judged(self.HOLD, self.POUR_HERE, ("hold_item", {"item": COBBLE})), [False, False, True])
+
     def test_a_reaction_ended_without_safe_ground_does_not_open_the_way(self):
         for reason, ground in (("no_safe_ground", set()), ("margin_ground", {(104, 100)})):
             with self.subTest(reason):

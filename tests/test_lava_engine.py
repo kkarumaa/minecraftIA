@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import runtime.screen_control as screen_control
 from runtime.screen_boat import BOAT_CAPABILITIES
 from runtime.screen_control import LookResult
+from runtime.screen_fire import GivenUp
 from runtime.screen_goals import ScreenGoalEnv
 from runtime.screen_sail import SAIL_CAPABILITIES
 
@@ -23,6 +24,7 @@ import test_hold_item as holds
 import test_screen_boat as boats
 from minecraftia.block_place import PlacePermission, PlaceSettings, angles_to, place_block
 from minecraftia.engine import RULES, parameters, plan_observed
+from minecraftia.lava import body_cells, burning_contact
 from minecraftia.navigation import Action
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_walk import SNEAKING, STANDING, SegmentResult
@@ -145,6 +147,18 @@ class SeatedFireTests(boats.BoatCase):
         self.assertEqual(self.control.fire_alert(state, "walk_segment"), "lava")
         self.assertIsNone(self.control.fire_alert(state, "sail_segment"))
         self.assertEqual(self.control.fire_memory.cause(self.clock(), CONFIG.dimension), "lava")
+
+    def test_a_new_contact_aboard_never_gives_the_priority_back_to_a_reaction_that_cannot_run(self):
+        self.burn()
+        control, state = self.control, self.engine.observe()
+        position = state.reading.position
+        control.terrain.placed(body_cells(position)[-1], "minecraft:fire", 2.0)
+        self.assertEqual(burning_contact(control.terrain, control.fluids, position), "fire")
+        control.fire_given_up = GivenUp((len(control.terrain), len(control.fluids)), frozenset(), outside=True)
+        self.assertIsNone(control.fire_alert(state, "walk_segment"))
+        self.assertIsNone(control.fire_alert(state, "leave_boat"))
+        control.boat = None  # à la même place mais hors du bateau, ce contact est nouveau
+        self.assertEqual(control.fire_alert(state, "walk_segment"), "fire")
 
 
 class PassageBlockTests(unittest.TestCase):
