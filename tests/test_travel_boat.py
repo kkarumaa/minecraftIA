@@ -20,7 +20,7 @@ from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.sail import dock_point, dock_shore, lane_refusal
 from minecraftia.state import Uncertain
 from minecraftia.swim import center, flat, known_banks
-from minecraftia.travel import BOAT, MODES, SURVEY_LOOK_SECONDS, BoatPlan, Pace
+from minecraftia.travel import BOAT, MODES, NAMED_BLOCK_SECONDS, SURVEY_LOOK_SECONDS, BoatPlan, Pace
 from minecraftia.travel_run import MAX_RECOVERIES
 from test_move_to_goal import CONFIG
 from test_travel import plan
@@ -156,6 +156,15 @@ class ChoiceTests(unittest.TestCase):
             with self.subTest(moyen):
                 found = plan(narrow, (118, 65, 100), (85.5, 65.0, 100.5), boat=BoatPlan(), modes=ALL, pace=pace)
                 self.assertEqual(found.modes, ("walk", moyen, "walk"))
+
+    def test_naming_the_block_before_a_click_is_counted(self):
+        """C9 : une lecture réduite à la pose, à l'embarquement (et une lecture complète de plus) et au coffre."""
+        env = FerryEnv(LAKE, position=WEST)
+        counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
+            Pace(), Pace(launch=6.0, board=3.0)))
+        self.assertEqual(counted.modes, before.modes)
+        self.assertAlmostEqual(counted.seconds - before.seconds, 3 * NAMED_BLOCK_SECONDS)
+        self.assertAlmostEqual(Pace().chest - 8.0, NAMED_BLOCK_SECONDS)
 
     def test_the_reading_of_the_chest_is_counted(self):
         env = FerryEnv(LAKE, position=WEST)

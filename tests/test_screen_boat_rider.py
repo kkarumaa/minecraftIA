@@ -526,6 +526,16 @@ class EngineTests(RiderCase):
         self.assertIsNone(self.engine.pending)
         self.confirmed("recover_boat", "recovered")
 
+    def test_a_block_behind_the_animal_that_forbids_a_click_presses_nothing(self):
+        def prepare():
+            boats.EngineTests.start(self, lambda case: case.ready(case.animal(), rider=seen()))
+            self.control.internal, self.control.boat = frozenset(INTERNAL_QUALIFIED), self.current.boat
+            self.world.held = (LEAD, 1)
+        self.held_back(prepare, "unload_rider")
+        prepare()
+        self.confirmed("unload_rider", "unloaded")  # mêmes conditions, bloc ordinaire
+        self.assertEqual(self.aims, [0])
+
     def test_a_cut_press_is_closed_without_any_input(self):
         self.start()
         self.confirmed("load_rider", "loaded", entity=PIG)

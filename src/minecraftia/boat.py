@@ -84,8 +84,9 @@ class BoatRefused(Uncertain):
 @dataclass(frozen=True)
 class BoatSight:
     """Une lecture complète : ``entity_known`` faux : ligne de l'entité visée illisible, jamais prise pour « rien ».
-    ``water`` : case d'eau que désigne la ligne de fluide de cette même lecture. ``interactive`` : bloc visé qu'un clic
-    ouvrirait, ou non lu. ``held`` : objet tenu (``None`` : non lu)."""
+    ``water`` : case d'eau que désigne la ligne de fluide de cette même lecture. ``interactive`` : le bloc visé
+    interdit un clic (il s'ouvrirait, son effet est inconnu, ou il n'est pas lu) ; ``aim`` : motif précis, si connu.
+    ``held`` : objet tenu (``None`` : non lu)."""
 
     at: float
     world: bool = False
@@ -96,6 +97,7 @@ class BoatSight:
     interactive: bool = True
     held: Held | None = None
     slots: tuple = ()  # barre rapide (A6) : ``(objet, quantité)`` par case, ``None`` si elle n'est pas lue
+    aim: str | None = None  # C9 : ``target_unread``, ``interactive_target`` ou ``target_doubtful``
 
     @property
     def usable(self):

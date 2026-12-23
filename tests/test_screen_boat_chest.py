@@ -263,6 +263,9 @@ class ChestObserver(boats.BoatObserver):
 class EngineTests(ChestCase):
     settle, propose = boats.EngineTests.settle, boats.EngineTests.propose
 
+    def test_a_block_behind_the_boat_that_forbids_a_click_presses_nothing(self):
+        self.held_back(lambda: self.start(lambda case: case.lake()), "open_boat_chest")
+
     def start(self, prepare):
         boats.EngineTests.start(self, prepare)
         control = self.control

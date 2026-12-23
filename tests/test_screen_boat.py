@@ -15,11 +15,14 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_boat import BOAT_CAPABILITIES, ScreenBoater, boat_sight, run_boat
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
+from runtime.screen_tracker import aimed_block
 
 import screen_fixtures as fx
+import test_screen_track as tracks
 from boat_sim import FLOAT, BoatWorld, SimBoat
 from minecraftia.boat import DEFAULT_BOAT_LIMITS, SessionBoat
-from minecraftia.engine import RULES, Engine
+from minecraftia.engine import RULES, Engine, Stopped
+from minecraftia.screen_f3 import DEFAULT_FORMAT, read_f3
 from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.swim import DEFAULT_SWIM_LIMITS, SwimReading
@@ -35,6 +38,38 @@ HELD = "toggleCrouch:false\n"  # « S'accroupir » se maintient
 
 def boat_at(x, z=100.5, entity=ENTITY, **options):
     return SimBoat(x, LEVEL + FLOAT, z, entity, **options)
+
+
+def every_block(name):
+    """Tout bloc visé est ``name``, là où le regard se pose au moment de l'appui."""
+    return lambda case: setattr(case.world, "block", lambda cell: name)
+
+
+def reduced(aim):
+    """Ce que la lecture réduite dit du bloc visé."""
+    return lambda case: setattr(case, "aim", aim)
+
+
+def raises(make):
+    def aim(block, name):
+        raise make()
+    return reduced(aim)
+
+
+# C9 : visées qui interdisent tout clic « utiliser » du bateau, quel que soit le geste.
+FORBIDDEN_AIMS = (
+    ("target_unread", reduced(lambda block, name: (block, None))),
+    ("target_unread", reduced(lambda block, name: (None, None))),
+    ("target_unread", reduced(lambda block, name: ((0, 0, 0), name))),  # lu sur une autre case
+    ("target_unread", raises(lambda: Uncertain("bande illisible"))),
+    ("interactive_target", every_block("minecraft:chest")),  # nommé par la lecture complète
+    ("interactive_target", every_block("minecraft:barrel")),  # par la lecture réduite seule, comme les suivants
+    ("interactive_target", every_block("minecraft:trapped_chest")),
+    ("interactive_target", every_block("minecraft:oak_door")),
+    ("target_doubtful", every_block("minecraft:lectern")),
+    ("target_doubtful", every_block("autre:machine")),
+    ("stopped", raises(lambda: Stopped("F8"))),
+    ("focus_lost", raises(lambda: FocusLost("fenêtre"))))
 
 
 class BoatCase(SwimCase):
@@ -138,6 +173,19 @@ class BoatCase(SwimCase):
         self.assertEqual((caught.exception.code, self.keys), (code, []))
         self.assertFalse(getattr(caught.exception, "emitted", False))
         self.assertEqual((self.current.status, self.current.pressed), ("refused", False))
+
+    def held_back(self, prepare, name, **args):
+        """Avec le moteur (``EngineTests.start``) : chaque visée de ``FORBIDDEN_AIMS`` refuse la demande avant toute
+        entrée, avec son motif ; rien n'est actionné ni en attente."""
+        for index, (code, change) in enumerate(FORBIDDEN_AIMS):
+            with self.subTest(name=name, code=code, index=index):
+                prepare()
+                change(self)
+                result = self.propose(name, **args)
+                self.assertEqual((result["status"], result["boat"]["reason"], result["boat"]["pressed"]),
+                                 ("refused", code, False), result)
+                self.assertEqual((self.keys, self.world.uses, self.world.opened, self.engine.pending),
+                                 ([], 0, 0, None))
 
 
 class PlaceTests(BoatCase):
@@ -394,6 +442,19 @@ class GuardTests(BoatCase):
         self.ended("uncertain", "place_unproven", in_boat=False)
         self.assertIsNone(self.current.boat)
 
+    def test_the_hull_must_still_be_aimed_at_by_the_last_full_reading(self):
+        for code, changes in (("boat_not_found", {"entity": None}), ("other_entity", {"entity": "minecraft:pig"}),
+                              ("entity_unreadable", {"entity": None, "entity_known": False}),
+                              ("interactive_target", {"interactive": True})):
+            with self.subTest(code):
+                self.moored()
+
+                def scan(since, changes=changes):
+                    sight = self.world.scan(since)
+                    return replace(sight, **changes) if self.current.naming else sight
+                self.current.scan = scan
+                self.refused(code, self.board)
+
     def test_the_reference_reading_must_be_there_and_unmoved(self):
         for code, reading in (("unreadable", SwimReading(0.0)), ("moved", SwimReading(0.0, (100.5, 65.0, 100.7), 0.0))):
             with self.subTest(code):
@@ -592,12 +653,15 @@ def known(value):
 
 
 class BoatObserver(WaterObserver):
-    """``WaterObserver`` dont les lectures complètes portent l'entité et le fluide visés, et l'objet tenu."""
+    """``WaterObserver`` dont les lectures complètes portent l'entité, le fluide et le bloc visés, et l'objet tenu.
+    Comme la vraie lecture (``F3Format.block_type``), ``target_type`` ne nomme que les stations :
+    ``None`` valide ailleurs."""
 
     def observe(self, *, not_before=0.0):
-        state, sight = super().observe(), self.world.sight()
+        state, sight, block = super().observe(), self.world.sight(), self.world.block_hit()
         self.last_read.f3 = SimpleNamespace(
-            position=known(sight.position), target_type=known(STONE),
+            position=known(sight.position), target_block=known(block),
+            target_type=known(None if block is None else DEFAULT_FORMAT.block_type(self.world.block(block))),
             target_entity=SimpleNamespace(ok=sight.entity_known, value=sight.entity),
             target_fluid=field(None if sight.water is None else (sight.water, WATER_ID)))
         self.last_read.hotbar = SimpleNamespace(selected=known(0), slots=(
@@ -623,6 +687,15 @@ class EngineTests(BoatCase):
             self.turn(*to)
             return SimpleNamespace(status="aligned", reason="", impulses=1)
         control.look_by = look_by
+        self.aim = lambda block, name: (block, name)  # ce que la lecture réduite dit du bloc visé
+        self.aims = []  # clics « utiliser » déjà faits à chaque lecture réduite
+
+        def track():
+            self.aims.append(self.world.uses)
+            block = self.world.block_hit()
+            seen, name = self.aim(block, None if block is None else self.world.block(block))
+            return SimpleNamespace(usable=True, target_block=field(seen), target_id=field(name))
+        control._tracker = SimpleNamespace(layout=None, read=track)
         patch = unittest.mock.patch("minecraftia.engine.time",
                                     SimpleNamespace(monotonic=self.clock, sleep=self.clock.advance))
         patch.start()
@@ -789,13 +862,14 @@ class EngineTests(BoatCase):
         self.assertEqual((caught.exception.code, self.keys), ("zone_unknown", []))
 
     def test_a_full_reading_is_never_completed_by_a_guess(self):
+        floor = (104, 60, 100)
         fields = {"position": known(ASHORE), "target_entity": known(None), "target_fluid": known((AT, WATER_ID)),
-                  "target_type": known(STONE)}
+                  "target_block": known(floor), "target_type": known(None)}
 
-        def sight(world=True, **changes):
+        def sight(world=True, aimed=(floor, STONE), **changes):
             read = SimpleNamespace(observation=SimpleNamespace(captured_at=1.0), hotbar=None,
                                    f3=SimpleNamespace(**{**fields, **changes}))
-            return boat_sight(SimpleNamespace(_game_view=lambda _: world), read)
+            return boat_sight(SimpleNamespace(_game_view=lambda _: world), read, aimed)
         seen, unread = sight(), field(None)
         self.assertEqual((seen.usable, seen.entity_known, seen.water, seen.interactive, seen.held),
                          (True, True, AT, False, None))
@@ -804,8 +878,38 @@ class EngineTests(BoatCase):
         self.assertFalse(sight(target_entity=unread).entity_known)
         self.assertIsNone(sight(target_fluid=unread).water)
         self.assertIsNone(sight(target_fluid=known((AT, LAVA))).water)
-        for block in (unread, known("chest"), known("minecraft:barrel")):
-            self.assertTrue(sight(target_type=block).interactive)
+        nothing = {"target_block": known(None), "aimed": None}
+        for code, changes in (
+                (None, {}), (None, nothing), (None, {"aimed": (floor, "minecraft:sand")}),
+                (None, {"aimed": (floor, "minecraft:tall_seagrass")}),
+                ("target_unread", {"target_block": unread}), ("target_unread", {"target_type": unread}),
+                ("target_unread", {"aimed": None}), ("target_unread", {"aimed": (AT, STONE)}),
+                ("interactive_target", {"target_type": known("chest"), "aimed": None}),
+                ("interactive_target", {"aimed": (floor, "minecraft:barrel")}),
+                ("target_doubtful", {"aimed": (floor, "minecraft:lectern")})):
+            with self.subTest(code=code, changes=changes):
+                found = sight(**changes)
+                self.assertEqual((found.interactive, found.aim), (code is not None, code))
+
+    def test_a_block_that_forbids_a_click_presses_nothing(self):
+        # Eau d'un bloc de profondeur : le fond est à portée du clic qui pose, un tonneau s'y ouvrirait.
+        self.held_back(lambda: self.start(lambda case: case.build(depth=1)), "place_boat", at=list(AT))
+        self.held_back(lambda: self.start(lambda case: case.moored()), "board_boat")
+
+    def test_an_ordinary_block_a_water_plant_or_nothing_lets_the_boat_be_used(self):
+        def nothing(case):
+            case.world.block_hit = lambda: None
+        for change in (every_block(STONE), every_block("minecraft:sand"), every_block("minecraft:seagrass"), nothing):
+            for prepare, name, args, status in (
+                    (lambda case: case.build(depth=1), "place_boat", {"at": list(AT)}, "placed"),
+                    (lambda case: case.moored(), "board_boat", {}, "boarded")):
+                with self.subTest(name=name, change=change):
+                    self.start(prepare)
+                    change(self)
+                    result = self.propose(name, **args)
+                    self.assertEqual((result["status"], result["boat"]["status"]), ("confirmed", status), result)
+                    self.assertEqual((self.world.uses, self.world.opened), (1, 0))
+                    self.assertEqual(self.aims, [0])  # nommé une seule fois, avant l'appui, jamais après
 
     def test_a_proven_placement_stays_proven_and_another_issue_is_read_again(self):
         self.start()
@@ -838,6 +942,23 @@ class EngineTests(BoatCase):
         with self.assertRaises(Uncertain):
             self.control.effect_proven(action, None, SimpleNamespace(reading=SimpleNamespace(
                 **{**vars(seen), "position": ASHORE})))
+
+
+class RealReaderTests(unittest.TestCase):
+    """Vrais lecteurs de F3, complet et réduit, sur une même image dessinée (C9)."""
+
+    def test_the_block_is_named_by_the_two_readings_together(self):
+        for block, alone, both in ((STONE, "target_unread", None), ("minecraft:barrel", "target_unread",
+                                                                     "interactive_target"),
+                                   ("minecraft:lectern", "target_unread", "target_doubtful"),
+                                   ("minecraft:chest", "interactive_target", "interactive_target")):
+            with self.subTest(block):
+                full = tracks.frame(right=[*tracks.RIGHT[:5], block])
+                f3 = read_f3(full, tracks.profile(), captured_at=tracks.T, font=tracks.FONT, style=tracks.STYLE)
+                control = SimpleNamespace(_tracker=None, observer=tracks._Observer(full), _game_view=lambda _: True)
+                read = SimpleNamespace(observation=SimpleNamespace(captured_at=tracks.T), f3=f3, hotbar=None)
+                self.assertEqual(boat_sight(control, read).aim, alone)
+                self.assertEqual(boat_sight(control, read, aimed_block(control)).aim, both)
 
 
 if __name__ == "__main__":

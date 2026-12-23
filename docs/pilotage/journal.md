@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche C9 : bloc interactif non reconnu en visant avec un bateau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `7a774c1`.
+- **Objectif de la session** — Corriger le défaut signalé par C8 : `boat_sight` laissait passer un bloc interactif que la lecture complète ne nomme pas (tonneau, coffre piégé, porte).
+- **Réalisé** — Défaut confirmé à la pose et au coffre. L'embarquement et la descente d'un animal à la laisse ne regardaient pas le bloc visé du tout. Les quatre clics nomment maintenant ce bloc avec `aimed_block`, une fois, juste avant la dernière lecture complète (`runtime/screen_boat.py`, `screen_boat_chest.py`, `screen_boat_rider.py`). Règles et liste des clics : [eau-et-bateaux.md](../eau-et-bateaux.md#a5--ce-qui-est-livré).
+- **Tests** — Le montage de `test_screen_boat.py` rend le type vide de la vraie lecture ; il donnait à tort l'identifiant complet. `Pace` gagne 0,6 s pour un bateau porté (`NAMED_BLOCK_SECONDS`) : un seul attendu change, la durée avec fabrication de `test_travel_workshop.py` (59,4 à 60,0 s, même tolérance). Aucun monde de test changé.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Les plantes d'eau (varech, herbe marine) sont permises : F3 les désigne à travers l'eau visée. Tout autre bloc non plein est refusé (`target_doubtful`).
+- **Non terminé / blocages** — F3 désigne un bloc jusqu'à 20 blocs : un bloc interactif hors de portée du clic fait aussi refuser.
+- **Passation** — En jeu, mesurer `NAMED_BLOCK_SECONDS` et relever les blocs désignés derrière un bateau à quai.
+
 ## 2026-12-24 — Eau et bateaux, tâche C6 : bateau fabriqué en trajet, bateau à coffre repris
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.

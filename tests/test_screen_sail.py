@@ -364,6 +364,7 @@ class EngineTests(SailCase):
                 self.released()
         self.assertIsNone(self.control.boat)
         self.assertEqual(self.world.held, (OAK, 1))
+        self.assertEqual(self.aims, [])  # C9 : aucun clic « utiliser », le bloc visé n'est pas nommé
 
     def test_internal_only_and_bounded(self):
         self.start(lambda case: case.afloat())

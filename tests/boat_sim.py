@@ -9,10 +9,11 @@ les gardes, il ne mesure rien.
 import math
 from dataclasses import replace
 
-from minecraftia.block_place import Held, ray_hit
+from minecraftia.block_place import Held, ray_entry, ray_hit
 from minecraftia.boat import RAFT, BoatSight, boat_kind
+from minecraftia.bucket import interactive
 from minecraftia.terrain import direction, traversed
-from water_sim import EYE, TICK, WaterWorld
+from water_sim import EYE, STONE, TICK, WaterWorld
 
 HALF_WIDTH, HEIGHT = 1.375 / 2, 0.5625
 FLOAT = 8 / 9 - 0.65 * HEIGHT  # hauteur d'équilibre au-dessus du bas de la case d'eau
@@ -100,6 +101,7 @@ class BoatWorld(WaterWorld):
         self.pitch, self.riding, self.stood, self.uses = 0.0, None, None, 0
         self.entity_read = self.fluid_read = True
         self.interactive = False
+        self.ids, self.opened = {}, 0  # C9 : blocs autres que la pierre, ``{case: identifiant}`` ; blocs actionnés
         self.drops, self.strikes, self.unbreakable = [], [], False  # A6 : objets tombés, entités frappées
         # C4 : bateau dont le coffre est ouvert ; ``opens`` faux : le clic accroupi ne fait rien ; contenus répandus.
         self.menu, self.opens, self.spilled = None, True, []
@@ -222,6 +224,21 @@ class BoatWorld(WaterWorld):
         cell = tuple(math.floor(c) for c in point)
         return (cell, point) if (cell[0], cell[2]) in self.water else None
 
+    def block(self, cell):
+        return self.ids.get(cell, STONE)
+
+    def block_hit(self):
+        """Bloc que F3 désigne : le premier sous le regard, à travers l'eau et les entités, à 20 blocs au plus."""
+        ray = direction(self.yaw, self.pitch)
+        return next((cell for cell, _ in traversed(self.eye(), ray, 20.0) if self.solid(*cell)), None)
+
+    def _acts_on_block(self):
+        """Le clic actionne-t-il le bloc visé, à portée et sans s'accroupir, au lieu de l'objet tenu ?"""
+        cell = self.block_hit()
+        entry = None if cell is None else ray_entry(self.eye(), self.yaw, self.pitch, cell)
+        return (entry is not None and math.dist(self.eye(), entry[1]) <= REACH and "sneak" not in self.keys
+                and interactive(self.block(cell)))
+
     # -- entrées -------------------------------------------------------------------------------------------------------
 
     def on_input(self, event):
@@ -259,6 +276,9 @@ class BoatWorld(WaterWorld):
         if boat is not None:
             if self.boards and self.riding is None and len(self.riders(boat)) < (1 if boat.chest is not None else 2):
                 self.riding, self.stood = boat, None
+            return
+        if self._acts_on_block():
+            self.opened += 1
             return
         (item, count), hit = self.held, self.fluid_hit()
         if boat_kind(item) is None or hit is None or self.place == "nothing":

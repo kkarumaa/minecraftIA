@@ -250,11 +250,32 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`,
 
 **Objets.** `*_boat` et `*_raft`, avec ou sans coffre, tout espace de noms. L’entité attendue est `boat` ou `chest_boat` (jusqu’à 1.21.1), ou celle de l’objet (ensuite).
 
-**Pose.** Une seule impulsion de `key.use`. Juste avant, une lecture complète montre l’eau de la case visée, aucune entité, aucun bloc qu’un clic ouvrirait, et l’objet tenu inchangé. Après trois lectures au plus :
+**Pose.** Une seule impulsion de `key.use`. Juste avant, une lecture complète montre l’eau de la case visée, aucune entité, un bloc visé qui permet le clic (ci-dessous), et l’objet tenu inchangé. Après trois lectures au plus :
 
 - les deux preuves : bateau retenu pour la session ;
 - aucune des deux, regard toujours sur l’eau de la case : `place_absent`, échec connu, rien en attente ;
 - une seule, ou une lecture manquante : incertain, rien de retenu, jamais de second appui.
+
+**Bloc visé (corrigé en C9).** La lecture complète ne nomme que coffre, établi, four et lit. Tout autre bloc, tonneau ou porte compris, passait donc pour ordinaire. Une lecture réduite (`aimed_block`, partagée avec le seau) le nomme maintenant **une fois**, juste avant la dernière lecture complète qui précède l’appui. Son identifiant n’est retenu que si les deux lectures désignent la même case. Après l’appui, elle n’est plus faite. F3 désigne le bloc à travers l’eau et les entités : c’est le fond, ou ce qui est derrière le bateau.
+
+| Bloc visé | Suite |
+| --- | --- |
+| Rien, bloc plein ordinaire, varech ou herbe marine | clic permis ; l’entité attendue (bateau, animal) ne gêne pas |
+| Bloc interactif | `interactive_target` |
+| Autre bloc : pupitre, chaudron, clôture, bloc de mod | `target_doubtful` |
+| Visée ou identifiant non lus | `target_unread` |
+
+Tous les clics « utiliser » du bateau :
+
+| Clic | Avant C9 | Preuve |
+| --- | --- | --- |
+| Pose, `ScreenBoater.place` | bloc hors stations non reconnu : corrigé | E `EngineTests.test_a_block_that_forbids_a_click_presses_nothing` |
+| Embarquement, avec ou sans passager, `ScreenBoater.board` | bloc jamais regardé : corrigé, par une lecture complète de plus qui remontre la coque | le même, et E `GuardTests.test_the_hull_must_still_be_aimed_at_by_the_last_full_reading` |
+| Coffre, `ScreenChestBoater.open_chest` | bloc hors stations non reconnu : corrigé | `test_screen_boat_chest.py`, `EngineTests.test_a_block_behind_the_boat_that_forbids_a_click_presses_nothing` |
+| Laisse sur un passager, `ScreenRider.unload` | bloc jamais regardé : corrigé | `test_screen_boat_rider.py`, `EngineTests.test_a_block_behind_the_animal_that_forbids_a_click_presses_nothing` |
+| Montée et relecture d’un passager, `load_rider`, `check_rider` | sain : aucune touche | `test_screen_boat_rider.py`, `LoadTests`, `CheckTests` (`keys` vide) |
+| Reprise, `recover_boat` | sain : `key.attack`, jamais « utiliser » ; aucune lecture ajoutée | S `EngineTests.test_sail_leave_and_recover_are_confirmed_by_the_engine` (`test_screen_sail.py`) |
+| Laisse attachée au bateau (BAT-10) | sans objet : geste non écrit | [C4](#c4--coffre-radeau-laisse) |
 
 **Embarquement.** F3 ne dit pas « à bord ». La preuve compare une lecture de référence, prise juste avant l’appui, à deux lectures postérieures espacées de 0,4 s : joueur déplacé d’au moins 0,5 bloc, à 1,25 bloc au plus du point visé, à la hauteur assise. Un joueur resté à terre donne `not_boarded` ; tout autre cas est incertain. Si le bateau n’est plus à sa place, quatre visées à un bloc le cherchent, puis `boat_not_found`.
 
@@ -280,6 +301,8 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 | Eau vue, dessus libre, lave, huit voisines, portée | `boat.py`, `place_refusal` | E `PlaceTests.test_refusals_press_nothing` (`unseen_water`, `not_surface`, `hazard_near`, `no_room`, `out_of_reach`) |
 | Joueur hors de la place du bateau | `boat.py`, `place_refusal` | B `PlaceTests.test_the_player_must_not_stand_where_the_boat_goes` |
 | Zone, objet tenu lu et inchangé, aucune entité visée, bloc non interactif, eau relue, joueur immobile, pas déjà à bord | `screen_boat.py`, `ScreenBoater.place`, `_sight` | E `PlaceTests.test_refusals_press_nothing` (un cas par motif) |
+| Bloc interactif, douteux ou non lu ; urgence ou focus perdu pendant qu’il est nommé : aucune entrée (C9) | `screen_boat.py`, `_click_refusal`, `_clickable` ; `screen_tracker.py`, `aimed_block` | E `EngineTests.test_a_block_that_forbids_a_click_presses_nothing`, `test_a_full_reading_is_never_completed_by_a_guess`, `RealReaderTests` |
+| Bloc ordinaire, plante d’eau ou rien : permis ; nommé une seule fois, jamais après l’appui (C9) | `screen_boat.py`, `_click_refusal`, `_sight`, `run_boat` | E `EngineTests.test_an_ordinary_block_a_water_plant_or_nothing_lets_the_boat_be_used` |
 | Entité **et** quantité | `boat.py`, `place_effect` | B `PlaceTests.test_only_the_boat_and_the_quantity_together_prove_a_placement`, `test_a_stack_loses_exactly_one` ; E `PlaceTests.test_a_single_proof_is_uncertain_and_nothing_is_remembered` |
 | Lecture postérieure à l’appui | `screen_boat.py`, `_prove_place` | E `GuardTests.test_a_reading_older_than_the_press_proves_no_placement` |
 | Un seul appui ; absence prouvée distincte du doute | `screen_boat.py`, `_prove_place` | E `PlaceTests.test_a_press_without_any_effect_is_a_known_failure_never_repeated` |
@@ -295,6 +318,7 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 | Hauteur stable : nageur à côté | `boat.py`, `SeatWatch.step` | B `SeatTests.test_a_swimmer_next_to_the_boat_is_not_aboard` |
 | Lecture postérieure à l’appui ; lecture perdue | `boat.py`, `SeatWatch.step` | B `SeatTests.test_readings_before_the_end_of_the_press_or_lost_do_not_count` |
 | Lecture de référence présente et inchangée | `screen_boat.py`, `board` | E `GuardTests.test_the_reference_reading_must_be_there_and_unmoved` |
+| Dernière lecture complète : coque encore visée, bloc derrière elle permis (C9) | `screen_boat.py`, `board`, `_clickable` | E `GuardTests.test_the_hull_must_still_be_aimed_at_by_the_last_full_reading`, `EngineTests.test_a_block_that_forbids_a_click_presses_nothing` |
 | Bateau de la session, dimension, zone, portée, autre entité | `screen_boat.py`, `board`, `_find` | E `BoardTests.test_refusals_press_nothing` (un cas par motif) |
 | Bateau qui a dérivé cherché à un bloc | `screen_boat.py`, `_find` | E `BoardTests.test_a_boat_that_drifted_nearby_is_found_again` |
 | « Resté à sa place » exige de n’avoir jamais bougé | `boat.py`, `SeatWatch.unmoved` | E `BoardTests.test_a_player_pushed_elsewhere_is_uncertain` |
@@ -359,6 +383,8 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - En créatif, la quantité ne baisse pas : la pose reste incertaine.
 - La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
+- F3 désigne un bloc jusqu’à 20 blocs, plus loin que la portée d’un clic : un tonneau au fond d’une eau profonde fait refuser aussi. De même une dalle, une clôture ou une plante de berge derrière le bateau (`target_doubtful`). Se placer autrement suffit.
+- L’absence d’effet d’un clic sur le varech et l’herbe marine (`WATER_PLANTS`) est écrite de mémoire, à qualifier.
 - **Défaut de `leave_water` (A2) relevé par A5, traité par A8** (simulation seulement) : un nageur monté sur la colonne voisine de la berge visée est désormais reconnu (voir [A2](#a2--ce-qui-est-livré), « Sortie sur une autre colonne »).
 
 ## B1 : rapides, chutes, bulles et glace
@@ -760,7 +786,7 @@ Motifs des capacités internes, dans le champ `swim` ou `boat` :
 | --- | --- |
 | Nage | `unreadable`, `stale`, `out_of_zone`, `damage`, `low_health`, `health_unknown`, `low_air`, `air_unknown`, `head_under`, `not_surfaced` (sûreté) ; `off_course`, `heading_lost`, `end_missed`, `look_unaligned`, `path_blocked`, `drift`, `timeout` ; `exit_failed`, `lava_near`, `bank_hazard`, `bank_unproven` |
 | Plongée | refus de [A3](#a3--ce-qui-est-livré) ; `dive_timeout`, `dive_overrun`, `target_missed`, `off_column`, `modifiers_held` |
-| Bateau | `place_absent`, `place_unproven`, `water_unconfirmed`, `not_boarded`, `board_unproven`, `bank_too_far`, `no_known_bank`, `still_seated`, `on_boat`, `leave_unproven` |
+| Bateau | `target_unread`, `interactive_target`, `target_doubtful`, `place_absent`, `place_unproven`, `water_unconfirmed`, `not_boarded`, `board_unproven`, `bank_too_far`, `no_known_bank`, `still_seated`, `on_boat`, `leave_unproven` |
 | Navigation et reprise | `no_progress`, `heading_lost`, `height_changed`, `off_lane`, `fell_in_water`, `not_broken`, `item_missing`, `ambiguous_boat`, `boat_not_found`, `out_of_reach` |
 | Courant et chute (B1) | `current_too_strong`, `belt_unknown`, `fall_on_belt`, `hazard_on_path`, `pull_on_path`, `no_known_exit`, `not_a_fall`, `fall_too_high`, `ascent_unknown`, `no_side_exit`, `unseen_on_path`, `dive_too_long`, `left_column`, `path_blocked` |
 | Bulles (B1) | `pulled_down`, `no_pull`, `still_in_pull`, `no_calm_water`, `already_out`, `no_lift`, `lift_unknown`, `lift_unproven` |
@@ -814,7 +840,8 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `BoatLimits` : portée, rayon, délais, espacements, tolérances | supposées, `boat.py` | Chacune en eau calme, puis avec courant et sur serveur | A5 |
 | `SailLimits` : avance 7,2 blocs par seconde tenue, élan 0,45 s, rotation 200°/s, tolérances, marge 0,35 bloc | supposées, `sail.py` | Chacune en eau calme, puis avec courant et sur serveur | A6 |
 | Reprise : portée d’un coup 3 blocs, 20 coups, attente 0,05 s, ramassage 2 s | supposées, `sail.py` | Coups nécessaires à la main et avec un outil, distance de ramassage | A6 |
-| `Pace` : pose 6 s, embarquement 3 s, 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
+| `NAMED_BLOCK_SECONDS` | 0,2 s, `travel.py` ; comptée une fois à la pose et au coffre, deux fois à l’embarquement | Étalonnage et lecture réduite qui nomment le bloc visé avant un clic | C9 |
+| `Pace` : pose 6 s, embarquement 3 s (hors C9), 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
 | Bornes du bateau dans `Crossing` : 3 poses, 2 échecs, 6 reprises, 8 blocs de poursuite, 30 s de marge | supposées, `travel_run.py` | Dérive réelle d’un bateau quitté | A6 |
 | Autres `SwimLimits` : tronçon 12 blocs, avance restante 0,2 s, mesure de dérive 1 s, poussée de sortie 3 s, pose 1,5 s, 6 tronçons, maintien renouvelé par 30 s, marge de zone 0,3 | supposées, `swim.py` | Dérive après relâchement, durée d’une sortie réussie | A2 |
 | `DOUBT_SECONDS` ; `center_tolerance`, `swim_tries`, `miss_margin` | 2 s, `air_watch.py` ; 0,4 bloc, 3, 0,05 bloc, `dive.py` | Apparition des bulles, placement avant la descente | A3 |
@@ -893,6 +920,8 @@ La fermeture est la capacité `close` des coffres. Le transfert est le clic gard
 
 **Ouverture.** Un clic de `key.use` **accroupi**, depuis la terre. Debout, le même clic fait monter le joueur : ce cas est reconnu (`boarded_instead`). Le dépôt ne contient aucune mesure de ce geste : il vient de la mémoire du jeu, **à qualifier**. L’ouverture à bord, par `key.inventory`, n’est pas offerte.
 
+**Bloc derrière le bateau (corrigé en C9).** Avant ce clic, le bloc visé est nommé comme pour la pose, avec les mêmes refus : `target_unread`, `interactive_target`, `target_doubtful` ([A5](#a5--ce-qui-est-livré), « Bloc visé »). Un tonneau ou une porte n’étaient pas reconnus auparavant.
+
 **Preuve du coffre vide.** Casser un bateau répand son contenu. Il n’est frappé que si les 27 cases ont été lues vides :
 
 - il y a 20 s au plus (`PROOF_SECONDS`), âge contrôlé avant **chaque** coup ;
@@ -923,6 +952,7 @@ Tests dans `tests/test_screen_boat_chest.py`. Écrits pour échouer si la garde 
 | Autre action entre-temps : preuve oubliée | `screen_boat_chest.py`, `note_action` | `EngineTests.test_another_action_in_between_makes_the_proof_worthless` |
 | Ouverture sans effet : preuve oubliée | `screen_boat_chest.py`, `open_chest` | `OpenTests.test_a_press_without_effect_forgets_what_was_known` |
 | Bateau de la session, visé, mains vides, accroupissement maintenu, bloc visé sans menu | `screen_boat_chest.py`, `open_chest` | `OpenTests.test_refusals_press_nothing` (un cas par motif) |
+| Bloc derrière le bateau interactif, douteux ou non lu ; urgence ou focus pendant qu’il est nommé (C9) | `screen_boat_chest.py`, `open_chest` ; `screen_boat.py`, `_clickable` | `EngineTests.test_a_block_behind_the_boat_that_forbids_a_click_presses_nothing` |
 | Menu d’un autre coffre | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_the_menu_of_a_block_is_not_the_chest_of_the_boat` |
 | Joueur monté à bord reconnu | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_a_player_seated_instead_is_reported_aboard` |
 | Jour, mains vides | `boat_chest.py`, `plan_chest` | `EngineTests.test_the_chest_opens_by_day_with_empty_hands_only` |
@@ -1424,7 +1454,7 @@ Occupé, non lu, joueur dans l’eau, ouverture non offerte ou refusée : le bat
 
 ### Regards de C5 dans le choix du moyen
 
-`Pace.survey` compte les neuf regards de l’examen du bateau, à l’embarquement et à la reprise : 4,5 s en tout, avec `SURVEY_LOOK_SECONDS` = 0,25 s par regard. Le bateau coûte donc 26,5 s fixes au lieu des 22 s données en [A6](#a6--ce-qui-est-livré). Sur un lac droit, il l’emporte à partir d’une trentaine de cases de large, au lieu d’une vingtaine. Une fabrication d’une recette ajoute 7 s : le seuil passe à une cinquantaine de cases.
+`Pace.survey` compte les neuf regards de l’examen du bateau, à l’embarquement et à la reprise : 4,5 s en tout, avec `SURVEY_LOOK_SECONDS` = 0,25 s par regard. Le bateau coûte donc 26,5 s fixes au lieu des 22 s données en [A6](#a6--ce-qui-est-livré), et 27,1 s depuis C9, qui nomme le bloc visé avant la pose et l’embarquement (`NAMED_BLOCK_SECONDS`, environ deux cases de plus au seuil). Sur un lac droit, il l’emporte à partir d’une trentaine de cases de large, au lieu d’une vingtaine. Une fabrication d’une recette ajoute 7 s : le seuil passe à une cinquantaine de cases.
 
 **À mesurer en premier en jeu : `SURVEY_LOOK_SECONDS`.** 0,25 s est une estimation basse (lecture complète mesurée à 0,16 s, plus une petite rotation). À 0,8 s, estimation d’un regard de balayage, le seuil monterait à une soixantaine de cases et la fabrication ne servirait presque jamais.
 

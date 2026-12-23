@@ -99,9 +99,10 @@ class ScreenRider(ScreenBoater):
         state, point, center = self._occupant(show, eye, boat, entity)
         if self._told(state, center) is not None:
             return self
-        sight = show(point)
+        sight = self._show(start, named=True)(point)
         if sight.entity != entity:
             raise BoatRefused("other_entity", "l'animal n'est plus visé : aucun appui.")
+        self._clickable(sight)  # bloc derrière l'animal
         if sight.held != held:
             raise BoatRefused("held_changed", "l'objet tenu a changé pendant le regard.")
         self.boat = unverified(self.boat)  # dès l'appui, sa présence est à relire

@@ -73,6 +73,9 @@ SAIL_LEG = 16.0  # blocs d'un tronçon de navigation (``sail.SailLimits.max_dist
 # s par regard d'un examen de la place du passager (C5) : lecture complète (0,16 s mesurée) et rotation de quelques
 # degrés. Estimation basse, **à qualifier** : un regard de balayage, plus ample, est estimé à ``LOOK_SECONDS`` (0,8 s).
 SURVEY_LOOK_SECONDS = 0.25
+# s par lecture qui nomme le bloc visé avant un clic du bateau (C9) : étalonnage sur une trame entière (comparable à une
+# lecture complète, 0,16 s mesurée) et bande réduite (0,011 s mesurée). Leur somme avant un clic est **à qualifier**.
+NAMED_BLOCK_SECONDS = 0.2
 NO_ROUTE = "no_route: aucun itinéraire connu, à pied ni à la nage."
 
 
@@ -91,14 +94,14 @@ class Pace:
     leg: float = 3.0  # par tronçon de nage : tête sortie, dérive mesurée, arrêt
     doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
     unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
-    launch: float = 6.0  # tenir le bateau et le poser
-    board: float = 3.0
+    launch: float = 6.0 + NAMED_BLOCK_SECONDS  # tenir le bateau et le poser, bloc visé nommé (C9)
+    board: float = 3.0 + 2 * NAMED_BLOCK_SECONDS  # bloc visé nommé, puis une lecture complète de plus (C9)
     survey: float = SURVEY_LOOK_SECONDS * len(GRID)  # place du passager examinée (C5), à l'embarquement et à la reprise
     sail: float = 0.25  # par bloc, corrections de cap comprises ; jamais sous ``walk``, qui borne l'estimation
     sail_leg: float = 3.0  # par tronçon de navigation : cap trouvé, arrêt
     unboard: float = 5.0  # accostage et descente
     recover: float = 8.0  # casser le bateau et le reprendre
-    chest: float = 8.0  # ouvrir, lire et refermer le coffre du bateau avant de le reprendre (C6)
+    chest: float = 8.0 + NAMED_BLOCK_SECONDS  # ouvrir, lire et refermer le coffre avant la reprise (C6, C9)
     bench: float = 4.0  # viser, ouvrir, lire et refermer l'établi (C6)
     craft: float = 3.0  # par recette fabriquée (C6) ; lots mesurés : 1 à 2,4 s
 
