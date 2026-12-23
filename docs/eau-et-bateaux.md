@@ -600,7 +600,7 @@ Sur une glace **connue**, la marche est accroupie. L’avance est relâchée qua
 
 ### Gardes et tests de B3
 
-Tests : **L** = `tests/test_lava_travel.py`, **H** = `tests/test_hard_travel.py`, **M** = `tests/test_lava_engine.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+Tests : **L** = `tests/test_lava_travel.py`, **H** = `tests/test_hard_travel.py`, **M** = `tests/test_lava_engine.py`, **D** = `tests/test_travel_delegate.py` (but confié par `delegate`). Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
 
 | Garde | Fichier, fonction | Test |
 | --- | --- | --- |
@@ -628,6 +628,10 @@ Tests : **L** = `tests/test_lava_travel.py`, **H** = `tests/test_hard_travel.py`
 | Chute admise seulement | `travel.py`, `_Graph._fall` | H `FallTripTests` |
 | Colonne qui aspire évitée, quittée hors de la marge | `bubbles.py`, `known_pulls`, `calm_column` | H `BubbleTripTests`, `HardWaterTests.test_a_known_pull_under_the_player_is_left_first` |
 | Courant : un essai admis | `travel_run.py`, `Crossing._through_current` | H `HardWaterTests` |
+| Voisine jamais vue, en bateau | `sail.py`, `lane_refusal` | L `MarginTests.test_a_boat_keeps_away_from_a_neighbour_never_seen_beside_lava` |
+| Remontée par les bulles : seulement offerte, tête sous l’eau, hors de la marge | `travel_run.py`, `Crossing._hard_water` ; `dive.py`, `ascent_refusal` | H `HardWaterTests.test_a_head_under_water_rides_known_lifting_bubbles_only_if_offered`, `BubbleTripTests.test_no_rise_by_the_bubbles_in_the_margin_of_lava` |
+| Comptes rendus `boat` et `fire` rendus au but d’une sous-mission | `sub_missions.py`, `SubMissionMixin.goal_performer` | D `DelegatedTravelTests` |
+| Pas resté incertain, clos après la fuite | `screen_goals.py`, `ScreenGoalEnv.propose`, `reconcile` | D `DelegatedTravelTests.test_a_walk_cut_by_the_lava_is_closed_after_the_escape` |
 
 ### Limites de B3
 

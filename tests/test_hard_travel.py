@@ -14,6 +14,7 @@ from runtime.screen_control import InputAborted
 
 import test_screen_walk as walks
 from minecraftia.bubbles import calm_column, known_pulls
+from minecraftia.dive import ascent_refusal
 from minecraftia.footing import landing_refusal, slide_refusal
 from minecraftia.ice import stopping_distance
 from minecraftia.screen_walk import SNEAKING, swept_columns
@@ -22,7 +23,7 @@ from minecraftia.swim import center
 from minecraftia.terrain import TerrainMap
 from minecraftia.travel import plan_trip, walker_view
 from minecraftia.water_map import in_lava_margin
-from rapids_sim import MAGMA, RapidsWorld
+from rapids_sim import MAGMA, SOUL, RapidsWorld
 from screen_fixtures import FakeClock
 from test_lava_travel import LavaEnv, goal
 from test_travel import plan
@@ -149,8 +150,11 @@ class BubbleTripTests(unittest.TestCase):
                            **options).maps()
 
     def trip(self, maps):
+        """Premier tronçon vers la rive est. ``contains`` écarte les trois autres rives : sortir à l'ouest et faire le
+        tour à pied serait estimé aussi rapide que nager, et le trajet ne dirait plus rien de la colonne."""
         position = (102.5, 64.2, 100.5)
         name, to = plan_trip(*maps, position, (111, 65, 100), reach=0.0, wet=True,
+                             contains=lambda point: point[0] > 101 and 96 < point[2] < 105,
                              arrive=lambda point: point == (111.5, 65, 100.5)).action
         self.assertEqual(name, "swim_segment")
         return swept_columns(position, center(to))
@@ -174,6 +178,14 @@ class BubbleTripTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertFalse(in_lava_margin(terrain, fluids, [(second[0], y, second[1]) for y in range(60, 66)]))
 
+    def test_no_rise_by_the_bubbles_in_the_margin_of_lava(self):
+        """``ride_bubbles`` refuse sa colonne par ``ascent_refusal`` : une voisine jamais vue, contre la lave, suffit."""
+        terrain, fluids = self.maps(floors={self.COLUMN: SOUL})
+        self.assertIsNone(ascent_refusal(terrain, fluids, {self.COLUMN}, 60, 64))
+        fluids.observe((107, 62, 100), LAVA_ID, 2.0)
+        del fluids.cells[(106, 62, 100)]
+        self.assertEqual(ascent_refusal(terrain, fluids, {self.COLUMN}, 60, 64), "hazard_on_path")
+
 
 class HardWaterEnv(RiverEnv):
     offered = True
@@ -189,6 +201,10 @@ class HardWaterEnv(RiverEnv):
             self.log.append((name, args))
             self.position = (self.position[0], self.position[1], self.position[2] + 2.0)
             return self._done("clear", True)
+        if name == "ride_bubbles":
+            self.log.append((name, args))
+            self.position = (self.position[0], 64.2, self.position[2])
+            return self._done("lifted", True)
         return super().propose(name, args)
 
 
@@ -209,6 +225,17 @@ class HardWaterTests(unittest.TestCase):
         found = goal(env).run()
         self.assertEqual(found.status, "succeeded", found.evidence)
         self.assertNotIn("cross_current", env.names())
+
+    def test_a_head_under_water_rides_known_lifting_bubbles_only_if_offered(self):
+        for offered in (True, False):
+            with self.subTest(offered):
+                env = HardWaterEnv(river(104, 108), position=(105.5, 62.5, 100.5))
+                env.afloat, env.offered = True, offered
+                env.terrain.placed((105, 63, 100), SOUL, 2.0)
+                found = goal(env).run()
+                self.assertEqual(found.status, "succeeded", found.evidence)
+                self.assertEqual(env.names()[0] == "ride_bubbles", offered, env.log)
+                self.assertEqual("ride_bubbles" in env.names(), offered)
 
     def test_a_known_pull_under_the_player_is_left_first(self):
         env = HardWaterEnv(river(104, 108), position=(105.5, 64.2, 100.5))

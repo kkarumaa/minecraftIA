@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from minecraftia.goals import Outcome
 from minecraftia.lava_bridge import GAP, Bridge, column_kind, edge_refusal, item_refusal, overhangs
 from minecraftia.move_run import MoveRun, parse_move_goal
+from minecraftia.sail import lane_refusal
 from minecraftia.swim import line_refusal
 from minecraftia.travel import walker_view
 from minecraftia.travel_run import MAX_ESCAPES
@@ -140,6 +141,14 @@ class MarginTests(unittest.TestCase):
         env.fluids.observe((106, LEVEL, 102), LAVA_ID, 2.0)  # à deux cases de la ligne
         del env.fluids.cells[(106, LEVEL, 101)]
         self.assertEqual(line_refusal(env.terrain, env.fluids, afloat, (108, 100), LEVEL), "hazard_on_path")
+
+    def test_a_boat_keeps_away_from_a_neighbour_never_seen_beside_lava(self):
+        env = RiverEnv(river(104, 112))
+        lane = (106.5, 64.1, 100.5), (110.5, 100.5), LEVEL
+        self.assertIsNone(lane_refusal(env.terrain, env.fluids, *lane))
+        env.fluids.observe((108, LEVEL, 103), LAVA_ID, 2.0)  # à deux cases du bord du passage
+        del env.fluids.cells[(108, LEVEL, 102)]
+        self.assertEqual(lane_refusal(env.terrain, env.fluids, *lane), "hazard_on_path")
 
     def test_the_backend_without_swimming_keeps_the_margin_too(self):
         env = LavaEnv({(106, 100)}, stock="no_blocks")
