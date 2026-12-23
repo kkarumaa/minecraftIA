@@ -140,6 +140,37 @@ Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 b
 
 `tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
 
+## B1 : rapides, chutes, bulles et glace
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `rapids.py`, `bubbles.py` et `ice.py`, exécution dans `runtime/screen_rapids.py` (`ScreenRapids`, sous-classe de `ScreenDiver`). Six capacités **internes**, hors catalogue, qu’aucun but ni trajet n’appelle encore. Elles suivent le circuit de la nage : champ `swim`, preuve par une lecture distincte, réconciliation sans entrée.
+
+| Capacité | Admise si | Issue réussie |
+| --- | --- | --- |
+| `cross_current {to: [x, z]}` | Ligne vue ; tout ce que l’eau atteint à 3 cases de la ligne est vu, sans bord de chute, lave ni fond qui aspire ; berge connue près de l’arrivée | `crossed`, à `to` ou en biais à une colonne voisine de la même rive (`arrival`) |
+| `follow_fall {to: [x, y, z]}` | Colonne d’eau entièrement vue, 4 blocs de dénivelé au plus, un côté prouvé ouvert à l’air, berge connue à l’arrivée | `climbed` ou `descended` |
+| `leave_pull` | Le corps touche une colonne connue pour aspirer | `clear` : tête sortie, hors de la colonne |
+| `ride_bubbles` | Sable des âmes vu sous une eau entièrement vue, remontée libre | `lifted`, seulement si la poussée a aussi été mesurée |
+| `swim_under_ice {to: [x, z]}` | Trou de sortie connu, passage vu, aller **et** retour dans `max_dive_seconds` (environ 4 blocs avec 8 s) | `emerged` |
+| `leave_ice` | Joueur sous une glace connue ; trou connu à 6 blocs au plus, sinon permission `breaking` | `emerged` (`broken` : glace cassée) |
+
+- **Courant.** La carte ne le montre pas : la force n’est connue qu’une fois mesurée, tête sortie. Trop fort (`current_too_strong`), le joueur rejoint si possible l’eau d’une berge connue. C’est donc un arrêt après mesure, pas un refus avant entrée.
+- **Chute.** Tout arrêt sort par le côté ouvert, retombe dans le bassin, puis prouve la tête sortie.
+- **Poussée inattendue.** Pendant une nage ordinaire de ces capacités, une vitesse verticale que les touches n’expliquent pas arrête tout (`pulled_down`) et la colonne est quittée. `swim_segment` et `dive_to` n’ont pas cette surveillance. Un plafond non vu peut être pris pour une aspiration : l’effet est le même, sûr.
+- **Glace.** Sans trou connu, `swim_under_ice` est refusée ; ouvrir d’abord un trou depuis la berge avec `break_block`. `leave_ice` ne casse que la glace au-dessus du joueur, après relecture de son identifiant. `require_drop` (vrai par défaut) l’interdit : la glace ne donne rien. Pendant ce cassage, air bas et dégât n’arrêtent pas l’appui, car il n’existe pas d’autre sortie connue. À main nue sous l’eau, le cassage réel peut dépasser l’air disponible : **à mesurer avant tout usage**.
+- **Distance d’arrêt.** `ice.stopping_distance(vitesse, bloc)` est pure ; B3 la raccordera aux trajets à pied.
+- **Air.** Seuils d’A3 : air à 10 ou moins, inconnu ou lu plein après 2 s d’immersion, une seule lecture perdue, dégât ou échéance mettent fin au passage dans une chute ou sous la glace.
+
+| Garde | Test (`test_screen_rapids`, `test_rapids`) |
+| --- | --- |
+| Ligne, ceinture, sortie ; arrivée en biais ; courant trop fort | `CurrentTests`, `ArrivalTests` |
+| Hauteur, eau vue, côté ouvert, sortie ; air bas dans la chute | `FallTests` |
+| Fond connu, poussée mesurée, colonne évitée ou quittée | `BubbleTests` (les deux fichiers) |
+| Trou connu, retour compté, permission de cassage, bloc visé | `IceTests`, `StoppingTests` |
+| Urgence et focus : rien ne suit | `test_an_interruption_*` |
+| Internes, refus motivés, réconciliation | `EngineTests` |
+
+**À qualifier**, aucune valeur mesurée : `RapidsLimits`, `IceLimits`, `SLIPPERINESS`, `REACTION`, les bornes de `bubbles.py` (`SETTLE`, `WINDOW`, `EXPECTED`) et celles en tête de `screen_rapids.py`. Les poussées de `tests/rapids_sim.py` sont écrites de mémoire.
+
 ## Conception des tâches suivantes
 
 Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
