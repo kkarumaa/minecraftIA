@@ -193,7 +193,16 @@ Les tests sont dans `tests/test_screen_rapids.py`, sauf ceux marqués ◆, dans 
 | Glace cassée prouvée par la place du joueur, même après une coupure | `screen_rapids.py`, `rapids_proven` | `EngineTests.test_broken_ice_has_its_own_proof`, `EngineTests.test_a_cut_while_breaking_is_reconciled_by_the_place_of_the_player` |
 | Internes, hors catalogue | `engine.py`, `Engine.permits` | `EngineTests.test_they_are_internal_only` |
 
-**Coupures.** Arrêt d’urgence et focus perdu (un même test couvre les deux) : tout est relâché, plus aucune touche. Erreur imprévue : tout est relâché et l’issue reste `interrupted`. La chute et le passage sous la glace ont en plus une sortie de secours, tête prouvée hors de l’eau (`ScreenRapids._submerged`). Les autres s’en remettent à `ScreenSwimmer._hold`, qui dans cette version ne fait pas remonter après une erreur.
+**Coupures.** Arrêt d’urgence et focus perdu (un même test couvre les deux) : tout est relâché, plus aucune touche. Erreur imprévue : tout est relâché et l’issue reste `interrupted`. `follow_fall`, `swim_under_ice` et `leave_ice` ont leur propre sortie de secours, jouée une seule fois (`ScreenRapids._submerged`) : côté ouvert de la chute, trou connu, ou remontée seule si aucun trou n’existe. Les autres capacités s’en remettent à la remontée de `ScreenSwimmer._hold` (A4).
+
+| Garde de l’accord avec A4 | Fichier, fonction | Test |
+| --- | --- | --- |
+| Aucune remontée du parent avant la sortie de secours d’une chute | `screen_rapids.py`, `ScreenRapids._rise_after` et `_submerged` | `FallTests.test_the_swimmers_own_rise_never_precedes_the_way_out_of_the_fall` |
+| De même sous la glace | `screen_rapids.py`, `ScreenRapids._rise_after` et `leave_ice` | `IceTests.test_the_swimmers_own_rise_never_precedes_the_way_out_of_the_ice` |
+| Ailleurs, la remontée du parent a lieu | `screen_rapids.py`, `ScreenRapids._rise_after` | `BubbleTests.test_elsewhere_the_swimmers_own_rise_takes_place` |
+| Urgence ou focus perdu pendant la sortie d’une chute : rien ne suit | `screen_rapids.py`, `ScreenRapids._submerged` | `FallTests.test_an_interruption_on_the_way_out_of_the_fall` |
+| Sans cette remontée dans le parent : aucun effet, aucune erreur | `screen_rapids.py`, `ScreenRapids._rise_after` | `MergeTests.test_without_a_rise_in_the_parent_the_override_does_nothing` |
+| Options inconnues et `pitch_gain` transmis au parent | `screen_rapids.py`, `ScreenRapids.__init__` | `MergeTests.test_the_constructor_hands_unknown_options_and_the_pitch_to_the_swimmer` |
 
 | Capacité | Urgence et focus | Erreur imprévue |
 | --- | --- | --- |

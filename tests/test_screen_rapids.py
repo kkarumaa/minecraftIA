@@ -1,6 +1,7 @@
 """Eaux difficiles au backend écran et au moteur : DIF-01, DIF-02, DIF-03. **En simulation** : ``ScreenInputs`` réel,
 bureau simulé, eau de ``rapids_sim``, horloge simulée ; aucune fenêtre, aucune entrée réelle."""
 
+import contextlib
 import sys
 import unittest
 import unittest.mock
@@ -13,14 +14,22 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_control import INTERNAL_QUALIFIED, INVENTORY_NEUTRAL, InputAborted, ScreenControl
-from runtime.screen_rapids import RAPIDS_CAPABILITIES, ScreenRapids, break_refusal, ice_break_time, rapids_proven
+from runtime.screen_rapids import (
+    RAPIDS_CAPABILITIES,
+    RISE_AFTER,
+    ScreenRapids,
+    break_refusal,
+    ice_break_time,
+    rapids_proven,
+)
+from runtime.screen_swim import ScreenSwimmer
 
 import screen_fixtures as fx
 from minecraftia.block_break import parse_breaking
 from minecraftia.block_place import Held
 from minecraftia.break_timing import BreakTimes
 from minecraftia.engine import RULES, Engine
-from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
+from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
 from minecraftia.state import Uncertain
 from minecraftia.swim import SwimRefused
 from minecraftia.water_config import DEFAULT_WATER, WaterSettings
@@ -90,6 +99,53 @@ class RapidsCase(SwimCase):
         self.assertEqual((caught.exception.code, caught.exception.emitted), ("error", True))
         (self.surfaced if risen else self.ends)("interrupted", "error")
 
+    @contextlib.contextmanager
+    def merged(self):
+        """La nage d'A4 : après une erreur imprévue, ``ScreenSwimmer._hold`` commande lui-même une remontée. Doublure tant
+        que cette base ne l'a pas, sinon la vraie. Rend les étapes où cette remontée a réellement eu lieu."""
+        rises, hold = [], ScreenSwimmer._hold
+        real = getattr(ScreenSwimmer, "_rise_after", None)
+
+        def rise(swimmer, cause):
+            rises.append(swimmer.step_label)
+            if real is not None:
+                return real(swimmer, cause)
+            try:
+                swimmer.float_up()
+            except InputRefused:
+                pass
+            swimmer.status, swimmer.reason = "interrupted", cause
+
+        def rising_hold(swimmer, names, step, seconds, label):
+            try:
+                hold(swimmer, names, step, seconds, label)
+            except InputRefused as error:
+                if (swimmer.emitted and swimmer.cut is None and error.code in RISE_AFTER
+                        and label not in ("dive_to", "swim_rise")):
+                    swimmer._rise_after(error.code)
+                raise
+
+        with (unittest.mock.patch.object(ScreenSwimmer, "_rise_after", rise, create=True),
+              unittest.mock.patch.object(ScreenSwimmer, "_hold", hold if real is not None else rising_hold)):
+            yield rises
+
+    def at_step(self, label):
+        """Vrai pendant le maintien ``label`` d'une étape qui a sa propre sortie de secours."""
+        return lambda world: self.current.own_rescue and self.current.step_label == label
+
+    def rescued(self, name, calls, condition, request, *, risen=True):
+        """Erreur imprévue avec la nage d'A4 : aucune remontée du parent, ``name`` appelée ``calls`` fois en tout."""
+        rescue = unittest.mock.patch.object(self.current, name, wraps=getattr(self.current, name))
+        with self.merged() as rises, rescue as spy:
+            self.fails(condition, request, risen=risen)
+        self.assertEqual((rises, spy.call_count), ([], calls))
+
+    def raised(self, condition, request):
+        """Erreur imprévue avec la nage d'A4, hors de ces étapes : une remontée du parent, tête sortie."""
+        with self.merged() as rises:
+            self.fails(condition, request, risen=True)
+        self.assertEqual(len(rises), 1)
+
     def alarms(self, start, condition, request, after):
         """Air non lu, dégât, lecture perdue : la demande s'arrête avec ce motif, tête ressortie ; ``after`` : suite."""
         def blind(world):
@@ -120,6 +176,34 @@ class RapidsCase(SwimCase):
                 self.ends("interrupted", code)
                 self.assertEqual([entry for entry in self.keys if entry[0] > times[0] and entry[2]], [])
                 self.assertLess(self.clock() - times[0], 0.1)
+
+
+class MergeTests(RapidsCase):
+    """Accord avec la nage d'A4 : options du constructeur transmises, une seule sortie après une erreur imprévue."""
+
+    def test_the_constructor_hands_unknown_options_and_the_pitch_to_the_swimmer(self):
+        self.build({(101, 100), (102, 100)}, (101.5, 64.2, 100.5))
+        seen, real = {}, ScreenSwimmer.__init__
+
+        def init(swimmer, *args, pitch_gain=None, first_bank=None, **options):
+            seen.update(pitch_gain=pitch_gain, first_bank=first_bank)
+            real(swimmer, *args, **options)
+
+        def pitch():
+            return 0.15
+        with unittest.mock.patch.object(ScreenSwimmer, "__init__", init):
+            swimmer = ScreenRapids(
+                self.inputs, self.world, self.profile, self.terrain, self.fluids, zone_ok=lambda position: True,
+                gain=lambda: 0.15, look_limits=DEFAULT_LIMITS, pitch_gain=pitch, first_bank="berge")
+        self.assertEqual((seen, swimmer.pitch_gain), ({"pitch_gain": pitch, "first_bank": "berge"}, pitch))
+
+    def test_without_a_rise_in_the_parent_the_override_does_nothing(self):
+        self.build({(101, 100), (102, 100)}, (101.5, 64.2, 100.5))
+        with unittest.mock.patch.object(ScreenSwimmer, "_rise_after", lambda swimmer, cause: None, create=True):
+            self.current._rise_after("error")
+        if not hasattr(ScreenSwimmer, "_rise_after"):
+            self.current._rise_after("error")
+        self.assertEqual(self.keys, [])
 
 
 class CurrentTests(RapidsCase):
@@ -221,6 +305,23 @@ class FallTests(RapidsCase):
                    lambda swimmer: swimmer.fall(self.UP), risen=True)
         self.assertLess(self.world.position[0], 106)
 
+    def test_the_swimmers_own_rise_never_precedes_the_way_out_of_the_fall(self):
+        def inside(world):
+            return world.position[1] > 65.3 and world.column() == (106, 100)
+        for start, to, condition, calls in ((self.LOW, self.UP, inside, 1),
+                                            (self.HIGH, self.DOWN, self.at_step("follow_fall"), 1),
+                                            (self.HIGH, self.DOWN, self.at_step("leave_fall"), 2)):
+            with self.subTest(to=to, calls=calls):
+                self.start(start)
+                self.rescued("_leave_fall", calls, condition, lambda swimmer, to=to: swimmer.fall(to))
+                self.assertLess(self.world.position[0], 106)
+
+    def test_an_interruption_on_the_way_out_of_the_fall(self):
+        with self.merged() as rises:
+            self.cut(self.at_step("leave_fall"), lambda swimmer: swimmer.fall(self.DOWN),
+                     lambda: self.start(self.HIGH))
+        self.assertEqual(rises, [])
+
     def test_every_alarm_in_the_fall_leaves_it_by_the_open_side(self):
         self.alarms(self.start, lambda world: world.position[1] > 65.3 and world.column() == (106, 100),
                     lambda swimmer: swimmer.fall(self.UP), lambda: self.assertLess(self.world.position[0], 106))
@@ -321,6 +422,14 @@ class BubbleTests(RapidsCase):
         self.start(SOUL, 59.2)
         self.fails(lambda world: world.position[1] > 60.5, lambda swimmer: swimmer.ride())
 
+    def test_elsewhere_the_swimmers_own_rise_takes_place(self):
+        self.start(y=62.5)
+        self.raised(lambda world: "forward" in world.keys, lambda swimmer: swimmer.leave_pull())
+        self.start(SOUL, 59.2)
+        self.raised(lambda world: world.position[1] > 60.5, lambda swimmer: swimmer.ride())
+        self.start(STONE)
+        self.raised(lambda world: "forward" in world.keys, lambda swimmer: swimmer.cross((109, 100)))
+
     def test_without_calm_water_the_player_only_rises(self):
         water = block(range(101, 110), range(96, 105))
         self.build(water, (105.5, 62.8, 100.5), depth=6, floors=dict.fromkeys(water, MAGMA)).leave_pull()
@@ -398,6 +507,20 @@ class IceTests(RapidsCase):
         self.start()
         self.fails(lambda world: world.position[0] > 103.2, lambda swimmer: swimmer.under((105, 100)), risen=True)
         self.assertIn(self.world.column(), self.HOLES)
+
+    def test_the_swimmers_own_rise_never_precedes_the_way_out_of_the_ice(self):
+        self.start()
+        self.rescued("_to_hole", 1, lambda world: world.position[0] > 103.2,
+                     lambda swimmer: swimmer.under((105, 100)))
+        self.assertIn(self.world.column(), self.HOLES)
+        self.start(self.UNDER)
+        self.rescued("_to_hole", 2, self.at_step("swim_aim"), lambda swimmer: swimmer.leave_ice())
+        self.assertEqual(self.world.column(), (105, 100))
+        for label in ("ice_aim", "leave_ice"):
+            with self.subTest(label):
+                self.start(self.UNDER, holes=(), may_break=lambda *found: None)
+                self.rescued("float_up", 1, self.at_step(label), lambda swimmer: swimmer.leave_ice(), risen=False)
+                self.assertLessEqual(len(self.pressed("attack")), 1)
 
     def test_every_alarm_under_the_ice_goes_to_a_hole(self):
         self.alarms(self.start, lambda world: world.position[0] > 103.2, lambda swimmer: swimmer.under((105, 100)),

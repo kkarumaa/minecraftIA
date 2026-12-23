@@ -10,12 +10,14 @@ Pendant une nage ordinaire, chaque lecture sous l'eau passe aussi par ``PushMete
 demande et la colonne est quittée aussitôt.
 """
 
+import inspect
 import math
 import time
 from functools import partial
 
-from runtime.screen_dive import RISE_AFTER, SNEAK, ScreenDiver
-from runtime.screen_swim import JUMP, SWIM, run_swim, swim_proven
+from runtime import screen_dive, screen_swim
+from runtime.screen_dive import SNEAK, ScreenDiver
+from runtime.screen_swim import JUMP, SWIM, ScreenSwimmer, run_swim, swim_proven
 
 from minecraftia.air_watch import AirWatch
 from minecraftia.block_break import permits
@@ -65,6 +67,10 @@ from minecraftia.terrain import PLAYER_HEIGHT
 RAPIDS_CAPABILITIES = ("cross_current", "follow_fall", "leave_pull", "ride_bubbles", "swim_under_ice", "leave_ice")
 ICE_BREAKERS = frozenset({"swim_under_ice", "leave_ice"})  # peuvent casser de la glace : l'inventaire peut changer
 BELOW = "below"  # arrêté sous la glace à casser
+# Interruptions qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : définies par la nage ou la plongée.
+RISE_AFTER = getattr(screen_swim, "RISE_AFTER", None) or screen_dive.RISE_AFTER
+# Maintiens d'une étape de ``_submerged`` : une erreur y mène à la sortie de secours de l'étape, jamais à un saut.
+OWN_RESCUE = frozenset({"follow_fall", "leave_fall", "swim_under_ice", "ice_aim", "leave_ice", "swim_aim", "swim_rise"})
 # Constantes supposées, **à qualifier** en jeu.
 TURN_TOLERANCE = 5.0  # degrés : cap d'un déplacement court sous l'eau
 TURN_SECONDS = 2.0  # s au plus pour s'orienter sous l'eau
@@ -86,7 +92,10 @@ class ScreenRapids(ScreenDiver):
     def __init__(self, *args, rapids_limits=DEFAULT_RAPIDS_LIMITS, ice_limits=DEFAULT_ICE_LIMITS,
                  may_break=lambda cell, block: "breaking_not_permitted", break_time=lambda block: None,
                  identify=lambda: None, pitch_gain=None, **options):
+        if "pitch_gain" in inspect.signature(ScreenSwimmer.__init__).parameters:
+            options["pitch_gain"] = pitch_gain  # la nage s'en sert aussi, dès qu'elle l'accepte
         super().__init__(*args, **options)
+        self.own_rescue, self.step_label = False, None
         self.rapids_limits, self.ice_limits = rapids_limits, ice_limits
         self.may_break, self.identify, self.pitch_gain = may_break, identify, pitch_gain
         self.break_time = break_time  # ``bloc`` -> durée de cassage sous l'eau (s), ou ``None`` : inconnue
@@ -103,7 +112,19 @@ class ScreenRapids(ScreenDiver):
 
     # -- aspiration reconnue pendant toute nage ordinaire --------------------------------------------------------------
 
+    def _rise_after(self, cause):
+        """Remontée que ``ScreenSwimmer._hold`` commande après une erreur imprévue. Sans effet dans une étape de
+        ``_submerged``, qui a sa propre sortie de secours : sauter ferait remonter la chute ou plaquerait le joueur sous
+        la glace. Sinon, celle du parent, s'il en a une."""
+        if self.own_rescue and self.step_label in OWN_RESCUE:
+            return
+        self.watching = False  # la remontée ne doit pas remplacer l'erreur par une aspiration reconnue
+        rise = getattr(super(), "_rise_after", None)
+        if rise is not None:
+            rise(cause)
+
     def _hold(self, names, step, seconds, label):
+        self.step_label = label
         if not self.watching:
             return super()._hold(names, step, seconds, label)
         meter, state = PushMeter(), {"keys": frozenset(names), "pulled": False}
@@ -256,7 +277,7 @@ class ScreenRapids(ScreenDiver):
                 self.arrival = column_of(self.final.position)
                 return self._done("climbed", REACHED)
             return self._done("stopped", "end_missed" if state["done"] == HEAD_OUT else state["done"])
-        surfaced = out()
+        surfaced = self._submerged(out, out)
         if state["why"] != REACHED:
             return self._done("stopped", state["why"])
         if surfaced != HEAD_OUT or self.level != plan.low:
@@ -467,7 +488,7 @@ class ScreenRapids(ScreenDiver):
         why = state["why"]
         proven = why == HEAD_OUT and self.final is not None and column_of(self.final.position) == column
         if not proven:
-            rescue()
+            self._submerged(rescue, rescue)
         self.dive_seconds = (self.final.at if self.final is not None else self.clock()) - began
         self.overrun = self.dive_seconds > self.water.max_dive_seconds
         if proven and not self.overrun:
@@ -493,7 +514,11 @@ class ScreenRapids(ScreenDiver):
             raise SwimRefused("out_of_zone", "la sortie de la glace est hors de la zone autorisée.")
         if kind == "break" and self.pitch_gain is None:
             raise SwimRefused("unknown_mouse_settings", "tangage de la souris inconnu.")
-        why = self._to_hole(to) if kind == "hole" else self._break_ice(to)
+        # Secours après une erreur imprévue : le trou, sinon une remontée seule (jamais un second appui sur la glace).
+        if kind == "hole":
+            why = self._submerged(lambda: self._to_hole(to), lambda: self._to_hole(to))
+        else:
+            why = self._submerged(lambda: self._break_ice(to), lambda: self.float_up())
         if why == HEAD_OUT:
             self.arrival = column_of(self.final.position)
             return self._done("emerged", "emerged")
@@ -648,8 +673,9 @@ class ScreenRapids(ScreenDiver):
         """``request`` : maintiens sous l'eau. Erreur imprévue : tout est relâché, ``rescue`` ramène la tête à l'air,
         l'issue reste incertaine. Arrêt d'urgence, focus perdu, envoi en échec : rien ne suit."""
         self.head_out = self.final = None
+        self.own_rescue = True
         try:
-            request()
+            return request()
         except InputRefused:
             cause = self.reason
             if cause in RISE_AFTER:
@@ -657,6 +683,8 @@ class ScreenRapids(ScreenDiver):
                 rescue()
                 self.status, self.reason = "interrupted", cause
             raise
+        finally:
+            self.own_rescue = False
 
     def _released(self, request):
         """``request`` après une descente : ``key.sneak`` juste relâchée peut se lire encore tenue. Mêmes essais gardés
