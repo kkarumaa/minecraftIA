@@ -841,13 +841,10 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
         return plan_dive_to(config, reading, args["to"])
-<<<<<<< 6ebebfb78c48c3e1dca2c66b73074542bc8c1af0
     if name == "look_afloat":
         return plan_look_afloat(reading, args["targets"])
-=======
     if name in RAPIDS_ACTIONS:
         return plan_rapids(config, reading, name, args.get("to"))
->>>>>>> 85ff911f1f9f21ded3707116d7219dd6046cb607
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name == "walk_segment":

@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 6ebebfb78c48c3e1dca2c66b73074542bc8c1af0
 ## 2026-12-23 — Eau et bateaux, tâche A4 : `move_to` et trajets à la nage
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
@@ -32,7 +31,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Un dégât dans l'eau est rendu `hazard` ; une lecture perdue garde `observation_unavailable`. Mise au sec de 60 s au moins, même après la fin du temps du but. `place_blocks` s'approche d'une cible hors de portée, seulement si les fluides sont lus.
 - **Non terminé / blocages** — A5 à A7. Durées de trajet, bornes et distances de visée à qualifier. Une berge en herbe dont la ligne de fluide sort de l'écran n'est jamais confirmée : elle est essayée, si une berge de retour reste accessible.
 - **Passation** — À mesurer d'abord en jeu : la ligne de fluide en visant une berge en herbe, puis la durée réelle d'une entrée, d'un tronçon et d'une sortie.
-=======
+
 ## 2026-12-23 — Eaux difficiles, tâche B1 : courant, chutes, bulles et glace
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
@@ -43,7 +42,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — S'engager sous la glace en comptant la casser exige la permission, une durée de cassage apprise avec l'objet tenu, et que le tout tienne dans `water.max_dive_seconds`. Durée inconnue : refus.
 - **Non terminé / blocages** — Aucune constante mesurée ; aucun but ne les appelle.
 - **Passation** — À mesurer d'abord en jeu : cassage de la glace sous l'eau, poussée des bulles et d'une eau qui tombe.
->>>>>>> 85ff911f1f9f21ded3707116d7219dd6046cb607
 
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 

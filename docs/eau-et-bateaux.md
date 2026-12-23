@@ -140,7 +140,6 @@ Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 b
 
 `tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
 
-<<<<<<< 6ebebfb78c48c3e1dca2c66b73074542bc8c1af0
 ## A4 : ce qui est livré
 
 Partiel : simulation seulement. Choix du trajet dans `src/minecraftia/travel.py` (pur), pas dans l'eau et mise au sec dans `src/minecraftia/travel_run.py` (`Crossing`), but `move_to` dans `src/minecraftia/move_run.py`.
@@ -227,7 +226,7 @@ Le test cité échoue sans la garde. Fichiers de code dans `src/minecraftia/`, s
 | Marche non exécutée par la session : jamais supposée | `travel.py` : `_Graph.neighbours` ; `screen_goals.py` : `can_walk` | `test_travel.py` : `test_without_walking_no_trip_counts_on_a_side_bank` ; `test_travel_dive.py` : `test_an_unseen_bank_is_found_from_the_surface` |
 | Durée la plus courte, réponse déterministe | `travel.py` : `_Graph.search` | `test_travel.py` : `test_the_estimated_time_decides_and_is_deterministic` |
 | Eau vue jamais marchée | `travel.py` : `DryTerrain.classify` | `test_move_to_goal.py` : `test_a_short_crossing` (le simulateur refuse toute marche dans l'eau) |
-=======
+
 ## B1 : rapides, chutes, bulles et glace
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `rapids.py`, `bubbles.py` et `ice.py`, exécution dans `runtime/screen_rapids.py` (`ScreenRapids`, sous-classe de `ScreenDiver`). Six capacités **internes**, hors catalogue, qu’aucun but ni trajet n’appelle encore. Elles suivent le circuit de la nage : champ `swim`, preuve par une lecture distincte, réconciliation sans entrée.
@@ -302,7 +301,6 @@ Les tests sont dans `tests/test_screen_rapids.py`, sauf ceux marqués ◆, dans 
 | `leave_ice` | `IceTests.test_an_interruption_while_breaking` | `IceTests.test_an_error_while_breaking_releases_everything` |
 
 **À qualifier**, aucune valeur mesurée : `RapidsLimits`, `IceLimits`, `SLIPPERINESS`, `REACTION`, les bornes de `bubbles.py` (`SETTLE`, `WINDOW`, `EXPECTED`) et celles en tête de `screen_rapids.py`. Les poussées de `tests/rapids_sim.py` sont écrites de mémoire.
->>>>>>> 85ff911f1f9f21ded3707116d7219dd6046cb607
 
 ## Conception des tâches suivantes
 
