@@ -51,11 +51,8 @@ from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reop
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
 from runtime.screen_rapids import ICE_BREAKERS, RAPIDS_CAPABILITIES, rapids_proven, run_rapids
-=======
 from runtime.screen_sail import SAIL_CAPABILITIES, run_sail, sail_proven
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
 from runtime.screen_source import DesktopApi
 from runtime.screen_survey import survey
 from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
@@ -264,14 +261,10 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
                       "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
                       "pillar_up", "pillar_down", *SWIM_CAPABILITIES,  # nage (A2) : simulation seulement
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
-                      *BOAT_CAPABILITIES)  # bateau (A5) : simulation seulement
+                      *BOAT_CAPABILITIES, *SAIL_CAPABILITIES)  # bateau (A5, A6) : simulation seulement
 # Eaux difficiles (docs/eau-et-bateaux.md, B1) : simulation seulement ; offertes et prouvées comme la nage.
 INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
 WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES
-=======
-                      *BOAT_CAPABILITIES, *SAIL_CAPABILITIES)  # bateau (A5, A6) : simulation seulement
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -1227,14 +1220,10 @@ class ScreenControl:
         self.last_swim = self.swim_final = None
         # Bateau (A5) : bateau posé et prouvé par la session, dernière demande et son compte rendu.
         self.boat = self.boater = self.last_boat = None
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
-        self.boat_limits = DEFAULT_BOAT_LIMITS
+        self.boat_limits, self.sail_limits = DEFAULT_BOAT_LIMITS, DEFAULT_SAIL_LIMITS
         # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
         # cartes à la dernière réaction sans issue.
         self.fire_memory, self.last_fire, self.fire_final, self.fire_given_up = FireMemory(), None, None, None
-=======
-        self.boat_limits, self.sail_limits = DEFAULT_BOAT_LIMITS, DEFAULT_SAIL_LIMITS
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
@@ -1350,13 +1339,9 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
-                          else self._swim_offered() if name in WATER_CAPABILITIES + BOAT_CAPABILITIES
-                          else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
-=======
                           else self._swim_offered()
-                          if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
+                          if name in WATER_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
+                          else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1922,13 +1907,8 @@ class ScreenControl:
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
         if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
-                    *BOAT_CAPABILITIES):
-=======
-        if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *SWIM_CAPABILITIES,
                     *BOAT_CAPABILITIES, *SAIL_CAPABILITIES):
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -2059,13 +2039,11 @@ class ScreenControl:
         if action.label in BOAT_CAPABILITIES:
             boat_proven(self, action, after)
             return
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
-        if action.label in FIRE_CAPABILITIES:
-            fire_proven(self, after)
-=======
         if action.label in SAIL_CAPABILITIES:
             sail_proven(self, action, after)
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
+            return
+        if action.label in FIRE_CAPABILITIES:
+            fire_proven(self, after)
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk

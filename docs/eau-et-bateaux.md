@@ -363,7 +363,6 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
 - **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
 
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
 ## B1 : rapides, chutes, bulles et glace
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `rapids.py`, `bubbles.py` et `ice.py`, exécution dans `runtime/screen_rapids.py` (`ScreenRapids`, sous-classe de `ScreenDiver`). Six capacités **internes**, hors catalogue, qu’aucun but ni trajet n’appelle encore. Elles suivent le circuit de la nage : champ `swim`, preuve par une lecture distincte, réconciliation sans entrée.
@@ -555,7 +554,7 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 - `tests/lava_sim.py` suit le jeu vanilla **de mémoire** : il éprouve les règles, il ne mesure rien.
 
 **À qualifier** : `LAVA_MARGIN`, `DOUBT_MARGIN`, hauteurs des fluides, `BURN_SECONDS`, toutes les bornes de `FireLimits` (vitesses, glissades, délais) et `FIRE_SPAN`.
-=======
+
 ## A6 : ce qui est livré
 
 Partiel : simulation seulement. Décisions pures dans `src/minecraftia/sail.py`, exécution dans `runtime/screen_sail.py` (`ScreenSailer`, sur le circuit de `ScreenBoater`), choix du moyen dans `travel.py`, enchaînement dans `travel_run.py`. Les deux capacités sont **internes**.
@@ -602,7 +601,6 @@ Tests : **S** = `tests/test_screen_sail.py`, **T** = `tests/test_travel_boat.py`
 - Un bateau que le jeu tourne avec le regard du joueur n’est pas simulé.
 - Après trois échecs à bord, le but s’arrête (`drift`) avec le joueur assis : `in_boat` vaut `true`.
 - Un joueur assis au démarrage dans un bateau inconnu de la session n’est pas reconnu comme tel : aucun trajet, aucune entrée.
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
 
 ## Conception des tâches suivantes
 

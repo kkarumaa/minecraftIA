@@ -948,13 +948,9 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
-<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
     if name in FIRE_ACTIONS:
         return plan_fire(config, state)
-    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} or name == "leave_boat" else reading)
-=======
     check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} | BOAT_MOVING else reading)
->>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
