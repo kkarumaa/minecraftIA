@@ -49,6 +49,7 @@ from .goals import (
 from .harvest import HarvestGoal
 from .harvest_run import announce_harvest, runner
 from .memory import SUB_MISSION_FINAL, SUB_MISSION_STATES
+from .move_run import MoveGoal, MoveRun, announce_move
 from .place_plan import PlaceBlocksGoal, PlacePlanRun, announce_place, placed_from_record
 from .smelting import job_snapshot
 from .state import GoalRefused, SubMissionActive, Uncertain
@@ -222,6 +223,12 @@ class SubMissionMixin:
             run = FindRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS,
                           max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, MoveGoal):  # trajet (docs/eau-et-bateaux.md, A4) : ni recettes, ni choix, ni heure
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_move(parsed)
+            run = MoveRun(parsed, env, max_actions=announce["actions_bound"],
+                          max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         snapshot = remaining_cook = None
         if isinstance(parsed, SmeltGoal) and parsed.resume is not None:
             snapshot = self.resume_snapshot(parsed.resume)
@@ -284,6 +291,8 @@ class SubMissionMixin:
                                       session_id=latest.session_id if latest is not None else "unobserved",
                                       progress=json.loads(json.dumps(self.progress_record(active), default=str)))
         self.active = active
+        if hasattr(env, "reconciler"):
+            env.reconciler = self.reconcile_goal_step
         return {"request_id": request_id, "mission_id": mission_id, "status": "in_progress", "kind": "goal",
                 "phase": run.phase, **announce, "remaining_seconds": announce["deadline_seconds"],
                 "observations": "refused_until_deadline_or_return"}
@@ -362,12 +371,19 @@ class SubMissionMixin:
         step = {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
                 "reason": result.get("reason", ""), "code": result.get("code", "")}
         # Champs additifs du moteur s'ils existent : pose, refus structuré de la barre, cassage (``harvest``).
-        for key in ("place", "hotbar", "break"):
+        for key in ("place", "hotbar", "break", "swim"):
             if isinstance(result.get(key), dict):
                 step[key] = result[key]
         if isinstance(result.get("detail_code"), str):  # motif précis d'un refus du moteur (ajout)
             step["detail_code"] = result["detail_code"]
         return step
+
+    def reconcile_goal_step(self):
+        """Réconcilie le dernier pas du but par sa requête durable (``request_reconcile``) : une relecture, aucune
+        entrée. Sert à remettre au sec un joueur dont le dernier pas de nage est resté incertain."""
+        record = self.request_reconcile(self.active.step_ids[-1])
+        result = record.get("result") or {}
+        return {**result, "status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused")}
 
     def run_sub_mission_step(self):
         """Un pas borné de la sous-mission (appelé par la boucle à un seul fil, entre deux requêtes). F8, fichier
@@ -443,6 +459,8 @@ class SubMissionMixin:
         active = self.active
         if active is not None and active.request_id == request_id:
             stopped = self.emergency_stop or self.check_stop(active, quiet=True) is not None
+            if not stopped:  # joueur dans l'eau : une demande de sortie d'abord (sans effet pour les autres buts)
+                active.run.reach_shore()
             report = active.run.abort("cancelled", close_menu=not stopped, cancelled_at_step_boundary=True)
             return self.finish_sub_mission(active, report)
         record = self.memory.get(*self.scope, request_id)

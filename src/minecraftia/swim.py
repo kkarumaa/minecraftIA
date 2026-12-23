@@ -70,6 +70,9 @@ class SwimLimits:
     max_turns: int = 8  # mouvements de souris pour s'orienter dans l'eau
     max_turn: float = 60.0  # degrés par mouvement
     look_settle: float = 0.05  # s entre un mouvement et la lecture qui le juge
+    look_tolerance: float = 1.5  # degrés : observation depuis la surface, où les yeux montent et descendent
+    look_turns: int = 4  # mouvements au plus par case regardée
+    look_seconds: float = 40.0  # durée d'une observation
     settle: float = 0.4  # s entre l'arrêt des touches de déplacement et la lecture de preuve
     rise_seconds: float = 4.0  # borne de la remontée
     afloat_seconds: float = 20.0  # maintien après une sortie manquée si l'appelant n'a pas dit le temps qui reste
@@ -102,6 +105,7 @@ class SwimReading:
     yaw: float | None = None
     health: int | None = None
     air: int | None = None
+    pitch: float | None = None  # utile à la seule observation depuis la surface
 
     @property
     def usable(self):
@@ -259,6 +263,27 @@ def known_banks(terrain, fluids, position, level, entries=(), avoid=()):
     shores = [Shore(bank.water, bank.feet) for bank in find_banks(terrain, fluids)
               if bank.confirmed and bank.water[1] == level]
     shores += [shore for shore in entries if shore.water[1] == level and entry_open(terrain, fluids, shore)]
+    return _reachable(terrain, fluids, position, level, shores, avoid)
+
+
+def exit_banks(terrain, fluids, position, level, entries=(), first=None):
+    """Berges à essayer pour sortir. À hauteur égale, après celles de ``known_banks``, viennent celles dont le **seul**
+    doute est la case des pieds (herbe dont les étiquettes repoussent la ligne de fluide hors de l'écran) : à essayer
+    seulement, la sortie se prouve par le joueur posé. Aucune sans une berge sûre ou une case d'entrée encore
+    accessible, qui reste la seule berge de retour. ``first`` : colonne à essayer avant les autres."""
+    sure = known_banks(terrain, fluids, position, level, entries)
+    if not sure:
+        return ()
+    doubtful = [Shore(bank.water, bank.feet, "doubtful") for bank in find_banks(terrain, fluids)
+                if not bank.confirmed and bank.water[1] == level]
+    taken = {shore.column for shore in sure}
+    shores = [*sure, *(shore for shore in _reachable(terrain, fluids, position, level, doubtful, ())
+                       if shore.column not in taken)]
+    return tuple(sorted(shores, key=lambda shore: (  # tri stable : l'ordre de ``known_banks`` est gardé
+        shore.column != first, abs(shore.feet[1] - level - 1), shore.source == "doubtful")))
+
+
+def _reachable(terrain, fluids, position, level, shores, avoid):
     start = nearest_water(terrain, fluids, position, level)
     found = {}
     for shore in shores:
@@ -295,6 +320,31 @@ def locate(terrain, fluids, position, still, entries=()):
             and is_ground(ground.block) and fluids.state((x, feet, z)) == DRY):
         return False, None
     return None, None
+
+
+def off_water(fluids, level, position):
+    """La lecture montre-t-elle le joueur hors de l'eau, dans une colonne qui n'est pas de l'eau vue ? Au-dessus de la
+    surface, ou dans une case prouvée sèche. Ce n'est pas une preuve de terre ferme : ``locate`` la donne."""
+    x, z = column_of(position)
+    return fluids.state((x, level, z)) != WATER and (
+        position[1] > level + SURFACE or fluids.state((x, math.floor(position[1]), z)) == DRY)
+
+
+def ground_hazard(terrain, fluids, position):
+    """Danger connu là où le joueur est posé : ``lava_near``, ``bank_hazard`` ou ``None``. Mêmes règles que les berges
+    (``water_map.judge_bank``)."""
+    x, z = column_of(position)
+    feet = math.floor(position[1] + 0.05)
+    if near_lava(fluids, (x, feet, z)) or near_lava(fluids, (x, feet - 1, z)):
+        return "lava_near"
+    return "bank_hazard" if terrain.classify((x, feet, z)) == "hazard" else None
+
+
+def rests(seen, reading, limits=DEFAULT_SWIM_LIMITS):
+    """Ajoute une lecture à ``seen`` (vidée dès que le joueur bouge) ; vrai après ``land_still`` s au même endroit."""
+    seen[:] = [entry for entry in seen if math.dist(entry[1], reading.position) <= 0.02]
+    seen.append((reading.at, reading.position))
+    return reading.at - seen[0][0] >= limits.land_still
 
 
 # -- dérive -----------------------------------------------------------------------------------------------------------
@@ -445,11 +495,21 @@ class SwimMonitor:
 
 class ExitMonitor:
     """Sortie vers ``shore`` : poussée (``push``) jusqu'à la hauteur et dans la colonne attendues, puis, toutes touches
-    relâchées, joueur **posé** (``land``)."""
+    relâchées, joueur **posé** (``land``). ``stray`` : joueur lu hors de l'eau sur une **autre** colonne ; ``land`` rend
+    alors ``aside`` une fois le joueur immobile, et l'appelant juge où il est. ``fluids`` : carte des fluides, sans
+    laquelle aucune autre colonne n'est reconnue."""
 
-    def __init__(self, shore, started_at, limits=DEFAULT_SWIM_LIMITS):
-        self.shore, self.started_at, self.limits = shore, started_at, limits
-        self.released_at, self.landed, self.over = None, [], False
+    def __init__(self, shore, started_at, limits=DEFAULT_SWIM_LIMITS, fluids=None):
+        self.shore, self.started_at, self.limits, self.fluids = shore, started_at, limits, fluids
+        self.released_at, self.landed, self.over, self.aside = None, [], False, False
+
+    def stray(self, reading, now):
+        """Vrai une seule fois, à la première lecture hors de l'eau sur une autre colonne : tout relâcher aussitôt."""
+        if (self.aside or self.fluids is None or not reading.usable or column_of(reading.position) == self.shore.column
+                or not off_water(self.fluids, self.shore.water[1], reading.position)):
+            return False
+        self.aside, self.released_at, self.landed = True, now, []
+        return True
 
     def push(self, reading, now):
         limits, (x, z) = self.limits, self.shore.column
@@ -468,12 +528,15 @@ class ExitMonitor:
 
     def land(self, reading, now):
         limits, feet = self.limits, self.shore.feet
-        if reading.usable:
+        if reading.usable and self.aside:
+            if not off_water(self.fluids, self.shore.water[1], reading.position):
+                return "exit_missed"  # retombé dans l'eau
+            if rests(self.landed, reading, limits):
+                return "aside"
+        elif reading.usable:
             near = math.dist(flat(reading.position), center(self.shore.column)) <= 1.5
             if near and abs(reading.position[1] - feet[1]) <= 0.05:
-                self.landed = [entry for entry in self.landed if math.dist(entry[1], reading.position) <= 0.02]
-                self.landed.append((reading.at, reading.position))
-                if reading.at - self.landed[0][0] >= limits.land_still:
+                if rests(self.landed, reading, limits):
                     return "landed"
             else:
                 self.landed = []
@@ -484,5 +547,6 @@ class ExitMonitor:
 
 __all__ = ["ARRIVED", "DEFAULT_SWIM_LIMITS", "HEAD_OUT", "NOT_SURFACED", "REROUTE", "RETRY", "SAFETY", "SURFACE",
            "DriftMeter", "ExitMonitor", "RiseMonitor", "SafetyWatch", "Shore", "SwimLimits", "SwimMonitor",
-           "SwimReading", "SwimRefused", "center", "column_ahead", "column_of", "compensate", "entry_open", "head_out",
+           "SwimReading", "SwimRefused", "center", "column_ahead", "column_of", "compensate", "entry_open",
+           "exit_banks", "ground_hazard", "head_out", "off_water", "rests",
            "known_banks", "line_refusal", "nearest_water", "surface_level", "swimmable", "water_path", "water_route"]

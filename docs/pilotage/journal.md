@@ -18,6 +18,46 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
+## 2026-12-23 — Eau et bateaux, tâche A8 : sortie sur une colonne voisine de la berge visée
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `6ebebfb`.
+- **Objectif de la session** — Corriger `leave_water` (défaut d'A2) : joueur monté à côté de la berge visée, jamais reconnu à terre, avance tenue jusqu'à 3 s puis sauts jusqu'à la fin du temps accordé.
+- **Réalisé** — `swim.py` : `off_water`, `ground_hazard`, `rests`, `ExitMonitor.stray`. `runtime/screen_swim.py` : avance relâchée à la première lecture hors de l'eau sur une autre colonne, sol jugé par `locate` (`_ground`), relecture sans touche avant tout nouveau saut (`_settled`). `travel_run.py` : motifs `lava_near`, `bank_hazard`, `bank_unproven`. Tests ajoutés : `test_screen_swim.AsideTests` (dont la reproduction du défaut) et un test du moteur, `test_swim.StrayTests`, deux tests dans `test_move_to_goal.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#a2--ce-qui-est-livré).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Partiel : simulation seulement, aucun essai en jeu.
+- **Décisions** — Posé et immobile sur un sol non prouvé sec : arrêt `bank_unproven`, `in_water` à `null`, sans nouveau saut, car le joueur repose au-dessus de la surface connue ; l'appelant rebalaie. Position illisible ou joueur qui bouge : protection contre la noyade inchangée.
+- **Non terminé / blocages** — Un joueur posé sur le rebord, centre encore au-dessus de l'eau vue, reste compté dans l'eau.
+- **Passation** — À observer en jeu : glissade le long d'une berge murée et délai réel entre la montée et le relâchement.
+
+## 2026-12-23 — Eau et bateaux, tâche A4 : `move_to` et trajets à la nage
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
+- **Objectif de la session** — But `move_to` et calcul de trajet marche et nage commun aux buts (BUT-01, BUT-03, BUT-04, BUT-05, BUT-07).
+- **Réalisé** — `travel.py` (choix pur), `travel_run.py` (pas dans l'eau, mise au sec), `move_run.py` (but), `route.py` découpé sans changer `next_move`. Raccordement de `goals.py`, `collect_run.py`, `tree_run.py`, `harvest_run.py`, `place_plan.py`, `sub_missions.py`, `screen_goals.py`, `mcp.py`. `scan_area` lit aussi l'eau de cases choisies (`water`). Remontée après une erreur imprévue en nage. Tests `test_travel.py`, `test_move_to_goal.py`, `test_travel_goals.py`, `test_travel_engine.py`, simulateur `travel_sim.py`. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#a4--ce-qui-est-livré).
+- **Test existant modifié** — `test_screen_swim.InterruptionTests`, un seul : l'erreur imprévue y interdisait toute touche ensuite. Motif : « une erreur imprévue en nage (ni urgence ni focus) est suivie d'une remontée, comme dans screen_dive.py ». La partie sur le focus perdu est inchangée.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Partiel : simulation seulement, aucun essai en jeu.
+- **Premier candidat corrigé** — `e61f091` : tests verts, trois corrections demandées. (1) Berge inconnue cherchée aussi à la nage : observation depuis la surface (`look_afloat`), demi-tour tant que le temps du retour et 15 s de marge restent. (2) Berge au seul doute de la case des pieds admise comme sortie à essayer (`swim.exit_banks`, `leave_water` avec `to`), jamais comme retour. (3) Mise au sec éprouvée de bout en bout sur `DiveWorld` (`test_travel_dive.py`), état lu dans le monde simulé. Conséquences sur les tests : dans `test_screen_swim.LeaveTests`, deux tests d'`exit_failed` ferment maintenant les autres berges par un bloc connu, car effacer une preuve ne ferme plus une berge ; attendus inchangés. Dans les tests d'A4, `test_a_doubtful_far_bank…`, la berge fermée de `BlockedTests` et `SearchTests` suivent la même règle. Tests non lancés par l'exécutant.
+- **Deuxième candidat refusé** — `b33d8b6` : 4 échecs, 3975 réussis, 28 ignorés. (1) Import `STONE` manquant dans un test. (2, 3) Défaut du code : une case d'eau douteuse coûtait 0,53 s et une case vue 0,78 s ; le trajet quittait l'eau vue, les huit regards passaient d'une rangée à l'autre et le joueur ne quittait jamais la rive. Même prix maintenant, plus 0,02 s de doute. (4) Défaut du code : le trajet comptait sur une marche que la session n'exécute pas ; `can_walk` l'exclut. `in_water` : le sol sous le joueur est visé avec les cases douteuses, `false` une fois prouvé sec. Regards d'un nageur : trois essais par case avant de l'écarter. Un attendu renforcé : lac sans observation offerte, `in_water` à `false` au lieu de `null`. Tests non lancés par l'exécutant.
+- **Audit sans constat** — `cc15125` : tests verts, relecture du maître sans défaut, audit rendu en refus sans citer aucun défaut, l'auditeur ayant saturé son contexte avec le diff entier. Un nouvel audit exige un nouveau commit : celui-ci ne change aucun code. Il complète la table des gardes d'A4 avec le nom exact de chaque test, et ajoute sept tests pour des gardes qui n'en avaient pas : santé sous le seuil et tête sous l'eau pendant `look_afloat`, bornes de `Crossing` (traversées, regards depuis la terre et depuis l'eau, recherche d'une eau non vue, tranches et durée d'une annulation). S'y ajoute un huitième, nage non offerte. Tests non lancés par l'exécutant.
+- **Décisions** — Un dégât dans l'eau est rendu `hazard` ; une lecture perdue garde `observation_unavailable`. Mise au sec de 60 s au moins, même après la fin du temps du but. `place_blocks` s'approche d'une cible hors de portée, seulement si les fluides sont lus.
+- **Non terminé / blocages** — A5 à A7. Durées de trajet, bornes et distances de visée à qualifier. Une berge en herbe dont la ligne de fluide sort de l'écran n'est jamais confirmée : elle est essayée, si une berge de retour reste accessible.
+- **Passation** — À mesurer d'abord en jeu : la ligne de fluide en visant une berge en herbe, puis la durée réelle d'une entrée, d'un tronçon et d'une sortie.
+
+## 2026-12-23 — Eau et bateaux, tâche A5 : bateau, pose, embarquement, débarquement
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
+- **Objectif de la session** — Capacités internes `place_boat`, `board_boat`, `leave_boat` (BAT-01, BAT-02, BAT-03, BAT-05), en corrigeant les défauts d'audit du premier lot.
+- **Réalisé** — `boat.py` (décisions pures), `runtime/screen_boat.py` (exécution), ajouts courts dans `engine.py` et `screen_control.py` ; simulateur `tests/boat_sim.py`, tests `test_boat.py` et `test_screen_boat.py`. Le premier lot était absent de l'espace de travail : tout est réécrit d'après les défauts décrits, sans l'avoir lu. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#a5--ce-qui-est-livré).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Embarquement réservé au bateau posé et prouvé par la session. Pose sans aucune des deux preuves : échec connu ; une seule : incertain. Débarquement refusé si la descente ne mène pas sur la berge. Encore assis ou debout sur le bateau : jamais un succès.
+- **Audit de `344475c` sans constat** — Tests verts. L'audit a rendu « fail » sans aucun constat, faute d'avoir tout lu (indiqué par le chef de projet). Un nouvel audit demande un nouveau commit : c'est la raison du suivant, qui corrige aussi ce qui suit.
+- **Correction** — Après `key.sneak`, un joueur prouvé ni assis ni posé pouvait couler en attendant la réconciliation. Il est maintenant remonté une fois, de façon bornée, sauf arrêt d'urgence, focus perdu ou envoi en échec ; l'issue n'est jamais un succès. Une chute depuis le bateau est suivie jusqu'au bout du délai. « Encore assis » exige une hauteur stable. `seconds` couvre toute la demande, au lieu d'être rendu entier à `leave_water`. Tests ajoutés pour les gardes qui n'en avaient pas ; table garde par garde. Tests non lancés par l'exécutant.
+- **Candidat `620cdaf` refusé** — 2 échecs, 3985 réussis, 28 ignorés (sortie du service) : `unseen_on_path` après deux essais au lieu de `exit_missed` après trois, dans les deux tests de durée. Cause déduite du calcul, non rejouée : le mur du scénario ne couvrait qu'une case (z 100 à 101). Le nageur, revenu de z = 101,6, glisse contre la berge jusqu'à z ≈ 100,8 au premier essai ; au second, il vise en biais, dépasse z = 99,7, sort de l'ombre du mur et monte sur la colonne voisine. De là, la ligne de retour traverse des cases sèches. Scénario corrigé : bassin entièrement ceint ; attendu `exit_missed` gardé, trois essais et position dans le bassin vérifiés. Aucun code d'A5 changé.
+- **Défaut relevé dans A2, non corrigé** — `leave_water` ne reconnaît pas un joueur monté sur la colonne voisine de la berge visée : il avance à terre jusqu'à la fin de l'essai et `in_water` reste vrai. À traiter dans `swim.py` et `screen_swim.py`.
+- **Non terminé / blocages** — Navigation, accostage et récupération : A6. Toutes les constantes sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : hauteur lue une fois assis (bateau et radeau), entité affichée par F3, place de descente selon le regard.
+- **Fusion avec A4** — Conflits de texte dans `engine.py` et la documentation : les deux côtés gardés. Deux effets d'A4 sur A5, sans conflit signalé : le nageur remonte maintenant lui-même après une erreur imprévue, donc `leave_boat` n'ajoute plus une seconde remontée ; `leave_water` essaie aussi les berges au seul doute des pieds, donc les deux tests de durée ferment les autres berges par un bloc connu, attendus inchangés. Un test ajouté : remontée du nageur coupée par un arrêt ou un focus perdu. Tests non lancés par l'exécutant.
+=======
 ## 2026-12-23 — Lave, tâche B2 : marge et réaction d'urgence
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
@@ -28,6 +68,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Dans l'eau, respirer passe avant l'extinction. Un effet laissé par la fuite se clôt en `failed`, effet `unknown`, jamais réussi ; un effet d'inventaire reste en attente.
 - **Non terminé / blocages** — Aucun but n'appelle encore `escape_fire`. Constantes à qualifier.
 - **Passation** — B3 : `margin_refusal` dans les trajets, appel d'`escape_fire` sur `fire_first`.
+>>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
 
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 

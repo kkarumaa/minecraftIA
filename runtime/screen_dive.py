@@ -14,7 +14,7 @@ de la nage sont inchangées ; la descente a les siennes.
 import math
 from functools import partial
 
-from runtime.screen_swim import ScreenSwimmer, run_swim
+from runtime.screen_swim import RISE_AFTER, ScreenSwimmer, run_swim
 
 from minecraftia.air_watch import AirWatch
 from minecraftia.dive import (
@@ -32,8 +32,6 @@ from minecraftia.water_config import DEFAULT_WATER
 
 SNEAK = frozenset({"sneak"})
 OVERRUN = "dive_overrun"
-# Interruptions de la descente qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : la remontée reste due.
-RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
 
 
 class ScreenDiver(ScreenSwimmer):

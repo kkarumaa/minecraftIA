@@ -50,7 +50,6 @@ from .goals import (
     _Stop,
 )
 from .relief import close_by, standing_place
-from .route import next_move
 from .stack_sizes import known_limit
 from .state import Uncertain
 
@@ -335,8 +334,11 @@ class CollectRun(GoalRun):
             else:
                 zone = getattr(env.config, "zone", None)
                 contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
-                name, to = next_move(terrain, start, goal.at, contains=contains, reach=PICKUP_REACH_H,
-                                     steps=_offered(env, "step_offered"), arrive=self._arrived)
+                move = self.trip.next(start, goal.at, contains=contains, reach=PICKUP_REACH_H,
+                                      steps=_offered(env, "step_offered"), arrive=self._arrived)
+                if move is None:  # regard ou pas dans l'eau : la position est relue au tour suivant
+                    return
+                name, to = move
                 args = {"to": to}
         except Uncertain as error:
             if self._look_down(start, goal.at):
@@ -608,9 +610,12 @@ class CollectRun(GoalRun):
         if self.ground is not None:
             contains = close_by(feet, goal_block, contains)
         try:
-            name, to = next_move(env.terrain, feet, goal_block, contains=contains, reach=0.0,
-                                 steps=_offered(env, "step_offered"),
-                                 arrive=lambda point: in_column(point, goal_block))
+            move = self.trip.next(feet, goal_block, contains=contains, reach=0.0,
+                                  steps=_offered(env, "step_offered"),
+                                  arrive=lambda point: in_column(point, goal_block))
+            if move is None:  # regard ou entrée dans l'eau : la recherche reprend au tour suivant
+                return
+            name, to = move
         except Uncertain:  # aucun itinéraire sûr vers cette colonne : la suivante
             if self._look_down(feet, goal_block):
                 return

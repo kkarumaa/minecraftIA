@@ -29,6 +29,7 @@ from minecraftia.swim import (
     column_ahead,
     compensate,
     flat,
+    ground_hazard,
     head_out,
     known_banks,
     line_refusal,
@@ -421,6 +422,56 @@ class ExitTests(unittest.TestCase):
                 seen = [monitor.land(SwimReading(i / 10, position, EAST), i / 10) for i in range(1, 30)]
                 self.assertNotIn("landed", seen)
                 self.assertIn("exit_missed", seen)
+
+
+class StrayTests(unittest.TestCase):
+    """A8 : joueur lu hors de l'eau sur une autre colonne que la berge visée."""
+
+    SHORE = Shore((9, LEVEL, 1), (10, LEVEL + 1, 1))
+
+    def monitor(self, fluids):
+        return ExitMonitor(self.SHORE, 0.0, fluids=fluids)
+
+    def test_only_another_column_out_of_the_water_is_a_stray(self):
+        _, fluids = world().maps()
+        cases = (((10.1, 65.1, 2.2), True), ((10.1, 65.1, 1.8), False),  # colonne voisine, puis berge visée
+                 ((9.7, 65.6, 2.2), False), ((9.7, 64.2, 2.2), False))  # au-dessus de l'eau vue, puis dedans
+        for position, expected in cases:
+            with self.subTest(position):
+                monitor = self.monitor(fluids)
+                self.assertIs(monitor.stray(SwimReading(0.1, position, EAST), 0.1), expected)
+                self.assertEqual(monitor.released_at, 0.1 if expected else None)
+        self.assertFalse(self.monitor(fluids).stray(SwimReading(0.1), 0.1))
+        self.assertFalse(self.monitor(None).stray(SwimReading(0.1, cases[0][0], EAST), 0.1))
+
+    def test_a_stray_is_judged_once_still_and_missed_when_moving_or_sinking(self):
+        _, fluids = world().maps()
+        del fluids.cells[(10, LEVEL + 1, 2)]  # rien ne prouve cette colonne sèche
+        still = [(10.4, 65.0, 2.4)] * 40
+        moving = [(10.1 + i / 50, 65.0, 2.4) for i in range(40)]
+        sinking = [(10.4, 65.1 - i / 10, 2.4) for i in range(40)]
+        for name, positions, expected, before in (
+                ("still", still, "aside", 0.5), ("moving", moving, "exit_missed", 1.8),
+                ("sinking", sinking, "exit_missed", 0.6)):
+            with self.subTest(name):
+                monitor = self.monitor(fluids)
+                self.assertTrue(monitor.stray(SwimReading(0.1, positions[0], EAST), 0.1))
+                for i, position in enumerate(positions):
+                    now = 0.1 + i / 20
+                    why = monitor.land(SwimReading(now, position, EAST), now)
+                    if why is not None:
+                        break
+                self.assertEqual(why, expected)
+                self.assertLess(now, before)
+
+    def test_known_dangers_of_the_ground(self):
+        terrain, fluids = world().maps()
+        here = (10.4, 65.0, 2.4)
+        self.assertIsNone(ground_hazard(terrain, fluids, here))
+        terrain.placed((10, LEVEL, 2), "minecraft:magma_block", 2.0)
+        self.assertEqual(ground_hazard(terrain, fluids, here), "bank_hazard")
+        fluids.observe((11, LEVEL + 1, 2), LAVA, 2.0)
+        self.assertEqual(ground_hazard(terrain, fluids, here), "lava_near")
 
 
 class LimitsTests(unittest.TestCase):

@@ -234,6 +234,40 @@ class ScreenGoalEnv:
         """``step_segment`` (marche d'un bloc) offert au but : capacité interne permise par le moteur."""
         return self.engine.permits("step_segment", internal=True)
 
+    # -- nage (docs/eau-et-bateaux.md, A4) ------------------------------------------------------------------
+
+    reconciler = None  # posé par la session : réconciliation du dernier pas par sa requête durable
+
+    @property
+    def fluids(self):
+        """Carte des fluides de la session (``ScreenControl.fluids``), ou ``None`` : backend sans lecture des
+        fluides, dont les trajets restent ceux d'avant."""
+        return getattr(self.control, "fluids", None)
+
+    @property
+    def entry_banks(self):
+        return tuple(getattr(self.control, "entry_banks", ()))
+
+    def swim_offered(self):
+        """Les quatre capacités de la nage sont offertes : entrer sans pouvoir sortir ni flotter n'est jamais permis."""
+        return all(self.engine.permits(name, internal=True)
+                   for name in ("enter_water", "swim_segment", "leave_water", "stay_afloat"))
+
+    def can_walk(self):
+        """La session exécute-t-elle ``walk_segment`` ? Distinct de ``walk_offered``, faux dès que le joueur bouge, donc
+        toujours dans l'eau : un trajet se choisit aussi à la nage, avant de savoir la marche offerte à l'arrivée."""
+        return "walk_segment" in getattr(self.control, "internal", ())
+
+    def look_afloat_offered(self):
+        """Observation depuis la surface offerte : sans elle, aucune berge inconnue n'est cherchée à la nage."""
+        return self.engine.permits("look_afloat", internal=True)
+
+    def reconcile(self):
+        """Réconcilie le dernier pas incertain par une simple relecture, sans aucune entrée ni renvoi."""
+        result = self.engine.reconcile() if self.reconciler is None else self.reconciler()
+        return Outcome(result.get("status", "uncertain"), str(result.get("reason", "")), str(result.get("code", "")),
+                       {"swim": result["swim"]} if isinstance(result.get("swim"), dict) else {})
+
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
         return (all(self.engine.permits(name, internal=True) for name in ("pillar_up", "pillar_down"))
@@ -256,6 +290,8 @@ class ScreenGoalEnv:
             data["batch"] = batch.to_dict()
         if isinstance(result.get("break"), dict):  # champ additif ``break`` de ``break_block`` (but ``harvest``)
             data["break"] = result["break"]
+        if isinstance(result.get("swim"), dict):  # compte rendu de la nage, ``in_water`` compris
+            data["swim"] = result["swim"]
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 

@@ -45,6 +45,7 @@ from uuid import uuid4
 
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
+from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
 from runtime.screen_inspect import check_inspect, inspect_block
@@ -70,6 +71,7 @@ from minecraftia.block_break import (
 )
 from minecraftia.block_place import PlaceAbsent, PlaceRefused, PlaceSettings, held_from_hotbar, place_block
 from minecraftia.block_tools import drops_with, tool_for_block
+from minecraftia.boat import DEFAULT_BOAT_LIMITS
 from minecraftia.break_timing import BreakTimes, DropKnowledge, break_key
 from minecraftia.collect_drops import REFERENCE_MAX_AGE
 from minecraftia.combat import (
@@ -255,7 +257,8 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # simulation seulement, même permission.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
                       "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
-                      "pillar_up", "pillar_down", *SWIM_CAPABILITIES)  # nage (A2) : simulation seulement
+                      "pillar_up", "pillar_down", *SWIM_CAPABILITIES,  # nage (A2) : simulation seulement
+                      *BOAT_CAPABILITIES)  # bateau (A5) : simulation seulement
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -1209,9 +1212,15 @@ class ScreenControl:
         self.swim_limits, self.swim_reader = DEFAULT_SWIM_LIMITS, None
         self.water_settings = DEFAULT_WATER  # clé ``water`` de la session (A3 : durée maximale d'une plongée)
         self.last_swim = self.swim_final = None
+<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
+        # Bateau (A5) : bateau posé et prouvé par la session, dernière demande et son compte rendu.
+        self.boat = self.boater = self.last_boat = None
+        self.boat_limits = DEFAULT_BOAT_LIMITS
+=======
         # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
         # cartes à la dernière réaction sans issue.
         self.fire_memory, self.last_fire, self.fire_final, self.fire_given_up = FireMemory(), None, None, None
+>>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
@@ -1327,8 +1336,12 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
+<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
+                          else self._swim_offered() if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES
+=======
                           else self._swim_offered() if name in SWIM_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
+>>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1347,6 +1360,11 @@ class ScreenControl:
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
         return self.last_swim
 
+<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
+    def boat_report(self):
+        """Champ additif ``boat`` : compte rendu de la dernière demande de bateau, bateau de la session compris."""
+        return self.last_boat
+=======
     def fire_alert(self, state, name=None):
         """Cause prouvée qui donne à ``escape_fire`` la priorité sur l'action ``name`` (``lava`` ou ``fire``), lue par
         ``Engine`` avant toute autre action ; ``None`` sinon."""
@@ -1355,6 +1373,7 @@ class ScreenControl:
     def fire_report(self):
         """Champ additif ``fire`` : compte rendu de la dernière réaction au feu ou à la lave."""
         return self.last_fire
+>>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -1573,6 +1592,10 @@ class ScreenControl:
         if getattr(action, "label", None) in SWIM_CAPABILITIES:
             self._internal_request(action)
             (run_dive if action.label == "dive_to" else run_swim)(self, action, before)
+            return
+        if getattr(action, "label", None) in BOAT_CAPABILITIES:
+            self._internal_request(action)
+            run_boat(self, action, before)
             return
         if getattr(action, "label", None) in PILLAR_CAPABILITIES:
             self._internal_request(action)
@@ -1878,7 +1901,8 @@ class ScreenControl:
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
-        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES + PILLAR_CAPABILITIES + SWIM_CAPABILITIES:
+        if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *SWIM_CAPABILITIES,
+                    *BOAT_CAPABILITIES):
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -2003,8 +2027,13 @@ class ScreenControl:
         if action.label in SWIM_CAPABILITIES:
             swim_proven(self, action, after)
             return
+<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
+        if action.label in BOAT_CAPABILITIES:
+            boat_proven(self, action, after)
+=======
         if action.label in FIRE_CAPABILITIES:
             fire_proven(self, after)
+>>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -3472,7 +3501,10 @@ class ScreenControl:
             self.last_scan = survey(self, action.target, before)
             return
         number = self.scans
-        plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
+        if action.kind == "water":  # cases choisies, lecture complète à chaque regard : la ligne de fluide est lue
+            plan = tuple(aim_angles(before.reading.position, cell, before.reading.yaw) for cell in action.target)
+        else:
+            plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
         started = time.monotonic()
         state = {"scan": number, "status": "running", "step": action.quantity, "band": action.kind,
                  "planned": len(plan), "looks": 0, "reads": 0, "cells": 0, "blocks": {}, "fluids": [],
@@ -3508,6 +3540,11 @@ class ScreenControl:
                     continue  # une sonde illisible ou incohérente n'apprend rien
                 state["reads"] += 1
                 if not reading.usable:
+                    continue
+                if action.kind == "water" and reading.nothing_targeted:  # rien de visé : tout le rayon est vide
+                    x, y, z = reading.position.value
+                    self.terrain.clear_ray((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value,
+                                           time.time())
                     continue
                 try:
                     state["cells"] += len(self.terrain.record(reading, time.time(), eye_height=STANDING_EYE))
@@ -3551,7 +3588,11 @@ class ScreenControl:
         """Crochet de ``Engine.reconcile`` : relit sans aucun bouton l'effet du dernier clic de case resté sans preuve
         (pointeur garé d'abord), avant que le moteur relise les deux inventaires. Jamais de renvoi."""
         reopen_swim(self)
+<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
+        reopen_boat(self)
+=======
         reopen_fire(self)
+>>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
         if self.stack_pending is not None:
             self.reconcile_stack()
         if self.batch_pending is not None:

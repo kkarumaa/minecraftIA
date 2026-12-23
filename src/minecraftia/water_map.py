@@ -11,7 +11,7 @@ La carte du terrain (``terrain.TerrainMap``) ne voit pas l'eau : le bloc visé d
 - ``unknown`` : tout le reste. Une ligne absente ou illisible n'apprend **rien** et ne prouve jamais l'absence d'eau.
 
 Une case ``empty`` du terrain qui n'est pas reconnue comme eau reste un trou (QD7) : ``column_state`` le garde et
-``doubtful_cells`` désigne les cases à viser avant un trajet. Ce module n'est encore appelé par aucun trajet.
+``doubtful_cells`` désigne les cases à viser avant un trajet (``travel``).
 
 La carte sert à **planifier** : elle ne remplace jamais la surveillance d'une action.
 """
