@@ -3486,6 +3486,11 @@ class ScreenControl:
                 state["reads"] += 1
                 if not reading.usable:
                     continue
+                if action.kind == "water" and reading.nothing_targeted:  # rien de visé : tout le rayon est vide
+                    x, y, z = reading.position.value
+                    self.terrain.clear_ray((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value,
+                                           time.time())
+                    continue
                 try:
                     state["cells"] += len(self.terrain.record(reading, time.time(), eye_height=STANDING_EYE))
                 except Uncertain:

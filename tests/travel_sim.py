@@ -9,7 +9,7 @@ from minecraftia.goals import Outcome
 from minecraftia.screen_target import aim_angles, eye_position
 from minecraftia.screen_walk import swept_columns
 from minecraftia.state import Zone
-from minecraftia.swim import Shore, column_of, known_banks, line_refusal, surface_level
+from minecraftia.swim import Shore, column_of, exit_banks, line_refusal, surface_level
 from minecraftia.terrain import TerrainMap, direction, traversed
 from minecraftia.water_map import EMPTY_FLUID, FluidMap, crossed_down
 from test_collect_run import PickupEnv
@@ -84,7 +84,7 @@ class WaterActs:
             self.log.append((name, args))
             return Outcome("refused", "not_in_water : pas dans une eau vue.", "precondition",
                            {"swim": report("refused", "not_in_water", None)})
-        if name in ("enter_water", "swim_segment", "leave_water", "stay_afloat"):
+        if name in ("enter_water", "swim_segment", "leave_water", "stay_afloat", "look_afloat"):
             self.log.append((name, args))
             return getattr(self, f"_{name}")(args)
         if name == "scan_area" and args.get("water"):
@@ -126,7 +126,8 @@ class WaterActs:
     def _leave_water(self, args):
         assert args["seconds"] >= 1
         level = surface_level(self.terrain, self.fluids, self.position)
-        shores = known_banks(self.terrain, self.fluids, self.position, level, self.entry_banks)
+        first = None if args.get("to") is None else tuple(args["to"])
+        shores = exit_banks(self.terrain, self.fluids, self.position, level, self.entry_banks, first)
         if not shores:
             self.clock += args["seconds"]
             return failed("exit_failed", "no_known_bank")
@@ -139,10 +140,22 @@ class WaterActs:
         self.clock += args["seconds"]
         return self._done("afloat", True)
 
-    def _look(self, target):
+    def look_afloat_offered(self):
+        return True
+
+    def _look_afloat(self, args):
+        """Depuis la surface, saut tenu : les yeux sont plus hauts que ceux d'un joueur qui coule."""
+        assert self.afloat, "observation à la surface demandée à terre"
+        for cell in args["targets"]:
+            self._look(tuple(cell), (self.position[0], LEVEL + 0.8, self.position[2]))
+        self.clock += 0.8 * len(args["targets"])
+        return self._done("looked", True)
+
+    def _look(self, target, feet=None):
         """Regard vers le centre de ``target`` : bloc visé (l'eau est traversée) et ligne de fluide, comme F3."""
-        eye = eye_position(self.position)
-        yaw, pitch = aim_angles(self.position, target)
+        feet = feet or self.position
+        eye = eye_position(feet)
+        yaw, pitch = aim_angles(feet, target)
         hit = fluid = None
         for cell, _ in traversed(eye, direction(yaw, pitch), 20.0):
             wet = (cell[0], cell[2]) in self.water and LEVEL - 2 <= cell[1] <= LEVEL
@@ -153,6 +166,8 @@ class WaterActs:
                 break
         if hit is not None:
             self.terrain.probe(eye, yaw, pitch, hit, STONE, self.clock)
+        else:
+            self.terrain.clear_ray(eye, yaw, pitch, self.clock)
         seen, name = (fluid, WATER_ID) if fluid is not None else (hit, EMPTY_FLUID)
         if seen is None or (seen[0], seen[2]) in self.unreadable:
             return

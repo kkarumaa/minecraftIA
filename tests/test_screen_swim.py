@@ -67,6 +67,15 @@ class SwimCase(unittest.TestCase):
                      if (cell[0], cell[2]) not in POND and (cell[0], cell[2]) not in columns]:
             del self.fluids.cells[cell]
 
+    def close_banks(self, *columns):
+        """Toute berge hors de ``columns`` est connue fermée (bloc à hauteur de tête). Ajouté en A4 : « si le seul doute
+        porte sur la case des pieds, accepte-la comme sortie à essayer », donc effacer une preuve ne ferme plus une
+        berge."""
+        for x in range(98, 113):
+            for z in range(96, 105):
+                if (x, z) not in POND and (x, z) not in columns:
+                    self.terrain.placed((x, LEVEL + 2, z), STONE, 2.0)
+
     def when(self, condition, effect):
         """``effect(monde)`` une seule fois, au premier pas où ``condition(monde)`` est vraie."""
         done = []
@@ -349,6 +358,7 @@ class LeaveTests(SwimCase):
     def test_after_every_bank_the_exit_fails_with_the_head_kept_out(self):
         self.build(FAR, hidden={(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)})
         self.only_banks((110, 100))
+        self.close_banks((110, 100))
         swimmer = self.current.leave()
         self.assertTrue(self.ends("exit_failed", "exit_missed")["head_out"])
         self.assertEqual(swimmer.tries, DEFAULT_SWIM_LIMITS.exit_tries)
@@ -358,6 +368,7 @@ class LeaveTests(SwimCase):
     def test_a_failed_exit_keeps_the_head_out_for_all_the_time_the_session_allows(self):
         self.build(FAR, hidden={(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)})
         self.only_banks((110, 100))
+        self.close_banks((110, 100))
         under = []
         self.world.on_tick = lambda world: under.append(world.head_under)
         began = self.clock()

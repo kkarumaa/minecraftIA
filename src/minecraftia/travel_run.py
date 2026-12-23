@@ -19,10 +19,11 @@ from .navigation import bed_distance
 from .route import next_move
 from .state import Uncertain
 from .swim import center, column_ahead, locate
-from .travel import SWIM, WALK, plan_trip
+from .travel import SWIM, WALK, OutOfTime, plan_trip
 
 # Bornes, toutes **à qualifier**.
 MAX_LOOKS = 8  # balayages de cases douteuses par but
+MAX_SURFACE_LOOKS = 12  # observations depuis la surface par but
 SAME_PLACE = 2.0  # blocs : plus loin, une case restée douteuse peut être visée de nouveau
 MAX_FAILURES = 3  # tronçons ou sorties manqués avant de renoncer à la traversée
 MAX_CROSSINGS = 6  # entrées dans l'eau par but
@@ -57,6 +58,9 @@ class Crossing:
         self.modes, self.looks, self.entered, self.failures = [], 0, 0, 0
         self.request = None  # ``(bloc, options)`` du dernier trajet demandé
         self.closed, self.avoid = {}, set()  # case visée -> d'où ; colonnes d'eau où l'avance a manqué
+        self.barred = set()  # cases des pieds de berges où la sortie a manqué
+        self.surface_looks = 0  # observations depuis la surface
+        self.turned = self.searched = False  # demi-tour faute de temps ; plus rien à chercher à la nage
         self.exit = None  # berge prévue
         self.last = None  # dernier compte rendu ``swim``
         self.cut = False  # ``stopped`` ou ``focus_lost`` : plus aucune entrée permise
@@ -114,7 +118,11 @@ class Crossing:
             self.wet = True
             self.step()
             return None
-        trip = self._plan(position)
+        try:
+            trip = self._plan(position)
+        except OutOfTime:  # chercher à la nage ne laisserait plus le temps de revenir
+            self.turned = True
+            trip = self._plan(position)
         if trip.action[0] == "enter_water" and self._night_refuses(reading, trip.exit):
             trip = self._plan(position, modes=(WALK,))
         name, to = trip.action
@@ -131,10 +139,19 @@ class Crossing:
         block, options = self.request
         env = self.run.env
         closed = {cell for cell, place in self.closed.items() if math.dist(place, position) < SAME_PLACE}
-        if self.looks >= MAX_LOOKS or not self._scan_offered():
+        if not changes.get("wet") and (self.looks >= MAX_LOOKS or not self._scan_offered()):
             changes.setdefault("guess", False)
         return plan_trip(env.terrain, env.fluids, position, block, entries=self.entries(), closed=closed,
-                         avoid=self.avoid, **{**options, **changes})
+                         avoid=self.avoid, barred=self.barred, explore=self._explore(), **{**options, **changes})
+
+    def _explore(self):
+        """Secondes utilisables pour chercher une berge à la nage, ou ``None`` : observation non offerte, demi-tour
+        déjà fait, recherche finie ou regards épuisés."""
+        offered = getattr(self.run.env, "look_afloat_offered", None)
+        if (self.turned or self.searched or self.surface_looks >= MAX_SURFACE_LOOKS
+                or not callable(offered) or not offered()):
+            return None
+        return self.run.time_left()
 
     def _scan_offered(self):
         offered = getattr(self.run.env, "scan_offered", None)
@@ -271,16 +288,28 @@ class Crossing:
             try:
                 trip = self._plan(position, wet=True)
                 (name, to), self.exit = trip.action, trip.exit
+            except OutOfTime:  # demi-tour : la berge connue la plus proche, tant que le temps y suffit
+                self.turned, self.exit = True, None
             except Uncertain:
-                self.exit = None  # plus de trajet d'ici : la berge connue la plus proche, puis un nouveau choix
+                # Plus de trajet d'ici : la berge connue la plus proche, puis un nouveau choix sans recherche à la nage.
+                self.searched, self.exit = True, None
+        if name == "look_afloat":
+            self.surface_looks += 1
+            self.closed.update(dict.fromkeys(trip.aims, position))
+            outcome, swim = self._propose(name, {"targets": to})
+            if outcome.status != "confirmed":
+                self._missed(name, outcome, swim)
+            return True
         if name == "swim_segment":
             outcome, swim = self._propose(name, {"to": list(to)})
             if outcome.status != "confirmed":
                 self._missed(name, outcome, swim, None if position is None else column_ahead(position, center(to)))
             return True
-        outcome, swim = self._propose("leave_water", {"seconds": self._seconds(LEAVE_SLICE)})
+        args = {"seconds": self._seconds(LEAVE_SLICE), **({} if to is None else {"to": list(to)})}
+        outcome, swim = self._propose("leave_water", args)
         if outcome.status == "confirmed":
             if self.exit is not None and swim.get("bank") not in (None, list(self.exit)):
+                self.barred.add(tuple(self.exit))  # berge essayée en vain : un autre trajet
                 self.failures += 1
                 if self.failures >= MAX_FAILURES:
                     raise _stop("blocked", "drift", step="leave_water", swim=dict(swim),

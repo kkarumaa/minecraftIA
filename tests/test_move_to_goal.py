@@ -66,7 +66,8 @@ class TripTests(MoveCase):
         env = RiverEnv(RIVER)
         evidence = self.ends(move(env), "succeeded", "arrived")
         self.assertEqual(env.log, [("walk_segment", {"to": [103, 100]}), ("enter_water", {"to": [104, 100]}),
-                                   ("swim_segment", {"to": [108, 100]}), ("leave_water", {"seconds": 120}),
+                                   ("swim_segment", {"to": [108, 100]}),
+                                   ("leave_water", {"seconds": 120, "to": [109, 100]}),
                                    ("walk_segment", {"to": [112, 100]})])
         self.assertEqual((evidence["position"], evidence["modes"]), ([112.5, 65.0, 100.5], ["walk", "swim"]))
 
@@ -94,6 +95,27 @@ class TripTests(MoveCase):
         self.assertIn("scan_area", names[:names.index("enter_water")])
         self.assertIsNot(found.evidence["in_water"], True)
 
+    def test_a_grass_bank_is_aimed_at_then_reached(self):
+        far = {(x, z) for x in range(109, 122) for z in range(80, 122)}  # ligne de fluide jamais lue
+        env = RiverEnv(RIVER, unreadable=far)
+        found = move(env)
+        self.assertEqual((found.status, env.position), ("succeeded", (112.5, 65.0, 100.5)), found.evidence)
+        names = env.names()
+        self.assertIn("scan_area", names[:names.index("enter_water")])
+        self.assertEqual([args["to"] for name, args in env.log if name == "leave_water"], [[109, 100]])
+
+    def test_a_lake_wider_than_the_sight_is_crossed_by_looking_from_the_water(self):
+        env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
+        found = move(env, seconds=600)
+        self.assertEqual((found.status, env.position), ("succeeded", (112.5, 65.0, 100.5)), found.evidence)
+        names = env.names()
+        self.assertLess(names.index("enter_water"), names.index("look_afloat"))
+        self.assertEqual((names.count("enter_water"), names.count("leave_water")), (1, 1))
+        env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
+        env.look_afloat_offered = lambda: False
+        self.ends(move(env, seconds=600), "blocked", "no_route", in_water=None)
+        self.assertNotIn("enter_water", env.names())
+
     def test_an_obstacle_met_in_the_water_changes_the_trip(self):
         env = RiverEnv(RIVER)
         env.script = {"swim_segment": [failed("stopped", "path_blocked")]}
@@ -117,12 +139,29 @@ class TripTests(MoveCase):
 class BlockedTests(MoveCase):
     """Chaque motif de BUT-05, et ce que devient le joueur."""
 
-    def test_no_route_without_a_proven_far_bank(self):
-        far = {(x, z) for x in range(109, 122) for z in range(80, 122)}
-        env = RiverEnv(RIVER, unreadable=far)
+    def test_no_route_when_the_far_bank_is_closed(self):
+        """Changé : une berge dont seule la case des pieds est douteuse est maintenant essayée
+        (``test_a_grass_bank_is_aimed_at_then_reached``) ; celle-ci est fermée par un mur."""
+        env = RiverEnv(RIVER)
+        for z in range(80, 122):
+            for y in (65, 66):
+                env.terrain.placed((109, y, z), STONE, 2.0)
         self.ends(move(env), "blocked", "no_route")
-        self.assertIn("scan_area", env.names())  # la berge a été visée, sa ligne de fluide ne se lit pas
         self.assertNotIn("enter_water", env.names())
+
+    def test_a_search_turns_back_in_time_to_land(self):
+        env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
+        self.ends(move(env, seconds=60), "blocked", "budget_exhausted")
+        self.assertEqual((env.names().count("enter_water"), env.names().count("leave_water")), (1, 1))
+        self.assertLess(env.position[0], 90.0)  # revenu à la berge de départ, dans le temps du but
+        self.assertLessEqual(env.clock - 1000.0, 60.0)
+
+    def test_grass_without_a_return_bank_is_never_tried(self):
+        ground = river(80, 103) | river(109, 121)
+        env = RiverEnv(RIVER, position=(108.5, 64.2, 100.5), unreadable=ground)
+        env.afloat = True
+        self.ends(move(env, seconds=60), "blocked", "exit_failed", in_water=True)
+        self.assertEqual(env.position, (108.5, 64.2, 100.5))
 
     def test_drift(self):
         env = RiverEnv(RIVER)

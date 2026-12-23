@@ -163,7 +163,8 @@ class MoveRun(GoalRun):
         except Uncertain as error:
             if getattr(error, "code", "") in ("stopped", "focus_lost") or type(error).__name__ == "Stopped":
                 raise
-            raise _Stop("blocked", "hazard" if self._hazard(start, options) else "no_route",
+            raise _Stop("blocked", "budget_exhausted" if self.trip.turned else  # demi-tour faute de temps
+                        "hazard" if self._hazard(start, options) else "no_route",
                         detail=str(error)) from error
         if move is None:
             return

@@ -253,6 +253,10 @@ class ScreenGoalEnv:
         return all(self.engine.permits(name, internal=True)
                    for name in ("enter_water", "swim_segment", "leave_water", "stay_afloat"))
 
+    def look_afloat_offered(self):
+        """Observation depuis la surface offerte : sans elle, aucune berge inconnue n'est cherchée à la nage."""
+        return self.engine.permits("look_afloat", internal=True)
+
     def reconcile(self):
         """Réconcilie le dernier pas incertain par une simple relecture, sans aucune entrée ni renvoi."""
         result = self.engine.reconcile() if self.reconciler is None else self.reconciler()
