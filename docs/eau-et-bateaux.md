@@ -363,6 +363,199 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
 - **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
 
+<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
+## B1 : rapides, chutes, bulles et glace
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `rapids.py`, `bubbles.py` et `ice.py`, exécution dans `runtime/screen_rapids.py` (`ScreenRapids`, sous-classe de `ScreenDiver`). Six capacités **internes**, hors catalogue, qu’aucun but ni trajet n’appelle encore. Elles suivent le circuit de la nage : champ `swim`, preuve par une lecture distincte, réconciliation sans entrée.
+
+| Capacité | Admise si | Issue réussie |
+| --- | --- | --- |
+| `cross_current {to: [x, z]}` | Ligne vue ; tout ce que l’eau atteint à 3 cases de la ligne est vu, sans bord de chute, lave ni fond qui aspire ; berge connue près de l’arrivée | `crossed`, à `to` ou en biais à une colonne voisine de la même rive (`arrival`) |
+| `follow_fall {to: [x, y, z]}` | Colonne d’eau entièrement vue, 4 blocs de dénivelé au plus, un côté prouvé ouvert à l’air, berge connue à l’arrivée | `climbed` ou `descended` |
+| `leave_pull` | Le corps touche une colonne connue pour aspirer | `clear` : tête sortie, hors de la colonne |
+| `ride_bubbles` | Sable des âmes vu sous une eau entièrement vue, remontée libre | `lifted`, seulement si la poussée a aussi été mesurée |
+| `swim_under_ice {to: [x, z]}` | Trou de sortie connu, passage vu, aller **et** retour dans `max_dive_seconds` (environ 4 blocs avec 8 s) | `emerged` |
+| `leave_ice` | Joueur sous une glace connue ; trou connu à 6 blocs au plus, sinon permission `breaking` | `emerged` (`broken` : glace cassée) |
+
+- **Courant.** La carte ne le montre pas : la force n’est connue qu’une fois mesurée, tête sortie. Trop fort (`current_too_strong`), le joueur rejoint si possible l’eau d’une berge connue. C’est donc un arrêt après mesure, pas un refus avant entrée.
+- **Chute.** Tout arrêt sort par le côté ouvert, retombe dans le bassin, puis prouve la tête sortie.
+- **Poussée inattendue.** Pendant une nage ordinaire de ces capacités, une vitesse verticale que les touches n’expliquent pas arrête tout (`pulled_down`) et la colonne est quittée. `swim_segment` et `dive_to` n’ont pas cette surveillance. Un plafond non vu peut être pris pour une aspiration : l’effet est le même, sûr.
+- **S’engager sous la glace.** Un trou de sortie connu est exigé. Seule exception : une glace connue à l’arrivée, que la permission `breaking` couvre et dont la durée de cassage est **connue** avec l’objet tenu. Cette durée est le temps appris à terre, multiplié par 25 (`UNDERWATER_SLOWDOWN`, de mémoire). Passage du bord, aller, visée, cassage, retour au trou de départ et marge de remontée doivent tenir ensemble dans `max_dive_seconds`. Durée inconnue : refus `break_time_unknown`, jamais de délai par défaut. Pendant l’appui, le temps du retour reste gardé (`dive_timeout`).
+- **Preuve du cassage.** `breaking` nomme la glace attaquée, `broken` celle prouvée cassée : le corps du joueur est relu dans sa case, par la lecture distincte du moteur (`rapids_proven`), y compris après une interruption.
+- **Déjà pris sous la glace.** `leave_ice` ne casse que la glace au-dessus du joueur, après relecture de son identifiant. `require_drop` (vrai par défaut) l’interdit : la glace ne donne rien. Pendant ce cassage, air bas et dégât n’arrêtent pas l’appui, car il n’existe pas d’autre sortie connue. À main nue sous l’eau, le cassage réel peut dépasser l’air disponible : **à mesurer avant tout usage**.
+- **Distance d’arrêt.** `ice.stopping_distance(vitesse, bloc)` est pure ; B3 la raccordera aux trajets à pied.
+- **Air.** Seuils d’A3 : air à 10 ou moins, inconnu ou lu plein après 2 s d’immersion, une seule lecture perdue, dégât ou échéance mettent fin au passage dans une chute ou sous la glace.
+
+### Gardes et tests de B1
+
+Les tests sont dans `tests/test_screen_rapids.py`, sauf ceux marqués ◆, dans `tests/test_rapids.py`.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Eau non vue, bord de chute ou lave près de la ligne ; sortie inconnue ; hors zone | `rapids.py`, `belt_refusal` et `plan_crossing` ; `screen_rapids.py`, `ScreenRapids.cross` | `CurrentTests.test_refusals_press_nothing` |
+| Arrivée en biais selon la dérive mesurée | `rapids.py`, `choose_arrival` | ◆ `ArrivalTests.test_a_current_that_forbids_the_straight_line_is_crossed_downstream` |
+| Courant trop fort : jamais une arrivée inventée | `rapids.py`, `choose_arrival` ; `screen_rapids.py`, `ScreenRapids._reach` | ◆ `ArrivalTests.test_no_arrival_is_invented_against_a_stronger_current` ; `CurrentTests.test_a_current_too_strong_is_never_a_crossing` |
+| Chute trop haute, non vue, sans côté ouvert ou sans sortie connue | `rapids.py`, `plan_fall` | `FallTests.test_refusals_press_nothing` |
+| Air bas ou inconnu, dégât, lecture perdue dans la chute | `rapids.py`, `FallMonitor.step` | `FallTests.test_low_air_in_the_fall_leaves_it_by_the_open_side`, `FallTests.test_every_alarm_in_the_fall_leaves_it_by_the_open_side` |
+| Avance insuffisante dans la chute | `rapids.py`, `FallMonitor.step` | `FallTests.test_an_obstacle_that_was_not_seen_ends_the_climb` |
+| Touche de descente qui bascule | `screen_rapids.py`, `ScreenRapids._sneak_ready` | `FallTests.test_a_sneak_key_that_toggles_is_refused`, `IceTests.test_a_sneak_key_that_toggles_is_refused` |
+| Touche de descente encore lue tenue : essais bornés | `screen_rapids.py`, `ScreenRapids._released` | `FallTests.test_sneak_still_read_as_held_only_delays_the_way_out`, `FallTests.test_a_sneak_key_that_never_lets_go_is_reported` |
+| Colonne qui aspire connue : évitée | `bubbles.py`, `column_kind` ; `rapids.py`, `belt_refusal` | `BubbleTests.test_a_known_pulling_column_is_avoided` ; ◆ `BubbleTests.test_the_floor_seen_under_seen_water_names_the_column` |
+| Poussée inattendue reconnue, colonne quittée | `bubbles.py`, `PushMeter.step` ; `screen_rapids.py`, `ScreenRapids._hold` et `_escape` | ◆ `BubbleTests.test_only_a_speed_the_keys_do_not_explain_is_a_push` ; `BubbleTests.test_an_unexpected_pull_is_recognised_and_left_at_once` |
+| Sans eau calme connue : remontée seule | `bubbles.py`, `calm_column` ; `screen_rapids.py`, `ScreenRapids._escape` | `BubbleTests.test_without_calm_water_the_player_only_rises` |
+| Colonne qui remonte : fond vu et poussée mesurée | `screen_rapids.py`, `ScreenRapids.ride` | `BubbleTests.test_refusals_press_nothing`, `BubbleTests.test_a_push_that_is_not_measured_ends_with_an_ordinary_rise` |
+| Air bas : jamais d’attente dans les bulles | `screen_rapids.py`, `ScreenRapids._ride_stop` | `BubbleTests.test_low_air_never_waits_for_the_bubbles` |
+| Trou de sortie connu, passage vu, retour compté | `ice.py`, `plan_under` et `under_time` | `IceTests.test_refusals_press_nothing` ; ◆ `StoppingTests.test_the_way_back_is_counted` |
+| Sortie par cassage : durée connue, qui tient dans la plongée | `ice.py`, `plan_under` ; `screen_rapids.py`, `ice_break_time` | `IceTests.test_an_exit_by_breaking_of_unknown_or_too_long_time_is_refused`, `IceTests.test_the_breaking_time_comes_from_the_tool_in_hand` |
+| Glace qui ne cède pas : temps du retour gardé | `screen_rapids.py`, `ScreenRapids._under` (`check`) et `_break_ice` | `IceTests.test_ice_that_does_not_break_leaves_time_to_come_back` |
+| Air bas ou inconnu, dégât, lecture perdue sous la glace | `screen_rapids.py`, `ScreenRapids._under` (`check`) | `IceTests.test_low_air_under_the_ice_goes_to_the_nearest_hole`, `IceTests.test_every_alarm_under_the_ice_goes_to_a_hole` |
+| Permission de cassage existante | `ice.py`, `ice_exit` ; `screen_rapids.py`, `break_refusal` | `IceTests.test_the_ice_is_broken_only_with_the_permission`, `IceTests.test_the_permission_is_the_one_of_the_session` |
+| Trou connu préféré au cassage | `ice.py`, `ice_exit` | `IceTests.test_a_known_hole_is_preferred_to_breaking` |
+| Seule la glace attendue est attaquée | `screen_rapids.py`, `ScreenRapids._break_ice` | `IceTests.test_another_block_in_sight_is_never_attacked` |
+| Distance d’arrêt jamais sous-estimée | `ice.py`, `stopping_distance` | ◆ `StoppingTests.test_the_distance_covers_a_simulated_slide`, `StoppingTests.test_ice_needs_more_room_than_ground_and_an_unknown_block_the_most` |
+| Preuve propre à ces capacités, jamais celle des lots de clics | `screen_control.py`, `ScreenControl.effect_proven` | `EngineTests.test_every_label_reaches_its_own_proof` |
+| Glace cassée prouvée par la place du joueur, même après une coupure | `screen_rapids.py`, `rapids_proven` | `EngineTests.test_broken_ice_has_its_own_proof`, `EngineTests.test_a_cut_while_breaking_is_reconciled_by_the_place_of_the_player` |
+| Internes, hors catalogue | `engine.py`, `Engine.permits` | `EngineTests.test_they_are_internal_only` |
+
+**Coupures.** Arrêt d’urgence et focus perdu (un même test couvre les deux) : tout est relâché, plus aucune touche. Erreur imprévue : tout est relâché et l’issue reste `interrupted`. `follow_fall`, `swim_under_ice` et `leave_ice` ont leur propre sortie de secours, jouée une seule fois (`ScreenRapids._submerged`) : côté ouvert de la chute, trou connu, ou remontée seule si aucun trou n’existe. Les autres capacités s’en remettent à la remontée de `ScreenSwimmer._hold` (A4).
+
+| Garde de l’accord avec A4 | Fichier, fonction | Test |
+| --- | --- | --- |
+| Aucune remontée du parent avant la sortie de secours d’une chute | `screen_rapids.py`, `ScreenRapids._rise_after` et `_submerged` | `FallTests.test_the_swimmers_own_rise_never_precedes_the_way_out_of_the_fall` |
+| De même sous la glace | `screen_rapids.py`, `ScreenRapids._rise_after` et `leave_ice` | `IceTests.test_the_swimmers_own_rise_never_precedes_the_way_out_of_the_ice` |
+| Ailleurs, la remontée du parent a lieu | `screen_rapids.py`, `ScreenRapids._rise_after` | `BubbleTests.test_elsewhere_the_swimmers_own_rise_takes_place` |
+| Urgence ou focus perdu pendant la sortie d’une chute : rien ne suit | `screen_rapids.py`, `ScreenRapids._submerged` | `FallTests.test_an_interruption_on_the_way_out_of_the_fall` |
+| Sans cette remontée dans le parent : aucun effet, aucune erreur | `screen_rapids.py`, `ScreenRapids._rise_after` | `MergeTests.test_without_a_rise_in_the_parent_the_override_does_nothing` |
+| Options inconnues et `pitch_gain` transmis au parent | `screen_rapids.py`, `ScreenRapids.__init__` | `MergeTests.test_the_constructor_hands_unknown_options_and_the_pitch_to_the_swimmer` |
+
+| Capacité | Urgence et focus | Erreur imprévue |
+| --- | --- | --- |
+| `cross_current` | `CurrentTests.test_an_interruption_in_the_current` | `CurrentTests.test_an_error_in_the_current_releases_everything` |
+| `follow_fall` | `FallTests.test_an_interruption_in_the_fall` | `FallTests.test_an_error_in_the_fall_still_leaves_it` |
+| `leave_pull` | `BubbleTests.test_an_interruption_while_leaving_the_column` | `BubbleTests.test_an_error_while_leaving_the_column_releases_everything` |
+| `ride_bubbles` | `BubbleTests.test_an_interruption_while_riding` | `BubbleTests.test_an_error_while_riding_releases_everything` |
+| `swim_under_ice` | `IceTests.test_an_interruption_under_the_ice` | `IceTests.test_an_error_under_the_ice_still_goes_to_a_hole` |
+| `leave_ice` | `IceTests.test_an_interruption_while_breaking` | `IceTests.test_an_error_while_breaking_releases_everything` |
+
+**À qualifier**, aucune valeur mesurée : `RapidsLimits`, `IceLimits`, `SLIPPERINESS`, `REACTION`, les bornes de `bubbles.py` (`SETTLE`, `WINDOW`, `EXPECTED`) et celles en tête de `screen_rapids.py`. Les poussées de `tests/rapids_sim.py` sont écrites de mémoire.
+
+## B2 : lave, marge et réaction d’urgence
+
+**Simulation seulement** : rien n’a été essayé dans Minecraft. Décisions pures dans `src/minecraftia/lava.py`, exécution dans `runtime/screen_fire.py`. Aucun but ni trajet n’appelle encore la réaction, et la marche n’applique pas encore la marge : ce raccordement est la tâche B3.
+
+### Marge (LAV-01)
+
+`lava.lava_refusal` est la seule règle, commune à la marche, à la nage et au bateau. `water_map.near_lava` l’applique : la nage et la plongée l’ont donc sans changement de leur code.
+
+| Motif | Case refusée |
+| --- | --- |
+| `lava_near` | Lave connue dans la case ou une voisine, diagonales comprises (`LAVA_MARGIN` = 1). |
+| `lava_doubt` | Fluide inconnu à deux cases au plus d’une lave connue (`DOUBT_MARGIN` = 2), ou case voisine d’une case douteuse qui touche la lave. |
+
+Un bloc plein connu n’est pas douteux, à condition de fournir la carte du terrain. `near_lava` ne l’a pas : il refuse alors aussi un sol proche de la lave, et ne voit pas le doute d’une voisine **jamais vue**. B3 doit appeler `margin_refusal(terrain, fluides, cases)`, qui juge les deux.
+
+### Réaction (LAV-03)
+
+`escape_fire {}` est **interne**, absente du catalogue. Issue réussie : `extinguished`, le joueur étant relu dans une eau vue pendant 0,1 s, puis tête hors de l’eau.
+
+1. **Preuve.** Le corps, à la position lue, touche une case où de la lave ou un bloc de feu a été lu. Le contact est retenu 15 s (lave) ou 8 s (feu), dans la même dimension, jusqu’à l’eau. Sinon : `not_burning`, sans entrée.
+2. **Sortie** vers le sol sûr connu le plus proche, hors de la marge. Le trajet passe par la lave vue et par les bords connus, même dans la marge.
+   **Dans la lave, sans sol sûr atteignable** : le sol connu le plus proche, même dans la marge. De là, un sol sûr, puis l’eau connue, au besoin par d’autres sols de la marge. Sinon la réaction s’arrête : `margin_ground`. Hors de la lave, un sol de la marge n’est jamais un but, et les trajets ordinaires gardent la marge stricte.
+3. **Extinction** dans l’eau de surface connue la plus proche, hors de la marge. Respirer passe d’abord : la remontée bornée d’A2 part dès que le joueur est dans l’eau, et l’extinction se prouve pendant ce temps.
+
+Chaque tronçon est borné, puis relu touches relâchées ; le trajet est recalculé depuis cette lecture. Douze tronçons au plus. Une colonne où l’avance manque est écartée pour la suite de la demande. La baisse de santé n’arrête pas la fuite.
+
+| Issue connue, non réussie | Sens |
+| --- | --- |
+| `no_safe_ground` | Aucun sol sûr connu atteignable. Refus sans entrée si rien n’a été pressé. |
+| `margin_ground` | Sorti de la lave sur un sol de la marge, sans sol sûr ni eau atteignables : état `burning`. |
+| `no_known_water` | Aucune eau connue atteignable. Joueur sorti de la lave : état `burning`. |
+| `path_refused`, `legs_spent` | Pas de ligne droite sûre, ou tronçons épuisés. |
+| `unreadable`, `stale`, `out_of_zone`, `dead` | Arrêt : tout est relâché, aucune entrée ensuite. |
+| `breathe_first` | Des bulles sont lues hors de toute eau vue : le joueur est sous une eau non vue, ou en sort. La réaction ne marche pas au fond. |
+| `not_surfaced` | Remontée manquée dans l’eau vue. |
+
+**Priorité.** Tant que le contact est prouvé ou retenu, le moteur refuse toute autre action en vue de jeu (`fire_first`). Arrêt d’urgence et focus perdu passent avant tout : relâchement immédiat, aucune entrée ensuite, réconciliation par simple relecture.
+
+**Respiration.** `leave_water`, `stay_afloat`, `look_afloat` et les sorties de B1 (`leave_pull`, `leave_ice`, `ride_bubbles`) ne sont refusées par `fire_first` que si le joueur est lu dans la lave ou le feu et dans aucune eau vue. Un contact seulement retenu ne les retient jamais, même si `in_water` est inconnu. Elles passent aussi devant l’effet en attente d’`escape_fire` et devant ceux que la fuite a laissés.
+
+**La session ne se fige pas :**
+
+- `no_safe_ground`, `margin_ground`, `no_known_water`, `path_refused`, `legs_spent`, `out_of_zone`, raccourci ou réglages de souris inconnus : la réaction cède sa priorité **tant que les cartes n’ont rien appris**. L’appelant peut alors chercher un sol ou de l’eau.
+- Un effet incertain d’une autre action ne retient pas la fuite : il attend de côté, puis redevient l’effet en attente. Si le contact était prouvé et que sa preuve ordinaire échoue, `reconcile` le clôt sur une lecture distincte : `failed`, `effect: "unknown"`, motif `left_by_fire`. Il faut relire la cible avant toute reprise.
+- Exception : un effet d’inventaire (`transfer_exact`, `craft`, `smelt`, `collect`) n’est jamais clos ainsi, pour ne rien dupliquer. Il laisse passer la fuite et la respiration, pas le reste.
+
+**Erreur imprévue.** Hors de l’eau vue, rien ne suit. Dans l’eau vue, la tête ressort par une remontée bornée, et l’issue reste `interrupted`.
+
+Le champ additif `fire` porte `status`, `reason`, `cause`, `in_lava`, `in_water` (`null` : non prouvé), `head_out`, `extinguished`, `on_safe_ground`, `on_margin_ground`, tronçons, lectures et santé au début et à la fin.
+
+**Lien avec la nage.** `ScreenFire` hérite de `ScreenSwimmer` et en appelle `__init__`, `_read`, `_hold` et `float_up` (qui appelle `_rested`). Il remplace `report` et `_rise_after`. Depuis A4, `_hold` déclenche `_rise_after` après une erreur imprévue : dans la lave, cette remontée tiendrait le saut sans surface connue. Elle est donc neutralisée ici, et `_rise_in_water` la remplace dans l’eau vue seulement.
+
+### Gardes et tests de B2
+
+Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `screen_fire.py` et `screen_swim.py` dans `runtime/`. Tests de `tests/test_lava.py` (L) et `tests/test_screen_fire.py` (F).
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Marge, diagonales comprises | `lava.py`, `lava_refusal` | L `MarginTests.test_a_known_cell_is_refused_up_to_the_margin_diagonals_included` |
+| Case douteuse près de la lave | `lava.py`, `lava_refusal` | L `MarginTests.test_a_doubtful_cell_near_known_lava_is_refused_and_a_far_one_is_not` |
+| Voisine douteuse qui touche la lave | `lava.py`, `lava_refusal` | L `MarginTests.test_a_doubtful_neighbour_that_touches_lava_refuses_a_known_cell` |
+| Marge appliquée à la nage | `water_map.py`, `near_lava` | L `MarginTests.test_swimming_applies_the_margin_to_a_diagonal_lava` |
+| Marge des pieds et de la tête à la marche | `lava.py`, `margin_refusal` | L `MarginTests.test_walking_judges_the_feet_and_the_head` |
+| Contact prouvé par la position seulement | `lava.py`, `burning_contact` | L `ContactTests.test_lava_is_proven_only_where_the_body_overlaps_it` |
+| Contact retenu, durée bornée | `lava.py`, `FireMemory.cause` | L `ContactTests.test_a_contact_is_kept_for_a_bounded_time_in_its_dimension` |
+| Rien ne part sans cause prouvée | `screen_fire.py`, `ScreenFire._escape` | F `KnownFailureTests.test_a_cause_that_is_not_proven_starts_nothing` |
+| Sol sûr hors de la marge | `lava.py`, `FireMap.safe` | L `RouteTests.test_the_nearest_safe_ground_is_beyond_the_margin` |
+| Sol sûr préféré à un sol de la marge plus proche | `screen_fire.py`, `ScreenFire._next` | F `MarginGroundTests.test_safe_ground_is_preferred_to_a_nearer_margin_ground` |
+| Dans la lave, sol de la marge en dernier recours | `screen_fire.py`, `ScreenFire._next` | F `MarginGroundTests.test_the_player_leaves_the_lava_for_margin_ground_and_says_so` |
+| De ce sol, suite vers l’eau connue | `lava.py`, `FireMap.to_water_by_margin` | F `MarginGroundTests.test_from_margin_ground_the_player_goes_on_to_the_known_water` |
+| Hors de la lave, marge stricte | `screen_fire.py`, `ScreenFire._next` | F `MarginGroundTests.test_burning_out_of_the_lava_margin_ground_is_no_goal` |
+| Vers l’eau, sols sûrs seulement | `lava.py`, `FireMap.water_spot` | L `RouteTests.test_the_way_to_the_water_uses_safe_ground_only` |
+| Danger, mur et zone | `lava.py`, `FireMap.ground` | L `RouteTests.test_a_hazard_a_wall_or_the_zone_moves_or_ends_the_route` |
+| Corps jamais au-dessus d’une colonne refusée | `lava.py`, `FireMap.next_end` | L `RouteTests.test_a_straight_line_never_sweeps_a_refused_column` |
+| Lecture perdue ou vieille, zone, mort | `lava.py`, `FireWatch.step` | L `MonitorTests.test_a_loss_of_health_does_not_stop_but_the_other_guards_do` |
+| Lecture perdue en route : arrêt | `screen_fire.py`, `ScreenFire._run` | F `StopTests.test_lost_readings` |
+| Tronçon borné, tenu sur sa ligne | `lava.py`, `RunMonitor.step` | L `MonitorTests.test_a_run_on_the_ground_is_bounded_and_kept_on_its_line` |
+| Passage empêché : autre côté | `screen_fire.py`, `ScreenFire._escape` | F `StopTests.test_an_unseen_wall_sends_the_player_to_another_side` |
+| Fuite bornée dans le temps | `screen_fire.py`, `ScreenFire._escape` | F `StopTests.test_a_player_who_cannot_leave_the_lava_is_given_up_in_a_bounded_time` |
+| Sans sol : motif, aucune entrée | `screen_fire.py`, `ScreenFire._give_up` | F `KnownFailureTests.test_without_any_safe_ground_nothing_is_pressed` |
+| Sans eau : jamais réussi | `engine.py`, `with_fire` | F `EngineTests.test_without_known_water_the_result_is_a_failure` |
+| Dans l’eau, remontée avant la preuve d’extinction | `screen_fire.py`, `ScreenFire._douse` | F `StopTests.test_in_the_water_the_rise_starts_before_the_fire_is_proven_out` |
+| Tête non ressortie : jamais réussi | `screen_fire.py`, `ScreenFire._douse` | F `StopTests.test_a_head_that_never_comes_out_is_not_a_success` |
+| Urgence et focus : sortie de la lave | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_while_leaving_the_lava` |
+| Urgence et focus : trajet vers l’eau | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_on_the_way_to_the_water` |
+| Urgence et focus : entrée dans l’eau | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_while_entering_the_water` |
+| Urgence et focus : remontée | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_while_rising_in_the_water` |
+| Urgence sans touche tenue | `screen_fire.py`, `ScreenFire._guarded` | F `InterruptionTests.test_a_stop_between_two_runs` |
+| Erreur imprévue hors de l’eau : rien ne suit | `screen_fire.py`, `ScreenFire._rise_in_water` | F `InterruptionTests.test_an_unexpected_error_out_of_the_water_presses_nothing_more` |
+| Erreur imprévue dans l’eau : tête ressortie | `screen_fire.py`, `ScreenFire._rise_in_water` | F `InterruptionTests.test_an_unexpected_error_in_the_water_still_ends_with_the_head_out` |
+| Remontée de la nage neutralisée dans la lave | `screen_fire.py`, `ScreenFire._rise_after` | F `InterruptionTests.test_the_rise_of_a_swimmer_is_never_started_in_the_lava` |
+| Priorité sur toute autre action | `engine.py`, `Engine._propose` | F `EngineTests.test_it_comes_before_any_other_action` |
+| Tête sous une eau vue : respiration permise | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_a_head_under_seen_water_is_never_held_back` |
+| Eau non vue : respiration jamais refusée par le feu, fuite refusée | `screen_fire.py`, `fire_alert`, `ScreenFire._submerged` | F `BreathingTests.test_in_unseen_water_only_the_water_itself_is_refused_never_the_breathing` |
+| Sorties vers l’air, celles de B1 comprises : jamais retenues par un contact seulement retenu | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_no_way_back_to_the_air_is_held_by_a_contact_that_is_only_kept` |
+| Eau vue à côté de lave vue | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_seen_lava_beside_seen_water_does_not_hold_the_breathing` |
+| Contact expiré | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_an_expired_contact_holds_nothing` |
+| Réaction impossible : priorité cédée | `screen_fire.py`, `run_fire` | F `BreathingTests.test_a_reaction_that_cannot_run_gives_way` |
+| Sans issue : priorité cédée, cartes inchangées | `screen_fire.py`, `fire_alert` | F `EngineTests.test_it_gives_way_only_while_the_maps_offer_nothing_more` |
+| Lecture perdue : la session continue | `screen_fire.py`, `fire_proven` | F `BreathingTests.test_lost_readings_leave_a_session_that_goes_on` |
+| Fuite interrompue : respiration permise | `engine.py`, `Engine._sets_aside` | F `BreathingTests.test_an_interrupted_reaction_does_not_hold_the_breathing` |
+| Effet en attente : ne retient pas la fuite, jamais oublié | `engine.py`, `Engine.propose` | F `EngineTests.test_an_uncertain_effect_does_not_hold_the_reaction_and_is_not_forgotten` |
+| Effet laissé par la fuite : clos sans réussite | `engine.py`, `Engine._settle_passed` | F `BreathingTests.test_a_walk_left_by_the_escape_is_closed_as_unknown` |
+| Effet d’inventaire : jamais clos | `engine.py`, `Engine._settle_passed` | F `BreathingTests.test_an_inventory_effect_is_never_closed_but_does_not_hold_the_breathing` |
+| Sans contact prouvé, rien n’est assoupli | `engine.py`, `Engine._passed` | F `BreathingTests.test_without_a_proven_contact_an_uncertain_effect_stays_as_it_was` |
+
+### Limites de B2
+
+- **Les flammes à l’écran ne sont pas lues**, ni l’icône d’un effet. F3 ne dit pas que le joueur brûle. Un joueur en feu sans contact lu (flèche enflammée, éclair, lave jamais vue) n’est donc pas reconnu ; une baisse de santé seule ne prouve rien.
+- L’extinction est **déduite** : joueur relu dans une eau vue. La pluie, un chaudron ou la résistance au feu ne sont pas reconnus. Dans le Nether, sans eau, l’issue est `no_known_water`.
+- La hauteur d’une lave qui coule n’est pas lue : seul le bas de sa case compte comme contact prouvé.
+- Le sol visé est à la hauteur de la surface de la lave ou juste au-dessus ; l’eau, au niveau du joueur ou un bloc plus bas. Aucune marche n’est montée ou descendue pendant la fuite.
+- Une lave ou une eau couverte ou modifiée depuis la dernière lecture n’est pas revue avant le départ.
+- `tests/lava_sim.py` suit le jeu vanilla **de mémoire** : il éprouve les règles, il ne mesure rien.
+
+**À qualifier** : `LAVA_MARGIN`, `DOUBT_MARGIN`, hauteurs des fluides, `BURN_SECONDS`, toutes les bornes de `FireLimits` (vitesses, glissades, délais) et `FIRE_SPAN`.
+=======
 ## A6 : ce qui est livré
 
 Partiel : simulation seulement. Décisions pures dans `src/minecraftia/sail.py`, exécution dans `runtime/screen_sail.py` (`ScreenSailer`, sur le circuit de `ScreenBoater`), choix du moyen dans `travel.py`, enchaînement dans `travel_run.py`. Les deux capacités sont **internes**.
@@ -409,6 +602,7 @@ Tests : **S** = `tests/test_screen_sail.py`, **T** = `tests/test_travel_boat.py`
 - Un bateau que le jeu tourne avec le regard du joueur n’est pas simulé.
 - Après trois échecs à bord, le but s’arrête (`drift`) avec le joueur assis : `in_boat` vaut `true`.
 - Un joueur assis au démarrage dans un bateau inconnu de la session n’est pas reconnu comme tel : aucun trajet, aucune entrée.
+>>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
 
 ## Conception des tâches suivantes
 

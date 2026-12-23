@@ -342,9 +342,64 @@ INTERNAL_EVIDENCE = {
                      "view_lost ou uncertain ; coups, coups non tirés faute de cible, arme, santé avant et après. "
                      "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique."),
 }
+# Feu et lave (docs/eau-et-bateaux.md, B2) : interne, prioritaire sur toute autre action (``fire_first``). Seule issue
+# réussie : ``extinguished`` ; toute autre issue connue est rendue ``failed`` avec le champ ``fire``. ``FIRE_SPAN`` :
+# blocs horizontaux au plus entre deux lectures d'une demande (à qualifier).
+FIRE_ACTIONS = frozenset({"escape_fire"})
+FIRE_SUCCESS = frozenset({"extinguished"})
+FIRE_SPAN = 48.0
+# Respirer passe avant l'extinction : hors d'un contact lu avec la lave ou le feu, ``fire_first`` ne les refuse jamais
+# (``look_afloat`` : A4 ; sortir d'une aspiration, de sous la glace ou par des bulles : B1). ``FIRE_KEEPS`` : effets
+# d'inventaire, qu'une fuite ne permet jamais de clore.
+FIRE_BREATHES = frozenset({"leave_water", "stay_afloat", "look_afloat", "leave_pull", "leave_ice", "ride_bubbles"})
+FIRE_KEEPS = frozenset({"transfer_exact", "craft", "smelt", "collect"})
+INTERNAL_RULES["escape_fire"] = (
+    "Joueur en feu ou dans la lave : sortir vers le sol sûr connu le plus proche, puis s'éteindre dans l'eau "
+    "connue.", {})
+GAME_VIEW_INTERNAL += ("escape_fire",)
+INTERNAL_EVIDENCE["escape_fire"] = (
+    "Vue de jeu, position lue dans la zone, contact avec de la lave ou du feu lu à cette position ou retenu "
+    "depuis peu ; sol sûr connu, puis eau connue, atteignables par des cases vues.",
+    "Lecture distincte, touches relâchées : joueur dans une eau vue, tête hors de l'eau. Sans sol sûr ou sans eau "
+    "connue : refus sans entrée, ou failed avec son motif. Les flammes à l'écran ne sont pas lues.")
 SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
+
+# Eaux difficiles (docs/eau-et-bateaux.md, B1) : internes, jamais au catalogue. Même circuit que la nage (vérification,
+# champ ``swim``, réconciliation) : leurs noms et leurs issues réussies s'ajoutent donc à ceux de la nage.
+RAPIDS_COLUMN = {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+RAPIDS_RULES = {
+    "cross_current": ("Traverser un courant, en biais au besoin, vers une rive dont la sortie est connue.",
+                      {"to": RAPIDS_COLUMN}),
+    "follow_fall": ("Remonter ou descendre une chute d'eau vue, de hauteur bornée, jusqu'à la case de surface donnée.",
+                    {"to": BLOCK}),
+    "leave_pull": ("Quitter une colonne de bulles connue pour aspirer, puis ressortir la tête.", {}),
+    "ride_bubbles": ("Remonter par la colonne de bulles où est le joueur, si sa poussée est prouvée.", {}),
+    "swim_under_ice": ("Passer sous la glace d'un trou à un autre trou connu.", {"to": RAPIDS_COLUMN}),
+    "leave_ice": ("Sortir de sous la glace par un trou connu, sinon en la cassant si la session le permet.", {}),
+}
+RAPIDS_SUCCESS = frozenset({"crossed", "climbed", "descended", "clear", "lifted", "emerged"})
+RAPIDS_BEFORE = "Vue de jeu, joueur dans une eau vue, passage entièrement vu, sortie connue ; sinon refus sans entrée."
+RAPIDS_AFTER = ("Lecture distincte, tête hors de l'eau à l'arrivée (champ « swim »). Autre issue connue : failed "
+                "avec son motif, après une remontée bornée.")
+RAPIDS_ACTIONS = frozenset(RAPIDS_RULES)
+INTERNAL_RULES.update(RAPIDS_RULES)
+INTERNAL_EVIDENCE.update(dict.fromkeys(RAPIDS_RULES, (RAPIDS_BEFORE, RAPIDS_AFTER)))
+GAME_VIEW_INTERNAL += tuple(RAPIDS_RULES)
+SWIM_ACTIONS |= RAPIDS_ACTIONS
+SWIM_SUCCESS |= RAPIDS_SUCCESS
+
+
+def plan_rapids(config, reading, name, to=None):
+    """Préconditions visibles du moteur : celles d'une nage vers la colonne, et la case visée dans la zone. L'eau
+    vue, la sortie, l'air et la permission de casser la glace relèvent du backend."""
+    if to is None or len(to) == 2:
+        return plan_swim(config, reading, name, to)
+    planned, end = plan_swim(config, reading, name, (to[0], to[2])), block_center(to)
+    if not config.zone.contains(end, WALK_ZONE_MARGIN):
+        raise Uncertain("La case à atteindre sort de la zone autorisée (avec marge).")
+    return replace(planned, target=end)
 
 
 def station_kind(config, block):
@@ -579,6 +634,31 @@ def with_boat(result, backend):
         result = {**result, "status": "failed", "code": "action_failed",
                   "reason": f"{found.get('status')} : {found.get('reason')} (à bord : {aboard})."}
     return result
+
+
+def with_fire(result, backend):
+    """Ajoute le champ additif ``fire`` (compte rendu de ``escape_fire``) à une réponse, même refusée ou incertaine. Une
+    issue connue autre que l'extinction devient ``failed``, code ``action_failed`` : jamais une réussite."""
+    report = getattr(backend, "fire_report", None)
+    found = report() if callable(report) else None
+    if found is None:
+        return result
+    result = {**result, "fire": found}
+    if result.get("status") == "confirmed" and found.get("status") not in FIRE_SUCCESS:
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('status')} : {found.get('reason')} (joueur non prouvé éteint)."}
+    return result
+
+
+def plan_fire(config, state):
+    """Préconditions de ``escape_fire`` visibles du moteur. Le contact, le sol et l'eau relèvent du backend."""
+    reading = state.reading
+    check_state(config, afloat(reading))
+    if (state.metadata or {}).get("focused") is False:
+        raise FocusLost("La fenêtre de jeu a perdu le focus.")
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
+        raise Uncertain("Fuir la lave ou le feu exige la vue de jeu avec position et angles lus.")
+    return Action("escape_fire", seconds=0.0)
 
 
 def with_break(result, found):
@@ -868,13 +948,21 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
+<<<<<<< 13801e993fef4e7e89c3a011591e110da88bd5fa
+    if name in FIRE_ACTIONS:
+        return plan_fire(config, state)
+    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} or name == "leave_boat" else reading)
+=======
     check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} | BOAT_MOVING else reading)
+>>>>>>> 460020a4e958cb5f2201cfec32c400674c01c0d0
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
         return plan_dive_to(config, reading, args["to"])
     if name == "look_afloat":
         return plan_look_afloat(reading, args["targets"])
+    if name in RAPIDS_ACTIONS:
+        return plan_rapids(config, reading, name, args.get("to"))
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_ACTIONS:
@@ -1060,6 +1148,11 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'action du bateau.")
         return
+    if action.label in FIRE_ACTIONS:  # de même : le backend compare ensuite cette lecture à sa preuve
+        check_state(config, afloat(new))
+        if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > FIRE_SPAN:
+            raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la réaction demandée.")
+        return
     check_state(config, new)
     if action.label in RECOIL_ACTIONS or recoil and action.label in RECOIL_RECONCILE:
         verify_recoil(before, after, action)
@@ -1206,6 +1299,9 @@ class Engine:
         self.survival = limits if isinstance(limits, SurvivalLimits) else None
         self.last_damage = None
         self.pending_damage = None  # baisse de santé de l'action en attente (S6) : réconciliation avec recul toléré
+        # B2 : effets incertains mis de côté le temps de fuir ou de respirer ; ceux qu'une fuite au contact prouvé a
+        # laissés derrière elle (``_settle_passed``).
+        self._fire_held, self._fire_passed = [], ()
         attach = getattr(backend, "attach_zone", None)
         if callable(attach):  # la nage surveille la zone à chaque lecture, pendant l'exécution
             attach(getattr(config, "zone", None))
@@ -1446,12 +1542,58 @@ class Engine:
 
     def propose(self, name, args, observation, *, before_execute=None, internal=False):
         self._closing = name == "close"
+        if internal and self.pending is not None and self._sets_aside(name):
+            # Priorité (B2) : un effet incertain n'empêche ni de fuir la lave ni de respirer : il attend de côté.
+            self._fire_held.append((self.pending, self.pending_damage))
+            self.pending = self.pending_damage = None
         try:
-            return self._propose(name, args, observation, before_execute=before_execute, internal=internal)
+            result = self._propose(name, args, observation, before_execute=before_execute, internal=internal)
+            if internal and name in FIRE_ACTIONS and (result.get("fire") or {}).get("cause") is not None:
+                self._fire_passed = tuple(held for held, _ in self._fire_held)  # contact prouvé : le joueur a dû partir
+            return result
         finally:
             self._closing = False
             if self.pending is None:
                 self._leftover_seen = False
+            self._restore_held()
+
+    def _restore_held(self):
+        """Le dernier effet incertain mis de côté (B2) redevient l'effet en attente, à réconcilier."""
+        if self.pending is None and self._fire_held:
+            self.pending, self.pending_damage = self._fire_held.pop()
+
+    def _passed(self):
+        """L'effet en attente a-t-il été laissé derrière lui par un joueur qui a fui un contact prouvé ?"""
+        return any(self.pending is held for held in self._fire_passed)
+
+    def _sets_aside(self, name):
+        """``escape_fire`` passe devant tout effet incertain d'une autre action ; respirer, devant celui de la fuite et
+        ceux qu'elle a laissés."""
+        label = self.pending[1].label
+        if name in FIRE_ACTIONS:
+            return label not in FIRE_ACTIONS
+        return name in FIRE_BREATHES - {label} and (label in FIRE_ACTIONS or self._passed())
+
+    def _settle_passed(self):
+        """Clôt un effet laissé par la fuite et que sa preuve ordinaire ne peut plus établir, le joueur étant parti :
+        lecture distincte en vue de jeu, issue ``failed``, effet ``unknown``, jamais une réussite. ``None`` : rien n'est
+        clos (lecture refusée, effet d'inventaire de ``FIRE_KEEPS``)."""
+        before, action = self.pending
+        if not self._passed() or action.label in FIRE_KEEPS:
+            return None
+        try:
+            after = self.observe()
+            check_state(self.config, afloat(after.reading))
+        except (ValueError, RuntimeError, OSError):
+            return None
+        if after.reading.screen != "jeu" or after.tick <= before.tick:
+            return None
+        self.pending = self.pending_damage = None
+        self._leftover_seen = False
+        self._restore_held()
+        return {"status": "failed", "code": "action_failed", "effect": "unknown", "observation": after.public(),
+                "reason": f"left_by_fire : le joueur a dû fuir la lave ou le feu ; l'effet de {action.label} n'est pas "
+                          "établi, relire la cible avant toute reprise."}
 
     def _damage_taken(self):
         """Baisse de santé lue entre la lecture qui précède l'action (``pending``) et celle qui la confirme
@@ -1481,6 +1623,11 @@ class Engine:
                                 "seule la fermeture du menu est permise.")
             if not same_evidence(observation, before):
                 raise Uncertain("L’état a changé depuis la proposition.")
+            alert = getattr(self.backend, "fire_alert", None)
+            cause = alert(before, name) if callable(alert) and name not in FIRE_ACTIONS else None
+            if isinstance(cause, str):
+                raise Uncertain(f"fire_first : contact prouvé avec {'la lave' if cause == 'lava' else 'le feu'} ; "
+                                "escape_fire passe avant toute autre action.")
             action = plan_observed(self.config, before, name, parameters(name, args), self.opened,
                                    breaking=getattr(self.backend, "breaking", None),
                                    block_tags=getattr(self.backend, "block_tags", None),
@@ -1543,6 +1690,8 @@ class Engine:
                 result = with_swim(result, self.backend)
             if ran and ran[0].label in BOAT_ACTIONS:
                 result = with_boat(result, self.backend)
+            if ran and ran[0].label in FIRE_ACTIONS:
+                result = with_fire(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1552,8 +1701,9 @@ class Engine:
         outcome = transact(authorize, execute, lambda prepared, _: self.confirm(*prepared))
         if outcome.status == "confirmed":
             # Combat enchaîné (lot C) : les coups reçus sont attendus et rendus dans le champ « fight » ; le combat
-            # terminé ne laisse rien en attente.
-            damage = None if ran and ran[0].label == "fight_entity" else self._damage_taken()
+            # terminé ne laisse rien en attente. Fuir la lave (B2) : de même, champ « fire ».
+            damage = (None if ran and (ran[0].label == "fight_entity" or ran[0].label in FIRE_ACTIONS)
+                      else self._damage_taken())
             if damage is not None:
                 # S6 : un dégât pendant l'action rend l'effet incertain ; il reste en attente et ``reconcile`` le
                 # prouve par relecture seule (sans regarder la santé). Jamais de renvoi.
@@ -1587,6 +1737,8 @@ class Engine:
                 refused["detail_code"] = detail
             if ran[0].label in BOAT_ACTIONS:
                 return with_boat(refused, self.backend)
+            if ran[0].label in FIRE_ACTIONS:
+                return with_fire(refused, self.backend)
             return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
         result = {"status": outcome.status, "reason": str(outcome.error),
                   "code": "stopped" if isinstance(outcome.error, Stopped) else
@@ -1611,7 +1763,7 @@ class Engine:
             self._closing = self.pending[1].label == "close"
             observation = self.confirm(*self.pending, recoil=self.pending_damage is not None)
         except (ValueError, RuntimeError, OSError) as exc:
-            return {"status": "uncertain", "reason": str(exc)}
+            return self._settle_passed() or {"status": "uncertain", "reason": str(exc)}
         finally:
             self._closing = False
         _, action = self.pending
@@ -1619,7 +1771,8 @@ class Engine:
         self._leftover_seen = False
         self._track_opened(action)
         released = getattr(self.backend, "after_reconcile", None)
-        if released is not None:  # la preuve des deux inventaires libère aussi l'attente propre au backend
+        # la preuve des deux inventaires libère aussi l'attente propre au backend ; fuir le feu ne prouve rien d'eux
+        if released is not None and action.label not in FIRE_ACTIONS:
             released()
         result = {"status": "confirmed", "observation": observation}
         report = getattr(self.backend, "break_report", None)
@@ -1629,6 +1782,9 @@ class Engine:
             result = with_swim(result, self.backend)
         if action.label in BOAT_ACTIONS:
             result = with_boat(result, self.backend)
+        if action.label in FIRE_ACTIONS:
+            result = with_fire(result, self.backend)
+        self._restore_held()
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)
             if action.label == label and survived is not None and (found := survived()) is not None:
