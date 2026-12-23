@@ -32,6 +32,7 @@ from minecraftia.swim import (
     head_out,
     known_banks,
     line_refusal,
+    locate,
     surface_level,
     water_route,
 )
@@ -232,6 +233,20 @@ class BankTests(unittest.TestCase):
                 self.hide_ground_fluids()
                 change()
                 self.assertEqual(known_banks(self.terrain, self.fluids, position, LEVEL, (self.ENTRY,)), ())
+
+
+class LocateTests(unittest.TestCase):
+    def test_water_is_said_when_seen_and_dry_land_only_when_proven(self):
+        terrain, fluids = world().maps()
+        bank = (-0.5, 65.0, 1.5)
+        cases = (((0.5, 64.3, 1.5), False, True, None), ((0.5, 61.0, 1.5), True, True, None),
+                 (bank, True, False, (-1, 65, 1)), (bank, False, None, None),  # un joueur qui bouge n'est pas posé
+                 ((-0.5, 65.4, 1.5), True, None, None), ((-20.5, 65.0, 1.5), True, None, None))
+        for position, still, in_water, feet in cases:
+            with self.subTest(position=position, still=still):
+                wet, shore = locate(terrain, fluids, position, still)
+                self.assertIs(wet, in_water)
+                self.assertEqual(None if shore is None else shore.feet, feet)
 
 
 class DriftTests(unittest.TestCase):

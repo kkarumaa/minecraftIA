@@ -22,7 +22,7 @@ from minecraftia.engine import RULES, Engine, Observation
 from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
 from minecraftia.screen_observation import Interface
 from minecraftia.state import Config, FocusLost, Reading, Uncertain
-from minecraftia.swim import DEFAULT_SWIM_LIMITS, SwimRefused, center, flat
+from minecraftia.swim import DEFAULT_SWIM_LIMITS, Shore, SwimRefused, center, flat
 from minecraftia.water_map import WATER
 from test_water_map import field
 from test_water_map import reading as f3_reading
@@ -426,7 +426,7 @@ class WaterReaderTests(unittest.TestCase):
 
 
 class WaterObserver:
-    """Observateur complet simulé au-dessus de ``WaterWorld`` : un nageur n'est jamais lu immobile."""
+    """Observateur complet simulé au-dessus de ``WaterWorld`` : un nageur qui flotte n'est jamais lu immobile."""
 
     capabilities = ("look", "walk")
 
@@ -442,7 +442,7 @@ class WaterObserver:
         self.tick += 1
         self.last_read = SimpleNamespace(f3=None, observation=SimpleNamespace(
             interface=SimpleNamespace(ok=True, value=Interface.WORLD), seq=self.tick, captured_at=self.clock()))
-        still = self.world.on_ground and not self.world.in_water
+        still = self.world.on_ground  # posé, même au fond de l'eau : F3 ne montre alors aucun mouvement
         reading = Reading(tuple(self.world.position), self.world.yaw, 0.0, CONFIG.dimension, "jour", "jeu", still, True,
                           None)
         return Observation("eau", self.tick, reading, self.clock(), metadata={
@@ -521,6 +521,64 @@ class EngineTests(SwimCase):
         self.assertEqual((result["status"], result["swim"]["in_water"], len(self.keys)), ("failed", True, count))
         self.assertIsNone(self.engine.pending)
         self.assertEqual(self.propose("leave_water")["swim"]["status"], "landed")
+
+    def reconciled_exit(self, position, change=lambda: None):
+        """``leave_water`` coupée par l'arrêt d'urgence, joueur ensuite immobile à ``position``, puis réconciliation."""
+        self.start(AFLOAT, depth=2)
+        self.when(lambda world: "forward" in world.keys, lambda world: setattr(self.desktop, "stop_file", True))
+        self.assertEqual(self.propose("leave_water", seconds=60)["status"], "uncertain")
+        change()
+        self.world.position, self.world.velocity = list(position), [0.0, 0.0, 0.0]
+        self.clock.advance(0.2)
+        self.world.run()
+        self.assertEqual(tuple(self.world.position), tuple(position))
+        self.desktop.stop_file, count = False, len(self.keys)
+        result = self.engine.reconcile()
+        self.assertEqual(len(self.keys), count)
+        self.assertIsNone(self.engine.pending)
+        return result
+
+    def test_a_cut_exit_is_reconciled_as_landed_only_on_the_known_bank(self):
+        result = self.reconciled_exit(ASHORE)
+        self.assertEqual((result["status"], result["swim"]["status"], result["swim"]["in_water"],
+                          result["swim"]["bank"]), ("confirmed", "landed", False, [100, 65, 100]), result)
+
+    def test_a_cut_exit_at_the_bottom_of_unseen_water_is_not_a_landing(self):
+        result = self.reconciled_exit((104.5, 63.0, 106.5), lambda: self.world.water.add((104, 106)))
+        self.assertTrue(self.world.head_under)
+        self.assertEqual((result["status"], result["swim"]["status"]), ("failed", "stopped"), result)
+        self.assertIsNone(result["swim"]["in_water"])
+        self.assertIn("inconnu", result["reason"])
+        count = len(self.keys)
+        for name in ("leave_water", "stay_afloat"):  # suite : refus clair, sans entrée, sans prétendre à la terre ferme
+            with self.subTest(name):
+                result = self.propose(name, seconds=5)
+                self.assertEqual((result["status"], result["detail_code"]), ("refused", "not_in_water"), result)
+                self.assertIsNone(result["swim"]["in_water"])
+        self.assertEqual(len(self.keys), count)
+
+    def test_a_cut_exit_at_another_height_than_the_bank_is_not_a_landing(self):
+        result = self.reconciled_exit((100.5, 66.0, 100.5), lambda: self.world.hidden.add((100, 65, 100)))
+        self.assertEqual((result["status"], result["swim"]["status"]), ("failed", "stopped"), result)
+        self.assertIsNone(result["swim"]["in_water"])
+
+    def test_proven_dry_ground_that_is_no_bank_is_out_of_water_but_not_a_landing(self):
+        result = self.reconciled_exit((98.5, 65.0, 98.5))
+        self.assertEqual((result["status"], result["swim"]["status"]), ("failed", "stopped"), result)
+        self.assertIs(result["swim"]["in_water"], False)
+
+    def test_a_grass_bank_counts_only_as_an_entry_that_is_still_open(self):
+        entry = Shore((101, LEVEL, 100), (100, 65, 100), "entry")
+        for entries, closed, status, in_water in (((), False, "stopped", None), ((entry,), False, "landed", False),
+                                                  ((entry,), True, "stopped", None)):
+            with self.subTest(entries=len(entries), closed=closed):
+                def change(entries=entries, closed=closed):
+                    self.only_banks()
+                    self.control.entry_banks = entries
+                    if closed:
+                        self.terrain.placed((100, 66, 100), STONE, 2.0)
+                found = self.reconciled_exit(ASHORE, change)["swim"]
+                self.assertEqual((found["status"], found["in_water"]), (status, in_water), found)
 
     def test_a_refusal_ashore_is_reported_without_input(self):
         self.start()

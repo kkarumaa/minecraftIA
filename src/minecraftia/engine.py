@@ -506,8 +506,9 @@ def with_swim(result, backend):
         return result
     result = {**result, "swim": found}
     if result.get("status") == "confirmed" and found.get("status") not in SWIM_SUCCESS:
+        wet = {True: "oui", False: "non"}.get(found.get("in_water"), "inconnu")  # ``None`` n'est jamais « non »
         result = {**result, "status": "failed", "code": "action_failed",
-                  "reason": f"{found.get('status')} : {found.get('reason')} (dans l'eau : {found.get('in_water')})."}
+                  "reason": f"{found.get('status')} : {found.get('reason')} (dans l'eau : {wet})."}
     return result
 
 

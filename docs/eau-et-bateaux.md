@@ -66,7 +66,9 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 
 **Berge d’entrée.** La case où le joueur était posé, position lue juste avant d’entrer, est retenue pour la session (quatre au plus). Elle vaut berge de retour même en herbe, sauf si la carte la refuse depuis (bloc, danger, lave) ou si l’eau vue n’y mène plus.
 
-**Compte rendu.** Le champ additif `swim` porte `status`, `reason`, `in_water` (`null` si une coupure pendant l’entrée empêche de le savoir), `head_out`, tronçons, essais, dérive et berge. Une issue connue mais non réussie est `failed` (`action_failed`), sans rien en attente. Après un arrêt d’urgence ou une perte de focus, l’issue est incertaine et se réconcilie par une simple relecture.
+**Compte rendu.** Le champ additif `swim` porte `status`, `reason`, `in_water` (`null` si une coupure pendant l’entrée empêche de le savoir), `head_out`, tronçons, essais, dérive et berge. Une issue connue mais non réussie est `failed` (`action_failed`), sans rien en attente. Après un arrêt d’urgence ou une perte de focus, l’issue est incertaine et se réconcilie par une simple relecture, sans aucune entrée.
+
+**Réconciliation.** Seule la nouvelle lecture situe le joueur (`swim.locate`). `landed` exige un joueur immobile, à la hauteur des pieds et dans la colonne d’une berge confirmée ou d’une case d’entrée encore ouverte ; tout autre cas est `stopped`. `in_water` vaut `true` si l’eau est vue à sa position, `false` seulement sur une terre ferme prouvée (une telle berge, ou un bloc plein connu dont le dessus est prouvé sec), `null` sinon : une eau non vue n’est pas une absence d’eau. Avec `null`, rien ne reste en attente : `leave_water` et `stay_afloat` restent possibles si une eau vue est assez proche, et sont sinon refusées sans entrée (`not_in_water` : pas dans une eau **vue**, ce qui ne dit pas que le joueur est au sec). L’appelant doit alors rebalayer (`scan_area`), jamais conclure à la terre ferme.
 
 **Moteur.** L’immobilité n’est plus exigée pour ces trois capacités seulement. La zone est transmise au backend, qui la surveille à chaque lecture.
 
@@ -80,6 +82,7 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 | Dérive impossible à compenser | `swim.compensate` | `DriftTests` |
 | Remontée bornée | `swim.RiseMonitor`, `ScreenSwimmer.float_up` | `RiseTests` ; `StopTests` (joueur coulé au moment de l’arrêt) |
 | Joueur posé à la hauteur attendue | `swim.ExitMonitor.land`, `screen_swim.swim_proven` | `ExitTests` ; `EngineTests` |
+| Après une coupure : sortie jamais supposée, eau non vue jamais prise pour la terre ferme | `swim.locate`, `screen_swim.swim_proven` | `LocateTests` ; `EngineTests` (`reconciled_exit` : berge connue, eau non vue, mauvaise hauteur, case d’entrée) |
 | Trois essais, autre berge, `exit_failed` | `ScreenSwimmer.leave` | `LeaveTests` |
 | Tête tenue hors de l’eau pendant tout le temps accordé, maintien borné et surveillé | `ScreenSwimmer._keep_afloat` | `LeaveTests` (120 s), `StayTests` |
 | Case d’entrée encore ouverte | `swim.entry_open` | `BankTests`, `EnterTests` |

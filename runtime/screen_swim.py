@@ -46,6 +46,7 @@ from minecraftia.swim import (
     head_out,
     known_banks,
     line_refusal,
+    locate,
     nearest_water,
     surface_level,
     water_route,
@@ -632,10 +633,10 @@ def swim_proven(control, action, after):
     if report is None:
         raise Uncertain("La nage n'a pas été menée par cette session.")
     if report["status"] in ("interrupted", "uncertain", "refused"):
-        wet = surface_level(control.terrain, control.fluids, reading.position) is not None
-        wet = wet or reading.stationary is not True
-        ashore = not wet and action.label == "leave_water"  # relu immobile hors de l'eau vue : sortie obtenue
-        control.last_swim = {**report, "status": "landed" if ashore else "stopped", "head_out": None, "in_water": wet}
+        wet, shore = locate(control.terrain, control.fluids, reading.position, reading.stationary, control.entry_banks)
+        landed = shore is not None and action.label == "leave_water"  # posé sur une berge connue : sortie obtenue
+        control.last_swim = {**report, "status": "landed" if landed else "stopped", "head_out": None, "in_water": wet,
+                             "bank": list(shore.feet) if landed else report["bank"]}
         return
     final = control.swim_final
     if final is None or math.dist(flat(final), flat(reading.position)) > PROOF_DRIFT:

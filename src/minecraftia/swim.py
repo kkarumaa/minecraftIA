@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from .screen_walk import angle_gap, heading, swept_columns
 from .state import Uncertain
 from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE
-from .water_map import REFUSED, SIDES, USABLE, find_banks, judge_bank, near_lava, surface
+from .water_map import DRY, REFUSED, SIDES, USABLE, WATER, find_banks, is_ground, judge_bank, near_lava, surface
 
 ARRIVED, HEAD_OUT, NOT_SURFACED = "arrived", "head_out", "not_surfaced"
 SURFACE = 8 / 9  # hauteur d'eau d'une source dans sa case (vanilla), à qualifier
@@ -269,6 +269,31 @@ def known_banks(terrain, fluids, position, level, entries=(), avoid=()):
         if known is None or (cost, shore.water) < known[:2]:
             found[shore.column] = (cost, shore.water, shore)
     return tuple(entry[2] for entry in sorted(found.values(), key=lambda entry: (entry[0], entry[1], entry[2].feet)))
+
+
+def locate(terrain, fluids, position, still, entries=()):
+    """``(in_water, berge)`` d'un joueur relu sans autre preuve que sa position. ``in_water`` : ``True`` si l'eau est vue
+    là où il est ; ``False`` seulement sur une terre ferme prouvée (joueur immobile, posé sur une berge confirmée, une
+    case d'entrée encore ouverte, ou un bloc plein connu dont le dessus est prouvé sec) ; ``None`` sinon : une eau non
+    vue n'est pas une absence d'eau. ``berge`` : ``Shore`` dont il occupe la colonne à la hauteur des pieds."""
+    x, z = column_of(position)
+    y, feet = position[1], round(position[1])
+    posed = still is True and abs(y - feet) <= 0.05
+    if posed:
+        shores = [Shore(bank.water, bank.feet) for bank in find_banks(terrain, fluids) if bank.confirmed]
+        shores += [shore for shore in entries if entry_open(terrain, fluids, shore)]
+        for shore in shores:
+            if shore.feet == (x, feet, z):
+                return False, shore
+    level = surface_level(terrain, fluids, position)
+    body = {fluids.state((x, math.floor(height), z)) for height in (y, y + STANDING_EYE)}
+    if WATER in body or level is not None and y <= level + SURFACE + 0.6:
+        return True, None
+    ground = terrain.get((x, feet - 1, z))
+    if (posed and ground is not None and ground.state == SOLID and not ground.contradictions
+            and is_ground(ground.block) and fluids.state((x, feet, z)) == DRY):
+        return False, None
+    return None, None
 
 
 # -- dérive -----------------------------------------------------------------------------------------------------------
