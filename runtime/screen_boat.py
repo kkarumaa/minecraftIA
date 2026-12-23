@@ -482,12 +482,25 @@ def boat_sight(control, read):
     return BoatSight(read.observation.captured_at, control._game_view(read), tuple(position) if known else None,
                      entity_known, entity, water,
                      not block_known or block in STATION_TYPES or interactive_support(block),
-                     held_from_hotbar(getattr(read, "hotbar", None)))
+                     held_from_hotbar(getattr(read, "hotbar", None)), _slots(getattr(read, "hotbar", None)))
 
 
-def run_boat(control, action, before):
+def _slots(hotbar):
+    """Barre rapide lue : ``(objet, quantité)`` par case, ``None`` si l'un des deux n'est pas lu."""
+    out = []
+    for slot in () if hotbar is None else hotbar.slots:
+        if slot.item.ok and slot.item.value is None:
+            out.append((None, 0))
+        else:
+            whole = slot.item.ok and slot.count.ok and type(slot.count.value) is int
+            out.append((slot.item.value, slot.count.value) if whole else None)
+    return tuple(out)
+
+
+def run_boat(control, action, before, *, make=ScreenBoater, request=None, **options):
     """Exécute une capacité du bateau. ``control.last_boat`` garde le compte rendu, même après une interruption ;
-    ``control.boat`` : bateau posé et prouvé par la session."""
+    ``control.boat`` : bateau posé et prouvé par la session. ``make``, ``request(bateau)`` et ``options`` : autre
+    demande menée par le même circuit (``screen_sail``)."""
     control.last_boat = control.boater = None
     if control.zone is None:
         raise InputRefused("zone_unknown", "zone_unknown : la zone de la session n'est pas connue du backend.")
@@ -511,16 +524,16 @@ def run_boat(control, action, before):
         return boat_sight(control, control.observer.observe_report(not_before=max(0.0, since)))
 
     survival = control.__dict__.get("survival_limits")
-    boater = control.boater = ScreenBoater(
+    boater = control.boater = make(
         control.inputs, reader, scan, look, control.observer.profile, control.terrain, control.fluids,
         zone_ok=lambda position: control.zone.contains(position, control.swim_limits.zone_margin),
         gain=lambda: control.calibration().yaw.degrees_per_count, look_limits=control._look_limits(),
         boat=control.boat, dimension=before.reading.dimension, entries=control.entry_banks,
         min_health=(survival if isinstance(survival, SurvivalLimits) else DEFAULT_SURVIVAL).min_health,
-        limits=control.boat_limits, swim_limits=control.swim_limits)
+        limits=control.boat_limits, swim_limits=control.swim_limits, **options)
     requests = {"place_boat": lambda found: found.place(action.target), "board_boat": ScreenBoater.board,
                 "leave_boat": lambda found: found.leave(action.quantity)}
-    _follow(control, action, requests[action.label])
+    _follow(control, action, request or requests[action.label])
 
 
 def _follow(control, action, request):

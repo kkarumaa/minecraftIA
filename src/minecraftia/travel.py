@@ -21,8 +21,10 @@ from collections import deque
 from dataclasses import dataclass, replace
 
 from .approach import APPROACH_REACH
+from .boat import dock
 from .explore import LOOK_SECONDS
 from .route import NEIGHBOURS, ROUTE_MAX_NODES, ROUTE_RADIUS, Ground, next_move, standing_origin
+from .sail import dock_point, dock_shore, lane_refusal
 from .screen_target import aim_angles
 from .screen_walk import swept_columns
 from .state import Uncertain
@@ -58,8 +60,10 @@ from .water_map import (
     surface,
 )
 
-WALK, SWIM = "walk", "swim"
-MODES = (WALK, SWIM)
+WALK, SWIM, BOAT = "walk", "swim", "boat"
+MODES = (WALK, SWIM)  # le bateau s'y ajoute seulement si la session en a un (``BoatPlan``)
+BOAT_REACH = 3.2  # blocs, à plat, entre le centre de la case du joueur et celui de la case de pose (à qualifier)
+SAIL_LEG = 16.0  # blocs d'un tronçon de navigation (``sail.SailLimits.max_distance``)
 NO_ROUTE = "no_route: aucun itinéraire connu, à pied ni à la nage."
 
 
@@ -78,6 +82,21 @@ class Pace:
     leg: float = 3.0  # par tronçon de nage : tête sortie, dérive mesurée, arrêt
     doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
     unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
+    launch: float = 6.0  # tenir le bateau et le poser
+    board: float = 3.0
+    sail: float = 0.25  # par bloc, corrections de cap comprises ; jamais sous ``walk``, qui borne l'estimation
+    sail_leg: float = 3.0  # par tronçon de navigation : cap trouvé, arrêt
+    unboard: float = 5.0  # accostage et descente
+    recover: float = 8.0  # casser le bateau et le reprendre
+
+
+@dataclass(frozen=True)
+class BoatPlan:
+    """Bateau dont dispose le trajet. ``berth`` : case d'eau où flotte celui de la session, ``None`` s'il est encore
+    porté ; ``aboard`` : le joueur y est assis, le trajet part de là."""
+
+    berth: tuple | None = None
+    aboard: bool = False
 
 
 class OutOfTime(Uncertain):
@@ -230,10 +249,12 @@ class _Water:
 
 
 class _Graph:
-    """Nœuds : case des pieds ``(x, y, z)``, ou ``(x, y, z, montée de la berge d'entrée)`` dans l'eau."""
+    """Nœuds : case des pieds ``(x, y, z)``, ``(x, y, z, montée de la berge d'entrée)`` dans l'eau, ou
+    ``(x, y, z, 0, 1)`` dans le bateau."""
 
-    def __init__(self, ground, water, pace, modes, limits):
+    def __init__(self, ground, water, pace, modes, limits, boat=None):
         self.ground, self.water, self.pace, self.modes, self.limits = ground, water, pace, modes, limits
+        self.boat, self.rooms = boat if BOAT in modes else None, {}
         self.doubts = {}  # ``(nœud, suivant)`` -> case à viser
         self.attempts = set()  # ``(nœud, suivant)`` : sortie à essayer, au seul doute de la case des pieds
         self.banks = set()  # cases à viser qui sont le sol d'une berge
@@ -242,6 +263,11 @@ class _Graph:
         if len(node) == 4:
             yield from self._swim(node)
             return
+        if len(node) == 5:
+            yield from self._sail(node)
+            return
+        if self.boat is not None:
+            yield from self._launch(node)
         pace, terrain = self.pace, self.ground.terrain
         for other, _cost in self.ground.neighbours(node) if WALK in self.modes else ():
             fall = node[1] - other[1]
@@ -291,6 +317,53 @@ class _Graph:
             # À distance égale, l'eau vue passe devant l'eau peut-être : sinon le trajet la quitterait sans fin.
             seconds = math.hypot(dx, dz) * (pace.swim + pace.leg / self.limits.max_distance)
             yield (*cell, rise), seconds + (DOUBT_COST if kind == "guess" else 0.0)
+
+    def _room(self, cell):
+        """Place du bateau : ``cell`` et ses huit voisines sont de l'eau de surface vue, sans doute."""
+        if cell not in self.rooms:
+            x, y, z = cell
+            self.rooms[cell] = self.ground.inside(cell) and all(
+                self.water.kind((x + dx, y, z + dz)) == "sure" for dx in (-1, 0, 1) for dz in (-1, 0, 1))
+        return self.rooms[cell]
+
+    def _launch(self, node):
+        """Poser le bateau porté, puis y monter ; ou monter dans celui de la session, resté à portée."""
+        pace, (x, y, z) = self.pace, node
+        if self.boat.berth is not None:
+            cell = self.boat.berth
+            if cell[1] == y - 1 and math.dist((x, z), cell[::2]) <= BOAT_REACH:
+                yield (*cell, 0, 1), pace.board
+            return
+        if self.water.kind((x, y - 1, z)) is not None or not any(
+                self.water.kind((x + dx, y - 1, z + dz)) == "sure" for dx, dz in SIDES):
+            return  # pas au bord de l'eau
+        for dx in range(-3, 4):
+            for dz in range(-3, 4):
+                cell = (x + dx, y - 1, z + dz)
+                if math.hypot(dx, dz) <= BOAT_REACH and self._room(cell):
+                    yield (*cell, 0, 1), pace.launch + pace.board
+
+    def berths(self, cell):
+        """``[(case d'eau du bord, case des pieds)]`` des berges au ras de l'eau où descendre depuis ``cell``."""
+        x, y, z = cell
+        found = []
+        for dx, dz in SIDES:
+            for water in ((x, y, z), (x + dx, y, z + dz)):
+                feet = (water[0] + dx, y + 1, water[2] + dz)
+                sides = [(water[0] + side * dz, y, water[2] + side * dx) for side in (-1, 0, 1)]
+                if feet in self.water.landings.get(water, ()) and all(self.water.kind(c) == "sure" for c in sides):
+                    found.append((water, feet))
+        return found
+
+    def _sail(self, node):
+        pace, cell = self.pace, node[:3]
+        for _water, feet in self.berths(cell):
+            if self.ground.allowed(feet) and self.ground.passable(feet):
+                yield feet, pace.unboard + pace.recover
+        for dx, dz in NEIGHBOURS:
+            other = (cell[0] + dx, cell[1], cell[2] + dz)
+            if self._room(other):
+                yield (*other, 0, 1), math.hypot(dx, dz) * (pace.sail + pace.sail_leg / SAIL_LEG)
 
     def _note(self, node, other, doubt):
         self.doubts[(node, other)] = doubt
@@ -380,10 +453,31 @@ def aim_cells(terrain, position, doubts):
 def _modes(path):
     out = []
     for node, other in zip(path, path[1:], strict=False):
-        mode = SWIM if len(node) == 4 or len(other) == 4 else WALK
+        mode = {3: WALK, 4: SWIM, 5: BOAT}[max(len(node), len(other))]
         if not out or out[-1] != mode:
             out.append(mode)
     return tuple(out)
+
+
+def _first_sail(graph, position, level, path, avoid):
+    """Prochain pas à bord : descendre si la berge du trajet est contre le bateau, sinon le plus loin possible en ligne
+    droite sur de l'eau vue avec sa marge, accostage compris."""
+    terrain, fluids = graph.ground.terrain.terrain, graph.water.fluids
+    run = [node for node in path if len(node) == 5]
+    leaving = path[len(run)] if len(path) > len(run) else None
+    goals = [((node[0], node[2]), None) for node in run]
+    if leaving is not None:
+        water = next(water for water, feet in graph.berths(run[-1][:3]) if feet == leaving)
+        shores = [Shore(water, feet) for feet in sorted(graph.water.landings[water])]
+        if dock(shores, position, level) is not None:
+            return ("leave_boat", None), leaving
+        goals.append(((water[0], water[2]), dock_shore(shores, (water[0], water[2]), level, position)))
+    for column, shore in reversed(goals):
+        end = center(column) if shore is None else dock_point(shore)
+        if (shore is not None or math.dist(flat(position), end) > 1.0) and lane_refusal(
+                terrain, fluids, position, end, level, shore=shore, avoid=avoid) is None:
+            return ("sail_segment", list(column)), leaving
+    raise Uncertain("no_route: aucune ligne navigable depuis le bateau.")
 
 
 def _first_swim(terrain, fluids, position, level, path, avoid, limits):
@@ -446,17 +540,26 @@ def _head_cells(terrain, graph, covered):
 def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH_REACH, steps=True, arrive=None,
               entries=(), closed=(), avoid=(), barred=(), wet=False, modes=MODES, search=False, brave=False,
               guess=True, explore=None, pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS,
-              max_nodes=ROUTE_MAX_NODES):
+              max_nodes=ROUTE_MAX_NODES, boat=None):
     """``Trip`` vers ``block`` (critères d'arrivée de ``route.next_move``). ``wet`` : joueur dans une eau vue.
     ``avoid`` : colonnes d'eau où l'avance a manqué ; ``barred`` : berges où la sortie a manqué. ``Uncertain``
     ``no_route`` sans trajet. Sans eau vue ni case douteuse utile, le pas est exactement celui de ``next_move``.
 
     ``explore`` : secondes qui restent pour chercher une berge à la nage (``None`` : jamais). Le nageur avance dans
     l'eau vue vers les cases douteuses, les regarde depuis la surface (``look_afloat``), et le trajet est recalculé.
-    ``OutOfTime`` dès que ce temps ne couvre plus le pas suivant, le retour à la berge connue et ``RETURN_MARGIN``."""
+    ``OutOfTime`` dès que ce temps ne couvre plus le pas suivant, le retour à la berge connue et ``RETURN_MARGIN``.
+
+    ``boat`` : ``BoatPlan``, employé seulement si ``modes`` contient ``BOAT``, et seulement sur de l'eau vue : aucune
+    case douteuse n'est jamais jugée pour lui. À bord, le trajet part du bateau, sans recherche."""
     closed, avoid = frozenset(closed), frozenset(avoid)
     dry = DryTerrain(terrain, fluids, brave, closed, strict=not guess)
-    if wet:
+    aboard = boat is not None and boat.aboard
+    if aboard:
+        level, column = surface_level(terrain, fluids, position), (math.floor(position[0]), math.floor(position[2]))
+        if level is None:
+            raise Uncertain("no_route: le bateau n'est pas sur une eau vue.")
+        origin, base, guess = (column[0], level, column[1], 0, 1), (column[0], level + 1, column[1]), False
+    elif wet:
         level = surface_level(terrain, fluids, position)
         column = None if level is None else nearest_water(terrain, fluids, position, level)
         if column is None:
@@ -469,13 +572,19 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
 
     def solve(guess, blocked):
         ground = Ground(dry, base, block, contains=contains, reach=reach, radius=radius, steps=steps, arrive=arrive,
-                        stand=not wet)
-        water = _Water(terrain, fluids, entries, guess=guess, closed=blocked, avoid=avoid - {column} if wet else avoid,
-                       barred=frozenset(barred), brave=brave)
-        graph = _Graph(ground, water, pace, modes, limits)
+                        stand=not (wet or aboard))
+        water = _Water(terrain, fluids, entries, guess=guess, closed=blocked,
+                       avoid=avoid - {column} if wet or aboard else avoid, barred=frozenset(barred), brave=brave)
+        graph = _Graph(ground, water, pace, tuple(mode for mode in modes if mode != BOAT) if guess else modes, limits,
+                       boat)
         return graph, *graph.search(origin, max_nodes)
 
     graph, path, seconds, closest = solve(False, closed)
+    if aboard:
+        if path is None:
+            raise Uncertain(NO_ROUTE)
+        action, leaving = _first_sail(graph, position, level, path, avoid - {column})
+        return Trip(action, seconds, _modes(path), exit=leaving)
     back = return_seconds(terrain, fluids, position, entries, pace, limits) if wet and explore is not None else None
     if wet:  # chercher à la nage : seulement avec une berge de retour, et si le trajet connu ne suffit pas
         looking = back is not None and (path is None or any(
@@ -537,12 +646,15 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
     if wet:
         action, leaving = _first_swim(terrain, fluids, position, level, path, avoid, limits)
         return replace(trip, action=action, exit=leaving)
-    lead = path[:next((i for i, node in enumerate(path) if len(node) == 4), len(path))]
+    lead = path[:next((i for i, node in enumerate(path) if len(node) != 3), len(path))]
     if len(lead) == 1 and len(path) > 1:
         leaving = next((node for node in path[1:] if len(node) == 3), None)
+        if len(path[1]) == 5:
+            step = ("place_boat", list(path[1][:3])) if boat.berth is None else ("board_boat", None)
+            return replace(trip, action=step, exit=leaving)
         return replace(trip, action=("enter_water", [path[1][0], path[1][2]]), exit=leaving)
     water_seen = any(cell.kind in (WATER, LAVA) for cell in fluids.cells.values())
-    if not water_seen and not searching and SWIM not in trip.modes and not brave:
+    if not water_seen and not searching and trip.modes in ((), (WALK,)) and not brave:
         action = next_move(terrain, position, block, contains=contains, reach=reach, radius=radius,
                            max_nodes=max_nodes, steps=steps, arrive=arrive)
     else:
@@ -560,7 +672,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
     return plan_trip(  # invisibles d'ici : évitées
         terrain, fluids, position, block, contains=contains, reach=reach, steps=steps, arrive=arrive, entries=entries,
         closed=closed | set(wading), avoid=avoid, barred=barred, modes=modes, search=search, explore=explore, pace=pace,
-        limits=limits, radius=radius, max_nodes=max_nodes)
+        limits=limits, radius=radius, max_nodes=max_nodes, boat=boat)
 
 
 def blocked_by_hazard(terrain, fluids, position, block, **options):
@@ -576,5 +688,5 @@ def blocked_by_hazard(terrain, fluids, position, block, **options):
     return found == [False, True]
 
 
-__all__ = ["DEFAULT_PACE", "MODES", "RETURN_MARGIN", "SWIM", "WALK", "DryTerrain", "OutOfTime", "Pace", "Trip",
-           "aim_cells", "blocked_by_hazard", "plan_trip", "return_seconds", "sight"]
+__all__ = ["BOAT", "DEFAULT_PACE", "MODES", "RETURN_MARGIN", "SWIM", "WALK", "BoatPlan", "DryTerrain", "OutOfTime",
+           "Pace", "Trip", "aim_cells", "blocked_by_hazard", "plan_trip", "return_seconds", "sight"]

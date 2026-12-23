@@ -14,6 +14,7 @@ from runtime.minecraft_control import ControlError
 from runtime.screen_batch import Batch
 from runtime.screen_inventory import read_player
 
+from minecraftia.boat import boat_kind
 from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
 from minecraftia.goals import Inventory, Outcome
@@ -266,7 +267,31 @@ class ScreenGoalEnv:
         """Réconcilie le dernier pas incertain par une simple relecture, sans aucune entrée ni renvoi."""
         result = self.engine.reconcile() if self.reconciler is None else self.reconciler()
         return Outcome(result.get("status", "uncertain"), str(result.get("reason", "")), str(result.get("code", "")),
-                       {"swim": result["swim"]} if isinstance(result.get("swim"), dict) else {})
+                       {key: result[key] for key in ("swim", "boat") if isinstance(result.get(key), dict)})
+
+    # -- bateau (docs/eau-et-bateaux.md, A6) ------------------------------------------------------------------
+
+    @property
+    def boat(self):
+        """Bateau posé et prouvé par cette session (``SessionBoat``), ou ``None``. Un bateau d'un processus précédent
+        n'y est jamais : il n'appartient plus à la session."""
+        return getattr(self.control, "boat", None)
+
+    def boat_offered(self):
+        """Les cinq capacités du bateau et ``hold_item`` sont exécutées par la session : poser un bateau sans pouvoir
+        en descendre ni le reprendre n'est jamais permis."""
+        return (all(self.engine.permits(name, internal=True)
+                    for name in ("place_boat", "board_boat", "sail_segment", "leave_boat", "recover_boat"))
+                and "hold_item" in getattr(self.control, "internal", ()))
+
+    def boat_carried(self):
+        """Bateau lu dans la barre rapide, ou dans le dernier inventaire complet encore valable ; sinon ``None``."""
+        read = getattr(self.control.observer, "last_read", None)
+        hotbar = getattr(read, "hotbar", None)
+        items = [slot.item.value for slot in getattr(hotbar, "slots", ()) if slot.item.ok]
+        known = self.known_inventory()
+        items += [cell[0] for cell in getattr(known, "slots", ()) if cell]
+        return next((item for item in items if boat_kind(item) is not None), None)
 
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
@@ -292,6 +317,8 @@ class ScreenGoalEnv:
             data["break"] = result["break"]
         if isinstance(result.get("swim"), dict):  # compte rendu de la nage, ``in_water`` compris
             data["swim"] = result["swim"]
+        if isinstance(result.get("boat"), dict):  # compte rendu du bateau, ``in_boat`` compris
+            data["boat"] = result["boat"]
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 

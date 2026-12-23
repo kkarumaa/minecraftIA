@@ -95,6 +95,7 @@ class BoatSight:
     water: tuple | None = None
     interactive: bool = True
     held: Held | None = None
+    slots: tuple = ()  # barre rapide (A6) : ``(objet, quantité)`` par case, ``None`` si elle n'est pas lue
 
     @property
     def usable(self):
@@ -103,7 +104,8 @@ class BoatSight:
 
 @dataclass(frozen=True)
 class SessionBoat:
-    """Bateau posé **et prouvé** par la session. ``at`` : case d'eau de la pose ; ``near`` : dernière place connue."""
+    """Bateau posé **et prouvé** par la session. ``at`` : case d'eau de la pose ; ``near`` : dernière place connue.
+    ``broken`` : cassé par la session, objet pas encore en inventaire ; ``slots`` : barre rapide lue avant le coup."""
 
     item: str
     entity: str
@@ -111,6 +113,8 @@ class SessionBoat:
     near: tuple
     dimension: str | None = None
     aboard: bool = False
+    broken: bool = False
+    slots: tuple = ()
 
     @property
     def kind(self):

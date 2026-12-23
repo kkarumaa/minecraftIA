@@ -15,11 +15,12 @@ Sans carte des fluides ou sans nage offerte, ``next`` est exactement ``route.nex
 
 import math
 
+from .boat import seat_height
 from .navigation import bed_distance
 from .route import next_move
 from .state import Uncertain
-from .swim import center, column_ahead, locate
-from .travel import MODES, SWIM, WALK, OutOfTime, plan_trip
+from .swim import center, column_ahead, line_refusal, locate, swimmable
+from .travel import BOAT, MODES, SWIM, WALK, BoatPlan, OutOfTime, plan_trip
 
 # Bornes, toutes **à qualifier**.
 MAX_LOOKS = 8  # balayages de cases douteuses par but
@@ -35,6 +36,14 @@ MAX_LEAVES = 3  # demandes de sortie d'une mise au sec
 MAX_REFUSED = 4  # refus de suite, seulement si l'environnement ne sait pas attendre
 REST, MAX_REST = 0.5, 2.0  # s : attente après un refus, multipliée par leur nombre, et sa borne
 MAX_LOST = 3  # regards au plus vers une eau que la carte ne montre pas autour du joueur
+# Bateau (A6).
+MAX_LAUNCHES = 3  # poses par but
+MAX_BOAT_FAILURES = 2  # poses ou embarquements manqués avant de renoncer au bateau
+MAX_RECOVERIES = 6  # demandes de reprise du bateau par but
+MAX_FOLLOW = 8.0  # blocs : plus loin, un bateau qui dérive est laissé
+RECOVER_MARGIN = 30.0  # s de but restantes sous lesquelles le bateau est laissé
+BOAT_DONE = ("placed", "boarded", "arrived", "landed", "recovered")
+FOLLOWED = ("out_of_reach", "boat_not_found", "item_missing", "not_in_water")
 
 EMERGENCY = ("stopped", "focus_lost")
 # Arrêts de sûreté de la nage -> motif de BUT-05. Les autres motifs font revoir le trajet.
@@ -71,6 +80,11 @@ class Crossing:
         self.pending = self.settled = False  # effet à réconcilier ; effet réconcilié depuis
         self.until, self.leaves, self.refused, self.lost = None, 0, 0, 0
         self.exit_failed, self.last_save = False, None
+        # Bateau (A6). ``aboard`` : assis dans celui de la session ; ``None`` : à relire.
+        self.aboard, self.last_boat = False, None
+        self.boat_off = self.recovering = False  # bateau abandonné pour ce but ; reprise en cours
+        self.launches = self.sail_failures = self.recoveries = 0
+        self.boat_left = None  # bateau laissé sur place
 
     # -- environnement -------------------------------------------------------------------------------------------------
 
@@ -90,6 +104,8 @@ class Crossing:
             return None
         if self.landed_at is not None and math.dist(self.landed_at, reading.position) <= 0.05:
             return False
+        if self._seated(reading):  # hauteur assise au-dessus de l'eau vue : bateau ou nageur, rien ne le dit ici
+            return None
         return locate(env.terrain, env.fluids, reading.position, getattr(reading, "stationary", None),
                       self.entries())[0]
 
@@ -98,12 +114,210 @@ class Crossing:
             self.modes.append(mode)
 
     def report(self):
-        """Champs de BUT-05. Aucun bateau avant A5 : ``in_boat`` faux, ``boat_left`` nul."""
-        return {"in_water": self.wet, "in_boat": False, "modes": list(self.modes), "boat_left": None}
+        """Champs de BUT-05. ``in_boat`` : ``None`` si on ne le sait pas ; ``boat_left`` : objet et case du bateau de
+        la session resté sur place."""
+        unknown = self.wet is None and (self.last_boat or {}).get("in_boat", False) is None
+        return {"in_water": False if self.aboard else self.wet, "in_boat": None if unknown else self.aboard,
+                "modes": list(self.modes), "boat_left": self.boat_left or self._moored()}
 
     @property
     def used(self):
-        return self.entered > 0 or self.wet is not False
+        return self.entered > 0 or self.wet is not False or self.launches > 0 or self.aboard
+
+    # -- bateau (A6) ---------------------------------------------------------------------------------------------------
+
+    def _boat(self):
+        return getattr(self.run.env, "boat", None)
+
+    def _moored(self):
+        """Bateau de la session où le joueur n'est pas, ou ``None``."""
+        boat = self._boat()
+        if boat is None or boat.aboard or self.aboard:
+            return None
+        return {"item": boat.item, "at": [math.floor(boat.near[0]), boat.at[1], math.floor(boat.near[1])]}
+
+    def _seated(self, reading):
+        """La lecture montre-t-elle le joueur à la hauteur assise du bateau où la session le croit ?"""
+        boat = self._boat()
+        return (boat is not None and boat.aboard and reading.position is not None
+                and seat_height(reading.position[1], boat.at[1], boat.kind))
+
+    def on_land(self, reading):
+        """Ni dans une eau vue, ni dans le bateau de la session : seule la marche fait alors avancer le but."""
+        return not self._seated(reading) and self.locate(reading) is not True
+
+    def _still_seated(self, reading):
+        """Deux lectures espacées à la même hauteur assise : un joueur qui coule ne fait que la traverser."""
+        wait = getattr(self.run.env, "wait", None)
+        if not self._seated(reading) or not callable(wait):
+            return False
+        wait(0.4)
+        again = self.run.env.observe().reading
+        return self._seated(again) and abs(again.position[1] - reading.position[1]) <= 0.06
+
+    def _fleet(self):
+        """``BoatPlan`` du bateau utilisable depuis la terre : celui de la session, resté là, sinon un bateau porté."""
+        env, boat = self.run.env, self._boat()
+        offered = getattr(env, "boat_offered", None)
+        if self.boat_off or self.recovering or not callable(offered) or not offered():
+            return None
+        if boat is not None:
+            return None if boat.broken or boat.aboard else BoatPlan(tuple(self._moored()["at"]))
+        return BoatPlan() if self.launches < MAX_LAUNCHES and env.boat_carried() is not None else None
+
+    def _boat_seen(self, name, outcome):
+        """Où est le joueur d'après le compte rendu ``boat`` : bateau, eau ou sol, ou ``None`` : à relire."""
+        found = outcome.data.get("boat") if isinstance(outcome.data, dict) else None
+        if not isinstance(found, dict):
+            return
+        self.last_boat = found
+        if found.get("in_boat") is True:
+            self.aboard, self.wet = True, False
+            self.note(BOAT)
+        elif self.aboard or name == "board_boat" and found.get("in_boat") is None:
+            self.aboard, self.wet = False, found.get("in_water")
+        elif found.get("in_water") is True or self.wet is None:
+            self.wet = found.get("in_water")
+        if self.wet is not False:
+            self.landed_at = None
+
+    def _boat_act(self, name, args):
+        """Un pas du bateau : ``(réussi, compte rendu)``. Un effet incertain est réconcilié aussitôt, sans entrée : le
+        joueur est peut-être à l'eau. Arrêt d'urgence, focus, dégât, effet resté inconnu : le but s'arrête."""
+        run = self.run
+        run._survival_guard(name)
+        run.actions += 1
+        self.last_boat = None
+        outcome = run.env.propose(name, args)
+        self._boat_seen(name, outcome)
+        found = self.last_boat or {}
+        reason = found.get("reason")
+        self.cut = outcome.code if outcome.code in EMERGENCY else reason if reason in EMERGENCY else False
+        self.pending = outcome.status == "uncertain" and not self.cut
+        run.steps.append({"n": run.actions, "name": name, "args": args, "status": outcome.status,
+                          **({} if outcome.status == "confirmed" else {"reason": outcome.reason}),
+                          "boat": {key: found.get(key) for key in ("status", "reason", "in_boat", "in_water")}})
+        if self.cut:
+            raise _stop("uncertain" if outcome.status == "uncertain" else "blocked",
+                        "effect_unverified" if outcome.status == "uncertain" else self.cut, step=name, code=self.cut,
+                        engine_reason=outcome.reason, boat=dict(found))
+        if self.pending:
+            damage = outcome.data.get("damage") if isinstance(outcome.data, dict) else None
+            settled = self._settle()
+            found = self.last_boat or {}
+            if settled and self.wet is None:  # eau ou sol : relus, jamais supposés
+                self.wet = self.locate(self._reading())
+            if not settled or isinstance(damage, dict):
+                raise _stop("uncertain", "damage_taken" if isinstance(damage, dict) else "effect_unverified", step=name,
+                            code=outcome.code, engine_reason=outcome.reason, boat=dict(found))
+        return outcome.status == "confirmed" or found.get("status") in BOAT_DONE, found
+
+    def _launch(self, name, at, leaving):
+        """Tient et pose le bateau porté, ou monte dans celui de la session."""
+        from .goals import _Stop  # import tardif : ``goals`` importe ce module
+
+        self.exit = leaving
+        if name == "place_boat":
+            self.launches += 1
+            try:
+                self.run.act("hold_item", {"item": self.run.env.boat_carried()})
+            except _Stop as stop:
+                if stop.status != "blocked" or stop.reason in EMERGENCY or "vitals" in stop.evidence:
+                    raise
+                self.boat_off = True
+                return
+        done, _found = self._boat_act(name, {} if at is None else {"at": list(at)})
+        if not done:
+            self.sail_failures += 1
+            self.boat_off = self.sail_failures >= MAX_BOAT_FAILURES  # un autre moyen ; le bateau posé est repris
+
+    def _sail(self):
+        """Un pas à bord, d'après une lecture neuve. Sans trajet vers le but, la berge la plus proche."""
+        reading = self._reading()
+        if not self._seated(reading):  # plus à bord : eau ou sol relus, puis un nouveau choix
+            self.aboard, self.recovering, self.wet = False, True, self.locate(reading)
+            return
+        position, trip = tuple(reading.position), None
+        for ashore in ({}, {"reach": 0.0, "arrive": lambda point: True}):
+            try:
+                trip = self._plan(position, boat=BoatPlan(aboard=True), modes=(*MODES, BOAT), **ashore)
+                break
+            except Uncertain:
+                continue
+        if trip is None:
+            raise _stop("blocked", "no_route", detail="Aucune berge connue n'est accessible en bateau.")
+        (name, to), self.exit = trip.action, trip.exit
+        done, found = self._boat_act(name, {"to": list(to)} if name == "sail_segment"
+                                     else {"seconds": self._seconds(LEAVE_SLICE)})
+        if not self.aboard:  # descendu, ou bateau perdu en route
+            self.recovering = True
+        if done:
+            return
+        self.sail_failures += 1
+        if not self.aboard:
+            return
+        if name == "leave_boat" and self.exit is not None:
+            self.barred.add(tuple(self.exit))
+        elif found.get("reason") in ("no_progress", "path_blocked"):
+            self.avoid.add(column_ahead(position, center(to)))
+        if self.sail_failures >= MAX_FAILURES:
+            raise _stop("blocked", "drift", step=name, boat=dict(found),
+                        detail="Le bateau n'avance pas ou ne peut pas accoster ; le joueur y est resté assis.")
+
+    def _recover(self):
+        """Un pas de la reprise du bateau ; faux quand elle est finie. En échec, il est laissé et signalé : le trajet
+        continue."""
+        boat = self._boat()
+        if boat is None:
+            self.recovering = False
+            return False
+        if self.recoveries < MAX_RECOVERIES and self.run.time_left() >= RECOVER_MARGIN:
+            self.recoveries += 1
+            done, found = self._boat_act("recover_boat", {})
+            if done:
+                self.recovering = False
+                return True
+            reason = found.get("reason")
+            if reason is None and self._rest():  # refusé par le moteur seul : état changé, joueur qui bouge
+                return True
+            if reason in FOLLOWED and self._follow(self._boat()):
+                return True
+        self.boat_left, self.recovering, self.boat_off = self._moored(), False, True
+        return False
+
+    def _follow(self, boat):
+        """Se rapproche du bateau qui a dérivé, ou de l'objet tombé à l'eau : entrer dans l'eau, puis nager."""
+        reading = self._reading()
+        if boat is None or reading.position is None:
+            return False
+        env, level, position = self.run.env, boat.at[1], tuple(reading.position)
+        here = position[0], position[2]
+        if math.dist(here, boat.near) > MAX_FOLLOW:
+            return False
+        if self.wet is False:
+            x, z = math.floor(here[0]), math.floor(here[1])
+            sides = [side for side in ((x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1))
+                     if swimmable(env.terrain, env.fluids, side, level)]
+            if not sides or self.entered >= MAX_CROSSINGS:
+                return False
+            name, to = "enter_water", min(sides, key=lambda side: (math.dist(center(side), boat.near), side))
+            self.entered += 1
+        else:
+            near = (0.0, 0.9) if boat.broken else (1.2, 2.4)  # à portée d'un coup, sans heurter la coque
+            x, z = math.floor(boat.near[0]), math.floor(boat.near[1])
+            cells = [(x + dx, z + dz) for dx in range(-3, 4) for dz in range(-3, 4)]
+            cells = [cell for cell in cells if near[0] <= math.dist(center(cell), boat.near) <= near[1]
+                     and math.dist(center(cell), here) > 0.9
+                     and line_refusal(env.terrain, env.fluids, position, cell, level) is None]
+            if not cells:
+                return False
+            name, to = "swim_segment", min(cells, key=lambda cell: (math.dist(center(cell), here), cell))
+        outcome, swim = self._propose(name, {"to": list(to)})
+        if outcome.status == "confirmed":
+            return True
+        if outcome.status == "uncertain" or self.cut or swim.get("reason") in SAFETY_REASONS:
+            self._raise(name, outcome, swim, SAFETY_REASONS.get(swim.get("reason"), "drift"))
+        return False
 
     # -- choix du pas --------------------------------------------------------------------------------------------------
 
@@ -118,6 +332,10 @@ class Crossing:
             return move
         self.request = block, {**options, "search": search}
         reading = self._reading()
+        if self._seated(reading):  # le but commence dans le bateau de la session
+            self.aboard, self.wet = True, False
+            self.step()
+            return None
         if self.locate(reading) is True:  # le but commence dans l'eau
             self.wet = True
             self.step()
@@ -127,9 +345,15 @@ class Crossing:
         except OutOfTime:  # chercher à la nage ne laisserait plus le temps de revenir
             self.turned = True
             trip = self._plan(position)
-        if trip.action[0] == "enter_water" and self._night_refuses(reading, trip.exit):
-            trip = self._plan(position, modes=(WALK,))
+        if trip.action[0] in ("enter_water", "place_boat", "board_boat") and self._night_refuses(reading, trip.exit):
+            trip = self._plan(position, modes=(WALK,), boat=None)
         name, to = trip.action
+        if name in ("place_boat", "board_boat"):
+            self._launch(name, to, trip.exit)
+            return None
+        if self.launches and self.boat_left is None and self._moored() is not None and BOAT not in trip.modes:
+            self.recovering = True  # posé pour ce trajet, qui ne s'en sert plus : repris d'abord
+            return None
         if name == "scan_area":
             self._look(to, trip.aims, tuple(position))
             return None
@@ -145,6 +369,8 @@ class Crossing:
         closed = {cell for cell, place in self.closed.items() if math.dist(place, position) < SAME_PLACE}
         if not changes.get("wet") and (self.looks >= MAX_LOOKS or not self._scan_offered()):
             changes.setdefault("guess", False)
+        if "boat" not in changes and not changes.get("wet") and (fleet := self._fleet()) is not None:
+            changes["boat"], changes["modes"] = fleet, (*changes.get("modes", MODES), BOAT)
         walks = getattr(env, "can_walk", None)
         if callable(walks) and not walks():  # aucun trajet ne compte sur une marche que la session n'exécute pas
             changes["modes"] = tuple(mode for mode in changes.get("modes", MODES) if mode != WALK)
@@ -284,7 +510,12 @@ class Crossing:
             self._raise(name, outcome, swim, "hazard" if reason == "hazard_on_path" else "drift")
 
     def step(self):
-        """Un pas dans l'eau ; faux si le joueur n'y est pas (le but mène)."""
+        """Un pas dans l'eau ou en bateau ; faux si le joueur est à terre (le but mène)."""
+        if self.aboard:
+            self._sail()
+            return True
+        if self.recovering and self.wet is not None and self._recover():
+            return True
         if self.wet is False:
             return False
         if self.wet is True:
@@ -350,6 +581,7 @@ class Crossing:
         swim = outcome.data.get("swim") if isinstance(outcome.data, dict) else None
         if isinstance(swim, dict):
             self.last, self.wet = dict(swim), swim.get("in_water")
+        self._boat_seen("reconcile", outcome)
         self.run.steps.append({"n": self.run.actions, "name": "reconcile", "status": outcome.status,
                                "in_water": self.wet})
         self.pending = outcome.status == "uncertain"
@@ -395,7 +627,11 @@ class Crossing:
             if self.pending and not self._settle():
                 return self._rest()
             if self.wet is None:  # la terre ferme se prouve par une lecture, jamais par défaut
-                self.wet = self.locate(env.observe().reading)
+                reading = env.observe().reading
+                if self._still_seated(reading):  # toujours dans le bateau : il ne coule pas
+                    self.aboard, self.wet = True, False
+                    return False
+                self.wet = self.locate(reading)
             if self.wet is False:
                 return False
             leaving = self.leaves < MAX_LEAVES and not self.exit_failed and self.last_save != "leave_water"

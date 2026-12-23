@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage) et A5 (bateau : pose, embarquement, débarquement) écrites ; A6 et A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Aucun but n’appelle encore le bateau.
+**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement) et A6 (navigation, reprise du bateau, choix du moyen) écrites ; A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Elle reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
 
@@ -363,6 +363,53 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
 - **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
 
+## A6 : ce qui est livré
+
+Partiel : simulation seulement. Décisions pures dans `src/minecraftia/sail.py`, exécution dans `runtime/screen_sail.py` (`ScreenSailer`, sur le circuit de `ScreenBoater`), choix du moyen dans `travel.py`, enchaînement dans `travel_run.py`. Les deux capacités sont **internes**.
+
+| Capacité | Départ | Issue réussie |
+| --- | --- | --- |
+| `sail_segment {to: [x, z]}` | Assis dans le bateau de la session ; 16 blocs au plus ; eau de surface vue sous le bateau et à 0,35 bloc de chaque côté | `arrived` : relu assis, à un bloc du centre visé, ou contre la berge connue au ras de l’eau que touche la case |
+| `recover_boat` | À terre ou dans l’eau, à 3 blocs du bateau posé et prouvé par la session ; barre rapide lue | `recovered` : un bateau de plus dans la barre rapide |
+
+**Navigation.** F3 ne donne que le regard : le cap est celui du **déplacement** des 0,3 dernières secondes. Une courte impulsion de `key.forward` le révèle, `key.left` ou `key.right` le corrige, puis il est mesuré de nouveau. Au-delà de 35° d’écart, le bateau s’arrête d’abord. L’avance est relâchée assez tôt pour que l’élan finisse au but. Contre une berge, l’arrêt vise 0,95 bloc du bord : `leave_boat` y mène.
+
+**Arrêts.** Touches relâchées, joueur assis : `no_progress` (avance ou approche perdue), `heading_lost`, `height_changed`, `off_lane`, `out_of_zone`, `damage`, `low_health`, `unreadable`, `timeout`. Le joueur est ensuite relu : tombé à l’eau, le motif est `fell_in_water` et `in_water` vaut `true`.
+
+**Reprise.** Chaque clic de `key.attack` suit une lecture qui montre l’entité attendue, visée à sa dernière place connue ou à un bloc de là ; 20 clics au plus. Deux places possibles : `ambiguous_boat`, aucun coup. Bateau disparu sans objet revenu : `item_missing` ; la demande suivante ne fait que relire la barre. L’appelant suit un bateau qui a dérivé : entrée dans l’eau, nage, nouvelle demande, 6 au plus et à 8 blocs au plus. En échec, le bateau est laissé, `boat_left` donne `{item, at}` et le trajet continue.
+
+**Après une interruption.** La réconciliation relit bateau, eau ou sol par deux lectures concordantes, sans entrée. `in_boat` et `in_water` restent `null` si rien ne se prouve. Le bateau de la session ne vit qu’en mémoire : après un redémarrage il n’y en a plus, donc `no_session_boat` et aucun coup. Une issue de descente incertaine (`leave_unproven`) est réconciliée aussitôt, puis suivie de `leave_water` ou `stay_afloat`.
+
+**Choix du moyen.** Le même graphe reçoit des nœuds « à bord ». Le bateau coûte 22 s fixes (tenir et poser 6, monter 3, accoster et descendre 5, reprendre 8), puis environ 0,44 s par bloc, contre 15 s puis 0,78 s par bloc à la nage. Il l’emporte donc au-delà d’une vingtaine de blocs. Il ne sert que sur de l’eau entièrement vue, s’il est lu dans la barre rapide ou dans le dernier inventaire complet. Le trajet est recalculé après chaque pas, bateau perdu compris.
+
+### Gardes et tests d’A6
+
+Tests : **S** = `tests/test_screen_sail.py`, **T** = `tests/test_travel_boat.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Eau vue et marge de chaque côté, lave, bloc, longueur | `sail.lane_refusal` | S `LaneTests`, `SailTests.test_refusals_press_nothing` |
+| Cap du déplacement, jamais du regard | `sail.Helm` | S `HelmTests`, `SailTests.test_the_gaze_does_not_steer` |
+| Arrêt d’où `leave_boat` mène à la berge | `sail.dock_point`, `Helm.reached` | S `LaneTests`, `SailTests.test_a_boat_stops_against_the_far_bank_and_the_player_lands` |
+| Avance perdue, cap perdu | `ScreenSailer._steer` | S `SailTests.test_a_hidden_obstacle_stops_the_boat`, `test_a_boat_that_does_not_answer_the_helm_is_stopped` |
+| Hauteur, zone, dégât, lecture perdue | `ScreenSailer._see` | S `SailTests.test_a_player_thrown_out_is_read_again_in_the_water`, `test_leaving_the_zone_a_damage_or_a_blind_reader_stop_everything` |
+| Seul le bateau de la session, à sa place, à portée | `ScreenSailer.recover`, `_spot` | S `RecoverTests.test_refusals_strike_nothing`, `test_two_boats_beside_the_known_place_are_not_told_apart` |
+| Une lecture avant chaque coup, coups bornés | `ScreenSailer._break` | S `RecoverTests.test_every_strike_follows_a_reading_that_still_shows_it`, `test_strikes_are_bounded` |
+| Un bateau de plus en inventaire | `sail.gained` | S `HelmTests.test_one_more_boat_in_slots_read_twice`, `RecoverTests` |
+| Urgence, focus : rien ne suit ; relecture seule | `ScreenSailer._reread`, `_collected` ; `Crossing._boat_act` | S `SailTests`, `RecoverTests` ; T `test_an_emergency_stop_or_a_lost_focus_aboard_sends_nothing_more` |
+| Bateau d’un processus précédent jamais frappé | `ScreenSailer.recover` | S `EngineTests.test_a_boat_of_a_previous_process_is_never_struck` |
+| Durées comparées, réponse déterministe | `travel._Graph` | T `ChoiceTests` |
+| Bateau perdu, laissé, suivi, embarquement manqué | `Crossing._sail`, `_recover`, `_follow` | T `FerryTests` |
+| Descente non prouvée : réconciliée, puis sortie | `Crossing._boat_act`, `save` | T `test_an_unproven_exit_is_reconciled_at_once_then_the_player_leaves_the_water`, `test_an_exit_never_settled_still_leads_ashore` |
+
+### Limites d’A6
+
+- Un autre bateau de la même entité, venu à moins d’un bloc de la dernière place connue après le départ du nôtre, ne s’en distingue pas.
+- Un objet rangé hors de la barre rapide n’est pas vu : la reprise est alors `item_missing`.
+- Un bateau que le jeu tourne avec le regard du joueur n’est pas simulé.
+- Après trois échecs à bord, le but s’arrête (`drift`) avec le joueur assis : `in_boat` vaut `true`.
+- Un joueur assis au démarrage dans un bateau inconnu de la session n’est pas reconnu comme tel : aucun trajet, aucune entrée.
+
 ## Conception des tâches suivantes
 
 Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
@@ -438,7 +485,10 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | Hauteurs assises : bateau 0,111, radeau 0,423 ; flottaison 0,523 | supposées, `boat.py` | Position lue par F3 une fois assis | A5 |
 | `dismount` | 1,272 bloc, `boat.py` | Place de descente selon le regard et la berge | A5 |
 | `BoatLimits` : portée, rayon, délais, espacements, tolérances | supposées, `boat.py` | Chacune en eau calme, puis avec courant et sur serveur | A5 |
-| Vitesse de bateau, glissades | non fixées | Mesures avant tout choix par durée | A6 |
+| `SailLimits` : avance 7,2 blocs par seconde tenue, élan 0,45 s, rotation 200°/s, tolérances, marge 0,35 bloc | supposées, `sail.py` | Chacune en eau calme, puis avec courant et sur serveur | A6 |
+| Reprise : portée d’un coup 3 blocs, 20 coups, attente 0,05 s, ramassage 2 s | supposées, `sail.py` | Coups nécessaires à la main et avec un outil, distance de ramassage | A6 |
+| `Pace` : pose 6 s, embarquement 3 s, 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
+| Bornes du bateau dans `Crossing` : 3 poses, 2 échecs, 6 reprises, 8 blocs de poursuite, 30 s de marge | supposées, `travel_run.py` | Dérive réelle d’un bateau quitté | A6 |
 
 ## Exigences, modules, tâches et tests
 
@@ -465,10 +515,10 @@ Les tests d’A1 à A5 existent. Ceux des autres tâches sont **prévus** (noms 
 | BAT-02 pose | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : `PlaceTests` ; `test_screen_boat.py` : `PlaceTests`, `InterruptionTests`, `EngineTests` |
 | BAT-03 embarquement | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : `SeatTests` ; `test_screen_boat.py` : `BoardTests`, `InterruptionTests`, `EngineTests` |
 | BAT-05 descente | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : `LeaveTests` ; `test_screen_boat.py` : `LeaveTests`, `InterruptionTests`, `EngineTests` |
-| BAT-04 navigation | `sail.py` | A6 | `test_sail.py` : cap déduit, échouage |
-| BAT-06 reprise du bateau | `sail.py` | A6 | `test_sail.py` : bateau d’un autre refusé |
-| BAT-07 interruption | `sail.py` | A6 | `test_sail.py` : état relu avant toute reprise |
-| BUT-02 choix du moyen | `travel.py` | A6 | `test_travel.py` : durées comparées, résultat déterministe |
+| BAT-04 navigation | `sail.py`, `runtime/screen_sail.py` | A6 | `test_screen_sail.py` : `LaneTests`, `HelmTests`, `SailTests`, `EngineTests` |
+| BAT-06 reprise du bateau | `sail.py`, `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
+| BAT-07 interruption | `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `SailTests`, `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
+| BUT-02 choix du moyen | `travel.py` | A6 | `test_travel_boat.py` : `ChoiceTests` |
 | DOC-01, ACC-01 | documentation et recette | A7 | Définis en A7 |
 | REG-01, TST-01 | tout le chantier | A1 à A6 | Suite complète du projet à chaque tâche ; tests nouveaux dans des fichiers nouveaux |
 

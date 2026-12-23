@@ -186,6 +186,10 @@ INTERNAL_RULES = {
     "board_boat": ("Monter dans le bateau posé par la session.", {}),
     "leave_boat": ("Descendre du bateau vers une berge connue.", {
         "seconds": {**integer(1, MAX_AFLOAT_SECONDS), "optional": True}}),
+    # Navigation et reprise du bateau (A6). ``to`` : colonne d'eau ``[x, z]`` ; contre une berge connue, accostage.
+    "sail_segment": ("Naviguer droit, assis dans le bateau de la session, jusqu'à une colonne d'eau vue.", {
+        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
+    "recover_boat": ("Reprendre en inventaire le bateau posé par la session, et lui seul.", {}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -205,10 +209,13 @@ INTERNAL_RULES = {
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
                       "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
                       "leave_water", "stay_afloat", "look_afloat", "dive_to", "place_boat", "board_boat",
-                      "leave_boat")
-# Bateau (A5) : mêmes règles d'issue que la nage, champ ``boat``. Un joueur assis dérive avec son bateau.
-BOAT_ACTIONS = frozenset({"place_boat", "board_boat", "leave_boat"})
-BOAT_SUCCESS = frozenset({"placed", "boarded", "landed"})
+                      "leave_boat", "sail_segment", "recover_boat")
+# Bateau (A5, A6) : mêmes règles d'issue que la nage, champ ``boat``. Un joueur assis dérive avec son bateau ; il peut
+# reprendre celui-ci depuis l'eau. ``BOAT_MOVING`` : immobilité non exigée. ``SAIL_SEGMENT_MAX`` : blocs, à qualifier.
+BOAT_ACTIONS = frozenset({"place_boat", "board_boat", "leave_boat", "sail_segment", "recover_boat"})
+BOAT_SUCCESS = frozenset({"placed", "boarded", "landed", "arrived", "recovered"})
+BOAT_MOVING = frozenset({"leave_boat", "sail_segment", "recover_boat"})
+SAIL_SEGMENT_MAX = 16.0
 # Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
 # ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
 # horizontaux au plus entre deux lectures d'une demande (à qualifier).
@@ -283,6 +290,14 @@ INTERNAL_EVIDENCE = {
                    "mène, S'accroupir maintenu et non basculé.",
                    "Lectures distinctes après le relâchement de key.sneak : posé à la hauteur de la berge, au besoin "
                    "après leave_water. Encore assis ou debout sur le bateau : failed."),
+    "sail_segment": ("Vue de jeu, joueur assis dans le bateau de la session, arrivée dans la zone à au plus "
+                     "SAIL_SEGMENT_MAX blocs, ligne droite d'eau de surface vue avec une marge de chaque côté.",
+                     "Lectures distinctes, touches relâchées : joueur assis, près du centre visé ou contre la berge "
+                     "d'accostage. Avance perdue, cap perdu, hauteur changée : failed."),
+    "recover_boat": ("Vue de jeu, bateau posé et prouvé par la session, visé à sa place et à portée avant chaque "
+                     "coup ; barre rapide lue.",
+                     "Clics bornés de key.attack, puis lecture distincte : un bateau de plus dans la barre rapide. "
+                     "Sinon failed, bateau laissé."),
     "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
@@ -678,10 +693,18 @@ def plan_dive_to(config, reading, to):
     return replace(planned, target=end)
 
 
-def plan_boat(config, reading, name, at=None, seconds=None):
-    """Préconditions du bateau visibles du moteur ; ``target`` : case d'eau de la pose. Le reste relève du backend."""
+def plan_boat(config, reading, name, at=None, seconds=None, to=None):
+    """Préconditions du bateau visibles du moteur ; ``target`` : case d'eau de la pose, ou centre de la colonne ``to``
+    d'une navigation. Le reste relève du backend."""
     if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
         raise Uncertain("Le bateau exige la vue de jeu avec position et angles lus.")
+    if to is not None:
+        end = walk_end(reading, to)
+        if math.dist(end[::2], reading.position[::2]) > SAIL_SEGMENT_MAX:
+            raise Uncertain(f"Tronçon de navigation de plus de {SAIL_SEGMENT_MAX:g} blocs.")
+        if not config.zone.contains(end, WALK_ZONE_MARGIN):
+            raise Uncertain("L'arrivée de la navigation sort de la zone autorisée (avec marge).")
+        return Action(name, target=end, seconds=0.0)
     if at is not None and not config.zone.contains(block_center(at), WALK_ZONE_MARGIN):
         raise Uncertain("La case d'eau du bateau sort de la zone autorisée (avec marge).")
     return Action(name, target=None if at is None else tuple(at), quantity=seconds, seconds=0.0)
@@ -845,7 +868,7 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
-    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} or name == "leave_boat" else reading)
+    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} | BOAT_MOVING else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
@@ -855,7 +878,7 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_ACTIONS:
-        return plan_boat(config, reading, name, args.get("at"), args.get("seconds"))
+        return plan_boat(config, reading, name, args.get("at"), args.get("seconds"), args.get("to"))
     if name == "walk_segment":
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":

@@ -7,6 +7,7 @@ les gardes, il ne mesure rien.
 """
 
 import math
+from dataclasses import replace
 
 from minecraftia.block_place import Held, ray_hit
 from minecraftia.boat import RAFT, BoatSight, boat_kind
@@ -19,12 +20,14 @@ SEATS = {False: HEIGHT / 3 - 0.6, True: HEIGHT * 8 / 9 - 0.6}  # pieds du joueur
 REACH = 4.5
 DISMOUNT = 1.272
 MAX_TURN = 105.0  # degrés entre le regard d'un passager et le cap du bateau
+PICKUP = 1.4  # blocs, à plat, entre le joueur et un objet ramassé
 
 
 class SimBoat:
     def __init__(self, x, y, z, entity="minecraft:boat", *, raft=False, yaw=0.0):
         self.position, self.velocity = [x, y, z], [0.0, 0.0, 0.0]
         self.entity, self.raft, self.yaw, self.turn = entity, raft, yaw, 0.0
+        self.damage = 0.0  # A6 : un coup de poing ajoute 10, le bateau en perd 1 par pas, il casse au-delà de 40
 
     @property
     def top(self):
@@ -73,6 +76,7 @@ class BoatWorld(WaterWorld):
         self.pitch, self.riding, self.stood, self.uses = 0.0, None, None, 0
         self.entity_read = self.fluid_read = True
         self.interactive = False
+        self.drops, self.strikes, self.unbreakable = [], [], False  # A6 : objets tombés, entités frappées
 
     # -- physique ------------------------------------------------------------------------------------------------------
 
@@ -84,6 +88,12 @@ class BoatWorld(WaterWorld):
     def _tick(self):
         for boat in self.boats:
             boat.tick(self, self.keys if boat is self.riding else ())
+            boat.damage = max(0.0, boat.damage - 1.0)
+        for drop in list(self.drops):  # objet ramassé à un bloc du joueur, dans la case tenue si elle est vide
+            if (math.dist(drop[0][::2], self.position[::2]) <= PICKUP and abs(drop[0][1] - self.position[1]) <= 1.5
+                    and self.held[0] is None):
+                self.drops.remove(drop)
+                self.held = (drop[1], 1)
         if self.riding is not None and "sneak" in self.keys and self.dismount != "none":
             self._leave_seat()
         carrier = self.riding or self.stood
@@ -147,6 +157,8 @@ class BoatWorld(WaterWorld):
             self.press(name)
             if name == "use":
                 self._use()
+            elif name == "attack":
+                self._strike()
             return
         super().on_input(event)
         if event[0] == "move":
@@ -177,7 +189,21 @@ class BoatWorld(WaterWorld):
         if self.place != "entity_only":
             self.held = (item, count - 1) if count > 1 else (None, 0)
 
+    def _strike(self):
+        boat = self.aimed()
+        self.strikes.append(boat)
+        if boat is None or self.unbreakable:
+            return
+        boat.damage += 10.0
+        if boat.damage > 40.0:
+            self.boats.remove(boat)
+            self.drops.append((tuple(boat.position), "minecraft:oak_boat"))
+
     # -- lectures ------------------------------------------------------------------------------------------------------
+
+    def read(self):
+        found = super().read()
+        return replace(found, pitch=self.pitch) if found.usable else found
 
     def sight(self):
         """Lecture complète à cet instant, sans avancer l'horloge."""
@@ -188,7 +214,7 @@ class BoatWorld(WaterWorld):
         return BoatSight(at, True, tuple(self.position), self.entity_read,
                          boat.entity if boat is not None and self.entity_read else None,
                          hit[0] if hit is not None and self.fluid_read else None, self.interactive,
-                         Held(*self.held, 0))
+                         Held(*self.held, 0), (tuple(self.held), *((None, 0),) * 8))
 
     def scan(self, since=0.0):
         self.clock.advance(2 * self.read_seconds)

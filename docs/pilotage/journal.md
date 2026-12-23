@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `3f7afe8`.
+- **Objectif de la session** — `sail_segment`, `recover_boat`, relecture après interruption, bateau dans le calcul de trajet.
+- **Réalisé** — `sail.py`, `runtime/screen_sail.py` ; bateau dans `travel.py` et `travel_run.py` ; raccordements dans `engine.py`, `screen_control.py`, `screen_goals.py`, `screen_boat.py`, `boat.py`, `move_run.py`. Tests : `test_screen_sail`, `test_travel_boat` ; `boat_sim` gagne les coups, la casse et l'objet ramassé. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#a6--ce-qui-est-livré).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — La preuve de la reprise se lit dans la barre rapide, sans ouvrir l'inventaire. Le bateau ne navigue que sur de l'eau entièrement vue.
+- **Non terminé / blocages** — Toutes les constantes de `SailLimits` et les durées du bateau de `Pace` sont supposées.
+- **Passation** — À mesurer en premier en jeu : élan, vitesse de rotation, portée d'un coup, nombre de coups pour casser un bateau.
+
 ## 2026-12-23 — Eau et bateaux, tâche A8 : sortie sur une colonne voisine de la berge visée
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `6ebebfb`.

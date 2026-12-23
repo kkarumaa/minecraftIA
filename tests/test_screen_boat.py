@@ -44,7 +44,8 @@ class BoatCase(SwimCase):
         self.clock = fx.FakeClock()
         text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
         self.profile = fx.options_profile(None, text=text + crouch)
-        codes = {resolve_binding(self.profile, f"key.{name}"): name for name in ("jump", "forward", "sneak", "use")}
+        codes = {resolve_binding(self.profile, f"key.{name}"): name
+                 for name in ("jump", "forward", "sneak", "use", "left", "right", "attack")}
         if aboard:
             position = boats[0].position[0], boats[0].seat, boats[0].position[2]
         self.world = BoatWorld(self.clock, POND, position, codes=codes, boats=boats, **options)

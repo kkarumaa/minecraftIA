@@ -50,6 +50,7 @@ from runtime.screen_dive import run_dive
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
+from runtime.screen_sail import SAIL_CAPABILITIES, run_sail, sail_proven
 from runtime.screen_source import DesktopApi
 from runtime.screen_survey import survey
 from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
@@ -106,6 +107,7 @@ from minecraftia.menu_roles import slot_state
 from minecraftia.navigation import POSITION_ERROR, Action, angle_difference
 from minecraftia.precise_wait import SHORT_WAIT, PreciseWait
 from minecraftia.route import drop_clear
+from minecraftia.sail import DEFAULT_SAIL_LIMITS
 from minecraftia.screen_actions import (
     Decision,
     Effect,
@@ -256,7 +258,7 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
                       "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
                       "pillar_up", "pillar_down", *SWIM_CAPABILITIES,  # nage (A2) : simulation seulement
-                      *BOAT_CAPABILITIES)  # bateau (A5) : simulation seulement
+                      *BOAT_CAPABILITIES, *SAIL_CAPABILITIES)  # bateau (A5, A6) : simulation seulement
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -1209,7 +1211,7 @@ class ScreenControl:
         self.last_swim = self.swim_final = None
         # Bateau (A5) : bateau posé et prouvé par la session, dernière demande et son compte rendu.
         self.boat = self.boater = self.last_boat = None
-        self.boat_limits = DEFAULT_BOAT_LIMITS
+        self.boat_limits, self.sail_limits = DEFAULT_BOAT_LIMITS, DEFAULT_SAIL_LIMITS
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
@@ -1325,7 +1327,8 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
-                          else self._swim_offered() if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES
+                          else self._swim_offered()
+                          if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1564,6 +1567,10 @@ class ScreenControl:
         if getattr(action, "label", None) in BOAT_CAPABILITIES:
             self._internal_request(action)
             run_boat(self, action, before)
+            return
+        if getattr(action, "label", None) in SAIL_CAPABILITIES:
+            self._internal_request(action)
+            run_sail(self, action, before)
             return
         if getattr(action, "label", None) in PILLAR_CAPABILITIES:
             self._internal_request(action)
@@ -1870,7 +1877,7 @@ class ScreenControl:
             self._survival_request(action)
             return None, ()
         if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *SWIM_CAPABILITIES,
-                    *BOAT_CAPABILITIES):
+                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES):
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -1997,6 +2004,9 @@ class ScreenControl:
             return
         if action.label in BOAT_CAPABILITIES:
             boat_proven(self, action, after)
+            return
+        if action.label in SAIL_CAPABILITIES:
+            sail_proven(self, action, after)
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk

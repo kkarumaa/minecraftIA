@@ -154,7 +154,7 @@ class MoveRun(GoalRun):
         if self._arrived(start):
             raise _Stop("succeeded", "arrived")
         offered = getattr(self.env, "walk_offered", None)
-        if not (callable(offered) and offered()) and self.trip.locate(self._reading()) is not True:
+        if not (callable(offered) and offered()) and self.trip.on_land(self._reading()):
             raise _Stop("blocked", "no_route", detail="walk_segment n'est pas offert par le moteur.")
         options = self._options()
         try:
