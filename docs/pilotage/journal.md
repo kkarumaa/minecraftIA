@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< ebaff500597aaa135e117afc40698c9a8141cb20
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -28,7 +27,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Aucune.
 - **Non terminé / blocages** — Toutes les constantes de la livraison B restent à mesurer. Aucun site de glace, de bulles, de chute, de courant ou de lave n’est relevé dans le monde naturel : ils sont à construire.
 - **Passation** — Demander l’accord du joueur ; jouer d’abord la procédure A (10.105 à 10.110), puis 10.119 (lecture seule).
-=======
+
 ## 2026-12-23 — Eau et bateaux, tâche D2 : combat dans l'eau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -38,7 +37,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Trident d'un noyé et rayon d'un gardien : un coup reçu d'une cible non montrée fait fuir vers une berge connue, jamais de poursuite. Dans l'eau, seules les créatures hostiles vanilla connues sont frappées. Avant un combat à terre, des bulles manquantes sans terre ferme prouvée donnent le refus `breathe_first`.
 - **Non terminé / blocages** — Aucun but n'appelle encore ce combat. Toutes les bornes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : la portée de « Targeted Entity » dans l'eau et la durée d'une lecture complète en flottant.
->>>>>>> 7473826d07fd5f508dc11ab228a86c5cdfcb8e1a
 
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 
