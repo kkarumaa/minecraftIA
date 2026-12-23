@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche C2 : seau en trajet
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ebaff50`.
+- **Objectif de la session** — Éteindre un joueur en feu et neutraliser la lave avec un seau d'eau, puis reprendre l'eau (SEA-02, LAV-02).
+- **Réalisé** — `bucket_trip.py` (décisions et enchaînement). Raccordement de `travel_run.py`, `bucket.py`, `engine.py` (paramètre interne `underfoot`), `screen_bucket.py`, `screen_fire.py`, `screen_goals.py`. Corrigé dans `bucket_run.py` : un joueur qui prend feu pendant le but `bucket` réagit, puis reprend sans refaire un clic parti. Tests : `test_bucket_trip.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c2--seau-en-trajet).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Eau versée entre le joueur et la lave, à trois cases, ou à ses pieds loin de toute pente. Pas de maintien accroupi pendant le versement : de mémoire, il n'arrête pas le courant.
+- **Non terminé / blocages** — Toutes les constantes sont à qualifier. Une eau hors de portée est laissée et signalée, aucun trajet ne remonte le courant.
+- **Passation** — À mesurer d'abord en jeu : le délai entre le versement et l'arrivée du courant sur un joueur à trois cases.
+
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.

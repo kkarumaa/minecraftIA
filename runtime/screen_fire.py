@@ -19,6 +19,7 @@ from runtime.screen_swim import ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker
 
 from minecraftia.boat import seat_height
+from minecraftia.bucket_trip import FIRE_DOUSES
 from minecraftia.engine import FIRE_BREATHES, Stopped
 from minecraftia.lava import (
     DEFAULT_FIRE_LIMITS,
@@ -388,6 +389,8 @@ def fire_alert(control, reading, name=None):
         memory.clear()
     if name in FIRE_BREATHES and (wet or cause is None):
         return None
+    if name in FIRE_DOUSES and cause is None and control.fire_given_up is not None:
+        return None  # sans eau connue, le seau d'eau éteint (C2) : la réaction ne le retient pas
     cause = cause or memory.cause(now, reading.dimension)
     if cause is None:
         control.fire_given_up = None

@@ -17,6 +17,7 @@ import math
 
 from .boat import seat_height
 from .bubbles import LIFTS, column_kind, eyes_under, pulling_columns
+from .bucket_trip import BucketUse, Wash, Ways
 from .dive import body_columns
 from .lava_bridge import Bridge, carries, overhangs
 from .navigation import bed_distance
@@ -118,6 +119,7 @@ class Crossing:
         self.edge = (None, 0)  # case de lave devant le joueur, marches vers son bord
         self.falls_off = False  # chute manquée : plus aucune pour ce but
         self.currents = set()  # arrivées déjà tentées par ``cross_current``
+        self.bucket = BucketUse(self)  # seau d'eau : éteindre le joueur, neutraliser la lave (C2)
 
     # -- environnement -------------------------------------------------------------------------------------------------
 
@@ -153,12 +155,12 @@ class Crossing:
         return {"in_water": False if self.aboard else self.wet, "in_boat": None if unknown else self.aboard,
                 "modes": list(self.modes), "boat_left": self.boat_left or self._moored(),
                 **({"lava_passages": [dict(entry) for entry in self.passages]} if self.passages else {}),
-                **({"fire_escapes": self.escapes} if self.escapes else {})}
+                **({"fire_escapes": self.escapes} if self.escapes else {}), **self.bucket.report()}
 
     @property
     def used(self):
         return (self.entered > 0 or self.wet is not False or self.launches > 0 or self.aboard
-                or bool(self.passages) or self.escapes > 0)
+                or bool(self.passages) or self.escapes > 0 or bool(self.bucket.uses))
 
     # -- feu et lave (LAV-03) ------------------------------------------------------------------------------------------
 
@@ -203,6 +205,8 @@ class Crossing:
             self.wet = False if dry else fire.get("in_water")
             if self.wet is None:
                 self.wet = self.locate(self._reading())
+        if reason == "no_known_water" and fire.get("on_safe_ground") is True:
+            self.bucket.douse()  # aucune eau connue accessible : le seau, si la session et la dimension le permettent
         return "hazard" if fire.get("in_lava") is True or reason in FIRE_ENDS else None
 
     # -- passage de blocs sur la lave (LAV-02) -------------------------------------------------------------------------
@@ -212,27 +216,34 @@ class Crossing:
         return fluids is not None and any(seen.kind == LAVA for seen in fluids.cells.values())
 
     def _bridge(self, position, reading, error):
-        """Aucun détour : pas vers un passage de blocs, ou premier pas de ce passage (``None``). ``Uncertain`` avec le
-        motif si la session ne permet pas d'en poser un."""
+        """Aucun détour : pas vers un passage, ou premier pas de ce passage (``None``). Blocs posés, ou lave
+        neutralisée au seau (C2), selon la durée estimée. ``Uncertain`` avec les motifs si la session ne permet ni
+        l'un ni l'autre."""
         env = self.run.env
         if not self._lava_known():
             raise error
         ask = getattr(env, "passage_blocks", None)
         found = ask() if callable(ask) else "placing_not_permitted"
+        limit = None
         if self.passage_code is not None or len(self.passages) >= MAX_PASSAGES:
-            found = self.passage_code or "too_many_passages"
-        if isinstance(found, str):
-            raise Uncertain(f"{error} Passage sur la lave refusé : {found}.") from error
+            limit = self.passage_code or "too_many_passages"
+        found, bucket = limit or found, limit or self.bucket.refusal(reading)
+        if isinstance(found, str) and bucket is not None:
+            raise Uncertain(f"{error} Passage sur la lave refusé : {found} ; seau : {bucket}.") from error
         block, options = self.request
         options = {key: value for key, value in options.items() if key != "search"}
-        item, count, refusal = found
+        blocks, blocked = None, f"{found} ; seau : " if isinstance(found, str) else ""
+        if not blocked:
+            item, count, refusal = found
 
-        def allows(cell):  # la case que le but demande (lave à puiser, pose) n'est jamais couverte par un passage
-            return "goal_cell" if cell == tuple(block) else refusal(cell)
+            def allows(cell):  # la case que le but demande (lave à puiser, pose) n'est jamais couverte par un passage
+                return "goal_cell" if cell == tuple(block) else refusal(cell)
+            blocks = Bridge(item, count, allows)
+        bridge = blocks if bucket is not None else Ways(blocks, tuple(block))
         try:
-            name, to = plan_bridge(env.terrain, env.fluids, position, block, Bridge(item, count, allows), **options)
+            name, to = plan_bridge(env.terrain, env.fluids, position, block, bridge, **options)
         except Uncertain as other:
-            raise Uncertain(f"{error} Passage sur la lave refusé : no_proven_passage.") from other
+            raise Uncertain(f"{error} Passage sur la lave refusé : {blocked}no_proven_passage.") from other
         if name != "lava_passage":
             self.note(WALK)
             return name, to
@@ -246,15 +257,19 @@ class Crossing:
         self.passages.append({"from": list(to.start), "to": list(to.end), "item": to.item, "placed": [],
                               "status": "started"})
         if to.gaps and self._passage_act("hold_item", {"item": to.item}) is not None:
-            self._close_passage("block_not_held")  # encore hors de la marge : rien à défaire
+            # encore hors de la marge : rien à défaire
+            self._close_passage("bucket_not_held" if isinstance(to, Wash) else "block_not_held")
         return None
 
     def _close_passage(self, code=None):
         if self.passage is not None:
+            wash = isinstance(self.passage, Wash)
             self.passages[-1]["status"] = "crossed" if code is None else code
             self.passage, self.passage_code = None, code
-            if code == "on_fire":  # la réaction a déplacé le joueur : un autre passage reste possible, borné
+            if code == "on_fire" or wash:  # joueur déplacé par la réaction, ou seau écarté : un autre passage, borné
                 self.passage_code = None
+            if wash:
+                self.bucket.closed(code)
 
     def _passage_act(self, name, args):
         """Un pas du passage : ``None``, ou le motif d'un refus ou d'un échec **connu**. Interruption, effet incertain
@@ -287,6 +302,9 @@ class Crossing:
                 self._close_passage(self.passages[-1].pop("reason"))
                 return
             missing, goal = None, 0
+        elif missing is not None and isinstance(passage, Wash):  # lave qui n'est plus neutralisée : aucun bloc à poser
+            self._turn_back("lava_not_neutralised")
+            return
         else:
             goal = len(columns) - 1 if missing is None else missing
         if missing is not None and at == missing:
@@ -776,7 +794,8 @@ class Crossing:
             self._sail()
             return True
         if self.passage is not None:
-            self._cross_lava()
+            if not self.bucket.wash(self.passage):  # seau : lave neutralisée et relue avant tout pas (C2)
+                self._cross_lava()
             return True
         if self.recovering and self.wet is not None and self._recover():
             return True

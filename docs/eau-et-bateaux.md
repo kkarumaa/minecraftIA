@@ -1057,3 +1057,79 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
+
+## C2 : seau en trajet
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions et enchaînement dans `src/minecraftia/bucket_trip.py` (`BucketUse`), porté par `Crossing`. Aucune capacité nouvelle : chaque pas est un `hold_item`, `empty_bucket`, `fill_bucket`, `scan_area` ou `walk_segment` existant, avec sa preuve. `empty_bucket` et `fill_bucket` gagnent le paramètre interne `underfoot` : de l’eau seulement, dans la case du joueur. L’agent local ne verse jamais de lave de lui-même.
+
+### Neutraliser la lave (LAV-02)
+
+1. Un détour connu l’emporte toujours. Sinon, pour une même arrivée, le passage le moins long **en durée estimée** est choisi : blocs posés ou seau ; à égalité, les blocs. Le calcul est déterministe. Avec les durées supposées, les blocs l’emportent pour une ou deux cases de lave, le seau à partir de trois.
+2. Le seau d’eau est pris en main hors de la marge, puis le joueur recule à trois cases du dernier bloc de sol avant la lave.
+3. L’eau est versée sur ce bloc de sol. Le joueur attend qu’elle ait couvert la lave du passage (0,5 s et 0,25 s par case), puis la reprend, dans le même tour.
+4. Quatre secondes plus tard, les cases mouillées redeviennent **inconnues**, puis sont relues avec la lave. Une case de lave n’est un sol qu’après deux lectures concordantes du bloc qui l’a remplacée ; quatre balayages au plus.
+5. Le joueur revient au départ et suit les colonnes accroupi, comme sur un passage de blocs.
+
+Si le seau échoue, il est écarté pour la suite du but et les blocs restent possibles. Refus dans `detail`, à la suite de celui des blocs : `evaporates` (Nether), `dimension_unknown`, `no_water_bucket`, `bucket_unavailable`, `water_left`, `lava_not_neutralised`, `passage_unproven`, `passage_unseen`, `stand_missed`, ou le motif de C1. Une lave que le but demande (à puiser) n’est jamais à portée de l’eau versée.
+
+### Éteindre le joueur (LAV-03)
+
+Seulement quand `escape_fire` finit par `no_known_water` sur un sol **sûr** : c’est la preuve qu’aucune eau connue n’est accessible. Le joueur gagne au besoin une place calme (trois pas et 10 s au plus), verse l’eau dans la case de ses pieds, est relu dans cette eau, puis la reprend. `fire_first` laisse alors passer `hold_item` et `empty_bucket`, sauf si le joueur touche la lave ou le feu.
+
+Un refus (Nether, pas de seau) laisse le but continuer comme avant C2.
+
+### Place, distance et position accroupie
+
+Une eau qui coule pousse le joueur dans le sens du courant.
+
+- **Devant la lave**, la source est toujours entre le joueur et la lave : le courant l’en éloigne. À trois cases, la source reste à portée (4,25 blocs) et l’eau atteint la lave avant lui. Derrière lui, quatre cases sur trois de large sont connues, praticables et hors de la marge ; aucune lave, eau ni trou connus à quatre cases ne détourne le courant.
+- **Aux pieds**, les quatre côtés sont libres et aucun trou, eau ni lave n’est connu à cinq cases : l’eau s’étale pareillement de chaque côté, la poussée est nulle.
+- **Pas de maintien accroupi pendant le versement.** De mémoire, s’accroupir retient au bord d’un vide mais n’empêche pas le courant de pousser. Cela abaisserait aussi l’œil, dont F3 ne donne pas la hauteur, et fausserait la visée. La place et la distance protègent donc seules le joueur. La traversée, elle, reste accroupie.
+
+### Eau reprise ou signalée
+
+L’eau est comptée comme restée en place dès la demande de versement, jusqu’à preuve de sa reprise (preuve de C1 : seau tenu et case). Une reprise refusée **sans entrée** est redemandée, quatre fois au plus ; un clic parti ne l’est jamais. Sinon, `water_left` donne `{at, proven}` (`proven` faux : versement non prouvé) et rien autour n’est plus tenu pour sec. Le but s’arrête (`water_left`) si l’eau est aux pieds du joueur. `bucket_uses` donne chaque usage et son issue.
+
+### Joueur qui prend feu pendant le but `bucket`
+
+Une demande refusée par `fire_first` n’a rien pressé : la réaction est menée, puis le but reprend à l’approche. Un clic déjà parti n’est jamais refait : si son effet est prouvé, le joueur réagit au feu, puis le but finit réussi (`fire_reason` : la réaction n’a pas abouti).
+
+### Gardes et tests de C2
+
+Tests dans `tests/test_bucket_trip.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté. Sans autre mention, le code est dans `bucket_trip.py`.
+
+| Garde | Fonction | Test |
+| --- | --- | --- |
+| Lave relue neutralisée avant tout pas | `BucketUse._check`, `to_reread` | `WashTests.test_the_lava_is_neutralised_read_again_and_only_then_crossed`, `test_lava_still_there_is_never_walked` |
+| Lave revenue : retour, aucun bloc posé avec le seau | `travel_run.py`, `Crossing._cross_lava` | `WashTests.test_lava_known_again_on_the_way_turns_the_player_back` |
+| Attente de l’écoulement avant de reprendre | `BucketUse._splash`, `flow_seconds` | `WashTests.test_the_lava_is_neutralised_read_again_and_only_then_crossed` |
+| Case mouillée jamais dite sèche sans relecture | `forget_flow`, `doubt_flow` | `RuleTests.test_a_cell_wetted_by_the_water_is_never_said_dry_without_a_new_reading` |
+| Détour préféré ; choix par durée, déterministe | `Crossing.next` ; `Ways.passages` | `WashTests.test_a_way_round_is_preferred`, `test_the_estimated_time_decides_between_the_blocks_and_the_bucket` |
+| Blocs quand le seau échoue | `Crossing._close_passage` | `WashTests.test_blocks_take_over_when_the_bucket_did_not_do` |
+| Nether, dimension inconnue, pas de seau | `BucketUse.refusal` | `WashTests.test_a_refusal_carries_both_reasons`, `test_in_the_nether_the_blocks_serve` ; `DouseTests.test_known_water_nether_or_no_bucket_pour_nothing` |
+| Temps suffisant | `Crossing._bridge` | `WashTests.test_too_little_time_left_pours_nothing` |
+| Courant qui éloigne de la lave, terrain connu derrière | `push_refusal` | `RuleTests.test_the_current_must_find_known_ground_behind_the_player` |
+| Lave demandée, eau voisine, bloc fragile, portée | `wash_refusal` | `RuleTests.test_a_wash_keeps_the_lava_asked_for_and_what_water_breaks` |
+| Aux pieds : ni pente ni lave proche | `calm_refusal` | `RuleTests.test_pouring_underfoot_needs_free_sides_and_no_slope` ; `DouseTests.test_near_lava_the_player_first_goes_where_the_water_cannot_push_him_into_it` |
+| Seulement sans eau connue | `Crossing.escape` | `DouseTests.test_known_water_nether_or_no_bucket_pour_nothing` |
+| Extinction prouvée par la place relue | `BucketUse._put_out` | `DouseTests.test_a_player_not_read_in_the_water_is_not_said_put_out` |
+| Eau non reprise : signalée avec sa place | `BucketUse._pour`, `_take` | `TakeBackTests.test_water_that_cannot_be_taken_back_is_told_with_its_place` ; `DouseTests.test_water_left_underfoot_ends_the_goal_with_its_place` |
+| Reprise redemandée seulement sans entrée | `BucketUse._take` | `TakeBackTests.test_a_request_refused_without_any_input_is_made_again`, `test_a_press_without_the_effect_is_never_sent_again` |
+| Versement incertain : relu, jamais renvoyé | `BucketUse._act` | `TakeBackTests.test_an_uncertain_pour_is_read_again_never_sent_again` |
+| Urgence, focus : aucune entrée ensuite | `BucketUse._act` ; `wait` | `TakeBackTests.test_a_stop_or_a_lost_focus_during_a_request_sends_nothing_more`, `test_a_stop_or_a_lost_focus_while_the_water_flows_sends_nothing_more` ; `DouseTests.test_a_stop_or_a_lost_focus_sends_nothing_more` |
+| Case du joueur : eau seulement, et sur demande | `bucket.py`, `stand_refusal` ; `engine.py`, `plan_bucket` | `UnderfootTests.test_only_water_and_only_when_asked` |
+| Regard avant la butée verticale | `screen_bucket.py`, `ScreenBucketer._aim` | `UnderfootTests.test_one_press_each_with_the_gaze_short_of_the_vertical` |
+| Priorité du feu levée pour le seul seau, hors de la lave | `screen_fire.py`, `fire_alert` | `FirePriorityTests` |
+| But `bucket` : réagir, reprendre, aucun second clic | `bucket_run.py`, `BucketRun._pour`, `_grasp`, `_flee` | `BucketGoalFireTests` |
+| De `delegate` au monde simulé | `sub_missions.py`, `screen_goals.py` | `DelegatedBucketTests` |
+
+### Limites de C2
+
+- **Reprise à temps, à mesurer en premier.** Si le courant atteint le joueur avant la reprise, il le pousse hors de portée. L’eau est alors laissée et signalée : aucun trajet ne remonte le courant.
+- Le passage au seau exige une ligne droite, comme celui de blocs, et huit cases connues avant la lave.
+- Une lave qui coule n’est pas neutralisée, seulement des sources vues. Un joueur en feu dans la marge d’une lave n’emploie pas le seau.
+- L’extinction est déduite de la place du joueur, comme en B2.
+- L’eau peut durcir d’autres laves voisines et arracher des plantes. Seuls les blocs connus de la liste `FRAGILE` la font refuser.
+- Un joueur assis dans un bateau n’emploie pas le seau.
+
+**À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `bucket_trip.py`.

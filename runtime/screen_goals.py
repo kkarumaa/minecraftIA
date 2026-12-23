@@ -17,6 +17,7 @@ from runtime.screen_inventory import read_player
 from minecraftia.block_place import support_use
 from minecraftia.boat import boat_kind
 from minecraftia.boat_chest import item_may_hold
+from minecraftia.bucket import FILLED
 from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
 from minecraftia.fishing import cast_cells
@@ -385,6 +386,13 @@ class ScreenGoalEnv:
         """Les deux capacités du seau, ``hold_item`` et ``scan_area`` sont exécutées par la session (but ``bucket``)."""
         return (all(self.engine.permits(name, internal=True) for name in ("fill_bucket", "empty_bucket"))
                 and {"hold_item", "scan_area"} <= set(getattr(self.control, "internal", ())))
+
+    def water_bucket(self):
+        """Un seau d'eau est-il lu dans la barre rapide, ou dans le dernier inventaire complet encore valable ? (C2)"""
+        hotbar = getattr(getattr(self.control.observer, "last_read", None), "hotbar", None)
+        items = [slot.item.value for slot in getattr(hotbar, "slots", ()) if slot.item.ok]
+        items += [cell[0] for cell in getattr(self.known_inventory(), "slots", ()) if cell]
+        return FILLED[WATER] in items
 
     def bucket_held(self, observation):
         """Objet tenu lu avec ``observation`` (``ScreenControl.held_item``), ou ``None``."""

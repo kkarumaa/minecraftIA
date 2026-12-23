@@ -438,10 +438,12 @@ def plan_rapids(config, reading, name, to=None):
 # verser de la lave. Issue connue mais non réussie : ``failed``, champ ``bucket``.
 BUCKET_FLUID = {"type": "string", "enum": ["water", "lava"]}
 BUCKET_RULES = {
-    "fill_bucket": ("Remplir le seau vide tenu à la source vue à une case.", {"at": BLOCK, "fluid": BUCKET_FLUID}),
+    "fill_bucket": ("Remplir le seau vide tenu à la source vue à une case.", {
+        "at": BLOCK, "fluid": BUCKET_FLUID, "underfoot": {"type": "boolean", "optional": True}}),
     "empty_bucket": ("Vider le seau tenu dans une case libre, contre un bloc plein.", {
-        "at": BLOCK, "fluid": BUCKET_FLUID, "explicit": {"type": "boolean", "optional": True}}),
-}
+        "at": BLOCK, "fluid": BUCKET_FLUID, "explicit": {"type": "boolean", "optional": True},
+        "underfoot": {"type": "boolean", "optional": True}}),
+}  # ``underfoot`` : de l'eau seulement, dans la case du joueur en feu (C2)
 BUCKET_SUCCESS = frozenset({"filled", "emptied"})
 BUCKET_ACTIONS = frozenset(BUCKET_RULES)
 INTERNAL_RULES.update(BUCKET_RULES)
@@ -468,7 +470,11 @@ def plan_bucket(config, reading, name, args):
         raise Uncertain("evaporates : " + MESSAGES["evaporates"])
     if name == "empty_bucket" and args["fluid"] == "lava" and not explicit:
         raise Uncertain("lava_not_requested : " + MESSAGES["lava_not_requested"])
-    return Action(name, target=at, item=args["fluid"], kind="explicit" if explicit else None, seconds=0.0)
+    underfoot = args.get("underfoot") is True
+    if underfoot and args["fluid"] != "water":
+        raise Uncertain("underfoot : seule l'eau se verse ou se reprend dans la case du joueur.")
+    return Action(name, target=at, item=args["fluid"], seconds=0.0,
+                  kind="explicit" if explicit else "underfoot" if underfoot else None)
 
 
 def with_bucket(result, backend):
