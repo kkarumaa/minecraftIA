@@ -18,7 +18,15 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 19c3d3d7260a2fdad91e5c86cf48ff88e78a8915
+## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
+
+- **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).
+- **Vérifications** : tests simulés écrits (`test_fishing.py`, `test_fish_goal.py`), déroulés à la main par l'exécutant, non lancés par lui.
+- **Non qualifié** : rien dans Minecraft ; cadence de la bande du bouchon, couleur et mouvement du bouchon, barre de durabilité.
+- **Hors liste de la consigne** : `sub_missions.py` (aiguillage du but délégué), accepté.
+- **Corrections avant audit** : visée de l'eau par le but, regard relevé après le lancer, issues non réussies rendues `failed`, `line_in_water` relu après interruption, tests du trajet complet (`test_fish_engine.py`).
+- **En jeu, à mesurer en premier** : cadence de la bande du bouchon et durée des relectures.
+
 ## 2026-12-23 — Eau et bateaux, tâche A7 : documentation et procédure d’essai, livraison A
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -38,16 +46,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Un coffre posé et jamais ouvert n'est pas prouvé vide : un trajet en bateau à coffre le laisse et le signale. Laisse non offerte, tirer un bateau n'est pas écrit : aucune donnée du client connue du dépôt ne la permet.
 - **Non terminé / blocages** — Aucun but n'ouvre encore le coffre d'un bateau.
 - **Passation** — À mesurer d'abord en jeu : clic accroupi sur un bateau à coffre, puis place du curseur à l'ouverture du menu.
-=======
-## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
-
-- **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).
-- **Vérifications** : tests simulés écrits (`test_fishing.py`, `test_fish_goal.py`), déroulés à la main par l'exécutant, non lancés par lui.
-- **Non qualifié** : rien dans Minecraft ; cadence de la bande du bouchon, couleur et mouvement du bouchon, barre de durabilité.
-- **Hors liste de la consigne** : `sub_missions.py` (aiguillage du but délégué), accepté.
-- **Corrections avant audit** : visée de l'eau par le but, regard relevé après le lancer, issues non réussies rendues `failed`, `line_in_water` relu après interruption, tests du trajet complet (`test_fish_engine.py`).
-- **En jeu, à mesurer en premier** : cadence de la bande du bouchon et durée des relectures.
->>>>>>> e1dcf91de9537387ef2abd453b7d0b961260f92c
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 

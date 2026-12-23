@@ -362,7 +362,6 @@ INTERNAL_EVIDENCE["escape_fire"] = (
     "depuis peu ; sol sûr connu, puis eau connue, atteignables par des cases vues.",
     "Lecture distincte, touches relâchées : joueur dans une eau vue, tête hors de l'eau. Sans sol sûr ou sans eau "
     "connue : refus sans entrée, ou failed avec son motif. Les flammes à l'écran ne sont pas lues.")
-<<<<<<< 19c3d3d7260a2fdad91e5c86cf48ff88e78a8915
 # Coffre d'un bateau (docs/eau-et-bateaux.md, C4) : internes. L'ouverture suit le circuit du bateau (champ ``boat``) ;
 # le transfert, la preuve exacte de ``transfer_exact`` : effet d'inventaire, jamais clos par une fuite.
 BOAT_CHEST_ACTIONS = frozenset({"open_boat_chest", "transfer_boat_chest"})
@@ -381,7 +380,6 @@ GAME_VIEW_INTERNAL += ("open_boat_chest", "transfer_boat_chest")  # offertes par
 BOAT_ACTIONS |= {"open_boat_chest"}
 BOAT_SUCCESS |= {"opened"}
 FIRE_KEEPS |= {"transfer_boat_chest"}
-=======
 # Pêche (docs/eau-et-bateaux.md, C3) : interne, simulation seulement. ``seconds`` : attente maximale d'une touche.
 INTERNAL_RULES["fish_once"] = (
     "Lancer la canne tenue vers l'eau visée, attendre la touche lue à l'écran, ramener.", {
@@ -394,7 +392,6 @@ INTERNAL_EVIDENCE["fish_once"] = (
     "en inventaire ; motif et ligne restée à l'eau dans le compte rendu du backend.")
 RECOIL_RECONCILE |= {"fish_once"}  # coup reçu pendant l'attente : réconciliation avec recul toléré
 FISH_SUCCESS = frozenset({"struck", "no_bite"})  # mêmes issues que ``fishing.FISH_SUCCESS`` (sans cycle d'import)
->>>>>>> e1dcf91de9537387ef2abd453b7d0b961260f92c
 SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}

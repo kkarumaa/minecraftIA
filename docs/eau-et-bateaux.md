@@ -740,7 +740,6 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 - Le courant n’est pas lu : la carte ne distingue pas une source d’une eau qui coule.
 - Les fluides de mods restent inconnus.
 
-<<<<<<< 19c3d3d7260a2fdad91e5c86cf48ff88e78a8915
 ## C4 : coffre, radeau, laisse
 
 **Partiel : simulation seulement.** Décisions pures dans `src/minecraftia/boat_chest.py`, exécution dans `runtime/screen_boat_chest.py`, garde de la reprise dans `ScreenSailer.recover`. Deux capacités **internes**, hors catalogue ; aucun but ne les appelle encore.
@@ -805,7 +804,7 @@ Dans ces tests, le clic de transfert est remplacé par un déplacement simulé ;
 - Dans un bateau à coffre, le joueur est peut-être assis un peu en avant du centre : la place de descente est à mesurer.
 
 **À qualifier** : clic accroupi, menu de 27 cases, `PROOF_SECONDS`, `PROOF_PLACE`, `CONTAINER_WORDS`, `LEASH_VERSION`, hauteur des yeux accroupi de `tests/boat_sim.py`.
-=======
+
 ## C3 : pêche
 
 **Simulation seulement : rien n'a été essayé dans Minecraft.** But `{"kind": "fish", "quantity": n, "item"?: id, "seconds"?: s}` (PEC-01) : `quantity` 1 à 64, `seconds` 60 à 600 (300 par défaut). Sans `item`, seuls `cod`, `salmon`, `tropical_fish` et `pufferfish` comptent ; les autres gains sont rendus dans `other`.
@@ -862,4 +861,3 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 - Une canne rangée dont l'icône n'est pas identifiée donne `rod_not_held`.
 - La santé et la visée sont relues chaque seconde, pas à chaque image.
 - Les prises de mods ne comptent qu'avec `item`.
->>>>>>> e1dcf91de9537387ef2abd453b7d0b961260f92c
