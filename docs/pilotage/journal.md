@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 04deaa6639a5bcfc7afe2d5deb28d38025290868
 ## 2026-12-23 — Eau et bateaux, tâche A7 : documentation et procédure d’essai, livraison A
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -28,7 +27,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Aucune.
 - **Non terminé / blocages** — Toutes les constantes de la livraison A restent à mesurer. La procédure de la livraison B reste à écrire.
 - **Passation** — Demander l’accord du joueur, puis jouer 10.105 (ligne « Targeted Fluid » depuis la berge).
-=======
+
 ## 2026-12-23 — Eau et bateaux, tâche C4 : coffre du bateau, radeau, laisse
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -38,7 +37,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Un coffre posé et jamais ouvert n'est pas prouvé vide : un trajet en bateau à coffre le laisse et le signale. Laisse non offerte, tirer un bateau n'est pas écrit : aucune donnée du client connue du dépôt ne la permet.
 - **Non terminé / blocages** — Aucun but n'ouvre encore le coffre d'un bateau.
 - **Passation** — À mesurer d'abord en jeu : clic accroupi sur un bateau à coffre, puis place du curseur à l'ouverture du menu.
->>>>>>> 0c6ecef8b5205db5429dce243795512ddcedd7e2
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 
