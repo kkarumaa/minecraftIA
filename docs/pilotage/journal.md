@@ -18,6 +18,18 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Échec intermittent de la suite sur un candidat d'A2, cause non trouvée
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, sur `80a6a84`.
+- **Objectif de la session** — Chercher pourquoi la suite a échoué une fois, puis réussi.
+- **Constat** — `80a6a84` : 1 refus du service (code 1), puis 6 passages verts lancés par l'opérateur avec la même commande (3848 réussis, 28 ignorés). Le nom du test en échec est perdu.
+- **Réalisé** — Relecture de `test_swim.py`, `test_screen_swim.py`, `water_sim.py` et du code qu'ils traversent : horloge réelle, ordre des ensembles, arrondis, état partagé. **Aucune source de variation trouvée dans les tests d'A2 ; cause inconnue.** Aucun code ni test modifié.
+- **Hypothèse, non prouvée** — Des tests antérieurs à A2 utilisent l'horloge réelle (`RealClock` : `test_engine_stations.py`, `test_block_break_engine.py`, `test_pillar.py`) face à des délais réels, dont 0,25 s entre la capture et un clic de menu (`InputLimits.menu_max_age`) et 0,35 s de réutilisation d'une lecture (`engine.REUSE_AGE`). Un processus de test suspendu plus longtemps par la charge pourrait y échouer.
+- **Vérifications** — Rien n'a été exécuté par l'exécutant. Aucun essai en jeu.
+- **Décisions** — Aucun test ignoré ni relancé, aucune tolérance élargie.
+- **Non terminé / blocages** — Intermittence ouverte. `ee2cec9`, premier refus d'A2, avait lui aussi perdu le nom de son test : rien ne permet de dire si les deux refus sont liés.
+- **Passation** — Conserver la sortie de pytest à chaque refus (au moins `-ra` et la fin du journal). Au prochain échec, partir du nom du test.
+
 ## 2026-12-23 — Eau et bateaux, tâche A2 : nage, entrée, sortie et courant
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e2f6dd4`.
