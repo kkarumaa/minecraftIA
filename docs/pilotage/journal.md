@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A8 : sortie sur une colonne voisine de la berge visée
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `6ebebfb`.
+- **Objectif de la session** — Corriger `leave_water` (défaut d'A2) : joueur monté à côté de la berge visée, jamais reconnu à terre, avance tenue jusqu'à 3 s puis sauts jusqu'à la fin du temps accordé.
+- **Réalisé** — `swim.py` : `off_water`, `ground_hazard`, `rests`, `ExitMonitor.stray`. `runtime/screen_swim.py` : avance relâchée à la première lecture hors de l'eau sur une autre colonne, sol jugé par `locate` (`_ground`), relecture sans touche avant tout nouveau saut (`_settled`). `travel_run.py` : motifs `lava_near`, `bank_hazard`, `bank_unproven`. Tests ajoutés : `test_screen_swim.AsideTests` (dont la reproduction du défaut) et un test du moteur, `test_swim.StrayTests`, deux tests dans `test_move_to_goal.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#a2--ce-qui-est-livré).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Partiel : simulation seulement, aucun essai en jeu.
+- **Décisions** — Posé et immobile sur un sol non prouvé sec : arrêt `bank_unproven`, `in_water` à `null`, sans nouveau saut, car le joueur repose au-dessus de la surface connue ; l'appelant rebalaie. Position illisible ou joueur qui bouge : protection contre la noyade inchangée.
+- **Non terminé / blocages** — Un joueur posé sur le rebord, centre encore au-dessus de l'eau vue, reste compté dans l'eau.
+- **Passation** — À observer en jeu : glissade le long d'une berge murée et délai réel entre la montée et le relâchement.
+
 ## 2026-12-23 — Eau et bateaux, tâche A4 : `move_to` et trajets à la nage
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.

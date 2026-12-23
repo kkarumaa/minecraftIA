@@ -394,6 +394,126 @@ class LeaveTests(SwimCase):
         self.assertEqual(self.pressed("forward"), [])
 
 
+class AsideTests(SwimCase):
+    """A8 : berge visée murée sur sa seule case. Parti un peu de côté, le joueur glisse le long du mur au premier essai,
+    puis monte sur la colonne voisine au deuxième."""
+
+    WALL = {(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)}
+    START = (109.5, 64.2, 100.55)
+
+    def slide(self, effect=lambda world: None, *, when=lambda world: True, **options):
+        """``effect(monde)`` une fois, dès que le joueur a quitté les colonnes d'eau et que ``when(monde)`` vaut."""
+        self.build(self.START, hidden=self.WALL, **options)
+        self.ashore, done = None, []
+
+        def on_tick(world):
+            if world.column() in POND:
+                return
+            if self.ashore is None:
+                self.ashore = self.clock()
+            if not done and when(world):
+                done.append(True)
+                effect(world)
+        self.world.on_tick = on_tick
+        return self.current
+
+    def stopped_at_once(self, *, jumps=0):
+        """Avance relâchée dès la montée, joueur resté sur la première colonne, sans saut répété."""
+        up = max(at for at, key, down in self.keys if key == "forward" and not down)
+        self.assertLess(up - self.ashore, 0.3)
+        self.assertEqual([at for at in self.pressed("forward") if at > self.ashore], [])
+        self.assertEqual(len([at for at in self.pressed("jump") if at > self.ashore]), jumps)
+        self.assertTrue(self.world.on_ground)
+        self.assertEqual((self.world.position[1], self.world.column()[0]), (65.0, 110))
+        self.assertNotEqual(self.world.column(), (110, 100))
+
+    def test_a_landing_on_the_next_column_is_recognised_with_the_real_bank(self):
+        for seconds in (None, 60):
+            with self.subTest(seconds=seconds):
+                swimmer = self.slide()
+                began = self.clock()
+                swimmer.leave(seconds=seconds)
+                report = self.ends("landed", "landed", in_water=False)
+                self.stopped_at_once()
+                x, z = self.world.column()
+                self.assertEqual((report["bank"], swimmer.tries), ([x, 65, z], 2))
+                self.assertEqual(swimmer.afloat, 0.0)
+                self.assertLess(self.clock() - began, 15.0)
+
+    def test_ground_that_is_not_proven_dry_is_neither_a_success_nor_dry_land(self):
+        swimmer = self.slide()
+        self.only_banks((110, 100))
+        swimmer.leave(seconds=60)
+        self.assertIsNone(self.ends("stopped", "bank_unproven", in_water=None)["bank"])
+        self.stopped_at_once()
+
+    def test_a_dangerous_or_forbidden_column_stops_and_is_never_a_success(self):
+        def lava():
+            for z in (101, 102, 103):
+                self.fluids.observe((111, LEVEL + 1, z), LAVA, 2.0)
+
+        def magma():
+            for z in (101, 102, 103):
+                self.terrain.placed((110, LEVEL, z), "minecraft:magma_block", 2.0)
+        for reason, change, zone_ok in (
+                ("lava_near", lava, lambda position: True), ("bank_hazard", magma, lambda position: True),
+                ("out_of_zone", lambda: None, lambda position: position[0] < 110 or position[2] < 101)):
+            with self.subTest(reason):
+                swimmer = self.slide(zone_ok=zone_ok)
+                change()
+                swimmer.leave(seconds=60)
+                self.assertIsNone(self.ends("stopped", reason, in_water=False)["bank"])
+                self.stopped_at_once()
+
+    def test_readings_lost_while_landing_are_waited_for_before_any_other_try(self):
+        """Posé sans être lu : une remontée bornée (état inconnu), puis relecture sans touche, sortie reconnue."""
+        def blind(world):
+            until = self.clock() + 1.7
+            world.blind = lambda now: now < until
+        self.slide(blind, when=lambda world: "forward" not in world.keys).leave(seconds=60)
+        self.ends("landed", "landed", in_water=False)
+        self.stopped_at_once(jumps=1)
+
+    def test_unseen_water_beside_the_bank_keeps_the_head_out(self):
+        swimmer = self.slide()
+        self.only_banks((110, 100))
+        self.close_banks((110, 100))
+        self.world.water |= {(110, 101), (110, 102)}
+        swimmer.leave()
+        report = self.current.report()
+        self.assertEqual((report["status"], report["head_out"]), ("exit_failed", True), report)
+        self.assertIsNot(report["in_water"], False)
+        self.assertGreater(swimmer.afloat, 15.0)
+        self.assertEqual((self.world.head_under, self.world.health), (False, 20))
+        self.released()
+
+    def test_an_emergency_stop_or_a_lost_focus_ends_every_input(self):
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(code):
+                swimmer = self.slide(lambda world, attribute=attribute: setattr(
+                    self.desktop, attribute, self.clock()))
+                with self.assertRaises(InputAborted) as caught:
+                    swimmer.leave(seconds=60)
+                self.assertTrue(caught.exception.emitted)
+                report = swimmer.report()
+                self.assertEqual((report["status"], report["reason"]), ("interrupted", code))
+                self.assertIsNot(report["in_water"], False)
+                self.assertEqual([at for at, _, down in self.keys if down and at > self.ashore], [])
+                self.assertLess(self.clock() - self.ashore, 0.3)
+                self.released()
+
+    def test_the_rereading_without_keys_is_guarded_too(self):
+        shore = Shore((109, LEVEL, 100), (110, LEVEL + 1, 100))
+        for attribute, value, code in (("stop_file", True, "stopped"), ("lost_focus_at", 0.0, "focus_lost")):
+            with self.subTest(code):
+                swimmer = self.build((110.5, 65.0, 101.5))
+                swimmer.level, swimmer.last = LEVEL, self.world.read()
+                setattr(self.desktop, attribute, value)
+                with self.assertRaises(InputAborted):
+                    swimmer._settled("exit_missed", shore)
+                self.assertEqual((swimmer.report()["status"], swimmer.reason, self.keys), ("interrupted", code, []))
+
+
 class StayTests(SwimCase):
     """Maintien à la surface, renouvelable par l'appelant, borné et surveillé à chaque fois."""
 
@@ -525,6 +645,17 @@ class EngineTests(SwimCase):
                 self.released()
         self.assertEqual(self.control.entry_banks[0].feet, (100, 65, 100))
         self.assertIsNone(self.engine.pending)
+
+    def test_an_exit_on_the_column_beside_the_aimed_bank_is_confirmed_with_the_real_one(self):
+        self.start(AsideTests.START, hidden=AsideTests.WALL)
+        result = self.propose("leave_water", to=[110, 100], seconds=60)
+        self.assertEqual((result["status"], result["swim"]["status"], result["swim"]["in_water"]),
+                         ("confirmed", "landed", False), result)
+        x, z = self.world.column()
+        self.assertEqual(result["swim"]["bank"], [x, 65, z])
+        self.assertNotEqual((x, z), (110, 100))
+        self.assertIsNone(self.engine.pending)
+        self.released()
 
     def test_internal_only(self):
         self.start()
