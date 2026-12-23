@@ -256,15 +256,11 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # simulation seulement, même permission.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
                       "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
                       "pillar_up", "pillar_down", *SWIM_CAPABILITIES,  # nage (A2) : simulation seulement
                       *BOAT_CAPABILITIES)  # bateau (A5) : simulation seulement
-=======
-                      "pillar_up", "pillar_down", *SWIM_CAPABILITIES)  # nage (A2) : simulation seulement
 # Eaux difficiles (docs/eau-et-bateaux.md, B1) : simulation seulement ; offertes et prouvées comme la nage.
 INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
 WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES
->>>>>>> 40d5efe80ef2c0ca012b7a3c2100ca2b59f0639e
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -1333,11 +1329,7 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
-                          else self._swim_offered() if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES
-=======
-                          else self._swim_offered() if name in WATER_CAPABILITIES
->>>>>>> 40d5efe80ef2c0ca012b7a3c2100ca2b59f0639e
+                          else self._swim_offered() if name in WATER_CAPABILITIES + BOAT_CAPABILITIES
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1885,12 +1877,8 @@ class ScreenControl:
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
-        if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *SWIM_CAPABILITIES,
+        if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
                     *BOAT_CAPABILITIES):
-=======
-        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES + PILLAR_CAPABILITIES + WATER_CAPABILITIES:
->>>>>>> 40d5efe80ef2c0ca012b7a3c2100ca2b59f0639e
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()

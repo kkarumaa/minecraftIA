@@ -240,7 +240,6 @@ Le test cité échoue sans la garde. Fichiers de code dans `src/minecraftia/`, s
 | Durée la plus courte, réponse déterministe | `travel.py` : `_Graph.search` | `test_travel.py` : `test_the_estimated_time_decides_and_is_deterministic` |
 | Eau vue jamais marchée | `travel.py` : `DryTerrain.classify` | `test_move_to_goal.py` : `test_a_short_crossing` (le simulateur refuse toute marche dans l'eau) |
 
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
 ## A5 : ce qui est livré
 
 Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`, exécution dans `runtime/screen_boat.py`. Les trois capacités sont **internes**, sans raccordement à un but ni à un trajet (A6).
@@ -363,7 +362,7 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
 - **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
-=======
+
 ## B1 : rapides, chutes, bulles et glace
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `rapids.py`, `bubbles.py` et `ice.py`, exécution dans `runtime/screen_rapids.py` (`ScreenRapids`, sous-classe de `ScreenDiver`). Six capacités **internes**, hors catalogue, qu’aucun but ni trajet n’appelle encore. Elles suivent le circuit de la nage : champ `swim`, preuve par une lecture distincte, réconciliation sans entrée.
@@ -438,7 +437,6 @@ Les tests sont dans `tests/test_screen_rapids.py`, sauf ceux marqués ◆, dans 
 | `leave_ice` | `IceTests.test_an_interruption_while_breaking` | `IceTests.test_an_error_while_breaking_releases_everything` |
 
 **À qualifier**, aucune valeur mesurée : `RapidsLimits`, `IceLimits`, `SLIPPERINESS`, `REACTION`, les bornes de `bubbles.py` (`SETTLE`, `WINDOW`, `EXPECTED`) et celles en tête de `screen_rapids.py`. Les poussées de `tests/rapids_sim.py` sont écrites de mémoire.
->>>>>>> 40d5efe80ef2c0ca012b7a3c2100ca2b59f0639e
 
 ## Conception des tâches suivantes
 
