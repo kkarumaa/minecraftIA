@@ -135,11 +135,14 @@ class DeadlineTests(DiveCase):
                 self.assertLessEqual(report["dive_seconds"], seconds)
 
     def test_a_rise_decided_at_the_last_moment_still_ends_in_time(self):
-        self.build(sink=0.0045, lift=SUPPOSED["lift"], read_seconds=0.24)
+        # Lecture à 4,32 s : pieds à 60,13, 3,67 s à garder, 7,99 s en tout, la descente continue. Lecture suivante à
+        # 4,56 s : 59,92 et 3,77 s, soit 8,33 s. La case est atteinte, mais trop tard : sans la garde, « dived ».
+        self.build(sink=SLOW, lift=SUPPOSED["lift"], read_seconds=0.24)
         self.keep_sneak(0.45)
         self.current.dive(DEEP)
         report = self.surfaced("stopped", "dive_timeout")
-        self.assertGreater(report["dive_seconds"], 6)
+        self.assertEqual(report["descent_end"], "dive_timeout")
+        self.assertGreater(report["dive_seconds"], 7)
         self.assertLessEqual(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
 
     def test_a_slow_rise_goes_on_past_the_deadline_and_is_an_overrun(self):

@@ -79,9 +79,15 @@ class PlanTests(MapCase):
                 self.assertEqual(self.code((4, 59, 1)), code)
 
     def test_a_bound_must_be_a_positive_finite_number(self):
-        for value in (0, -1.0, math.inf, True, None):
-            with self.subTest(value), self.assertRaises(Uncertain):
-                DiveLimits(reserve=value)
+        # Toutes les bornes de la plongée, puis celles de la nage qui entrent dans le temps de retour.
+        bounds = [(DiveLimits, name) for name in vars(DiveLimits())]
+        bounds += [(SwimLimits, name) for name in ("max_age", "settle", "head_margin", "rise_seconds")]
+        terms = {"sink_speed", "rise_speed", "release_seconds", "release_wait", "turn_depth"}
+        self.assertLessEqual(terms, {name for _, name in bounds})
+        for limits, name in bounds:
+            for value in (0, -1.0, math.inf, True, None):
+                with self.subTest(name=name, value=value), self.assertRaises(Uncertain):
+                    limits(**{name: value})
 
 
 class ReserveTests(MapCase):
@@ -101,6 +107,10 @@ class ReserveTests(MapCase):
             with self.subTest(more=more):
                 self.assertAlmostEqual(return_time(61.0, LEVEL, limits, swim), known + more)
         self.assertAlmostEqual(return_time(61.0, LEVEL, DiveLimits(), SwimLimits(settle=9.0)), 0.75 + 9.0 + 0.25)
+        # Lectures plus rapprochées que la preuve : c'est ``HEAD_PROOF`` (0,1 s) qui compte.
+        climb = (LEVEL + 8 / 9 + 0.1 - 1.62 - 61.0 + 2.0 * 0.05 + 1.1) / 2.0
+        self.assertAlmostEqual(return_time(61.0, LEVEL, DiveLimits(), SwimLimits(max_age=0.05)),
+                               0.05 + 0.5 + climb + 0.05 + 0.1)
 
     def test_the_plan_keeps_exactly_the_time_the_monitor_asks_for(self):
         plan = plan_dive(self.terrain, self.fluids, (4, 59, 1), LEVEL, 8)
