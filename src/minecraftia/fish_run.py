@@ -2,7 +2,9 @@
 
 ``{"kind": "fish", "quantity": n, "item"?: "minecraft:cod", "seconds"?: s}`` : tenir la canne, puis des lancers
 (``fish_once``) jusqu'à ``quantity`` prises **relues en inventaire** après un ferrage. Sans ``item``, seuls les quatre
-poissons vanilla comptent. Le joueur doit déjà viser l'eau : le but ne tourne pas le regard et ne se déplace pas.
+poissons vanilla comptent. Si le joueur ne vise pas déjà l'eau, le but tourne lui-même le regard (``scan_area``) vers
+une case d'eau vue à portée de lancer, ``MAX_AIMS`` cases au plus, après un seul balayage si aucune n'est connue. Il
+ne se déplace pas : le joueur doit déjà être placé près de l'eau.
 """
 
 from __future__ import annotations

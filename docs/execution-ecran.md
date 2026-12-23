@@ -1967,7 +1967,7 @@ Aucune entrée du moteur ; le script enregistre les positions.
 - **Mesure :** entité lue ; hauteur des pieds assis (bateau, radeau) et hauteur de flottaison ; vitesse, inertie (distance et durée après relâchement), rotation en degrés par seconde et après relâchement, bornes du regard à bord ; lieu de descente et distance au centre ; nombre de coups et portée ; délai avant que l’objet revienne ; dimensions.
 - **Constante remplacée :** `seat_boat`, `seat_raft`, `float_height`, `width`, `height`, `dismount`, `push_speed`, `coast`, `turn_rate`, `hit_reach`, `max_hits`, `hit_wait`, `collect_seconds`, `reach`.
 - **Demande (moteur), ensuite :** `scan_area` des neuf cases, `hold_item {item}`, `place_boat {at}`, `board_boat`, puis `sail_segment` jusqu’à la berge (10.114) et `leave_boat {seconds: 60}`. Essai témoin : `leave_boat` au large, refusé `bank_too_far` sans appui.
-- **Attendu :** `placed` (entité et quantité −1), `boarded`, `landed`.
+- **Attendu :** `placed` (entité et quantité −1), `boarded`, `landed`. Depuis C9, un bloc interactif, douteux ou non lu derrière l’eau ou la coque fait refuser la pose et l’embarquement sans appui ([10.146](#10146-essais-des-procédures-a-et-b-modifiés-par-b5-c8-et-c9)).
 - **Mesure :** durées de pose et d’embarquement, délai d’apparition du bateau, taux de réussite.
 - **Constante remplacée :** `reach_margin`, `settle`, `read_interval`, `place_reads`, `board_seconds`, `spacing`, `steady_height`, `steady_flat`, `board_radius`, `min_shift`, `still_error`, `seat_tolerance`, `top_tolerance`, `leave_hold`, `leave_seconds`, `blind_max`, `poll`, `search`, `aim_tolerance`, `max_turns`, `max_turn`, `BOAT_REACH`, `Pace.launch`, `board`, `unboard`.
 - **Arrêt :** second bateau posé pour une seule demande, `boarded` à terre, `landed` dans l’eau, ou Maj encore tenue.
@@ -1985,7 +1985,7 @@ Aucune entrée du moteur ; le script enregistre les positions.
 
 - **Préparation :** eau L ; une série sans bateau, une avec un bateau dans la barre rapide ; départs à terre et dans l’eau.
 - **Demande :** `delegate` `{"kind": "move_to", "at": [x, y, z], "seconds": 300}` sur des largeurs de 8, 15, 25 et 40 blocs ; un `request_cancel` au milieu de l’eau.
-- **Attendu :** `succeeded` / `arrived` ; sans bateau la nage, avec bateau le bateau au-delà d’une vingtaine de blocs (calcul supposé : 22 s fixes puis 0,44 s par bloc, contre 15 s puis 0,78 s) ; annulation : au sec avant de rendre la main.
+- **Attendu :** `succeeded` / `arrived` ; sans bateau la nage, avec bateau le bateau au-delà d’une trentaine de blocs (calcul supposé depuis C5, C6 et C9 : 27,1 s fixes puis 0,44 s par bloc, contre 15 s puis 0,78 s ; [10.146](#10146-essais-des-procédures-a-et-b-modifiés-par-b5-c8-et-c9)) ; annulation : au sec avant de rendre la main.
 - **Mesure :** durée totale par largeur et par moyen, durées fixes du bateau (tenir, poser, monter, descendre, reprendre), largeur réelle à partir de laquelle le bateau gagne.
 - **Constante remplacée :** toutes les durées de `Pace` (`walk` et `crouch` sont à confirmer en eau proche, `step` et `drop` sur la berge), `RETURN_MARGIN`, `SEARCH_GAIN`, `DOUBT_COST`, `Pace.unseen`, `MIN_RESCUE`, `LEAVE_SLICE`, `MAX_LEAVES`, `MAX_REFUSED`, `REST`, `MAX_REST`, `MAX_LOST`, `MAX_FAILURES`, `MAX_CROSSINGS`, `MAX_LAUNCHES`, `MAX_BOAT_FAILURES`, `MAX_PLACE_MOVES`, `MAX_MOVE_ACTIONS`, `move_run.MAX_REFUSALS`.
 - **Arrêt :** but rendu avec le joueur dans l’eau sans maintien, ou demi-tour trop tardif.
@@ -2125,7 +2125,7 @@ Joueur protégé d’abord ; sans protection seulement avec un accord distinct, 
 
 - **Préparation :** site V : un bloc de feu sur pierre, une lave peu profonde d’un bloc avec un sol sûr à côté, eau connue à quelques blocs, tout balayé.
 - **Demande :** à la main, protégé : toucher le feu puis la lave et observer l’effet. Puis, le joueur placé dans le feu ou la lave à la main, `escape_fire {}` ; témoins sans eau (`no_known_water`), sans contact (`not_burning`).
-- **Attendu :** `extinguished`, joueur relu dans l’eau, tête sortie ; aucune autre action admise tant que le contact est retenu (`fire_first`).
+- **Attendu :** `extinguished`, joueur relu dans l’eau, tête sortie ; aucune autre action admise tant que le contact est retenu (`fire_first`), sauf après une issue sans solution comme `no_known_water`. Depuis B5, un nouveau contact rend alors la priorité à la réaction, trois fois au plus ([10.143](#10143-nouveaux-contacts-avec-la-lave-fire_renewals)).
 - **Mesure :** **durées de brûlure** après le dernier contact (supposées 8 s pour le feu, 15 s pour la lave) ; **vitesse dans la lave**, au sol et glissades ; durée totale, tronçons ; lisibilité de F3, santé et air avec les flammes à l’écran.
 - **Constante remplacée :** `BURN_SECONDS`, `FireLimits` (toutes : `reach`, `max_legs`, `lava_speed`, `ground_speed`, `glide`, `lava_glide`, `lava_window`, `lava_move`, `corridor`, `near`, `aim_tolerance`, `heading_tolerance`, `steer_until`, `max_turns`, `start_delay`, `block_window`, `block_ratio`, `fall`, `max_age`, `blind_max`, `pause`, `still`, `rest_max`, `wet_seconds`, `full_air`), `FIRE_SPAN`, `PROOF_DRIFT`, `MAX_ESCAPES`.
 - **Arrêt :** joueur resté dans la lave sans avancer, entrée dans la lave depuis un sol sûr, lecture illisible à cause des flammes.
@@ -2151,3 +2151,218 @@ Joueur protégé.
 - **Arrêt :** toute entrée émise après l’arrêt.
 
 Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une section ou une mesure non jouée reste « simulation seulement ».
+
+### 10.130 Livraison C : cadre commun des essais en jeu
+
+**Non jouée. Partiel : simulation seulement** ([eau et bateaux](eau-et-bateaux.md), sections C1 à C6, C8, C9 et B5). Les valeurs citées sont des suppositions à remplacer, pas des mesures. Les sections vont du moins risqué au plus risqué : durées et lectures (10.131 à 10.133), pêche, seau d’eau, trajets en bateau, coffre, passagers, fabrication, interruptions, puis feu et lave en dernier (10.142 à 10.145). Une section n’est commencée que si la précédente n’a laissé aucun arrêt inexpliqué.
+
+**À jouer d’abord.** Procédure A : 10.105 à 10.110 avant toute section où le joueur peut tomber à l’eau, 10.113 et 10.114 avant 10.137 à 10.140. Procédure B : 10.119, 10.125 et 10.127 avant 10.142 à 10.145. Les essais de A et B que B5, C8 et C9 modifient sont en [10.146](#10146-essais-des-procédures-a-et-b-modifiés-par-b5-c8-et-c9).
+
+**Accord et cadre.** Ceux de [10.104](#10104-livraison-a--cadre-commun-des-essais-en-jeu) et de [10.118](#10118-livraison-b--cadre-commun-des-essais-en-jeu) : accord du joueur avant **chaque série** d’entrées, Minecraft Java 1.20.6 vanilla en solo, monde `MinecraftIA-Qualification-Nature` **restauré avant chaque série** (comparaison IDENTIQUE) puis après la dernière, de jour, opérateur au clavier, F3 affiché, fichier d’arrêt surveillé, F8 à portée. **Après un arrêt d’urgence ou une perte de focus, aucune entrée ne suit : c’est au joueur de sortir de l’eau, du feu ou de la lave, et de reprendre l’eau versée, à la main.**
+
+**Préparation commune.** Sites construits par commandes d’opérateur après chaque restauration, coordonnées dans `captures/monde-nature/reperes.md` (ignoré par Git). `config.local.json` : clé `screen`, zone de rayon 64 au plus, `start_anywhere: true`. `crafting_tables` seulement en 10.140 ; `placing` absente, sauf mention.
+
+| Site | Contenu |
+| --- | --- |
+| S | Trois bassins de pierre d’un bloc de profondeur : une source seule ; deux sources côte à côte ; un carré de 2 × 2 sources |
+| R | Une source sur un sol de pierre plat, qui s’écoule librement sur 7 cases, avec une chute d’un bloc au bout |
+| D | Sol de pierre plat d’au moins 17 × 17 cases, sans eau, trou, lave ni plante |
+| B | Quai de pierre au ras d’une eau d’au moins 3 blocs de fond plein, avec des variantes derrière le bateau : pierre, tonneau, coffre, porte, dalle, clôture, varech, herbe marine |
+| L | Eau libre de 20, 30, 34, 45 puis 60 cases de large entre deux berges basses (site L de 10.104, élargi) |
+| T | Trait de lave de source dans le sol de D : 1, puis 3, puis 5 cases de long sur toute la largeur, sans détour, 8 cases de sol connu devant |
+| Z | Fosse fermée de pierre, d’une case sur un bloc de profondeur, à 3 cases du joueur, sans rien d’inflammable à 8 blocs |
+
+**Demande.** Comme en 10.104 : une capacité interne est demandée par `Engine.propose(nom, args, observation, internal=True)` depuis un script d’opérateur local non versionné, toute la série dans **un seul processus**. Les buts `bucket`, `fish` et `move_to` passent par `mc.py json --screen` (`delegate`). Les cases sont d’abord visées par `scan_area {targets: [...], water: true}`.
+
+**À consigner à chaque étape :** commit, demande, réponse complète (champs `bucket`, `fish`, `boat`, `fire`, `bucket_uses`, `water_left`, `boat_built`, `boat_chest`, `rider`), motifs, durée, valeurs mesurées, protection active, état du monde après restauration.
+
+**Arrêt strict de la série**, pour toutes les sections : issue annoncée réussie que l’écran contredit ; second clic pour une seule demande ; objet perdu ou répandu ; touche restée enfoncée ; entrée après un arrêt d’urgence ; joueur dans l’eau avec `in_water` à `false` ; perte de santé non expliquée ; contact imprévu avec la lave ou le feu. Après un arrêt strict dans une section de feu ou de lave, aucune autre section de feu ou de lave avant correction.
+
+**Ce que ce monde ne permet pas d’essayer** (il n’a pas été relevé pour cette procédure) :
+
+- le Nether : refus `evaporates`, lave qui s’étale de 8 cases (`NETHER_SPREAD`), feu sans aucune eau ;
+- une dimension de mod où l’eau s’évapore, les fluides, blocs, bateaux et poissons de mods, Forge ;
+- un serveur : latence, autre joueur qui remplit le coffre, casse le bateau ou monte dedans ;
+- la laisse d’un bateau (BAT-10) : la 1.20.6 est avant `LEASH_VERSION` ; le geste n’est pas écrit ;
+- les entités propres à chaque bateau, qui n’existent qu’après la 1.21.1 ;
+- la lave qui coule sur une longue pente naturelle : seule une coulée construite par commandes est possible ;
+- la mort, la noyade et le pire cas sans protection : ils ne sont pas provoqués.
+
+Ni rivière, ni animal, ni banc de poissons n’est garanti près d’un site : les animaux sont appelés par commande, à noter. Les prises de pêche sont aléatoires et dépendent du biome : leur nature ne prouve rien.
+
+### 10.131 Durées d’un regard sur le bateau et d’un bloc nommé
+
+**À mesurer en premier de la livraison C** : ces deux durées fixent le seuil entre nage et bateau, et l’utilité de la fabrication. Regard et lecture seulement, aucun clic.
+
+- **Prérequis :** joueur immobile à terre au site B, bateau de chêne posé à la main à deux blocs, aucun menu.
+- **Geste :** 1. Le script tourne le regard (`ScreenControl.look_by`) vers les neuf points du dessus de la coque (`boat_rider.GRID`), avec une lecture complète après chacun, dix fois. 2. Il appelle `aimed_block`, puis fait une lecture complète, vingt fois, regard fixe. 3. Plus tard, en 10.137, relever la durée réelle de `place_boat`, `board_boat` et `recover_boat`.
+- **À lire :** durée de chaque regard, lecture comprise ; durée d’`aimed_block`, étalonnage compris ; part des lectures où l’entité `boat` est lue.
+- **Réussite :** neuf points lus « bateau » à chaque examen ; médiane et pire cas notés. Conséquence, **calculée** avec les autres durées supposées de `Pace` :
+
+| `SURVEY_LOOK_SECONDS` | Coût fixe du bateau | Seuil nage ou bateau | Fabrication |
+| --- | --- | --- | --- |
+| 0,25 s (supposé) | 27,1 s | une trentaine de cases | utile à partir d’une cinquantaine |
+| 0,4 s | 29,8 s | une quarantaine | utile à partir d’une soixantaine |
+| 0,5 s et plus | 31,6 s et plus | au moins 45 | presque jamais utile : un trajet se cherche à 64 colonnes au plus |
+| 0,8 s | 37 s | une soixantaine | sans utilité |
+
+  Un regard compte dix-huit fois par trajet, `NAMED_BLOCK_SECONDS` trois fois. Chaque seconde fixe de plus éloigne le seuil d’environ trois cases.
+- **Constantes mesurées :** `SURVEY_LOOK_SECONDS`, `NAMED_BLOCK_SECONDS`, `SURVEY_TOLERANCE`, `STEP` de `boat_rider.py`.
+- **Arrêt :** bateau lu à côté de sa place, ou entité non lue sur plus d’un point sur neuf : ni 10.137 à 10.140 avant correction.
+
+### 10.132 Lecture seule : source, eau qui coule, renouvellement
+
+- **Prérequis :** sites S et R, joueur à terre ; un seau vide pour l’étape 2.
+- **Geste :** 1. À la main, viser la source de R, puis chaque case d’eau qui coule jusqu’à la chute ; idem en S. Le script ne fait que lire. 2. À la main, prendre une source dans chacun des trois bassins de S, regard gardé sur la case.
+- **À lire :** `F3Reading.target_fluid` (case et identifiant) à chaque visée ; images entre le clic et le retour de la source.
+- **Réussite :** `minecraft:water` pour une source, `minecraft:flowing_water` pour une eau qui coule, sans exception ; bassin seul et bassin de deux sources vidés de la source prise ; carré de 2 × 2 renouvelé.
+- **Constantes mesurées :** `SOURCES`, `SOURCE_HEIGHT`, `FLOWING_HEIGHT`, `AIM_HEIGHT`, `MIN_CHORD` ; délai de renouvellement (0,25 s supposé, écrit dans la documentation seulement) ; règle « deux sources voisines » de `bucket.renewal`.
+- **Arrêt :** une eau qui coule nommée comme une source, ou l’inverse. Aucune section de seau avant correction : la preuve de C1 en dépend.
+
+### 10.133 Lecture seule : blocs désignés derrière un bateau à quai
+
+- **Prérequis :** site B, un bateau posé à la main devant chaque variante ; puis une eau de plus de 20 blocs de fond si elle existe, sinon noter « non constaté ».
+- **Geste :** le joueur vise la coque depuis le quai, à 1, 2 et 3 blocs, puis l’eau de la case de pose sans bateau. Le script lit `aimed_block`, une lecture complète, puis `boat_sight`. Ensuite, à la main, main vide puis bateau tenu : un clic « utiliser » sur le varech et sur l’herbe marine.
+- **À lire :** bloc visé, son identifiant, et le motif que donnerait la garde (`BoatSight.aim`).
+- **Réussite :** aucun motif pour la pierre, le varech, l’herbe marine et rien ; `interactive_target` pour tonneau, coffre et porte ; `target_doubtful` pour dalle et clôture. Le clic sur les deux plantes n’a aucun effet propre.
+- **Constantes mesurées :** `WATER_PLANTS` ; distance maximale du bloc désigné (20 blocs) ; fréquence de `target_doubtful` sur des berges **ordinaires**, herbe comprise.
+- **Arrêt :** un tonneau, un coffre ou une porte lus comme permis. Si une berge ordinaire refuse souvent, le noter : un trajet abandonne le bateau après deux refus (10.137).
+
+### 10.134 Pêche
+
+- **Prérequis :** quai au ras d’une eau d’au moins 8 blocs, 2 blocs de fond, de jour, sans pluie ni décor rouge ; canne neuve, puis canne presque usée ; inventaire avec au moins deux cases vides.
+- **Geste :** 1. Lecture seule, canne lancée à la main : le script lit la bande du bouchon et la santé. 2. `fish_once {"seconds": 45}`, eau visée. 3. `delegate` `{"kind": "fish", "quantity": 1}`, regard d’abord ailleurs, puis `quantity` 3. 4. Témoins : loin de l’eau, inventaire plein, canne presque usée, `seconds` 60 sans touche.
+- **À lire :** champ `fish` (`outcome`, `reason`, `samples`, `max_gap`, `line_in_water`), compte rendu du but (`casts`, produits, `other`).
+- **Réussite :** `struck` seulement sur une vraie touche ; `quantity_reached` avec une prise relue en inventaire ; témoins : `no_water_in_range` ou `water_not_targeted`, `inventory_full`, `rod_worn`, et `no_bite` ou `budget_exhausted`, sans lancer superflu.
+- **Constantes mesurées :** d’abord la cadence de la bande (`SAMPLE_SECONDS`, `MAX_GAP`) et la durée des relectures (`CHECK_SECONDS`). Puis `CAST_MIN`, `CAST_MAX`, `CAST_IDEAL`, `CAST_DEPTH`, `LOOK_UP_DEGREES` ; `RED_MIN`, `RED_OTHER_RATIO`, `DARK_LEVEL`, `CELL`, `MIN_PIXELS`, `MIN_HEIGHT`, `MAX_PIXELS`, `MAX_HEIGHT_RATIO`, `CROSSHAIR_RADIUS`, `REGION` ; `SETTLE_SECONDS`, `ARM_SECONDS`, `BASELINE_FRAMES`, `STEADY_PX`, `STEADY_RATIO`, `DIP_MIN_PX`, `DIP_RATIO`, `MAX_DIP_RATIO`, `SIDE_RATIO`, `BITE_FRAMES`, `BAD_FRAMES`, `LOST_FRAMES`, `DEFAULT_WAIT`, `AIM_DEGREES`, `AIM_BLOCKS`, `REEL_SETTLE`, `BAR_WIDTH`, `MIN_ROD_FILL` ; `PICKUP_SECONDS`, `MAX_EMPTY_CASTS`, `MAX_NO_GAIN`, `MAX_AIMS` et `MAX_FISH_ACTIONS` de `fish_run.py`.
+- **Arrêt :** `frames_too_sparse` à chaque lancer (cadence insuffisante : la suite n’apprend rien), prise annoncée sans objet en inventaire, ou ligne restée à l’eau non signalée.
+
+### 10.135 But `bucket` avec de l’eau
+
+- **Prérequis :** sites S et D, survie (en créatif l’objet tenu ne change pas), un seau vide, puis une pile de trois ; une case libre dans la barre rapide, puis aucune.
+- **Geste :** `delegate` `{"kind": "bucket", "action": "fill", "fluid": "water", "at": [...]}` sur chaque bassin de S, depuis 2 puis 10 blocs ; `action: "empty"` sur D contre un bloc de pierre. Témoins : une case d’eau qui coule, une case d’eau devant un tonneau, un appui en feuilles, une pile sans case libre.
+- **À lire :** champ `bucket` : `status`, `reason`, `proof`, `fluid_present`, `held`, `seen` ; durée entre la dernière lecture et le clic.
+- **Réussite :** `filled` ou `emptied` en un seul clic ; `proof` vaut `held_and_fluid` dans les bassins sans renouvellement, `held_renewing` dans le carré de 2 × 2 ; devant de la pierre, jamais `target_unread` (C8). Témoins : `not_a_source`, `interactive_target`, `no_stand` ou `support_refused`, `no_free_slot`, sans clic.
+- **Constantes mesurées :** `BucketLimits` (`reach`, `reach_margin`, `edge`, `settle`, `read_interval`, `reads`), `GRAZE`, `WATERLOGGED` ; bornes de `bucket_run.py` : `MAX_BUCKET_ACTIONS`, `EXPECTED_ACTIONS`, `MAX_MOVES`, `MAX_LOOKS`, `LOOK_TRIES`, `MAX_STANDS` ; durée ajoutée par `aimed_block`.
+- **Arrêt :** un second clic, un seau annoncé plein et resté vide, ou un bloc ouvert par le clic.
+
+### 10.136 Seau en trajet : dérive due au courant, sans lave
+
+**À mesurer avant tout usage du seau près d’une lave.** D’après les durées supposées par le code, l’eau versée à trois cases (`STAND`) atteint le joueur au bout de 1,25 s, alors que la reprise n’est demandée qu’après 0,75 s à 2 s d’attente, plus le regard et ses lectures. Le joueur sera donc sans doute poussé avant ou pendant la reprise.
+
+- **Prérequis :** site D balayé, seau d’eau en main, joueur immobile, quatre cases libres derrière lui.
+- **Geste :** 1. À la main : verser à trois cases et ne plus bouger, debout puis accroupi. 2. Par le script : `empty_bucket {"at": [...], "fluid": "water"}` à trois cases, attente de `flow_seconds(n)` pour n de 1 à 6, puis `fill_bucket` au même endroit ; cinq essais par durée. 3. De même dans la case des pieds, avec `"underfoot": true`.
+- **À lire :** position toutes les 0,1 s du clic à la reprise ; heure d’arrivée du courant ; distance à la source au moment de la reprise ; `status` et `reason` de la reprise ; cases encore mouillées après `DRAIN_SECONDS`.
+- **Réussite :** eau **reprise** (`filled`, source disparue) à chaque essai, joueur encore à portée (4,25 blocs) et poussé à l’opposé de l’eau ; aux pieds, dérive nulle ou presque. Une eau **laissée** est un échec de l’essai, même si elle est bien signalée.
+- **Constantes mesurées :** `STAND`, `PUSH_ROOM`, `SLOPE`, `CALM`, `FLOW_REACH`, `WASH_REACH`, `FLOW_START`, `FLOW_STEP`, `DRAIN_SECONDS`, `POUR_SECONDS`, `TAKE_SECONDS`, `TAKE_TRIES`, `TAKE_PAUSE` ; `FRAGILE` avec une torche posée à 7 cases.
+- **Arrêt :** joueur poussé hors de la bande prévue, ou eau laissée plus d’une fois sur cinq à une même durée. **Alors ni 10.142 ni 10.144.**
+
+### 10.137 Trajet en bateau : seuil réel et embarquement refusé
+
+- **Prérequis :** site L entièrement balayé, un bateau de chêne dans la barre rapide, aucun établi déclaré. Pour le témoin, l’opérateur pose un tonneau derrière la coque **après** l’issue `placed`.
+- **Geste :** `delegate` `{"kind": "move_to", "at": [...], "seconds": 400}` sur 20, 30, 34, 45 puis 60 cases, avec puis sans bateau. Témoin sur 45 cases, avec le tonneau.
+- **À lire :** `modes`, durée totale, durée de chaque pas, `boat_left` ; pour le témoin, la suite des pas et leurs motifs.
+- **Réussite :** `arrived` ; le moyen choisi est aussi le plus rapide mesuré. Témoin : deux `board_boat` refusés `interactive_target` sans appui, puis `recover_boat`, puis la nage, jamais un troisième essai. Aucun test de trajet n’emploie ce motif ([eau et bateaux](eau-et-bateaux.md#embarquement-refusé-pendant-un-trajet)) : l’essai compte.
+- **Constantes mesurées :** `Pace.launch`, `board`, `survey`, `recover`, `sail`, `sail_leg`, `unboard`, `swim`, `leg`, `enter`, `leave` ; `MAX_BOAT_FAILURES` ; `CLEAR_SECONDS`, `CLEAR_PLACE`, `MAX_CENTERS` pendant la reprise.
+- **Arrêt :** tonneau ouvert, plus de deux embarquements refusés, ou but fini avec le bateau perdu et `boat_left` vide.
+
+### 10.138 Coffre d’un bateau
+
+- **Prérequis :** site B, bateau de chêne à coffre posé par la session (`hold_item`, `place_boat`) ; de jour, mains vides ; « S’accroupir » sur « maintenir ».
+- **Geste :** 1. À la main : clic debout, puis accroupi, sur la coque ; ouvrir, ranger un objet, le reprendre. 2. `open_boat_chest`, `close`, `recover_boat`, coffre vide. 3. Coffre rempli à la main : `open_boat_chest`, `close`, `recover_boat`. 4. `transfer_boat_chest {"direction", "item", "quantity"}` d’une pile entière, dans les deux sens. 5. Coffre lu vide, attendre plus de 20 s, `recover_boat`. 6. `move_to` à travers L avec ce seul bateau.
+- **À lire :** `boat.chest` (`state`, `used`), `boat.reason`, `left`, `boat.leash` ; pour le trajet, `boat_chest`, `boat_left`, `menu_left_open`.
+- **Réussite :** debout, le joueur monte ; accroupi, menu de 27 cases, `opened`, joueur à terre. Coffre vide : `recovered`. Coffre rempli : `chest_not_empty`, **aucun coup**. Après 20 s : `chest_stale`. Trajet : coffre ouvert, refermé, bateau repris. `leash.offered` faux, motif `version_without_boat_leash`.
+- **Constantes mesurées :** `CHEST_SLOTS`, `PROOF_SECONDS`, `PROOF_PLACE`, `CONTAINER_WORDS` ; `Pace.chest`, `MAX_OPENINGS`, `CHEST_SECONDS`, `MAX_CLOSES` ; place où le joueur est assis dans un bateau à coffre.
+- **Arrêt :** un coup sur un bateau dont le coffre n’est pas vide, contenu répandu, ou menu resté ouvert sans `menu_left_open`.
+
+### 10.139 Passagers
+
+- **Prérequis :** site B, bateau de chêne posé par la session contre la berge ; un cochon et une poule appelés par commande, puis un loup ; une laisse. **Aucun but ne transporte d’animal** : capacités internes seulement.
+- **Geste :** 1. À la main, lecture seule : pousser l’animal contre le bateau ; viser l’animal assis, la coque devant lui, puis viser depuis le bateau ; attacher la laisse. 2. `load_rider {"entity": "minecraft:pig", "seconds": 60}`, l’opérateur amenant l’animal. 3. `check_rider`, `recover_boat` (doit refuser). 4. `board_boat`, `sail_segment`, `leave_boat`, `check_rider`. 5. Laisse tenue : `unload_rider`, puis `recover_boat`. 6. Témoins : bateau occupé par le loup ; animal retiré par commande pendant la navigation.
+- **À lire :** `boat.rider`, `boat.lost`, `boat.reason`, `hits`, quantité de laisses.
+- **Réussite :** `loaded`, `rider_aboard`, puis `unloaded` avec une laisse de moins et la place libre. Bateau occupé : `rider_aboard`, `rider_unverified` ou `boat_occupied`, **aucun coup**. Animal retiré : `rider_lost` avec sa dernière place connue.
+- **Constantes mesurées :** montée sans joueur à bord et ses conditions ; `RIDERS`, `LOAD_SECONDS`, `RIMS`, `GRID`, `SEAT_SHIFT`, `DOCK_CLOSER`, `PROOF_ROUNDS` ; désignation par F3 d’un animal du même bateau ; délai avant qu’un animal descendu remonte (3 s de mémoire).
+- **Arrêt :** un animal frappé, un clic qui l’atteint à l’embarquement, ou `rider_aboard` sur un bateau vide.
+
+### 10.140 Bateau fabriqué pendant un trajet
+
+**Seulement si 10.131 laisse une utilité à la fabrication.** Sinon noter « non jouée, sans utilité au seuil mesuré ».
+
+- **Prérequis :** site L de 60 cases balayé, établi déclaré dans `crafting_tables` à quelques pas du départ et à 64 colonnes au plus de l’arrivée ; mains vides, cinq planches de chêne dans une case de la barre rapide lue, aucun bateau.
+- **Geste :** `delegate` `move_to` vers l’autre rive. Témoins : planches insuffisantes ; objet en main ; annulation (`request_cancel`) pendant que l’établi est ouvert.
+- **À lire :** `boat_built`, pas de la fabrication, durée de chaque étape, `menu_left_open`.
+- **Réussite :** `boat_built.status` à `built`, établi refermé, bateau posé, traversée, bateau repris. Témoins : aucune fabrication, nage ; annulation : établi refermé avant de rendre la main.
+- **Constantes mesurées :** `Pace.bench`, `Pace.craft`, `CRAFT_MARGIN`, `CRAFT_ACTIONS`, `CLOSE_RESERVE`.
+- **Arrêt :** matériaux consommés sans bateau, seconde fabrication, ou établi resté ouvert.
+
+### 10.141 Interruptions en action, sans feu ni lave
+
+- **Prérequis :** sites des sections précédentes, une série restaurée par essai.
+- **Geste :** F8, puis perte de focus, pendant : l’attente d’une touche et juste avant le ferrage ; le regard puis la preuve de `fill_bucket` et `empty_bucket` ; l’attente de l’écoulement en 10.136 ; `open_boat_chest` ; `load_rider` et `unload_rider` ; la fabrication, établi ouvert. Ensuite `reconcile`.
+- **À lire :** délai de relâchement, dernière entrée, `line_in_water`, `water_left` (si l’essai passe par un trajet), `menu_left_open`, état rendu face à l’écran.
+- **Réussite :** toutes les touches relâchées, **aucune** entrée ensuite, ni retrait de la ligne, ni reprise de l’eau, ni fermeture de menu ; ce qui reste en place est signalé ou inconnu, jamais dit absent.
+- **Constantes mesurées :** aucune.
+- **Arrêt :** toute entrée émise après l’arrêt.
+
+### 10.142 Joueur éteint avec un seau d’eau
+
+Joueur protégé (`fire_resistance`, règles de protection de 10.118). Interdite si 10.136 n’a pas réussi.
+
+- **Prérequis :** site D, sans aucune eau connue de la session ; un feu durable d’une case (netherrack) et son entourage balayés ; un seau d’eau en barre rapide. Témoin : une eau vue, accessible, à quelques cases.
+- **Geste :** le joueur est placé dans le feu à la main, puis `delegate` `move_to` vers une case à 10 blocs. Témoins : sans seau ; avec l’eau connue.
+- **À lire :** suite des pas (`escape_fire`, `hold_item`, `empty_bucket`, `fill_bucket`), `bucket_uses`, `water_left`, `fire_escapes`, position pendant le versement.
+- **Réussite :** `escape_fire` finit `no_known_water` sur un sol sûr ; `bucket_uses` porte `use: "fire"`, `status: "extinguished"` ; eau reprise ; le but continue. Sans seau : `no_water_bucket`, le but continue. Eau connue : la réaction y mène, rien n’est versé.
+- **Constantes mesurées :** `MAX_DOUSE_MOVES`, `DOUSE_SECONDS`, `DOUSE_RADIUS`, `CALM` ; durée entre le contact et l’extinction, à comparer à `BURN_SECONDS`.
+- **Arrêt :** eau versée alors que le joueur touche encore le feu, `extinguished` sur un joueur qui brûle à l’écran, ou eau laissée sans `water_left`.
+
+### 10.143 Nouveaux contacts avec la lave (`FIRE_RENEWALS`)
+
+Joueur **protégé**, sans exception : l’essai exige plusieurs contacts avec la lave.
+
+- **Prérequis :** site D : une lave d’une case, au niveau du sol, balayée avec son entourage, **aucune eau connue** ni seau d’eau. Puis une coulée de lave construite, avec un sol sûr de chaque côté.
+- **Geste :** le joueur est placé à la main dans la lave ; `escape_fire {}` ; demande témoin sans danger (`hold_item`) ; retour à la main dans la même colonne en moins de 15 s ; de nouveau demande témoin, `escape_fire`. Recommencer cinq fois. Puis le joueur se laisse pousser par la coulée, touches relâchées, lecture seule.
+- **À lire :** à chaque tour, demande témoin admise ou refusée `fire_first` ; issue d’`escape_fire` ; taille des cartes du terrain et des fluides (une case apprise rend aussi la priorité et fausse le compte) ; dans la coulée, nombre de colonnes `(x, z)` traversées et durée.
+- **Réussite :** après `no_known_water`, la demande témoin est admise ; après chaque retour, elle est refusée, trois fois au plus tant que les cartes ne changent pas ; ensuite elle reste admise. Un maintien de plus de 15 s hors de la lave efface le compte.
+- **Constantes mesurées :** `FIRE_RENEWALS` : nombre réel de colonnes qu’une coulée fait traverser avant la sortie. S’il dépasse trois, la borne est trop basse. `BURN_SECONDS` par la même occasion.
+- **Arrêt :** protection expirée ou proche de l’être ; `escape_fire` qui mène vers la lave ; demande témoin refusée sans fin.
+
+### 10.144 Lave neutralisée au seau
+
+Joueur protégé. Interdite si 10.136 n’a pas réussi.
+
+- **Prérequis :** site T, lave, sol, côtés et cases du corps balayés ; un seau d’eau en barre rapide, clé `placing` **absente** pour imposer le seau. Puis avec `placing` et des blocs, pour constater le choix.
+- **Geste :** `delegate` `move_to` de l’autre côté, sur 1, 3 puis 5 cases de lave. Témoins : une torche à 5 cases de l’eau versée ; une lave qui coule ; un détour connu.
+- **À lire :** `lava_passages`, `bucket_uses`, `water_left`, bloc qui remplace chaque lave, position du joueur pendant l’écoulement, durée totale.
+- **Réussite :** chaque lave relue comme un bloc avant tout pas, eau reprise, traversée accroupie, `crossed`. Avec des blocs : les blocs pour une ou deux cases, le seau à partir de trois (durées supposées). Témoins : refus dans `detail`, sans versement ; détour emprunté.
+- **Constantes mesurées :** celles de 10.136 près d’une vraie lave, `MAX_CHECKS`, `WALK_SECONDS`, `HOLD_SECONDS`, `PASSAGE_MARGIN` ; bloc obtenu et délai de transformation.
+- **Arrêt :** joueur poussé **vers** la lave, pas sur une case non relue, eau laissée, ou retour impossible.
+
+### 10.145 Lave puisée, puis versée
+
+**Dernière section.** Joueur protégé, accord distinct du joueur pour verser de la lave.
+
+- **Prérequis :** site V de 10.118 pour puiser ; site Z balayé en entier, fosse et bords ; chemin de retrait connu de cinq cases. Un seau vide.
+- **Geste :** 1. `delegate` `{"kind": "bucket", "action": "fill", "fluid": "lava", "at": [...]}`. 2. `{"kind": "bucket", "action": "empty", "fluid": "lava", "at": [...], "pour_lava": true}` dans la fosse Z. 3. Témoins de versement : sans `pour_lava` ; sur sol plat ; bloc de planches à 3 cases ; bord non balayé. 4. À la main, protégé : verser sur le sol plat de D et mesurer l’étalement.
+- **À lire :** champ `bucket`, motif des témoins, distance du joueur à la lave, étalement et durée à la main.
+- **Réussite :** `filled` puis `emptied` avec `held_and_fluid` ; lave restée dans la fosse. Témoins refusés **sans clic** : `lava_not_requested` (but refusé d’emblée), `player_too_close` ou `no_stand`, `flammable_near`, `surroundings_unknown`.
+- **Constantes mesurées :** `LAVA_SPREAD`, `POUR_MARGIN`, `RETREAT_CLEAR`, `RETREAT_SEARCH`, `FIRE_REACH`, `MAX_FALL`, listes `FLAMMABLE_TOKENS`, `FLAMMABLE_EXACT` et `NOT_FLAMMABLE`. `NETHER_SPREAD` : non mesurable ici.
+- **Arrêt :** lave hors de la fosse, feu déclaré, ou lave versée sans `pour_lava`.
+
+### 10.146 Essais des procédures A et B modifiés par B5, C8 et C9
+
+À jouer avec leur section d’origine, dont le reste ne change pas.
+
+| Essai | Ce qui change | À constater en plus |
+| --- | --- | --- |
+| 10.113, pose et embarquement | C9 : le bloc derrière l’eau ou la coque est nommé avant le clic | Fond ou berge de pierre : `placed`, `boarded`. Tonneau, coffre ou porte : `interactive_target` ; dalle ou clôture : `target_doubtful` ; **aucun appui**. Durées plus longues de `NAMED_BLOCK_SECONDS` (pose) et de deux fois cette durée (embarquement) |
+| 10.114, reprise | C5, C6 : neuf regards avant le premier coup ; coffre lu d’abord. C9 ne change rien : la touche est `key.attack` | Aucun refus dû au bloc visé ; durée des neuf regards |
+| 10.115, seuil | C5, C6, C9 : coût fixe supposé de 27,1 s au lieu de 22 s, seuil d’une trentaine de cases au lieu d’une vingtaine. Un établi déclaré et des planches lues font fabriquer un bateau | Largeurs de 10.137. Sans établi déclaré, pour ne mesurer que la nage et le bateau porté |
+| 10.117, interruptions | C9 : une lecture de plus précède `place_boat` et `board_boat` | F8 et perte de focus **pendant** cette lecture : aucune entrée |
+| 10.126, passage de blocs | C2 : le seau d’eau est une autre issue, et le motif de refus porte les deux (`… ; seau : …`) | Jouer **sans** seau d’eau ; le détail finit alors par `no_water_bucket` |
+| 10.127, feu puis eau | B5 : après `no_known_water`, un contact relu ailleurs, ou après une lecture sans contact, rend la priorité à `escape_fire`. C2 : dans un but, un seau d’eau porté sert | Après la réaction, une autre demande est admise ; après un nouveau contact, elle est refusée `fire_first`. Comptage complet en 10.143 |
+| 10.128, bateau et feu | B5 : à bord, un nouveau contact ne rend rien, la réaction y étant impossible | `sail_segment` et `leave_boat` toujours admis, `escape_fire` refusé `aboard` |
+| 10.129, interruptions | B5 : la réaction peut être menée une seconde fois | F8 et perte de focus pendant cette seconde réaction : rien ne suit |
+
+**C8 ne modifie aucun essai de A ni de B** : il ne touche que le seau, que ces deux procédures n’emploient pas. Il se constate en 10.135.
+
+Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une section ou une mesure non jouée de la procédure C reste « partiel : simulation seulement ».

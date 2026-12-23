@@ -18,6 +18,18 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche C7 : documentation et procédure d’essai, livraison C
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `69beeae`.
+- **Objectif de la session** — Mettre la documentation de la livraison C (C1 à C6, B5, C8, C9) en accord avec le code et écrire sa procédure d’essai en jeu.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md#c7--documentation-de-la-livraison-c) (statut, motifs, constantes, exigences, C7) ; [procédure C](../execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu), 10.130 à 10.146, dont les essais de A et B modifiés ; `manager.md` et `README.md` (buts `bucket` et `fish`, bateau fabriqué) ; `etat.md`. Dans le code, seule la docstring de tête de `fish_run.py` est corrigée. Aucun test modifié.
+- **Vérifications** — Relecture face au code. Suite non lancée par l'exécutant : le service l'exécute sur le commit candidat. **Partiel : simulation seulement** ; la procédure n’a pas été jouée.
+- **Écarts trouvés et corrigés dans la documentation** — C4 disait que rien n’appelait `open_boat_chest` et qu’un trajet laissait toujours un bateau à coffre : faux depuis C6. A6, 10.115, README et manager.md gardaient l’ancien seuil ou l’ancienne règle du bateau « déjà porté ».
+- **Constats sur le code, non corrigés** — 1. Un embarquement refusé en trajet est borné à deux essais, mais aucun test de trajet n’emploie `interactive_target`, `target_doubtful` ni `target_unread`. 2. Le second essai se fait de la même place, donc échoue en général de même. 3. Sans autre trajet que le bateau, le but s’arrête avant de reprendre le bateau posé ; il est signalé, sans test. 4. D’après les durées supposées du seau, le courant atteint le joueur (1,25 s) avant ou pendant la reprise de l’eau.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Toutes les constantes de la livraison C restent à mesurer.
+- **Passation** — Demander l’accord du joueur ; après les sections exigées de A et de B, jouer 10.131, qui décide de l’utilité du bateau et de sa fabrication, puis 10.136 avant tout usage du seau près d’une lave.
+
 ## 2026-12-24 — Eau et bateaux, tâche C9 : bloc interactif non reconnu en visant avec un bateau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `7a774c1`.
