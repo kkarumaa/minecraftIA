@@ -15,6 +15,10 @@ from minecraftia.swim import SwimReading
 from minecraftia.terrain import TerrainMap
 from minecraftia.water_map import EMPTY_FLUID, FluidMap
 
+# Constantes physiques, ici et dans ``_tick`` (poussées, frottements, gravité, hissage), ``_breathe`` (air, noyade) :
+# écrites de mémoire d'après le jeu vanilla, toutes **À QUALIFIER**. ``CARRY`` est une simplification propre au
+# simulateur, pas une constante du jeu.
+CARRY = 0.35  # blocs au-dessus de la surface où l'eau porte encore le nageur
 TICK = 0.05
 STONE, WATER_ID = "minecraft:stone", "minecraft:water"
 HALF, HEIGHT, EYE = 0.3, 1.8, 1.62
@@ -105,6 +109,10 @@ class WaterWorld:
 
     def _tick(self):
         wet, v = self.in_water, self.velocity
+        # Simplification : un nageur sautille autour de la surface. L'eau et son courant le portent jusqu'à ``CARRY``
+        # au-dessus, sinon sa vitesse et sa dérive dépendraient de ce sautillement.
+        carried = wet or (self.column() in self.water and self.position[1] < self.surface + CARRY
+                          and not self.on_ground)
         if "jump" in self.keys:
             if wet:
                 v[1] += 0.04
@@ -113,18 +121,16 @@ class WaterWorld:
         push, angle = self.body.thrust(self), math.radians(self.heading)
         v[0] -= math.sin(angle) * push
         v[2] += math.cos(angle) * push
-        if wet:  # un corps qui flotte finit par suivre le courant (frottement 0,8 par pas)
+        if carried:  # un corps qui flotte finit par suivre le courant (frottement 0,8 par pas)
             v[0] += self.current[0] * TICK * 0.2
             v[2] += self.current[1] * TICK * 0.2
         self._move()
-        if wet:
-            self.velocity = [v[0] * 0.8, v[1] * 0.8 - 0.005, v[2] * 0.8]
-            x, y, z = self.position
-            if self.blocked and self._free(x + v[0], y + 0.6 + v[1], z + v[2]):
-                self.velocity[1] = 0.3
-        else:
-            drag = 0.546 if self.on_ground else 0.91
-            self.velocity = [v[0] * drag, (v[1] - 0.08) * 0.98, v[2] * drag]
+        drag = 0.8 if carried else 0.546 if self.on_ground else 0.91
+        fall = v[1] * 0.8 - 0.005 if wet else (v[1] - 0.08) * 0.98
+        self.velocity = [v[0] * drag, fall, v[2] * drag]
+        x, y, z = self.position
+        if wet and self.blocked and self._free(x + v[0], y + 0.6 + v[1], z + v[2]):
+            self.velocity[1] = 0.3
         self._breathe()
 
     def _move(self):

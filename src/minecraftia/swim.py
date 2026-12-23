@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from .screen_walk import angle_gap, heading, swept_columns
 from .state import Uncertain
-from .terrain import SOLID, STANDING_EYE
+from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE
 from .water_map import REFUSED, SIDES, USABLE, find_banks, judge_bank, near_lava, surface
 
 ARRIVED, HEAD_OUT, NOT_SURFACED = "arrived", "head_out", "not_surfaced"
@@ -71,7 +71,8 @@ class SwimLimits:
     look_settle: float = 0.05  # s entre un mouvement et la lecture qui le juge
     settle: float = 0.4  # s entre l'arrêt des touches de déplacement et la lecture de preuve
     rise_seconds: float = 4.0  # borne de la remontée
-    afloat_seconds: float = 20.0  # maintien à la surface après une sortie manquée
+    afloat_seconds: float = 20.0  # maintien après une sortie manquée si l'appelant n'a pas dit le temps qui reste
+    hold_seconds: float = 30.0  # durée d'un maintien à la surface, renouvelé jusqu'au temps accordé
     max_legs: int = 6  # tronçons au plus par demande
     enter_seconds: float = 3.0
     enter_depth: float = 0.25  # blocs descendus pour dire le joueur entré
@@ -252,8 +253,8 @@ def entry_open(terrain, fluids, shore):
 
 
 def known_banks(terrain, fluids, position, level, entries=(), avoid=()):
-    """Berges **sans aucun doute** et cases d'entrée encore ouvertes, atteignables par l'eau vue, de la plus facile à
-    la plus lointaine (un bloc à monter compte comme quatre cases de nage)."""
+    """Berges **sans aucun doute** et cases d'entrée encore ouvertes, atteignables par l'eau vue : celles au ras de
+    l'eau d'abord, puis celles un bloc plus hautes (hauteur franchissable à qualifier), les plus proches en tête."""
     shores = [Shore(bank.water, bank.feet) for bank in find_banks(terrain, fluids)
               if bank.confirmed and bank.water[1] == level]
     shores += [shore for shore in entries if shore.water[1] == level and entry_open(terrain, fluids, shore)]
@@ -263,7 +264,7 @@ def known_banks(terrain, fluids, position, level, entries=(), avoid=()):
         path = None if start is None else water_path(terrain, fluids, start, shore.water_column, level, avoid)
         if path is None:
             continue
-        cost = len(path) + 4 * abs(shore.feet[1] - level - 1)
+        cost = abs(shore.feet[1] - level - 1), len(path)
         known = found.get(shore.column)
         if known is None or (cost, shore.water) < known[:2]:
             found[shore.column] = (cost, shore.water, shore)
@@ -422,7 +423,7 @@ class ExitMonitor:
 
     def __init__(self, shore, started_at, limits=DEFAULT_SWIM_LIMITS):
         self.shore, self.started_at, self.limits = shore, started_at, limits
-        self.released_at, self.landed = None, []
+        self.released_at, self.landed, self.over = None, [], False
 
     def push(self, reading, now):
         limits, (x, z) = self.limits, self.shore.column
@@ -432,6 +433,8 @@ class ExitMonitor:
             edge = max(x, self.shore.water[0]), max(z, self.shore.water[2])
             inside = (px - edge[0]) * side[0] + (pz - edge[1]) * side[1]
             across = pz - z if side[0] else px - x
+            if py >= self.shore.feet[1] and inside > 0.02 - PLAYER_HALF_WIDTH:
+                self.over = True  # au-dessus du bord : garder le saut ferait rebondir au-delà de la berge
             if py >= self.shore.feet[1] - 0.05 and inside >= limits.land_inside and -0.3 <= across <= 1.3:
                 self.released_at = now
                 return "up"

@@ -112,6 +112,7 @@ DEFAULT_NAMES = tuple(name for name in RULES if name not in OPT_IN)
 # la manageuse) ni atteignables sans ``internal=True`` (le protocole JSON/MCP ne le passe jamais). Paramètres
 # ``optional`` : absents admis. ``craft`` compte des **fabrications** (``times``), pas des produits.
 MAX_SCAN_CELLS = 64  # cases au plus par balayage (``scan_area`` avec ``targets``)
+MAX_AFLOAT_SECONDS = 600  # s au plus par action de maintien à la surface, que l'appelant peut renouveler
 INTERNAL_RULES = {
     "craft": ("Fabriquer ``times`` fois une recette dans l'établi ouvert par le moteur.", {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "times": integer(1, 2304),
@@ -163,7 +164,12 @@ INTERNAL_RULES = {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
     "enter_water": ("Entrer dans la case d'eau vue qui touche un côté de la case du joueur.", {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
-    "leave_water": ("Sortir de l'eau par une berge connue, trois essais par berge.", {}),
+    # ``seconds`` : temps que la session accorde encore (l'appelant le tire de son échéance). Après une sortie manquée,
+    # ce qu'il en reste se passe tête hors de l'eau ; ``stay_afloat`` renouvelle ce maintien.
+    "leave_water": ("Sortir de l'eau par une berge connue, trois essais par berge.", {
+        "seconds": {**integer(1, MAX_AFLOAT_SECONDS), "optional": True}}),
+    "stay_afloat": ("Tenir la tête hors de l'eau pendant la durée donnée ; renouvelable.", {
+        "seconds": integer(1, MAX_AFLOAT_SECONDS)}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -182,12 +188,12 @@ INTERNAL_RULES = {
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
                       "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
-                      "leave_water")
+                      "leave_water", "stay_afloat")
 # Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
 # ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
 # horizontaux au plus entre deux lectures d'une demande (à qualifier).
-SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water"})
-SWIM_SUCCESS = frozenset({"arrived", "entered", "landed"})
+SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water", "stay_afloat"})
+SWIM_SUCCESS = frozenset({"arrived", "entered", "landed", "afloat"})
 SWIM_SPAN = 24.0
 # Recul (lot C) : un coup reçu déplace le joueur. Combat : la stabilité de position n'est jamais exigée (vue de jeu,
 # même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs, à qualifier). Autres actions restées en attente à cause
@@ -233,7 +239,11 @@ INTERNAL_EVIDENCE = {
                     "Lecture distincte : joueur dans la case d'eau visée, tête hors de l'eau."),
     "leave_water": ("Vue de jeu, joueur dans une eau vue ; berge sans aucun doute ou case d'entrée encore ouverte.",
                     "Lecture distincte, touches relâchées : joueur posé à la hauteur de la berge. Sinon failed, motif "
-                    "exit_failed après les essais et les autres berges."),
+                    "exit_failed après les essais et les autres berges, tête tenue hors de l'eau pendant le temps "
+                    "accordé (seconds)."),
+    "stay_afloat": ("Vue de jeu, joueur dans une eau vue.",
+                    "Lecture distincte à la fin du temps donné : tête hors de l'eau. Lecture perdue, zone, dégât ou "
+                    "tête restée sous l'eau : fin anticipée, rendue failed avec son motif."),
     "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
@@ -577,13 +587,13 @@ def afloat(reading):
     return replace(reading, stationary=True) if type(reading.stationary) is bool else reading
 
 
-def plan_swim(config, reading, name, to=None):
-    """Préconditions visibles du moteur pour la nage ; ``target`` : centre de la colonne visée, à la hauteur lue. L'eau
-    vue, les berges, la santé et l'air relèvent du backend."""
+def plan_swim(config, reading, name, to=None, seconds=None):
+    """Préconditions visibles du moteur pour la nage ; ``target`` : centre de la colonne visée, à la hauteur lue ;
+    ``quantity`` : temps accordé (s). L'eau vue, les berges, la santé et l'air relèvent du backend."""
     if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
         raise Uncertain("La nage exige la vue de jeu avec position et angles lus.")
     if to is None:
-        return Action(name, seconds=0.0)
+        return Action(name, quantity=seconds, seconds=0.0)
     end = walk_end(reading, to)
     if math.hypot(end[0] - reading.position[0], end[2] - reading.position[2]) > WALK_SEGMENT_MAX:
         raise Uncertain(f"Tronçon de nage de plus de {WALK_SEGMENT_MAX:g} blocs.")
@@ -748,11 +758,11 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
-    check_state(config, afloat(reading) if name in ("swim_segment", "leave_water") else reading)
+    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name in SWIM_ACTIONS:
-        return plan_swim(config, reading, name, args.get("to"))
+        return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name == "walk_segment":
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
@@ -925,7 +935,8 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         raise Uncertain("La fenêtre de jeu a changé ou perdu le focus.")
     if action.label in SWIM_ACTIONS:  # le backend compare ensuite cette lecture à sa preuve (``effect_proven``)
         check_state(config, afloat(new))
-        if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
+        span = 0.0 if action.target is None else math.dist(old.position[::2], new.position[::2])
+        if new.screen != "jeu" or span > SWIM_SPAN:  # sans cible (sortie, maintien) : la dérive n'a que la zone
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la nage demandée.")
         return
     check_state(config, new)

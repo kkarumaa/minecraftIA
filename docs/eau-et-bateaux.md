@@ -45,13 +45,14 @@ Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est
 
 ## A2 : ce qui est livré
 
-Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen_swim.py`, déclaration et preuve dans `engine.py`. Les trois capacités sont **internes** : absentes du catalogue de la manageuse.
+Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen_swim.py`, déclaration et preuve dans `engine.py`. Les quatre capacités sont **internes** : absentes du catalogue de la manageuse.
 
 | Capacité | Départ | Issue réussie |
 | --- | --- | --- |
 | `swim_segment {to: [x, z]}` | Dans une eau vue ; chaque case de la ligne est de l’eau de surface vue ; 12 blocs au plus | `arrived` : près du centre visé, tête hors de l’eau |
 | `enter_water {to: [x, z]}` | Pieds posés, case d’eau contre un côté, au plus un bloc plus bas ; santé et air lus | `entered` : dans la case, tête hors de l’eau |
-| `leave_water {}` | Dans une eau vue | `landed` : posé à la hauteur de la berge, touches relâchées |
+| `leave_water {seconds?}` | Dans une eau vue ; `seconds` : temps restant de la session | `landed` : posé à la hauteur de la berge, touches relâchées |
+| `stay_afloat {seconds}` | Dans une eau vue | `afloat` : tête hors de l’eau à la fin du temps donné |
 
 **Déroulement d’un tronçon.** Saut tenu jusqu’à la tête sortie, dérive mesurée sans touche de déplacement, regard tourné vers le cap compensé, nage, puis avance relâchée. Le saut reste tenu : la lecture de preuve, distincte, se fait tête hors de l’eau. Ni hauteur entière ni immobilité ne sont exigées.
 
@@ -59,7 +60,9 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 
 **Courant et obstacle.** L’écart à la ligne ou le cap perdu fait remesurer la dérive. Une avance insuffisante écarte la colonne devant le joueur et cherche un autre trajet par l’eau vue ; sinon le joueur rejoint l’eau de la berge connue la plus proche et la demande est rendue non réussie. Six tronçons au plus par trajet.
 
-**Sortie.** Trois essais par berge, trois berges au plus : d’abord celles sans aucun doute et les cases d’entrée, un bloc à monter comptant comme quatre cases de nage. Ensuite `exit_failed`, tête tenue hors de l’eau pendant 20 s au plus : au-delà, les touches sont relâchées avec l’action, et l’appelant doit agir.
+**Sortie.** Trois essais par berge, trois berges au plus : d’abord celles sans aucun doute et les cases d’entrée, au ras de l’eau ; celles un bloc plus hautes viennent toujours après (hauteur franchissable **à qualifier**). Ensuite `exit_failed`.
+
+**Tête hors de l’eau aussi longtemps que la session le permet.** Le backend ne connaît pas l’échéance de la session : l’appelant la lui donne. `seconds` est le temps qui reste ; après les essais, tout ce qui en reste se passe tête hors de l’eau. `stay_afloat` renouvelle ce maintien, 600 s au plus par action. Il se découpe en maintiens d’au plus 30 s, chacun avec sa propre échéance de relâchement, et chaque lecture est surveillée : lecture perdue, zone, dégât ou tête restée sous l’eau y mettent fin avec leur motif. Sans `seconds`, `leave_water` tient 20 s, le temps pour l’appelant de renouveler. A4 devra passer le temps restant du but et enchaîner.
 
 **Berge d’entrée.** La case où le joueur était posé, position lue juste avant d’entrer, est retenue pour la session (quatre au plus). Elle vaut berge de retour même en herbe, sauf si la carte la refuse depuis (bloc, danger, lave) ou si l’eau vue n’y mène plus.
 
@@ -78,11 +81,12 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 | Remontée bornée | `swim.RiseMonitor`, `ScreenSwimmer.float_up` | `RiseTests` ; `StopTests` (joueur coulé au moment de l’arrêt) |
 | Joueur posé à la hauteur attendue | `swim.ExitMonitor.land`, `screen_swim.swim_proven` | `ExitTests` ; `EngineTests` |
 | Trois essais, autre berge, `exit_failed` | `ScreenSwimmer.leave` | `LeaveTests` |
+| Tête tenue hors de l’eau pendant tout le temps accordé, maintien borné et surveillé | `ScreenSwimmer._keep_afloat` | `LeaveTests` (120 s), `StayTests` |
 | Case d’entrée encore ouverte | `swim.entry_open` | `BankTests`, `EnterTests` |
 | Urgence, focus, exception : rien ne suit | `ScreenSwimmer._hold`, `_read` | `InterruptionTests` |
 | Coupure entre deux maintiens jamais prise pour un refus sans entrée | `ScreenSwimmer._hold` | `InterruptionTests` |
 
-`tests/water_sim.py` simule flottaison, coulée, courant, collisions, air et noyade sur horloge simulée. Ses constantes viennent du code vanilla **de mémoire** : il éprouve les règles, il ne mesure rien. Un bateau s’y ajoute par un corps dont le cap diffère du regard.
+`tests/water_sim.py` simule flottaison, coulée, courant, collisions, air et noyade sur horloge simulée. Ses constantes, écrites **de mémoire** d’après le jeu vanilla, sont toutes **à qualifier** : il éprouve les règles, il ne mesure rien. Un bateau s’y ajoute par un corps dont le cap diffère du regard.
 
 ## Conception des tâches suivantes
 

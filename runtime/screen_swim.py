@@ -1,4 +1,4 @@
-"""Nage de surface au backend écran : ``swim_segment``, ``enter_water``, ``leave_water`` (tâche A2,
+"""Nage de surface au backend écran : ``swim_segment``, ``enter_water``, ``leave_water``, ``stay_afloat`` (tâche A2,
 docs/eau-et-bateaux.md). Les décisions sont dans ``minecraftia.swim``.
 
 Une demande enchaîne des maintiens surveillés (``ScreenInputs.hold_during`` : garde de la fenêtre et de l'arrêt
@@ -53,8 +53,10 @@ from minecraftia.swim import (
 from minecraftia.terrain import SOLID, STANDING_EYE
 from minecraftia.water_map import SIDES, USABLE, FluidMap, near_lava, surface
 
-SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water")
-JUMP, SWIM = frozenset({"jump"}), frozenset({"jump", "forward"})
+SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water", "stay_afloat")
+JUMP, FORWARD, SWIM = frozenset({"jump"}), frozenset({"forward"}), frozenset({"jump", "forward"})
+# À la surface, seuls ces motifs abrègent le maintien : relâcher le saut n'aiderait ni l'air, ni la santé à remonter.
+AFLOAT_STOPS = SAFETY - {"low_air", "air_unknown", "low_health", "health_unknown"}
 WALK_PITCH = 35.0
 VITALS_BAND = 64  # px d'interface au bas de la fenêtre : santé, faim, air et marge de lecture
 ENTRY_KEPT = 4  # cases d'entrée retenues, la plus récente d'abord
@@ -101,12 +103,13 @@ class ScreenSwimmer:
         self.level = self.last = self.final = self.drift = self.safety = self.entry = self.shore = self.cut = None
         self.in_water = self.head_out = None
         self.emitted, self.legs, self.tries, self.readings = False, 0, 0, 0
-        self.status, self.reason = "refused", ""
+        self.status, self.reason, self.afloat = "refused", "", 0.0
 
     def report(self):
         """Compte rendu additif ``swim``. ``in_water`` : ``None`` si une interruption empêche de le savoir."""
         return {"status": self.status, "reason": self.reason, "in_water": self.in_water, "head_out": self.head_out,
                 "legs": self.legs, "exit_tries": self.tries, "readings": self.readings,
+                "afloat_seconds": round(self.afloat, 1),
                 "drift": None if self.drift is None else [round(value, 3) for value in self.drift],
                 "bank": None if self.shore is None else list(self.shore.feet)}
 
@@ -210,14 +213,18 @@ class ScreenSwimmer:
         near = math.dist(flat(self.final.position), end) <= ENTER_REACH
         return self._done("entered" if near else "stopped", "entered" if near else "entered_elsewhere")
 
-    def leave(self, hint=None):
-        """Sort par une berge connue : ``exit_tries`` essais, puis une autre berge, puis ``exit_failed``, tête tenue
-        hors de l'eau pendant ``afloat_seconds`` au plus."""
+    def leave(self, hint=None, seconds=None):
+        """Sort par une berge connue : ``exit_tries`` essais, puis une autre berge, puis ``exit_failed``. ``seconds`` :
+        temps que la session accorde encore ; ce qu'il en reste après les essais se passe tête hors de l'eau. Sans lui,
+        ``afloat_seconds`` : l'appelant renouvelle par ``stay``."""
+        began = self.clock()
         self._begin(hint)
         limits, reason = self.limits, "no_known_bank"
         shores = known_banks(self.terrain, self.fluids, self.last.position, self.level, self.entries)
         for shore in shores[:limits.max_banks]:
             for _ in range(limits.exit_tries):
+                if seconds is not None and self.clock() - began >= seconds:
+                    return self._done("exit_failed", "time_spent")
                 if math.dist(flat(self.last.position), center(shore.water_column)) > 0.7:
                     reason = self._go(shore.water_column, set())
                     if reason in SAFETY:
@@ -231,8 +238,15 @@ class ScreenSwimmer:
                     return self._done("landed", "landed")
                 if reason in SAFETY:
                     return self._done("stopped", reason)
-        self._stay_afloat()
+        left = limits.afloat_seconds if seconds is None else seconds - (self.clock() - began)
+        self._keep_afloat(max(0.0, left))
         return self._done("exit_failed", reason)
+
+    def stay(self, seconds, hint=None):
+        """Tient la tête hors de l'eau pendant ``seconds`` : renouvelable tant que la session dure."""
+        self._begin(hint)
+        why = self._keep_afloat(seconds)
+        return self._done("afloat" if why is None else "stopped", why or "afloat")
 
     # -- étapes ------------------------------------------------------------------------------------------------------
 
@@ -414,7 +428,10 @@ class ScreenSwimmer:
             if state["phase"] == "push":
                 why = self.safety.step(reading, now) or state["monitor"].push(reading, now)
                 if why is None:
-                    return SWIM
+                    return FORWARD if state["monitor"].over else SWIM
+                if state["monitor"].over and why != "up":
+                    state["why"] = why
+                    return None  # saut déjà relâché : la remontée demande un nouveau maintien (``float_up``)
                 if why == "up":
                     state["phase"] = "land"
                     return set()  # tout est relâché : la pose se prouve sans aucune touche
@@ -450,19 +467,29 @@ class ScreenSwimmer:
         self._rested(state["done"], monitor)
         return state["done"]
 
-    def _stay_afloat(self):
-        """Tête tenue hors de l'eau après une sortie manquée, pour une durée bornée. Lecture perdue : fin."""
-        began, seen, limits = self.clock(), [self.clock()], self.limits
+    def _keep_afloat(self, seconds):
+        """Tête tenue hors de l'eau pendant ``seconds``, par maintiens successifs d'au plus ``hold_seconds`` : chacun
+        réarme l'échéance du moniteur et garde le focus et l'arrêt d'urgence. ``None``, ou le motif de la fin."""
+        surfaced = self.float_up()
+        if surfaced != HEAD_OUT:
+            return surfaced
+        began, state = self.clock(), {"why": None, "end": 0.0}
+        until = began + seconds
 
         def step(reading, now):
-            if reading.usable:
-                seen[0] = reading.at
-            over = now - began > limits.afloat_seconds or now - seen[0] > limits.blind_max
-            return None if over else JUMP
+            why = self.safety.step(reading, now)
+            if why in AFLOAT_STOPS:
+                state["why"] = why
+                return None
+            return None if now >= state["end"] else JUMP
 
-        self._hold(("jump",), step, limits.afloat_seconds + 1.0, "swim_afloat")
-        self.head_out = head_out(self.last.position, self.level) if seen[0] == self.last.at else None
+        while state["why"] is None and self.clock() < until:
+            state["end"] = min(until, self.clock() + self.limits.hold_seconds)
+            self._hold(("jump",), step, self.limits.hold_seconds + 1.0, "swim_afloat")
+            self.afloat = self.clock() - began
         self.final = self.last
+        self.head_out = state["why"] is None and head_out(self.last.position, self.level)
+        return state["why"]
 
     # -- entrées et lectures -----------------------------------------------------------------------------------------
 
@@ -566,7 +593,9 @@ def run_swim(control, action, before):
         min_health=(survival if isinstance(survival, SurvivalLimits) else DEFAULT_SURVIVAL).min_health)
     try:
         if action.label == "leave_water":
-            swimmer.leave(before.reading.position)
+            swimmer.leave(before.reading.position, action.quantity)
+        elif action.label == "stay_afloat":
+            swimmer.stay(action.quantity, before.reading.position)
         else:
             column = column_of(action.target)
             swimmer.swim(column, before.reading.position) if action.label == "swim_segment" else swimmer.enter(column)

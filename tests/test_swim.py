@@ -203,6 +203,13 @@ class BankTests(unittest.TestCase):
         self.assertNotEqual(self.banks()[0].column, (-1, 1))
         self.assertIn((-1, LEVEL + 2, 1), [bank.feet for bank in self.banks()])
 
+    def test_a_far_flush_bank_still_comes_before_a_near_higher_one(self):
+        self.terrain, self.fluids = world(blocks={(-1, LEVEL + 1, 1)}).maps()
+        for cell in [cell for cell in self.fluids.cells
+                     if (cell[0], cell[2]) not in POND and (cell[0], cell[2]) not in ((-1, 1), (10, 1))]:
+            del self.fluids.cells[cell]
+        self.assertEqual([bank.column for bank in self.banks()], [(10, 1), (-1, 1)])
+
     def test_a_doubtful_bank_is_not_used_but_the_entry_is(self):
         self.hide_ground_fluids()
         self.assertEqual(self.banks(), ())
@@ -369,7 +376,9 @@ class ExitTests(unittest.TestCase):
         def step(reading, now):
             if monitor.released_at is None:
                 state["why"] = monitor.push(reading, now)
-                return {"jump", "forward"} if state["why"] is None else set() if state["why"] == "up" else None
+                if state["why"] is None:
+                    return {"forward"} if monitor.over else {"jump", "forward"}
+                return set() if state["why"] == "up" else None
             state["why"], state["keys"] = monitor.land(reading, now), set(sim.keys)
             return set() if state["why"] is None else None
         drive(sim, step, "jump", "forward")

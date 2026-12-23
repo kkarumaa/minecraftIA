@@ -24,7 +24,8 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Objectif de la session** — Capacités internes `swim_segment`, `enter_water`, `leave_water`, surveillées et prouvées.
 - **Réalisé** — `swim.py` (décisions pures), `runtime/screen_swim.py` (exécution), raccordement de `engine.py` et `screen_control.py`, carte des fluides alimentée par `_scan_fluid` (`fluid_hits` inchangé) ; simulateur `tests/water_sim.py`, tests `test_swim.py` et `test_screen_swim.py`. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#gardes-et-tests).
 - **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
-- **Décisions** — Une issue connue mais non réussie est `failed`, avec le champ `swim`. Après `exit_failed`, tête tenue hors de l'eau 20 s au plus. Les berges un bloc plus hautes restent admises, après celles au ras de l'eau.
+- **Décisions** — Une issue connue mais non réussie est `failed`, avec le champ `swim`. Après `exit_failed`, tête tenue hors de l'eau pendant tout le temps accordé par l'appelant (`seconds`), renouvelable par `stay_afloat`. Les berges un bloc plus hautes restent admises, à qualifier, après toutes celles au ras de l'eau.
+- **Premier candidat refusé** — `ee2cec9` : suite en échec, sortie non transmise. Corrigés par lecture : dérive du nageur simulé plus faible qu'annoncée ; saut tenu trop longtemps à la sortie, qui faisait rebondir au-delà de la berge.
 - **Non terminé / blocages** — A3 à A7. Toutes les constantes de nage sont à qualifier ; santé et air peuvent être masqués par F3 à grande échelle, la nage est alors refusée ou arrêtée.
 - **Passation** — À mesurer d'abord en jeu : vitesse, remontée, hauteur de berge franchie, lecture de l'air sous F3. A4 appellera ces capacités et devra enchaîner sans laisser le joueur couler.
 

@@ -98,7 +98,7 @@ class SegmentTests(SwimCase):
         self.assertLessEqual(math.dist(flat(swimmer.final.position), center((108, 100))),
                              DEFAULT_SWIM_LIMITS.end_tolerance)
         stop = max(at for at, key, down in self.keys if key == "forward" and not down)
-        self.assertGreaterEqual(swimmer.final.at, stop + DEFAULT_SWIM_LIMITS.settle)
+        self.assertGreaterEqual(swimmer.final.at - stop, DEFAULT_SWIM_LIMITS.settle)
         self.assertGreater(max(at for at, key, down in self.keys if key == "jump" and not down), stop)
 
     def test_a_refused_line_never_presses_forward_and_still_surfaces(self):
@@ -325,9 +325,28 @@ class LeaveTests(SwimCase):
         swimmer = self.current.leave()
         self.assertTrue(self.ends("exit_failed", "exit_missed")["head_out"])
         self.assertEqual(swimmer.tries, DEFAULT_SWIM_LIMITS.exit_tries)
-        last = self.pressed("jump")[-1]
-        self.assertGreaterEqual(self.clock() - last, DEFAULT_SWIM_LIMITS.afloat_seconds)
+        self.assertAlmostEqual(swimmer.afloat, DEFAULT_SWIM_LIMITS.afloat_seconds, delta=0.1)
         self.assertFalse(self.world.head_under)
+
+    def test_a_failed_exit_keeps_the_head_out_for_all_the_time_the_session_allows(self):
+        self.build(FAR, hidden={(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)})
+        self.only_banks((110, 100))
+        under = []
+        self.world.on_tick = lambda world: under.append(world.head_under)
+        began = self.clock()
+        swimmer = self.current.leave(seconds=120)
+        self.assertTrue(self.ends("exit_failed", "exit_missed")["head_out"])
+        self.assertGreaterEqual(self.clock() - began, 119.9)
+        self.assertLess(self.clock() - began, 121.0)
+        self.assertGreater(swimmer.afloat, 60.0)  # au-delà de toute borne fixe de 20 s et d'un seul maintien
+        self.assertFalse(any(under))
+
+    def test_the_time_of_the_session_also_ends_the_tries(self):
+        self.build(FAR, hidden={(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)})
+        self.only_banks((110, 100))
+        swimmer = self.current.leave(seconds=5)
+        self.assertTrue(self.ends("exit_failed", "time_spent")["head_out"])
+        self.assertLess(swimmer.tries, DEFAULT_SWIM_LIMITS.exit_tries)
 
     def test_without_any_known_bank_nothing_is_guessed(self):
         self.build()
@@ -335,6 +354,44 @@ class LeaveTests(SwimCase):
         self.current.leave()
         self.ends("exit_failed", "no_known_bank")
         self.assertEqual(self.pressed("forward"), [])
+
+
+class StayTests(SwimCase):
+    """Maintien à la surface, renouvelable par l'appelant, borné et surveillé à chaque fois."""
+
+    def test_each_renewal_lasts_the_given_time_with_the_head_out(self):
+        self.build()
+        for _ in range(3):
+            began = self.clock()
+            self.swimmer().stay(45)
+            self.assertTrue(self.ends("afloat", "afloat")["head_out"])
+            self.assertAlmostEqual(self.clock() - began, 45.0, delta=1.0)
+            self.assertFalse(self.world.head_under)
+        self.assertEqual(self.pressed("forward"), [])
+
+    def test_lost_readings_or_a_loss_of_health_end_it_early(self):
+        def blind(world):
+            until = self.clock() + 0.8
+            world.blind = lambda now: now < until
+        for reason, effect in (("unreadable", blind), ("damage", lambda world: setattr(world, "health", 19))):
+            with self.subTest(reason):
+                self.build()
+                due = self.clock() + 10
+                self.when(lambda world, due=due: self.clock() >= due, effect)
+                self.current.stay(100)
+                self.assertTrue(self.ends("stopped", reason)["head_out"])
+                self.assertLess(self.clock() - due, 5.0)
+
+    def test_an_emergency_stop_or_a_lost_focus_releases_at_once(self):
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(code):
+                self.build()
+                due = self.clock() + 10
+                setattr(self.desktop, attribute, due)
+                with self.assertRaises(InputAborted):
+                    self.current.stay(100)
+                self.ends("interrupted", code)
+                self.assertLess(self.clock() - due, 0.1)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -421,7 +478,8 @@ class EngineTests(SwimCase):
         self.only_banks()
         for name, args, status, in_water in (("enter_water", {"to": [101, 100]}, "entered", True),
                                              ("swim_segment", {"to": [107, 100]}, "arrived", True),
-                                             ("leave_water", {}, "landed", False)):
+                                             ("stay_afloat", {"seconds": 5}, "afloat", True),
+                                             ("leave_water", {"seconds": 60}, "landed", False)):
             with self.subTest(name):
                 result = self.propose(name, **args)
                 self.assertEqual(result["status"], "confirmed", result)
