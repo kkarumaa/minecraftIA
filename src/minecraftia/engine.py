@@ -232,6 +232,9 @@ RECOIL_ACTIONS = frozenset({"attack_entity", "fight_entity"})
 RECOIL_RECONCILE = RECOIL_ACTIONS | frozenset({"break_block", "place_block", "select_hotbar", "hold_item", "eat",
                                                "scan_area", "inspect_block", "craft", "smelt", "collect"})
 FIGHT_DEFAULTS = (8, 15)  # max_hits, max_seconds (combat.MAX_HITS, combat.MAX_SECONDS)
+# Combat dans l'eau (docs/eau-et-bateaux.md, D2) : ``kind`` d'un ``fight_entity`` dont le backend dit, sur la lecture de
+# départ (``fights_in_water``), que le joueur est dans une eau vue. Mêmes tolérances de mouvement que la nage.
+WATER_FIGHT = {False: "water", True: "water_keep_weapon"}  # clé : garder l'objet tenu
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
 WALK_ZONE_MARGIN = 0.5
@@ -342,7 +345,9 @@ INTERNAL_EVIDENCE = {
                      "Champ « fight » : status gone (plus visée ni retrouvée par la recherche bornée du regard), "
                      "lost_target (recherche non concluante : rendre la main), max_hits, max_seconds, low_health, "
                      "view_lost ou uncertain ; coups, coups non tirés faute de cible, arme, santé avant et après. "
-                     "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique."),
+                     "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique. Joueur dans "
+                     "une eau vue : créatures hostiles seulement, respiration d'abord, fuite vers la surface ou une "
+                     "berge connue si l'air ou la santé baisse (in_water, head_out, escape)."),
 }
 # Feu et lave (docs/eau-et-bateaux.md, B2) : interne, prioritaire sur toute autre action (``fire_first``). Seule issue
 # réussie : ``extinguished`` ; toute autre issue connue est rendue ``failed`` avec le champ ``fire``. ``FIRE_SPAN`` :
@@ -382,6 +387,26 @@ GAME_VIEW_INTERNAL += ("open_boat_chest", "transfer_boat_chest")  # offertes par
 BOAT_ACTIONS |= {"open_boat_chest"}
 BOAT_SUCCESS |= {"opened"}
 FIRE_KEEPS |= {"transfer_boat_chest"}
+# Passagers d'un bateau (docs/eau-et-bateaux.md, C5) : internes, même circuit que le bateau, champ ``boat``.
+RIDER_ACTIONS = frozenset({"load_rider", "check_rider", "unload_rider"})
+INTERNAL_RULES["load_rider"] = ("Attendre, en le regardant, qu'un animal monte dans le bateau posé par la session.", {
+    "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "seconds": {**integer(5, 60), "optional": True}})
+INTERNAL_RULES["check_rider"] = ("Relire depuis la terre si le passager est encore dans le bateau de la session.", {})
+INTERNAL_RULES["unload_rider"] = ("Faire descendre le passager du bateau avec la laisse tenue.", {})
+INTERNAL_EVIDENCE["load_rider"] = (
+    "Vue de jeu, joueur immobile à terre, bateau sans coffre posé et prouvé par la session, à portée, lu libre.",
+    "Aucune touche. Animal lu à la place du passager, coque lue devant lui, par deux lectures espacées. Autre créature "
+    "ou délai écoulé : failed.")
+INTERNAL_EVIDENCE["check_rider"] = (
+    "Vue de jeu, joueur immobile à terre, animal déjà monté par load_rider, bateau à portée.",
+    "Aucune touche. Même preuve que load_rider. Place lue libre : failed, motif rider_lost, dernière place connue.")
+INTERNAL_EVIDENCE["unload_rider"] = (
+    "Comme check_rider, laisse tenue ; animal lu juste avant l'appui.",
+    "Une impulsion de key.use, puis laisse consommée et place du passager relue libre. Sinon failed, présence à "
+    "relire.")
+GAME_VIEW_INTERNAL += tuple(sorted(RIDER_ACTIONS))
+BOAT_ACTIONS |= RIDER_ACTIONS
+BOAT_SUCCESS |= {"loaded", "rider_aboard", "unloaded"}
 # Pêche (docs/eau-et-bateaux.md, C3) : interne, simulation seulement. ``seconds`` : attente maximale d'une touche.
 INTERNAL_RULES["fish_once"] = (
     "Lancer la canne tenue vers l'eau visée, attendre la touche lue à l'écran, ramener.", {
@@ -1081,7 +1106,8 @@ def plan_target_breakable(reading, target, breaking, reach=None):
     return Action("target", target=target, kind=BLOCK_KIND)
 
 
-def plan_observed(config, state, name, args, opened=None, *, breaking=None, block_tags=None, reach=None):
+def plan_observed(config, state, name, args, opened=None, *, breaking=None, block_tags=None, reach=None,
+                  water_fight=False):
     """Action planifiée pour ``name`` d'après ``state``. ``opened`` : ``(type, bloc)`` de l'établi ou du four ouvert
     **par le moteur** (``Engine.opened``), exigé par les capacités internes ``craft``, ``smelt`` et ``collect``.
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
@@ -1089,7 +1115,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     reading = state.reading
     if name in FIRE_ACTIONS:
         return plan_fire(config, state)
-    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} | BOAT_MOVING else reading)
+    moving = name in SWIM_ACTIONS - {"enter_water"} | BOAT_MOVING or water_fight  # ``water_fight`` : D2
+    check_state(config, afloat(reading) if moving else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
@@ -1104,6 +1131,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         from .boat_chest import plan_chest
 
         return plan_chest(config, state, name, args)
+    if name in RIDER_ACTIONS:
+        return replace(plan_boat(config, reading, name, seconds=args.get("seconds")), item=args.get("entity"))
     if name in BOAT_ACTIONS:
         return plan_boat(config, reading, name, args.get("at"), args.get("seconds"), args.get("to"))
     if name in BUCKET_ACTIONS:
@@ -1143,7 +1172,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         # ``quantity`` : coups au plus ; ``seconds`` : durée maximale ; ``kind`` ``keep_weapon`` : objet tenu gardé.
         return Action(name, item=args["entity"], quantity=args.get("max_hits", FIGHT_DEFAULTS[0]),
                       seconds=float(args.get("max_seconds", FIGHT_DEFAULTS[1])),
-                      kind="keep_weapon" if args.get("weapon") is False else None)
+                      kind=WATER_FIGHT[args.get("weapon") is False] if water_fight
+                      else "keep_weapon" if args.get("weapon") is False else None)
     if name == "hold_item":
         if reading.screen != "jeu":
             raise Uncertain("Tenir un objet exige la vue de jeu prouvée (aucun menu).")
@@ -1309,6 +1339,11 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         check_state(config, afloat(new))
         if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > FIRE_SPAN:
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la réaction demandée.")
+        return
+    if action.label == "fight_entity" and action.kind in WATER_FIGHT.values():  # de même : fuite et dérive comprises
+        check_state(config, afloat(new))
+        if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
+            raise Uncertain("La vue de jeu ou la position lue ne correspond pas au combat dans l'eau.")
         return
     check_state(config, new)
     if action.label in RECOIL_ACTIONS or recoil and action.label in RECOIL_RECONCILE:
@@ -1793,10 +1828,12 @@ class Engine:
             if isinstance(cause, str):
                 raise Uncertain(f"fire_first : contact prouvé avec {'la lave' if cause == 'lava' else 'le feu'} ; "
                                 "escape_fire passe avant toute autre action.")
+            afloat_fight = getattr(self.backend, "fights_in_water", None) if name == "fight_entity" else None
             action = plan_observed(self.config, before, name, parameters(name, args, internal), self.opened,
                                    breaking=getattr(self.backend, "breaking", None),
                                    block_tags=getattr(self.backend, "block_tags", None),
-                                   reach=getattr(getattr(self.backend, "break_limits", None), "reach", None))
+                                   reach=getattr(getattr(self.backend, "break_limits", None), "reach", None),
+                                   water_fight=callable(afloat_fight) and afloat_fight(before) is True)
             validate = getattr(self.backend, "validate", None)
             if validate is not None:
                 validate(action, before)

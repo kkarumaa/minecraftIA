@@ -43,6 +43,8 @@ Chantier « Déplacement sur relief et recherche de ressources ». Tout ce qui s
 - **Itinéraires plus longs** : `ROUTE_RADIUS` = 64 colonnes, `ROUTE_MAX_NODES` = 30 000 ; trajet de 47 blocs en relief calculé en ≈ 0,1 s (échec `no_route` dans un terrain très inconnu : ≈ 0,7 s). Le rayon de zone est plafonné à 64 par `Config.load` (`MAX_ZONE_RADIUS`, relevé de 20 par décision du joueur).
 - **Départ hors de l’origine (DP7)** : clé facultative `start_anywhere` (booléen, défaut faux = comportement historique, `not_at_origin`). Vraie : le démarrage accepte toute position lue dans la zone (avec la marge de déplacement) ; l’origine reste le centre du rayon. Portée hors des champs de `Config` : `asdict(config)` inchangé (dette E8.1) ; une copie par `dataclasses.replace` la perd (retour au comportement strict).
 
+**Glace et passage de blocs sur la lave (2026-12-23, simulation seulement).** Sur une glace connue, la marche est accroupie et relâche l’avance d’après la distance d’arrêt ([eau et bateaux, B3, glace](eau-et-bateaux.md#b3--lave-glace-et-eaux-difficiles-dans-les-trajets)). La marche garde une marge autour d’une lave connue ; quand aucun détour n’existe, `move_to` et les buts qui s’en servent peuvent poser un passage de blocs, avec la permission `placing` (même section). Essai en jeu : [10.120, 10.125 et 10.126](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu), non joués.
+
 ## Recherche d’une ressource : but `find` (2026-12-18, simulation)
 
 La manageuse peut demander de **trouver** une ressource sur un terrain inconnu, par `delegate` avec `criteria: {"goal": {"kind": "find", "resource", "radius"?, "seconds"?}}` (ajout au protocole v1 ; `tests/test_find_goal.py`, `tests/test_explore.py`, simulation seulement).

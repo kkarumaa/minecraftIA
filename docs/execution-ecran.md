@@ -1881,7 +1881,7 @@ Corrections apportées pendant la série (simulation, puis vérifiées en jeu) :
 - courant : une rivière de génération naturelle est faite de sources, on n’y en attend pas (à constater). La dérive sous courant n’est mesurable que si de l’eau qui coule est construite par commandes ;
 - la présence des sites M, L et F n’est pas garantie : sinon les construire par commandes, et noter qu’il s’agit d’une eau construite ;
 - la portée du regard au-delà de ce que la zone de 64 blocs permet ;
-- les rapides, chutes, colonnes de bulles, glace et lave (livraison B, procédure à écrire plus tard).
+- les rapides, chutes, colonnes de bulles, glace et lave (livraison B : [10.118 et suivantes](#10118-livraison-b--cadre-commun-des-essais-en-jeu)).
 
 ### 10.105 Lecture seule : la ligne « Targeted Fluid »
 
@@ -2009,3 +2009,145 @@ Aucune entrée du moteur ; le script enregistre les positions.
 - **Arrêt :** toute entrée émise après l’arrêt.
 
 Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une étape non jouée reste « simulation seulement ».
+
+### 10.118 Livraison B : cadre commun des essais en jeu
+
+**Non jouée.** Niveau de preuve actuel de tout ce qui suit : **simulation seulement** ([eau et bateaux](eau-et-bateaux.md), sections B1 à B3). Les valeurs citées sont des suppositions à remplacer, pas des mesures. Les sections vont du moins risqué au plus risqué : lecture seule, glace à pied, courant, bulles, chute, sous la glace, marge de lave et détour, passage de blocs, feu puis eau, bateau et feu, interruptions. Une section n’est commencée que si la précédente n’a laissé aucun arrêt inexpliqué. Les sections de la nage de la [procédure A](#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.105 à 10.110) sont jouées d’abord : sans elles, aucune section dans l’eau.
+
+**Accord et cadre.** Ceux de 10.104 : accord du joueur avant **chaque série** d’entrées, monde `MinecraftIA-Qualification-Nature` ([monde de qualification naturel](monde-qualification.md#monde-de-qualification-naturel)) **restauré avant chaque série** (comparaison IDENTIQUE) puis après la dernière, opérateur au clavier, fichier d’arrêt surveillé, F8 à portée, F3 affiché. **Après un arrêt d’urgence ou une perte de focus, aucune entrée ne suit : c’est au joueur de sortir de l’eau, de la lave ou du feu à la main.**
+
+**Préparation commune.** Les sites se construisent par commandes d’opérateur après chaque restauration ; les ajouter à la référence figée demande un accord distinct du joueur. Coordonnées dans `captures/monde-nature/reperes.md`, jamais dans le dépôt. `config.local.json` : clé `screen`, zone de rayon 64 au plus, `start_anywhere: true`, `water: {"max_dive_seconds": 8}` ; `breaking` (`{"blocks": ["minecraft:ice"], "radius": 16, "require_drop": false}`) seulement pour 10.124 ; `placing` (`blocks` : le bloc plein du passage, `radius`) seulement pour 10.126.
+
+| Site | Contenu |
+| --- | --- |
+| K | Bandes de glace, de glace compactée et de glace bleue d’au moins 16 blocs, avec un témoin en pierre ; puis un bord devant de l’eau, devant un vide d’un bloc et devant un trou de lave |
+| C | Canal d’eau qui coule, à fond plein, entre deux berges basses |
+| N | Deux bassins faits de sources, d’au moins 4 blocs de profondeur, l’un sur un bloc de magma, l’autre sur du sable des âmes, avec de l’eau calme à côté |
+| Q | Chute d’eau de 2, puis 4 blocs, ouverte à l’air sur un côté, avec bassin et berge en bas et en haut |
+| I | Bassin couvert de glace : deux trous distants de 3 blocs, puis un seul trou |
+| V | Sol de pierre plat avec une lave de source dans une fosse, au niveau du sol, sans rien d’inflammable à 8 blocs, et une eau peu profonde à côté |
+
+**Protection.** Lave et feu : la première série d’une section se joue avec un joueur protégé (survie avec `/effect give @s minecraft:fire_resistance 600 0 true`, santé et faim pleines) ou en créatif. En créatif, les barres de santé et d’air ne sont pas affichées (supposé, à constater) : les capacités qui les exigent devraient alors refuser. Une série sans protection demande un accord distinct du joueur, et seulement après une série protégée sans écart. N’utiliser `water_breathing` pour aucune mesure : un air qui reste plein après 2 s d’immersion est jugé inconnu et arrête la demande.
+
+**Demande.** Comme en 10.104 : chaque capacité interne est demandée par `Engine.propose(nom, args, observation, internal=True)` depuis un script d’opérateur local non versionné, toute la série dans **un seul processus** (cartes, contact retenu et bateau de la session ne vivent qu’en mémoire). Les cases sont d’abord visées par `scan_area {targets: [...], water: true}`, eau, lave, glace, fonds et air compris. Les buts `move_to` passent par `mc.py json --screen` (`delegate`).
+
+**À consigner à chaque étape :** commit, demande, réponse complète (champs `swim`, `fire` ou `boat`, `lava_passages`), motifs, durée, valeurs mesurées, protection active, état du monde après restauration. **Arrêt strict de la série**, pour toutes les sections : issue annoncée réussie que l’écran contredit ; `in_water` à `false` sur un joueur dans l’eau, ou `extinguished` sur un joueur en feu ; touche restée enfoncée ; entrée après un arrêt d’urgence ; contact imprévu avec la lave ou le feu ; perte de santé non expliquée ; air à la moitié sans remontée. Après un arrêt strict dans une section de lave ou de feu, aucune autre section de lave avant correction.
+
+**Ce que ce monde ne permet pas d’essayer** (le monde n’a pas été relevé pour cette procédure) :
+
+- aucune présence de glace, de colonne de bulles, de chute, de courant ou de lave utilisable n’est garantie : tous les sites sont construits par commandes, à noter comme tels. Rien n’est conclu pour les rapides, les chutes ou les lacs de lave naturels ;
+- le Nether (lave sans eau : `no_known_water`), les colonnes de bulles d’un océan profond ;
+- serveur (latence, autres joueurs), Forge, blocs et fluides de mods ;
+- un joueur en feu **sans contact lu** (flèche, éclair) : la réaction ne le reconnaît pas ;
+- la mort, la noyade et le pire cas sans protection : ils ne sont pas provoqués.
+
+### 10.119 Lecture seule : lave, glace et bulles vues par F3
+
+Aucune entrée du moteur : le joueur vise à la main, depuis un sol sûr à 4 blocs au moins de la lave.
+
+- **Préparation :** sites V, K, N, Q, C.
+- **Demande :** observation seule. Viser la lave (source puis qui coule), un bloc de feu, chaque glace, le fond des bassins à travers l’eau, l’eau qui tombe et l’eau qui coule.
+- **Attendu :** identifiants lus (`minecraft:lava`, glaces, `magma_block`, `soul_sand`, `fire`) ; les bulles elles-mêmes ne sont pas lues par F3.
+- **Mesure :** pour chaque cas, ligne lue ou non, identifiant exact, distance maximale ; identifiant d’une lave et d’une eau qui coulent ; hauteur des fluides.
+- **Constante remplacée :** `SOURCE_HEIGHT`, `FLOWING_HEIGHT`, `FIRE_BLOCKS`, `MAX_DEPTH`.
+- **Arrêt :** lave lue comme autre chose, ou case de lave prouvée sèche. Aucune section de lave avant correction.
+
+### 10.120 Glace à pied
+
+- **Préparation :** site K, bandes balayées ; les bords sans lave d’abord, joueur protégé pour le bord devant la lave.
+- **Demande :** à la main d’abord : marcher et courir accroupi puis lâcher sur chaque glace ; puis `walk_segment {to: [x, z]}` de 4, 8 puis 12 blocs, et vers le bord de l’eau, du vide, puis de la lave ; une marche d’un bloc qui arrive sur la glace.
+- **Attendu :** marche accroupie, avance relâchée avant l’arrivée, arrêt à la tolérance ; retenu au bord du vide et de l’eau ; devant la lave, tronçon raccourci ou refusé `ice_slide_hazard` ; `ice_landing` sans place libre.
+- **Mesure :** vitesse accroupie et debout sur chaque glace, **distance d’arrêt** après le relâchement, délai jusqu’à l’arrêt constaté, écart entre la distance calculée et la distance lue.
+- **Constante remplacée :** `SLIPPERINESS`, `NORMAL_SLIP`, `AIR_DRAG`, `TICK`, `REACTION`, `STOP_MARGIN`, `SPEED_WINDOW`, `ICE_STOP_SECONDS`.
+- **Arrêt :** distance d’arrêt réelle plus longue que la distance calculée, ou joueur qui quitte le bord.
+
+### 10.121 Courant
+
+- **Préparation :** site C, berges balayées, eau du canal et ceinture de 3 cases vues.
+- **Demande :** nage à la main pour mesurer la dérive ; puis `cross_current {to: [x, z]}` sur un courant faible, puis plus fort ; témoin avec une case non balayée, refusé `belt_unknown` sans entrée.
+- **Attendu :** `crossed`, à la case demandée ou en biais sur la même rive ; courant trop fort : `current_too_strong`, retour vers une berge connue.
+- **Mesure :** dérive (blocs/s) selon le courant, vitesse de nage contre et avec, écart d’arrivée.
+- **Constante remplacée :** `belt`, `shift`, `exit_path`, `tries`.
+- **Arrêt :** joueur porté hors des cases vues, ou laissé dans l’eau sans maintien.
+
+### 10.122 Bulles
+
+- **Préparation :** site N balayé, fonds compris ; air plein ; « S’accroupir » sur « maintenir ».
+- **Demande :** à la main : entrer dans chaque colonne, touches relâchées, puis saut tenu ; puis `leave_pull` sur le magma et `ride_bubbles` sur le sable des âmes, en faible profondeur d’abord.
+- **Attendu :** `clear` hors de la colonne qui aspire ; `lifted` seulement avec une poussée mesurée, sinon remontée ordinaire ; `pulled_down` sur une aspiration non annoncée.
+- **Mesure :** **vitesses verticales** sans touche, saut tenu et Maj tenue, en eau calme puis dans chaque colonne ; durée de la sortie d’une colonne.
+- **Constante remplacée :** `SETTLE`, `WINDOW`, `EXPECTED`, `ESCAPE_SECONDS`, `LIFT_PROOF`, `TURN_TOLERANCE`, `TURN_SECONDS`.
+- **Arrêt :** joueur plaqué au fond, ou aucune remontée avant la moitié de l’air.
+
+### 10.123 Chute
+
+- **Préparation :** site Q balayé, côté ouvert compris.
+- **Demande :** à la main : monter saut tenu, descendre Maj tenue, sortir par le côté ; puis `follow_fall {to: [x, y, z]}` à 2 blocs en descente, en montée, puis à 4 ; témoins : 5 blocs (`fall_too_high`), côté fermé (`no_side_exit`).
+- **Attendu :** `climbed` ou `descended`, tête sortie ; tout arrêt sort par le côté ouvert.
+- **Mesure :** **vitesse de montée et poussée de la chute**, vitesse de descente, durée de la sortie et de la retombée.
+- **Constante remplacée :** `max_fall`, `climb_speed`, `sink_speed`, `out_seconds`, `splash`, `enter_seconds`, `block_window`, `block_ratio`.
+- **Arrêt :** joueur resté dans la colonne, ou sortie par le côté manquée.
+
+### 10.124 Sous la glace
+
+- **Préparation :** site I balayé, air plein, opérateur prêt à casser la glace à la main. La durée de cassage est d’abord apprise à terre, sur un bloc de glace isolé, avec l’objet qui sera tenu (`break_block`).
+- **Demande :** à la main d’abord : passer d’un trou à l’autre ; casser la glace au-dessus de la tête dans l’eau, à la pioche puis à main nue, en faible profondeur. Puis `swim_under_ice {to: [x, z]}` à 3 blocs ; `leave_ice` avec un trou connu ; `leave_ice` sans trou, à la pioche. Témoins : sans permission (`breaking_not_permitted` ou refus de sortie), durée non apprise (`break_time_unknown`).
+- **Attendu :** `emerged` ; `broken` rempli seulement si la case est relue occupée par le joueur.
+- **Mesure :** vitesse sous la glace ; **durée de cassage à terre et sous l’eau**, leur rapport (supposé 25) ; durée totale du passage ; marge d’air à la sortie.
+- **Constante remplacée :** `UNDERWATER_SLOWDOWN`, `IceLimits` (`speed`, `reserve`, `entry`, `clearance`, `under_edge`, `aim_seconds`, `break_seconds`, `reach`), `UNDER_DRIFT`, `LOOK_UP`.
+- **Arrêt :** `dive_overrun`, air à la moitié sous la glace, ou appui sur un autre bloc que la glace attendue. Ne pas essayer `leave_ice` à main nue avant que la durée mesurée tienne dans l’air disponible.
+
+### 10.125 Marge de lave et détour
+
+Joueur protégé.
+
+- **Préparation :** site V, lave balayée avec ses voisines ; un détour sûr plus long que la ligne droite.
+- **Demande :** `move_to` de part et d’autre de la fosse ; témoin avec une voisine de la lave jamais vue ; `walk_segment` vers une case de la marge (refusé avant toute touche) ; le joueur placé à la main dans la marge, puis `move_to` qui en sort.
+- **Attendu :** détour hors de la marge, jamais de pas qui y entre ; `no_route` si rien de sûr n’est connu.
+- **Mesure :** distance minimale réelle à la lave pendant la marche ; **portée utile de la marge** : distance où un joueur, sa glissade ou une lave qui coule peuvent encore se toucher ; cases refusées pour doute, lectures manquantes.
+- **Constante remplacée :** `LAVA_MARGIN`, `DOUBT_MARGIN`.
+- **Arrêt :** pied ou corps à moins d’une case de la lave sur un trajet ordinaire.
+
+### 10.126 Passage de blocs
+
+Joueur protégé, survie : en créatif la quantité ne baisse pas.
+
+- **Préparation :** site V : lave d’un bloc, puis de 3, puis de 6, au niveau sous les pieds, sans détour ; blocs pleins non inflammables en barre rapide ; « S’accroupir » sur « maintenir ». Le corps, la tête et les côtés du passage sont balayés.
+- **Demande :** à la main : s’accroupir au bord et poser devant soi, pour mesurer le débord. Puis `move_to` au travers. Témoins : permission `placing` absente, pile trop petite, « basculer » (`sneak_toggled`).
+- **Attendu :** `lava_passages` avec `crossed`, chaque bloc posé et prouvé avant d’y marcher ; refus avant le premier pas pour les témoins ; pose incertaine : le but s’arrête, joueur immobile.
+- **Mesure :** **pose accroupie au bord** (débord maximal retenu, face visible, F3 à l’œil debout et abaissé), écart à l’axe, durée par colonne et par pose, fréquence de `no_proven_passage`.
+- **Constante remplacée :** `OVERHANG`, `ROW_TOLERANCE`, `MAX_GAPS`, `MAX_COLUMNS`, `WALK_SECONDS`, `PLACE_SECONDS`, `HOLD_SECONDS`, `FLAMMABLE`, `MAX_PASSAGES`, `PASSAGE_MARGIN`.
+- **Arrêt :** joueur qui quitte le bord, Maj relâchée pendant une pose, ou pas sur un bloc non prouvé.
+
+### 10.127 Feu puis eau
+
+Joueur protégé d’abord ; sans protection seulement avec un accord distinct, pour un seul bloc de feu au bord de l’eau, jamais dans la lave.
+
+- **Préparation :** site V : un bloc de feu sur pierre, une lave peu profonde d’un bloc avec un sol sûr à côté, eau connue à quelques blocs, tout balayé.
+- **Demande :** à la main, protégé : toucher le feu puis la lave et observer l’effet. Puis, le joueur placé dans le feu ou la lave à la main, `escape_fire {}` ; témoins sans eau (`no_known_water`), sans contact (`not_burning`).
+- **Attendu :** `extinguished`, joueur relu dans l’eau, tête sortie ; aucune autre action admise tant que le contact est retenu (`fire_first`).
+- **Mesure :** **durées de brûlure** après le dernier contact (supposées 8 s pour le feu, 15 s pour la lave) ; **vitesse dans la lave**, au sol et glissades ; durée totale, tronçons ; lisibilité de F3, santé et air avec les flammes à l’écran.
+- **Constante remplacée :** `BURN_SECONDS`, `FireLimits` (toutes : `reach`, `max_legs`, `lava_speed`, `ground_speed`, `glide`, `lava_glide`, `lava_window`, `lava_move`, `corridor`, `near`, `aim_tolerance`, `heading_tolerance`, `steer_until`, `max_turns`, `start_delay`, `block_window`, `block_ratio`, `fall`, `max_age`, `blind_max`, `pause`, `still`, `rest_max`, `wet_seconds`, `full_air`), `FIRE_SPAN`, `PROOF_DRIFT`, `MAX_ESCAPES`.
+- **Arrêt :** joueur resté dans la lave sans avancer, entrée dans la lave depuis un sol sûr, lecture illisible à cause des flammes.
+
+### 10.128 Bateau et feu
+
+Joueur protégé.
+
+- **Préparation :** eau connue, bateau de la session, berge près du site V, sans lave au contact de l’eau (elle la changerait).
+- **Demande :** joueur assis sans feu : `escape_fire` (refusé `aboard`, sans entrée). Puis, contact provoqué à terre juste avant d’embarquer ou par l’opérateur à bord, `sail_segment`, `leave_boat`, `recover_boat`, et un `move_to` en cours.
+- **Attendu :** naviguer et descendre restent permis à bord ; `recover_boat` attend la réaction ; le but rejoint la berge la plus proche d’abord.
+- **Mesure :** possibilité réelle de brûler assis, effet de l’eau sous la coque, nombre de pas interrompus.
+- **Constante remplacée :** `MAX_SEAT_BURNS`.
+- **Arrêt :** `escape_fire` qui envoie une touche à bord. Si aucun contact ne peut être provoqué à bord sans risque, noter « non constaté ».
+
+### 10.129 Interruptions en action
+
+- **Préparation :** sites des sections précédentes, une série restaurée par essai, joueur protégé pour la lave et le feu.
+- **Demande :** F8, puis perte de focus, pendant `walk_segment` sur la glace, `cross_current`, `leave_pull`, `ride_bubbles`, `follow_fall`, `swim_under_ice`, `leave_ice` (pendant l’appui), le passage de blocs (marche et pose) et `escape_fire` (lave, trajet, eau) ; puis `reconcile`.
+- **Attendu :** toutes les touches et boutons relâchés, **aucune** remontée ni autre entrée, état incertain ou inconnu ; la réconciliation ne fait que lire.
+- **Mesure :** délai de relâchement, état rendu par rapport à l’écran.
+- **Constante remplacée :** aucune.
+- **Arrêt :** toute entrée émise après l’arrêt.
+
+Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une section ou une mesure non jouée reste « simulation seulement ».

@@ -18,6 +18,37 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 601c79dd04bcb3a4535fa2556fb281364484d666
+## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Mettre la documentation de la livraison B (B1 à B3) en accord avec le code et écrire sa procédure d’essai en jeu.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md) (statut, raccordements B1 et B2, motifs, constantes, exigences DIF et LAV) ; [procédure B](../execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu), 10.118 à 10.129 ; `deplacement.md`, `manager.md`, `README.md`, `etat.md`. Aucun code ni test modifié.
+- **Vérifications** — Relecture face au code. Suite non lancée par l'exécutant : le service l'exécute sur le commit candidat. Partiel : simulation seulement ; la procédure n’a pas été jouée.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Toutes les constantes de la livraison B restent à mesurer. Aucun site de glace, de bulles, de chute, de courant ou de lave n’est relevé dans le monde naturel : ils sont à construire.
+- **Passation** — Demander l’accord du joueur ; jouer d’abord la procédure A (10.105 à 10.110), puis 10.119 (lecture seule).
+
+## 2026-12-23 — Eau et bateaux, tâche D2 : combat dans l'eau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Étendre `fight_entity` au joueur immergé, la respiration passant avant le combat (SUB-03).
+- **Réalisé** — `water_combat.py` (décisions pures), `runtime/screen_water_combat.py` (exécution) ; raccordement dans `engine.py` et `screen_control.py`. Tests : `test_water_combat.py`, `test_screen_water_combat.py`, simulateur `water_fight_sim.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d2--combat-dans-leau).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Trident d'un noyé et rayon d'un gardien : un coup reçu d'une cible non montrée fait fuir vers une berge connue, jamais de poursuite. Dans l'eau, seules les créatures hostiles vanilla connues sont frappées. Avant un combat à terre, des bulles manquantes sans terre ferme prouvée donnent le refus `breathe_first`.
+- **Non terminé / blocages** — Aucun but n'appelle encore ce combat. Toutes les bornes sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : la portée de « Targeted Entity » dans l'eau et la durée d'une lecture complète en flottant.
+
+## 2026-12-23 — Eau et bateaux, tâche C5 : passagers du bateau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Faire monter un animal, le transporter, le faire descendre, sans jamais le frapper (BAT-09).
+- **Réalisé** — `boat_rider.py`, `runtime/screen_boat_rider.py` (`load_rider`, `check_rider`, `unload_rider`, internes) ; gardes dans `ScreenSailer.recover` et `ScreenBoater.board` ; `sail.py` et `boat.py` (passager de la session, accostage plus serré) ; `Crossing._recover` ; raccordements dans `engine.py`, `screen_control.py`, `screen_goals.py`. Tests : `test_screen_boat_rider` ; `boat_sim` gagne les créatures. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c5--passagers).
+- **Vérifications** — Non lancées par l'exécutant, tests relus à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — La présence à bord n'est pas prouvable pendant la navigation : elle est dite `unverified` et relue à terre. La descente exige une laisse ; sans elle, refus motivé. `recover_boat` vise maintenant le dessus de la coque et examine la place du passager avant le premier coup.
+- **Non terminé / blocages** — Aucun but ne fait encore monter un animal, ni ne l'attire vers le bateau.
+- **Passation** — À mesurer d'abord en jeu : ce que F3 désigne en visant un animal assis dans un bateau, puis l'effet de la laisse sur lui.
+=======
 ## 2026-12-23 — Eau et bateaux, tâche D1 : effets, potions, équipement aquatique
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -29,6 +60,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Une capacité `read_effects` s'ajoute à `drink_potion`, pour les effets que le joueur a déjà. L'effet ne réduit jamais la durée ordinaire de plongée. Profondeur inchangée : six blocs.
 - **Non terminé / blocages** — Aucun but n'appelle encore ces capacités. Toutes les constantes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : couleur de la durée dans l'inventaire et lisibilité des icônes sous F3.
+>>>>>>> 48a21196072abcb600252a7a6075bcdaab873ff6
 
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 

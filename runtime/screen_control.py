@@ -47,6 +47,7 @@ from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
 from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_proven, note_action, run_chest
+from runtime.screen_boat_rider import RIDER_CAPABILITIES, run_rider
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
@@ -61,6 +62,7 @@ from runtime.screen_survey import survey
 from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
+from runtime.screen_water_combat import fights_in_water, refuse_unseen_water, run_water_fight, water_fight_proven
 
 from minecraftia.block_break import (
     DEFAULT_BREAK_LIMITS,
@@ -98,6 +100,7 @@ from minecraftia.engine import (
     TARGET_FIELDS,
     TARGET_RETRIES,
     TARGET_RETRY_DELAY,
+    WATER_FIGHT,
     Engine,
     Observation,
     Stopped,
@@ -292,6 +295,7 @@ INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "cl
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
+INTERNAL_QUALIFIED += RIDER_CAPABILITIES  # passagers d'un bateau (C5) : simulation seulement
 INTERNAL_QUALIFIED += BUCKET_CAPABILITIES  # seau (docs/eau-et-bateaux.md, C1) : simulation seulement ; interne
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
@@ -1369,7 +1373,7 @@ class ScreenControl:
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
                           else self._swim_offered()
-                          if name in WATER_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
+                          if name in WATER_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES + RIDER_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
                           else self._swim_offered() if name == CHEST_CAPABILITIES[0]  # le transfert : menu lu
                           else self._swim_offered() if name in BUCKET_CAPABILITIES  # exigée à la demande (C1)
@@ -1386,6 +1390,10 @@ class ScreenControl:
     def attach_zone(self, zone):
         """Zone de la session, donnée par ``Engine`` : surveillée à chaque lecture pendant la nage."""
         self.zone = zone
+
+    def fights_in_water(self, state):
+        """Un ``fight_entity`` demandé sur ``state`` se mène-t-il dans l'eau (D2) ? Lu par ``Engine`` au plan."""
+        return fights_in_water(self, state.reading)
 
     def swim_report(self):
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
@@ -1627,6 +1635,10 @@ class ScreenControl:
             self._attack(action, before)
             return
         if getattr(action, "label", None) == "fight_entity":
+            if action.kind in WATER_FIGHT.values():  # joueur dans une eau vue (D2)
+                run_water_fight(self, action, before)
+                return
+            refuse_unseen_water(self, before)
             self._fight(action, before)
             return
         if getattr(action, "label", None) == "scan_area":
@@ -1646,6 +1658,10 @@ class ScreenControl:
         if getattr(action, "label", None) in BOAT_CAPABILITIES:
             self._internal_request(action)
             run_boat(self, action, before)
+            return
+        if getattr(action, "label", None) in RIDER_CAPABILITIES:
+            self._internal_request(action)
+            run_rider(self, action, before)
             return
         if getattr(action, "label", None) in BUCKET_CAPABILITIES:
             self._internal_request(action)
@@ -1981,7 +1997,8 @@ class ScreenControl:
             self._survival_request(action)
             return None, ()
         if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
-                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, CHEST_CAPABILITIES[0], *BUCKET_CAPABILITIES):
+                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, CHEST_CAPABILITIES[0], *BUCKET_CAPABILITIES,
+                    *RIDER_CAPABILITIES):
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -2101,6 +2118,9 @@ class ScreenControl:
             self._attack_proven(action)
             return
         if action.label == "fight_entity":
+            if getattr(action, "kind", None) in WATER_FIGHT.values():
+                water_fight_proven(self, action, after)
+                return
             self._fight_proven(action)
             return
         if action.label == "scan_area":
@@ -2117,7 +2137,7 @@ class ScreenControl:
         if action.label in SWIM_CAPABILITIES:
             swim_proven(self, action, after)
             return
-        if action.label in BOAT_CAPABILITIES:
+        if action.label in BOAT_CAPABILITIES + RIDER_CAPABILITIES:
             boat_proven(self, action, after)
             return
         if action.label in BUCKET_CAPABILITIES:
