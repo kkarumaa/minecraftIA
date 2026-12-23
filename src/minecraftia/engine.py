@@ -417,7 +417,8 @@ INTERNAL_EVIDENCE.update(dict.fromkeys(BUCKET_RULES, (
     "Vue de jeu, joueur immobile, seau tenu et quantité lus, case dans la zone et à portée ; source relue juste avant, "
     "ou case prouvée libre. Lave versée : demande explicite, loin du joueur, de son retrait et de tout ce qui brûle.",
     "Une impulsion de key.use, puis une lecture distincte : objet tenu changé et source disparue ou apparue (champ "
-    "« bucket »). Ni l'un ni l'autre : failed. Un seul : incertain, puis failed à la relecture ; jamais de renvoi.")))
+    "« bucket »). Eau qui se renouvelle : le seau relu plein suffit. Ni l'un ni l'autre : failed. Un seul : incertain, "
+    "puis failed à la relecture ; jamais de renvoi.")))
 GAME_VIEW_INTERNAL += tuple(BUCKET_RULES)
 
 

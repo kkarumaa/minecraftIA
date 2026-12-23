@@ -8,6 +8,7 @@ dans ``minecraftia.bucket`` ; le circuit (une impulsion, preuve, réconciliation
 """
 
 import time
+from dataclasses import replace
 
 from runtime.screen_boat import OPEN, ScreenBoater
 from runtime.screen_swim import feed_fluids
@@ -19,21 +20,28 @@ from minecraftia.bucket import (
     AIM_HEIGHT,
     CAPABILITY,
     DEFAULT_BUCKET_LIMITS,
-    DONE,
+    DOUBTFUL,
     FLUID_ONLY,
     HELD_ONLY,
     PARTIAL,
     POUR,
+    PROOFS,
+    RENEWED,
+    RENEWING,
     SUCCESS,
     BucketRefused,
     BucketRequest,
     BucketSight,
     aims,
     effect,
+    fluid_present,
     held_effect,
     held_refusal,
+    renewal,
     sight_refusal,
     site_refusal,
+    source_absent,
+    springs_beside,
     stand_refusal,
     unknown_cells,
 )
@@ -56,10 +64,14 @@ class ScreenBucketer(ScreenBoater):
                          look_limits=None, limits=limits)
         self.request = self.held = self.after = self.fluid = None
         self.doubts = ()
+        self.beside = {}  # voisines relues depuis l'appui : ``{case: source d'eau ou non}``
+        self.proven_by = self.present = None
 
     def report(self):
         """Compte rendu additif ``bucket``. ``held`` : seau tenu avant et à la dernière lecture ; ``seen`` : dernier
-        fluide lu (case, identifiant) ; ``doubts`` : cases à regarder avant de redemander."""
+        fluide lu (case, identifiant) ; ``doubts`` : cases à regarder avant de redemander ; ``proof`` : preuve qui a
+        servi (``held_and_fluid``, ``held_renewing``), ``None`` sans réussite ; ``fluid_present`` : le fluide est-il
+        encore, ou déjà, à la case après l'appui ? ``None`` : non lu."""
         def held(value):
             return None if value is None else {"item": value.item, "count": value.count}
         request = self.request
@@ -69,7 +81,8 @@ class ScreenBucketer(ScreenBoater):
                 "at": None if request is None else list(request.at), "readings": self.readings,
                 "held": [held(self.held), held(self.after)],
                 "seen": None if self.fluid is None else [list(self.fluid[0]), self.fluid[1]],
-                "doubts": [list(cell) for cell in self.doubts]}
+                "doubts": [list(cell) for cell in self.doubts], "proof": self.proven_by,
+                "fluid_present": self.present}
 
     def transfer(self, request):
         """Remplit ou vide le seau tenu à la case demandée, et à elle seule."""
@@ -101,15 +114,39 @@ class ScreenBucketer(ScreenBoater):
         slots = sight.slots
         self._press_use(request.capability, lambda: self._prove(slots))
 
+    def _renewal(self):
+        return renewal(self.terrain, self.fluids, self.request, self.beside)
+
+    def _succeed(self, state):
+        self.proven_by = PROOFS[state]
+        return self._done(SUCCESS[self.request.action], SUCCESS[self.request.action])
+
+    def _look_beside(self, position):
+        """Relit les voisines d'une eau toujours là, seau déjà rempli : seul le regard bouge. Vrai si deux sources sont
+        vues et que l'objet tenu relu n'a pas changé entre-temps."""
+        request, kept = self.request, self.after
+        for x, y, z in (cell for cells in springs_beside(self.terrain, self.fluids, request) for cell in cells):
+            try:
+                self.look(*angles_to(eye_of(position), (x + 0.5, y + AIM_HEIGHT, z + 0.5)))
+            except BoatRefused:
+                continue
+            sight = self._read_sight()
+            absent = source_absent(sight, replace(request, at=(x, y, z))) if sight.at > self.since else None
+            if absent is not None:
+                self.beside[(x, y, z)] = not absent
+        return self._renewal() == RENEWING and self.after == kept
+
     def _prove(self, slots):
         request, limits, states, turned = self.request, self.limits, [], self.passive
         for index in range(limits.reads):
             self._wait(limits.read_interval if index else limits.settle)
             sight = self._read_sight()
             fresh = sight.at > self.since and sight.usable
-            states.append(effect(request, self.held, slots, sight) if fresh else None)
-            if states[-1] == DONE:
-                return self._done(SUCCESS[request.action], SUCCESS[request.action])
+            states.append(effect(request, self.held, slots, sight, self._renewal()) if fresh else None)
+            present = fluid_present(sight, request) if fresh else None
+            self.present = self.present if present is None else present
+            if states[-1] in PROOFS:
+                return self._succeed(states[-1])
             if (fresh and not turned and request.action == POUR
                     and held_effect(request, self.held, slots, sight) is True):
                 # Seau vidé, source pas encore vue : de biais, l'eau qui s'étale devant la cache. Viser sous sa surface.
@@ -119,6 +156,14 @@ class ScreenBucketer(ScreenBoater):
                     self.look(*angles_to(eye_of(sight.position), (x + 0.5, y + AIM_HEIGHT, z + 0.5)))
                 except BoatRefused:
                     pass  # les lectures restantes gardent le regard de l'appui
+        if (fresh and self._renewal() == DOUBTFUL and states[-1] in (HELD_ONLY, PARTIAL)
+                and held_effect(request, self.held, slots, sight) is True):
+            # Seau relu plein, eau encore là ou non lue : les voisines disent si elle se renouvelle.
+            if not self.passive and self._look_beside(sight.position):
+                return self._succeed(RENEWED)
+            if states[-1] == HELD_ONLY:
+                self.doubts = tuple(springs_beside(self.terrain, self.fluids, request, self.beside)[1])
+                return self._done("stopped", "renewal_unproven")
         # Relecture seule : des lectures concordantes, objet tenu lu, closent la demande sans réussite. Rien ne reste en
         # attente sans fin, et l'appui n'est jamais renvoyé.
         settled = self.passive and None not in states and sight.held is not None and sight.held.count is not None

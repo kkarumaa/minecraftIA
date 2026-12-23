@@ -8,7 +8,8 @@ exigé pour verser de la lave, et refusé ailleurs.
 Déroulement : regarder les cases inconnues dont dépend la décision, refuser si la case est interdite, s'approcher par
 le calcul de trajet commun (``Crossing``), tenir le seau (``hold_item``), relire l'objet tenu, puis une seule demande.
 Fin ``succeeded`` (``filled``, ``emptied``), sinon ``blocked`` avec son motif, ou ``uncertain``. Un effet incertain est
-relu aussitôt, sans aucune entrée ; il n'est jamais renvoyé.
+relu aussitôt, sans aucune entrée ; il n'est jamais renvoyé. Le champ ``bucket`` dit quelle preuve a servi (``proof``)
+et si le fluide est encore à la case (``fluid_present``).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .bucket import (
     POUR,
     SUCCESS,
     BucketRequest,
+    doubtful_sides,
     site_refusal,
     stand_refusal,
     unknown_cells,
@@ -181,10 +183,7 @@ class BucketRun(GoalRun):
         if doubts and self.looks < MAX_LOOKS:
             targets, covered = self._aims(position, doubts)
             if targets:
-                self.looks += 1
-                for cell in covered:
-                    self.tries[cell] = self.tries.get(cell, 0) + 1
-                self.act("scan_area", {"targets": [list(cell) for cell in targets], "water": True})
+                self._scan(targets, covered)
                 return
 
             def sees(point):
@@ -196,11 +195,28 @@ class BucketRun(GoalRun):
         if code is not None:  # la case demandée, et elle seule : aucune autre n'est essayée
             self._refuse(code, look_at=[list(cell) for cell in unknown_cells(env.terrain, env.fluids, request)])
         if self._stands(position):
-            self.phase = "grasp"
+            # Voisines d'une eau, pour savoir si elle se renouvelle : regardées d'ici, sans rien interdire.
+            sides = tuple(cell for cell in doubtful_sides(env.terrain, env.fluids, request)
+                          if self.tries.get(cell, 0) < LOOK_TRIES)
+            targets, covered = self._aims(position, sides) if sides and self.looks < MAX_LOOKS else ((), ())
+            if targets:
+                try:
+                    self._scan(targets, covered)
+                except _Stop as stop:  # regard refusé : le renouvellement reste douteux, la demande reste permise
+                    if stop.status != "blocked" or stop.reason in INTERRUPTIONS or "vitals" in stop.evidence:
+                        raise
+            else:
+                self.phase = "grasp"
         elif not self._go(position, self._stands):
             found = stand_refusal(env.terrain, env.fluids, position, request, DEFAULT_BUCKET_LIMITS)
             self._refuse("no_stand", here=found, here_detail=MESSAGES.get(found), refused=None if self.bucket is None
                          else self.bucket.get("reason"))
+
+    def _scan(self, targets, covered):
+        self.looks += 1
+        for cell in covered:
+            self.tries[cell] = self.tries.get(cell, 0) + 1
+        self.act("scan_area", {"targets": [list(cell) for cell in targets], "water": True})
 
     def _go(self, position, arrive):
         """Un pas vers une autre place qui convient, à pied ou à la nage ; faux sans trajet."""

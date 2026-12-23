@@ -28,6 +28,7 @@ from minecraftia.bucket import (
     FLUID_ONLY,
     HELD_ONLY,
     PARTIAL,
+    RENEWED,
     SOURCES,
     BucketRequest,
     flammable,
@@ -56,6 +57,13 @@ class JudgeTests(unittest.TestCase):
         for (held, fluid), expected in cases.items():
             with self.subTest(held=held, fluid=fluid):
                 self.assertEqual(judge(held, fluid), expected)
+
+    def test_with_a_known_renewal_only_a_full_bucket_counts(self):
+        cases = {(True, True): DONE, (True, False): RENEWED, (True, None): RENEWED, (False, True): FLUID_ONLY,
+                 (False, False): ABSENT, (None, True): PARTIAL, (None, False): PARTIAL}
+        for (held, fluid), expected in cases.items():
+            with self.subTest(held=held, fluid=fluid):
+                self.assertEqual(judge(held, fluid, True), expected)
 
     def test_flammable_blocks_are_known_by_their_name(self):
         for block in ("minecraft:oak_planks", "minecraft:birch_leaves", "minecraft:white_wool", "minecraft:tnt",
@@ -184,21 +192,13 @@ class FillTests(BucketCase):
         self.ended("stopped", "effect_unknown", (BUCKET, 2))
 
     def test_refusals_press_nothing(self):
-        north, east = (103, 64, 99), BESIDE
-
         def entity(world):
             boat = SimBoat(102.5, 65.0, 100.5, "minecraft:pig")
             boat.tick = lambda *_: None
             world.boats.append(boat)
-
-        def unknown_side():
-            self.fluids.observe(east, WATER_ID, 2.0)
-            del self.terrain.cells[north]
         cases = (
             ("unseen_source", lambda: self.fluids.cells.pop(AT)),
             ("not_a_source", lambda: self.fluids.observe(AT, "minecraft:flowing_water", 2.0)),
-            ("renewing_source", lambda: [self.fluids.observe(cell, WATER_ID, 2.0) for cell in (north, east)]),
-            ("renewal_unknown", unknown_side),
             ("out_of_zone", lambda: setattr(self, "zone_ok", lambda position: position[0] < 103)),
             ("unreadable", lambda: setattr(self.world, "blind", lambda now: True)),
             ("held_unknown", lambda: self.world.slots.__setitem__(0, None)),
@@ -229,12 +229,104 @@ class FillTests(BucketCase):
                 self.build(fluids={at: WATER_ID})
                 self.refused(code, lambda at=at: self.ask("fill", at=at))
 
-    def test_an_unknown_neighbour_is_named(self):
+
+class RenewingTests(BucketCase):
+    """Eau qui se renouvelle (décision du joueur, 2026-12-23) : le seau relu plein suffit ; l'eau est toujours là."""
+
+    NORTH, SOUTH = (103, 64, 99), (103, 64, 101)
+    RIVER = {(103, 64, z): WATER_ID for z in (99, 100, 101)}
+    LAKE = {(x, 64, z): WATER_ID for x in range(102, 107) for z in range(98, 103)}
+
+    def forget(self, *cells):
+        """Voisines jamais vues : ni bloc ni fluide connus."""
+        for cell in cells:
+            self.terrain.cells.pop(cell, None)
+            self.fluids.cells.pop(cell, None)
+
+    def proven(self, proof, present, held=(FULL_WATER, 1)):
+        report = self.ended("filled", "filled", held)
+        self.assertEqual((report["proof"], report["fluid_present"]), (proof, present), report)
+
+    def test_a_full_bucket_is_enough_in_a_river_or_a_lake(self):
+        for fluids in (self.RIVER, self.LAKE):
+            with self.subTest(cells=len(fluids)):
+                self.build(fluids=fluids)
+                self.ask("fill")
+                self.proven("held_renewing", True)
+                self.assertEqual((self.world.fluids, self.turns), (fluids, 1))
+
+    def test_from_a_stack_both_items_are_counted(self):
+        self.build(fluids=self.LAKE, slots=((BUCKET, 3), (STONE, 5)))
+        self.ask("fill")
+        self.proven("held_renewing", True, (BUCKET, 2))
+        self.assertEqual(self.world.slots[2], (FULL_WATER, 1))
+        self.build(fluids=self.LAKE, slots=((BUCKET, 3),), anomaly="dropped")
+        self.ask("fill")
+        self.ended("uncertain", "effect_unproven")
+        self.reread()
+        self.assertIsNone(self.ended("stopped", "effect_unknown", (BUCKET, 2))["proof"])
+
+    def test_a_bucket_still_empty_is_never_a_success_in_a_lake(self):
+        self.build(fluids=self.LAKE, anomaly="nothing")
+        self.ask("fill")
+        self.assertIsNone(self.ended("stopped", "no_effect", (BUCKET, 1))["proof"])
+        self.build(fluids=self.LAKE, anomaly="fluid_only")
+        self.ask("fill")
+        self.ended("uncertain", "effect_unproven")
+        self.reread()
+        self.assertIsNone(self.ended("stopped", "held_unchanged", (BUCKET, 1))["proof"])
+
+    def test_the_ordinary_proof_is_kept_without_a_known_renewal(self):
         self.source()
-        self.fluids.observe(BESIDE, WATER_ID, 2.0)
-        del self.terrain.cells[(103, 64, 99)]
-        self.refused("renewal_unknown", lambda: self.ask("fill"))
-        self.assertEqual(self.current.report()["doubts"], [[103, 64, 99]])
+        self.ask("fill")
+        self.proven("held_and_fluid", False)
+        self.source()
+        self.forget(self.NORTH, self.SOUTH)  # renouvellement douteux, mais l'eau a disparu
+        self.ask("fill")
+        self.proven("held_and_fluid", False)
+        self.source(anomaly="held_only")  # bassin connu : l'eau restée là ne prouve rien
+        self.ask("fill")
+        self.ended("uncertain", "effect_unproven")
+
+    def test_doubtful_neighbours_are_read_after_the_press(self):
+        self.build(fluids={AT: WATER_ID, self.NORTH: WATER_ID, BESIDE: WATER_ID})
+        self.forget(self.NORTH, BESIDE)
+        self.ask("fill")
+        self.proven("held_renewing", True)
+        self.assertGreater(self.turns, 1)
+
+    def test_a_doubt_that_stays_is_a_known_failure_never_sent_again(self):
+        for name, change in (("pierre", lambda: None), ("illisible", lambda: self.when(
+                lambda world: self.turns > 1, lambda world: setattr(world, "fluid_read", False)))):
+            with self.subTest(name):
+                self.source(anomaly="held_only")
+                self.forget(self.NORTH, BESIDE)
+                change()
+                self.ask("fill")
+                report = self.ended("stopped", "renewal_unproven", (FULL_WATER, 1))
+                self.assertEqual((report["proof"], report["fluid_present"], bool(report["doubts"])),
+                                 (None, True, name == "illisible"))
+
+    def test_after_an_interruption_a_doubt_is_settled_by_readings_alone(self):
+        self.source(anomaly="held_only")
+        self.forget(self.NORTH, BESIDE)
+        self.when(lambda world: "use" in world.keys, lambda world: setattr(self.desktop, "stop_file", True))
+        with self.assertRaises(InputAborted):
+            self.ask("fill")
+        self.desktop.stop_file = False
+        self.reread()
+        self.ended("stopped", "renewal_unproven", (FULL_WATER, 1))
+
+    def test_lava_and_pouring_always_need_both_proofs(self):
+        for action, fluid in (("fill", LAVA), ("empty", WATER)):
+            with self.subTest(action=action):
+                (self.source if action == "fill" else self.pit)(fluid, anomaly="held_only")
+                for cell in (self.NORTH, self.SOUTH):  # deux sources d'eau voisines sur la carte
+                    self.fluids.observe(cell, WATER_ID, 2.0)
+                self.ask(action, fluid)
+                self.ended("uncertain", "effect_unproven")
+                self.reread()
+                self.assertIsNone(self.ended("stopped", "fluid_unchanged")["proof"])
 
 
 class EmptyTests(BucketCase):
@@ -488,7 +580,21 @@ class EngineTests(BucketCase):
                          ("refused", "unseen_source", "unseen_source"), result)
         self.assertEqual((self.keys, self.engine.pending), ([], None))
 
-    def test_a_source_that_renews_is_closed_as_a_failure_and_never_pressed_again(self):
+    def test_a_lake_is_confirmed_by_the_bucket_and_an_unproven_doubt_leaves_nothing_pending(self):
+        self.start(lambda case: case.build(fluids=RenewingTests.LAKE))
+        result = self.propose("fill_bucket", fluid=WATER)
+        self.assertEqual((result["status"], result["bucket"]["proof"], result["bucket"]["fluid_present"]),
+                         ("confirmed", "held_renewing", True), result)
+        self.assertEqual((self.presses(), self.engine.pending), (1, None))
+        self.start(lambda case: case.source(anomaly="held_only"))
+        for cell in ((103, 64, 99), BESIDE):
+            del self.terrain.cells[cell]
+        result = self.propose("fill_bucket", fluid=WATER)
+        self.assertEqual((result["status"], result["bucket"]["reason"], result["bucket"]["proof"]),
+                         ("failed", "renewal_unproven", None), result)
+        self.assertEqual((self.presses(), self.engine.pending), (1, None))
+
+    def test_a_basin_still_full_is_closed_as_a_failure_and_never_pressed_again(self):
         self.start(lambda case: case.source(anomaly="held_only"))
         self.assertEqual(self.propose("fill_bucket", fluid=WATER)["status"], "uncertain")
         self.assertIsNotNone(self.engine.pending)

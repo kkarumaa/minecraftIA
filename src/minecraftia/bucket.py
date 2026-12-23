@@ -7,7 +7,9 @@
 
 **Preuve.** L'objet tenu a changé **et** la source visée a disparu (remplir) ou est apparue (vider). Une seule des deux
 ne prouve rien. F3 nomme une source ``minecraft:water`` et une eau qui coule ``minecraft:flowing_water`` : c'est la
-source qui est jugée. Une pile de seaux garde ses seaux vides en main ; le seau plein va dans une autre case.
+source qui est jugée. Seule exception (décision du joueur, 2026-12-23) : une eau que deux sources voisines renouvellent
+revient aussitôt, le seau relu plein suffit alors (``renewal``, ``judge``).
+Une pile de seaux garde ses seaux vides en main ; le seau plein va dans une autre case.
 
 **Lave.** Versée seulement sur demande explicite. ``pour_zone`` calcule jusqu'où elle peut couler, au pire ; toute case
 de ce trajet et tout ce qui le borde doivent être connus.
@@ -24,7 +26,7 @@ from .boat import BoatRefused, eye_of
 from .lava import SOURCE_HEIGHT, body_cells, margin_refusal
 from .state import Uncertain
 from .terrain import EMPTY, PROBE_RANGE, SOLID, direction, traversed
-from .water_map import LAVA, SIDES, UNKNOWN, WATER, column_state, is_ground
+from .water_map import LAVA, SIDES, UNKNOWN, WATER, column_state, fluid_kind, is_ground
 
 FILL, POUR = "fill", "empty"
 ACTIONS, FLUIDS = (FILL, POUR), (WATER, LAVA)
@@ -34,7 +36,9 @@ SOURCES = {WATER: "minecraft:water", LAVA: "minecraft:lava"}
 CAPABILITY = {FILL: "fill_bucket", POUR: "empty_bucket"}
 SUCCESS = {FILL: "filled", POUR: "emptied"}
 DONE, ABSENT, PARTIAL = "done", "absent", "partial"
-HELD_ONLY, FLUID_ONLY = "held_only", "fluid_only"
+RENEWED, HELD_ONLY, FLUID_ONLY = "renewed", "held_only", "fluid_only"
+PROOFS = {DONE: "held_and_fluid", RENEWED: "held_renewing"}  # réussites et nom de leur preuve
+RENEWING, DOUBTFUL, STILL = "renewing", "doubtful", "still"  # réponses de ``renewal``
 STATIONS = frozenset({"chest", "bed", "crafting_table", "furnace"})  # types que F3 rend pour un bloc visé
 
 # -- Constantes supposées, écrites de mémoire d'après le jeu vanilla, toutes « À QUALIFIER » en jeu ------------------
@@ -68,8 +72,11 @@ MESSAGES = {
     "lava_not_requested": "verser de la lave exige une demande explicite de la manageuse (pour_lava).",
     "unseen_source": "aucune source de ce fluide n'est vue à la case demandée.",
     "not_a_source": "le fluide de cette case coule : seul une source remplit un seau.",
-    "renewing_source": "deux sources voisines renouvellent cette eau : sa disparition ne serait pas prouvable.",
-    "renewal_unknown": "des cases voisines ne sont pas connues : cette eau se renouvelle peut-être.",
+    "renewal_unproven": "le seau est relu plein, mais l'eau est toujours là sans deux sources voisines vues.",
+    "fluid_unchanged": "l'objet tenu a changé, mais pas le fluide de la case.",
+    "held_unchanged": "le fluide de la case a changé, mais pas l'objet tenu.",
+    "effect_unknown": "l'une des deux preuves reste illisible.",
+    "no_effect": "ni l'objet tenu ni la case n'ont changé.",
     "target_unknown": "la case où verser n'est pas connue.",
     "target_occupied": "un bloc occupe la case où verser.",
     "fluid_target": "la case où verser contient déjà un fluide.",
@@ -217,11 +224,15 @@ def _apart(cell, other):
 
 # -- la case visée -----------------------------------------------------------------------------
 
-def _renewal(terrain, fluids, at):
-    """``(sources voisines vues, voisines inconnues)`` : deux sources à côté d'une eau la renouvellent."""
-    springs, unknown = [], []
-    for cell in _beside(at):
-        if fluids.state(cell) == WATER:
+def springs_beside(terrain, fluids, request, fresh=None):
+    """``(sources d'eau voisines vues, voisines inconnues)`` à l'horizontale. ``fresh`` : ``{case: source ou non}`` relu
+    depuis l'appui, qui l'emporte sur la carte."""
+    springs, unknown, fresh = [], [], fresh or {}
+    for cell in _beside(request.at):
+        if cell in fresh:
+            if fresh[cell]:
+                springs.append(cell)
+        elif fluids.state(cell) == WATER:
             if fluids.get(cell).identifier == SOURCES[WATER]:
                 springs.append(cell)
         elif fluids.state(cell) == UNKNOWN and not (
@@ -229,6 +240,22 @@ def _renewal(terrain, fluids, at):
                                                     or is_ground(terrain.get(cell).block))):
             unknown.append(cell)
     return springs, unknown
+
+
+def renewal(terrain, fluids, request, fresh=None):
+    """L'eau à prendre se renouvelle-t-elle ? ``renewing`` : au moins deux sources voisines vues ; ``doubtful`` : des
+    voisines inconnues pourraient en être ; sinon ``still``. Jamais pour la lave, ni pour un seau à vider."""
+    if request.action != FILL or request.fluid != WATER:
+        return STILL
+    springs, unknown = springs_beside(terrain, fluids, request, fresh)
+    if len(springs) >= 2:
+        return RENEWING
+    return DOUBTFUL if len(springs) + len(unknown) >= 2 else STILL
+
+
+def doubtful_sides(terrain, fluids, request):
+    """Voisines à regarder pour lever ce doute ; vide sans doute."""
+    return tuple(springs_beside(terrain, fluids, request)[1]) if renewal(terrain, fluids, request) == DOUBTFUL else ()
 
 
 def pour_zone(terrain, request):
@@ -279,12 +306,6 @@ def site_refusal(terrain, fluids, request):
             return "unseen_source"
         if fluids.get(at).identifier != SOURCES[request.fluid]:
             return "not_a_source"
-        if request.fluid == WATER:
-            springs, unknown = _renewal(terrain, fluids, at)
-            if len(springs) >= 2:
-                return "renewing_source"
-            if len(springs) + len(unknown) >= 2:
-                return "renewal_unknown"
         return None
     if request.fluid == WATER and request.dimension in EVAPORATES:
         return "evaporates"
@@ -308,12 +329,7 @@ def unknown_cells(terrain, fluids, request):
     """Cases à regarder avant que ``site_refusal`` et ``stand_refusal`` puissent juger."""
     at = request.at
     if request.action == FILL:
-        if fluids.state(at) == UNKNOWN:
-            return (at,)
-        if request.fluid == WATER:
-            springs, unknown = _renewal(terrain, fluids, at)
-            return tuple(unknown) if len(springs) < 2 <= len(springs) + len(unknown) else ()
-        return ()
+        return (at,) if fluids.state(at) == UNKNOWN else ()
     if _state(terrain, at) is None:
         return (at,)
     if request.fluid == LAVA:
@@ -479,35 +495,47 @@ def held_effect(request, before, slots, sight):
         return True if (after.item, after.count) == (request.result, 1) else None
     if (after.item, after.count) != (before.item, before.count - 1) or len(sight.slots) != 9 or None in sight.slots:
         return None
-    new = [index for index, (old, now) in enumerate(zip(slots, sight.slots, strict=True))
-           if old == (None, 0) and now == (request.result, 1)]
-    full = [sum(slot[0] == request.result for slot in bar) for bar in (slots, sight.slots)]
-    return True if len(new) == 1 and full[1] == full[0] + 1 else None
+
+    def gained(item):  # dans n'importe quelle case de la barre rapide
+        old, now = (sum(slot[1] for slot in bar if slot[0] == item) for bar in (slots, sight.slots))
+        return now - old
+    return True if (gained(before.item), gained(request.result)) == (-1, 1) else None
 
 
-def judge(held, fluid):
+def fluid_present(sight, request):
+    """Le fluide demandé, source ou non, est-il lu à la case ? Faux si aucune source n'y est ; ``None`` : non lu."""
+    absent = source_absent(sight, request)
+    if absent and tuple(sight.fluid[0]) == request.at:
+        return fluid_kind(sight.fluid[1]) == request.fluid
+    return None if absent is None else not absent
+
+
+def judge(held, fluid, renewing=False):
     """**La** règle de preuve, et la seule : ``held`` et ``fluid`` disent si l'objet tenu et la source visée ont changé
-    comme prévu (vrai, faux, ``None`` : non établi). ``done`` exige les deux. ``absent`` : ni l'un ni l'autre.
-    ``held_only`` et ``fluid_only`` : un seul, l'autre étant prouvé inchangé ; jamais une réussite. Sinon,
-    ``partial``."""
-    if held is None or fluid is None:
-        return PARTIAL
+    comme prévu (vrai, faux, ``None`` : non établi). ``done`` exige les deux. ``renewed`` : l'eau prise se renouvelle,
+    le seau relu plein suffit (décision du joueur, 2026-12-23). ``absent`` : ni l'un ni l'autre. ``held_only`` et
+    ``fluid_only`` : un seul, l'autre étant prouvé inchangé ; jamais une réussite. Sinon, ``partial``."""
     if held and fluid:
         return DONE
+    if held and renewing:
+        return RENEWED
+    if held is None or fluid is None:
+        return PARTIAL
     return HELD_ONLY if held else FLUID_ONLY if fluid else ABSENT
 
 
-def effect(request, before, slots, sight):
-    """Ce que prouve une lecture après l'appui (``judge``)."""
+def effect(request, before, slots, sight, water=STILL):
+    """Ce que prouve une lecture après l'appui (``judge``) ; ``water`` : réponse de ``renewal``."""
     if not sight.usable:
         return PARTIAL
     absent = source_absent(sight, request)
     return judge(held_effect(request, before, slots, sight),
-                 absent if request.action == FILL or absent is None else not absent)
+                 absent if request.action == FILL or absent is None else not absent, water == RENEWING)
 
 
-__all__ = ["ABSENT", "ACTIONS", "BUCKET", "CAPABILITY", "DEFAULT_BUCKET_LIMITS", "DONE", "EVAPORATES", "FILL", "FILLED",
-           "FLUIDS", "FLUID_ONLY", "HELD_ONLY", "MESSAGES", "PARTIAL", "POUR", "SOURCES", "SUCCESS", "BucketLimits",
-           "BucketRefused", "BucketRequest", "BucketSight", "aims", "effect", "flammable", "held_effect",
-           "held_refusal", "interactive", "judge", "plain", "pour_zone", "retreat", "sight_refusal", "site_refusal",
-           "source_absent", "stand_refusal", "unknown_cells"]
+__all__ = ["ABSENT", "ACTIONS", "BUCKET", "CAPABILITY", "DEFAULT_BUCKET_LIMITS", "DONE", "DOUBTFUL", "EVAPORATES",
+           "FILL", "FILLED", "FLUIDS", "FLUID_ONLY", "HELD_ONLY", "MESSAGES", "PARTIAL", "POUR", "PROOFS", "RENEWED",
+           "RENEWING", "SOURCES", "STILL", "SUCCESS", "BucketLimits", "BucketRefused", "BucketRequest", "BucketSight", "aims",
+           "doubtful_sides", "effect", "flammable", "fluid_present", "held_effect", "held_refusal", "interactive",
+           "judge", "plain", "pour_zone", "renewal", "retreat", "sight_refusal", "site_refusal", "source_absent",
+           "springs_beside", "stand_refusal", "unknown_cells"]

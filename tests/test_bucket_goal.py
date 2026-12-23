@@ -1,6 +1,7 @@
 """But ``bucket`` (SEA-01, BUT-07) **en simulation** : paramètres, regards, approche, seau tenu, une seule demande,
 relecture, schéma MCP. Monde de ``travel_sim`` ; aucune fenêtre, aucune entrée réelle."""
 
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -22,7 +23,7 @@ from minecraftia.state import Uncertain
 from minecraftia.terrain import direction, traversed
 from minecraftia.water_map import EMPTY_FLUID, LAVA, WATER
 from test_sub_missions import Fixture, delegate, statuses
-from travel_sim import LEVEL, STONE, ZONE, RiverEnv
+from travel_sim import LEVEL, STONE, WATER_ID, ZONE, RiverEnv
 
 AT = (108, 64, 100)  # case creusée dans le sol, hors de portée du départ
 BELOW = (108, 63, 100)
@@ -81,7 +82,9 @@ class BucketEnv(RiverEnv):
         hit = next(cell for cell, _ in traversed(eye, direction(yaw, pitch), 20.0)
                    if cell[1] <= LEVEL and cell not in self.pits and (cell[0], cell[2]) not in self.water)
         self.terrain.probe(eye, yaw, pitch, hit, STONE, self.clock)
-        self.fluids.observe(hit, EMPTY_FLUID, self.clock)
+        wet = next((cell for cell, _ in traversed(eye, direction(yaw, pitch), math.dist(eye, hit))
+                    if cell[1] <= LEVEL and (cell[0], cell[2]) in self.water), None)
+        self.fluids.observe(wet or hit, WATER_ID if wet else EMPTY_FLUID, self.clock)
 
 
 class ParseTests(unittest.TestCase):
@@ -156,19 +159,30 @@ class BucketGoalTests(unittest.TestCase):
         self.ends(env, POUR, "blocked", "evaporates")
         self.assertEqual(env.log, [])
 
-    def test_a_lake_is_refused_before_any_input_and_no_other_source_is_chosen(self):
-        env = BucketEnv({(108, 100), (108, 101), (109, 100), (106, 103)})  # la dernière ne se renouvelle pas
-        evidence = self.ends(env, FILL, "blocked", "renewing_source")
-        self.assertIn("renouvellent", evidence["detail"])
-        self.assertEqual(env.log, [])
+    def test_a_lake_is_filled_from_the_very_cell_asked_for(self):
+        env = BucketEnv({(108, 100), (108, 101), (109, 100), (106, 103)})  # la dernière est plus proche
+        self.ends(env, FILL, "succeeded", "filled")
+        self.assertEqual(env.log, [APPROACH, ("hold_item", {"item": BUCKET}),
+                                   ("fill_bucket", {"at": list(AT), "fluid": WATER})])
 
-    def test_a_doubtful_neighbour_is_looked_at_then_refused(self):
-        env = BucketEnv({(108, 100), (109, 100)})
-        del env.terrain.cells[(108, 64, 101)]
-        env.dark = True
-        evidence = self.ends(env, FILL, "blocked", "renewal_unknown")
-        self.assertEqual(evidence["look_at"], [[108, 64, 101]])
-        self.assertFalse({"hold_item", "fill_bucket"} & set(env.names()))
+    def test_a_doubtful_neighbour_is_looked_at_and_never_forbids(self):
+        side = (108, 64, 101)
+        for name, water, looks in (("pierre", set(), 1), ("eau", {(108, 101)}, 1), ("inconnue", set(), LOOK_TRIES)):
+            with self.subTest(name):
+                env = BucketEnv({(108, 100), (109, 100)} | water)
+                env.terrain.cells.pop(side)
+                env.fluids.cells.pop(side, None)
+                env.dark = name == "inconnue"
+                self.ends(env, FILL, "succeeded", "filled")
+                self.assertEqual(env.names(), ["walk_segment", *["scan_area"] * looks, "hold_item", "fill_bucket"])
+
+    def test_a_doubt_that_stays_after_the_press_is_told_with_the_bucket_read(self):
+        env = BucketEnv({(108, 100)})
+        env.script = {"fill_bucket": [Outcome("failed", "relu", "action_failed",
+                                              report("stopped", "renewal_unproven", FILLED[WATER]))]}
+        evidence = self.ends(env, FILL, "blocked", "renewal_unproven")
+        self.assertEqual((evidence["held"], env.names().count("fill_bucket")), ({"item": FILLED[WATER], "count": 1}, 1))
+        self.assertIn("deux sources", evidence["detail"])
 
     def test_a_flammable_block_stops_the_goal_before_any_input(self):
         env = BucketEnv(pits=[AT])

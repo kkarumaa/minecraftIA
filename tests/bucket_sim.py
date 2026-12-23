@@ -21,7 +21,9 @@ class BucketWorld(BoatWorld):
     """Sol de pierre jusqu'à ``level``. ``fluids`` : ``{case: identifiant}`` ; ``holes`` : cases creuses ; ``ids`` :
     blocs autres que la pierre. ``slots`` : barre rapide, case 0 tenue, ``None`` : non lue.
 
-    ``anomaly`` : ``nothing`` (le clic ne fait rien), ``held_only`` (source renouvelée aussitôt, ou eau évaporée),
+    Une eau prise entre deux sources voisines revient aussitôt, au pire cas pour la preuve.
+
+    ``anomaly`` : ``nothing`` (le clic ne fait rien), ``held_only`` (source restée là, ou fluide versé disparu),
     ``fluid_only`` (créatif : l'objet tenu ne change pas), ``dropped`` (seau plein tombé au sol). ``spread`` : l'eau
     versée coule aussitôt autour d'elle."""
 
@@ -89,7 +91,10 @@ class BucketWorld(BoatWorld):
 
     def _fill(self, cell, count):
         full = FULL[self.fluids[cell]]
-        if self.anomaly != "held_only":
+        x, y, z = cell
+        beside = [self.fluids.get(other) for other in ((x + 1, y, z), (x - 1, y, z), (x, y, z + 1), (x, y, z - 1))]
+        renewed = self.fluids[cell] == SOURCES["water"] and beside.count(SOURCES["water"]) >= 2
+        if self.anomaly == "fluid_only" or self.anomaly != "held_only" and not renewed:
             del self.fluids[cell]
         if self.anomaly == "fluid_only":
             return

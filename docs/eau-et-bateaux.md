@@ -742,7 +742,16 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 | --- | --- |
 | Les deux preuves | `filled` ou `emptied` |
 | Ni l’une ni l’autre, prouvé des deux côtés | `failed`, `no_effect` |
-| Une seule, ou lecture manquante | incertain ; jamais renvoyé |
+| Eau qui se renouvelle : seau relu plein | `filled` |
+| Autrement une seule, ou lecture manquante | incertain ; jamais renvoyé |
+
+**Eau qui se renouvelle (décision du joueur, 2026-12-23).** « Le seau relu plein suffit quand l’eau se renouvelle. » Remplir dans un lac ou une rivière est donc admis.
+
+- **Au moins deux sources voisines vues** à l’horizontale : il suffit d’un seau vide de moins et d’un seau d’eau de plus à la relecture.
+- **Voisine inconnue** : le but la regarde s’il le peut, sans rien interdire. Eau disparue : preuve ordinaire. Seau relu plein et eau toujours là : les voisines sont relues, par le regard seul. Deux sources vues : `filled` ; sinon `failed`, motif `renewal_unproven`, rien en attente.
+- **Bassin sans renouvellement connu, lave, seau à vider** : les deux preuves restent exigées. Un seau resté vide n’est jamais une réussite.
+
+Dans le champ `bucket`, `proof` vaut `held_and_fluid` ou `held_renewing` (`null` sans réussite) et `fluid_present` dit si le fluide est à la case après l’appui (`null` : non lu).
 
 Un effet incertain est relu sans aucune entrée. Des lectures concordantes, objet tenu lu, closent alors la demande en `failed` : `fluid_unchanged`, `held_unchanged` ou `effect_unknown`, avec l’objet tenu réellement lu. Rien ne reste en attente sans fin tant que l’écran se lit.
 
@@ -757,7 +766,13 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 | Les deux preuves ensemble | `bucket.py`, `judge` | S `JudgeTests.test_only_the_two_proofs_together_are_a_success`, `EffectTests.test_a_single_proof_is_uncertain_then_closed_by_readings_alone` |
 | Seau plein retrouvé hors de la pile | `bucket.py`, `held_effect` | S `FillTests.test_a_full_bucket_that_is_not_found_is_no_success` |
 | Pile ou barre non lue, aucune case libre | `bucket.py`, `held_refusal` | S `FillTests.test_refusals_press_nothing` (`held_unknown`, `hotbar_unread`, `no_free_slot`) |
-| Source vue, qui ne coule pas, ni renouvelée ni douteuse | `bucket.py`, `site_refusal` | S `FillTests.test_refusals_press_nothing`, `test_an_unknown_neighbour_is_named` ; G `test_a_lake_is_refused_before_any_input_and_no_other_source_is_chosen` |
+| Source vue, qui ne coule pas ; case exacte demandée | `bucket.py`, `site_refusal` | S `FillTests.test_refusals_press_nothing` ; G `test_a_lake_is_filled_from_the_very_cell_asked_for` |
+| Eau qui se renouvelle : seau relu plein suffisant | `bucket.py`, `judge`, `renewal` | S `RenewingTests.test_a_full_bucket_is_enough_in_a_river_or_a_lake`, `test_from_a_stack_both_items_are_counted`, `EngineTests.test_a_lake_is_confirmed_by_the_bucket_and_an_unproven_doubt_leaves_nothing_pending` |
+| Seau resté vide dans un lac : jamais une réussite | `bucket.py`, `judge` | S `RenewingTests.test_a_bucket_still_empty_is_never_a_success_in_a_lake`, `JudgeTests.test_with_a_known_renewal_only_a_full_bucket_counts` |
+| Voisine inconnue levée après l’appui | `screen_bucket.py`, `_look_beside` | S `RenewingTests.test_doubtful_neighbours_are_read_after_the_press` ; avant l’appui : G `test_a_doubtful_neighbour_is_looked_at_and_never_forbids` |
+| Voisine inconnue non levée : `failed`, rien en attente ni renvoyé | `screen_bucket.py`, `_prove` | S `RenewingTests.test_a_doubt_that_stays_is_a_known_failure_never_sent_again`, `test_after_an_interruption_a_doubt_is_settled_by_readings_alone` ; G `test_a_doubt_that_stays_after_the_press_is_told_with_the_bucket_read` |
+| Bassin sans renouvellement connu : deux preuves | `bucket.py`, `renewal` | S `RenewingTests.test_the_ordinary_proof_is_kept_without_a_known_renewal` |
+| Lave et vidage : jamais l’exception | `bucket.py`, `renewal` | S `RenewingTests.test_lava_and_pouring_always_need_both_proofs` |
 | Source relue juste avant l’appui, entité, bloc interactif, objet tenu | `bucket.py`, `sight_refusal` | S `FillTests.test_refusals_press_nothing` (un cas par motif) |
 | Case où verser libre, face d’appui prouvée | `bucket.py`, `sight_refusal` | S `EmptyTests.test_refusals_press_nothing` |
 | Eau dans le Nether | `bucket.py`, `site_refusal` ; `engine.py`, `plan_bucket` ; `bucket_run.py`, `BucketRun._start` | S `EmptyTests.test_water_is_never_poured_in_the_nether`, `EngineTests.test_the_engine_refuses_lava_without_a_request_the_nether_and_the_zone` ; G `test_water_in_the_nether_is_refused_before_any_input` |
@@ -769,7 +784,7 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 | Marge d’une lave connue autour du joueur | `bucket.py`, `stand_refusal` | S `FillTests.test_refusals_press_nothing` (`lava_near`) |
 | Une seule impulsion ; lecture postérieure à l’appui | `screen_bucket.py`, `_prove` | S `BucketCase.ended`, `EffectTests.test_a_reading_older_than_the_press_proves_nothing` |
 | Urgence, focus, erreur : rien ne suit, puis relecture seule | `screen_bucket.py`, circuit de `ScreenBoater` | S `EffectTests.test_stop_focus_or_error_send_nothing_more_then_readings_settle`, `EngineTests.test_an_emergency_stop_is_settled_by_readings_alone` ; G `test_an_emergency_stop_or_a_lost_focus_is_followed_by_nothing` |
-| Seau rempli, eau toujours là : clos en `failed`, jamais renvoyé | `screen_bucket.py`, `_prove` | S `EngineTests.test_a_source_that_renews_is_closed_as_a_failure_and_never_pressed_again` ; G `test_an_uncertain_effect_is_read_again_and_never_sent_again` |
+| Bassin rempli, eau toujours là : clos en `failed`, jamais renvoyé | `screen_bucket.py`, `_prove` | S `EngineTests.test_a_basin_still_full_is_closed_as_a_failure_and_never_pressed_again` ; G `test_an_uncertain_effect_is_read_again_and_never_sent_again` |
 | Lecture du moteur contraire à la preuve | `screen_bucket.py`, `bucket_proven` | S `EngineTests.test_a_reading_that_contradicts_the_proof_is_not_confirmed` |
 | Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_internal_only` |
 | Seau relu en main avant la demande | `bucket_run.py`, `BucketRun._grasp` | G `test_the_bucket_must_be_read_in_hand` |
@@ -777,7 +792,8 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 
 ### Limites de C1
 
-- **Remplir dans un lac ou une rivière est refusé pour l’instant** (`renewing_source`). Deux sources voisines renouvellent la case en environ 0,25 s (valeur supposée, à qualifier) : la disparition de l’eau ne serait pas prouvable. Voisine inconnue : `renewal_unknown`, avec les cases à regarder. Assouplir la preuve revient au joueur.
+- Le renouvellement se juge sur deux sources voisines à l’horizontale, sans regarder le bloc du dessous. Son délai, environ 0,25 s, est une valeur supposée, à qualifier.
+- Une pile de seaux exige une case libre dans la barre rapide : un seau plein rangé ailleurs ne serait pas vu.
 - Une source peut laisser place à une eau qui coule : la source est alors comptée disparue.
 - En créatif, l’objet tenu ne change pas : jamais une réussite.
 - La ligne de fluide doit être à l’écran au moment de l’appui. Contre un bloc aux nombreuses étiquettes (herbe), elle peut en sortir : `fluid_unread`.
