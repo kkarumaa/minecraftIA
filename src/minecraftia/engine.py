@@ -170,6 +170,8 @@ INTERNAL_RULES = {
         "seconds": {**integer(1, MAX_AFLOAT_SECONDS), "optional": True}}),
     "stay_afloat": ("Tenir la tête hors de l'eau pendant la durée donnée ; renouvelable.", {
         "seconds": integer(1, MAX_AFLOAT_SECONDS)}),
+    # Plongée (A3) : aller et remontée dans ``water.max_dive_seconds``. ``to`` : case d'eau ``[x, y, z]``.
+    "dive_to": ("Plonger jusqu'à une case d'eau vue, puis ressortir la tête, dans la durée admise.", {"to": BLOCK}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -188,12 +190,12 @@ INTERNAL_RULES = {
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
                       "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
-                      "leave_water", "stay_afloat")
+                      "leave_water", "stay_afloat", "dive_to")
 # Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
 # ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
 # horizontaux au plus entre deux lectures d'une demande (à qualifier).
-SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water", "stay_afloat"})
-SWIM_SUCCESS = frozenset({"arrived", "entered", "landed", "afloat"})
+SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water", "stay_afloat", "dive_to"})
+SWIM_SUCCESS = frozenset({"arrived", "entered", "landed", "afloat", "dived"})
 SWIM_SPAN = 24.0
 # Recul (lot C) : un coup reçu déplace le joueur. Combat : la stabilité de position n'est jamais exigée (vue de jeu,
 # même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs, à qualifier). Autres actions restées en attente à cause
@@ -244,6 +246,10 @@ INTERNAL_EVIDENCE = {
     "stay_afloat": ("Vue de jeu, joueur dans une eau vue.",
                     "Lecture distincte à la fin du temps donné : tête hors de l'eau. Lecture perdue, zone, dégât ou "
                     "tête restée sous l'eau : fin anticipée, rendue failed avec son motif."),
+    "dive_to": ("Vue de jeu, joueur dans une eau vue, case d'eau vue dans la zone, colonne de remontée entièrement vue "
+                "et découverte, aller et remontée estimés dans water.max_dive_seconds.",
+                "Lecture dans la case visée, puis lecture distincte tête hors de l'eau, dans la durée. Durée, air à 10 "
+                "ou moins ou inconnu, dégât, avance insuffisante : remontée, rendue failed avec son motif."),
     "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
@@ -603,6 +609,15 @@ def plan_swim(config, reading, name, to=None, seconds=None):
     return Action(name, target=end, seconds=0.0)
 
 
+def plan_dive_to(config, reading, to):
+    """Préconditions de ``dive_to`` visibles du moteur : celles d'une nage vers la colonne, puis la case visée dans la
+    zone. ``target`` : centre de cette case. L'eau vue, la remontée et la durée relèvent du backend."""
+    planned, end = plan_swim(config, reading, "dive_to", (to[0], to[2])), block_center(to)
+    if not config.zone.contains(end, WALK_ZONE_MARGIN):
+        raise Uncertain("La case à atteindre en plongée sort de la zone autorisée (avec marge).")
+    return replace(planned, target=end)
+
+
 def plan_pillar(config, reading, name, item=None):
     """Préconditions d'un pas de pilier ; ``Action`` dont ``target`` est la position d'arrivée des pieds."""
     if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
@@ -762,6 +777,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
+    if name == "dive_to":
+        return plan_dive_to(config, reading, args["to"])
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name == "walk_segment":

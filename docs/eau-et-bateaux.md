@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`) et A2 (nage, entrée, sortie, courant) écrites ; A3 à A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Aucun trajet existant ne change : aucun but n’appelle encore la nage.
+**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`) A2 (nage, entrée, sortie, courant) et A3 (plongée, air) écrites ; A4 à A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Aucun trajet existant ne change : aucun but n’appelle encore la nage.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Elle reste la règle tant qu’une case n’est pas **reconnue** comme eau.
 
@@ -91,6 +91,35 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 
 `tests/water_sim.py` simule flottaison, coulée, courant, collisions, air et noyade sur horloge simulée. Ses constantes, écrites **de mémoire** d’après le jeu vanilla, sont toutes **à qualifier** : il éprouve les règles, il ne mesure rien. Un bateau s’y ajoute par un corps dont le cap diffère du regard.
 
+## A3 : ce qui est livré
+
+Partiel : simulation seulement. Décisions pures dans `src/minecraftia/dive.py` et `src/minecraftia/air_watch.py`, exécution dans `runtime/screen_dive.py` (`ScreenDiver`, qui réutilise la nage d’A2 sans en changer les gardes). `dive_to {to: [x, y, z]}` est **interne**, absente du catalogue. Issue réussie : `dived`, la case visée puis la tête hors de l’eau étant lues toutes les deux, dans la durée admise.
+
+**Déroulement.** La plongée est verticale. Nage en surface jusqu’au-dessus de la case, tête prouvée sortie, dérive mesurée, `key.sneak` tenue jusqu’à la case, relâchement, puis `key.jump` jusqu’à la tête sortie. Le chemin de remontée est la colonne d’eau au-dessus de la case. Une case sous un surplomb est donc refusée, même si un détour existe.
+
+**Refus avant toute entrée.** `unseen_water`, `target_at_surface`, `ascent_unknown`, `ascent_covered`, `hazard_on_path`, `dive_too_long`, `out_of_zone`, `not_in_water`, ligne de nage refusée, `sneak_toggled` ou `sneak_mode_unknown` (« S’accroupir » bascule, ou `toggleCrouch` n’est pas lu dans `options.txt`), `sneak_is_jump`. Un refus ne presse rien : un joueur déjà dans l’eau y coule lentement, à l’appelant d’enchaîner `stay_afloat`.
+
+**Budget.** Descente et remontée estimées avec des vitesses supposées, plus une réserve, doivent tenir dans `water.max_dive_seconds`. Avec 8 s : 6 blocs sous la surface au plus ; avec 10 s : 8. Pendant la descente, la remontée part dès que l’immersion, la remontée estimée et la réserve atteignent la durée admise.
+
+**Air.** L’immersion se compte depuis la dernière preuve de tête hors de l’eau. Au-delà de 2 s, un air lu 20 est inconnu. Sous l’eau, rien n’est toléré : une seule lecture sans position ou sans air fait remonter.
+
+**Arrêts.** Tout arrêt ordinaire relâche `key.sneak`, puis remonte dans la borne d’A2. Une erreur imprévue pendant la descente aussi : tout est relâché, une remontée est tentée, l’issue reste incertaine. Arrêt d’urgence, focus perdu, envoi en échec : tout est relâché, rien ne suit, `in_water` le signale. Le compte rendu `swim` ajoute `dive_seconds` et `deepest`.
+
+### Gardes et tests d’A3
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Case non vue, remontée inconnue ou couverte, lave, budget | `dive.plan_dive`, `dive.ascent_refusal` | `test_dive` : `PlanTests` ; `test_screen_dive` : `RefusalTests` |
+| Colonnes que le corps touche, dérive pendant la plongée | `dive.ascent_refusal`, `dive.swept_refusal` | `AscentTests` ; `StartTests`, `RiseTests` |
+| Durée atteinte, air ≤ 10, air inconnu, dégât, avance insuffisante, zone, lecture perdue | `dive.DiveMonitor.step` | `MonitorTests` ; `RiseTests` |
+| Air lu 20 douteux, compteur d’immersion | `air_watch.AirWatch` | `test_air_watch` ; `RiseTests` (noyade, 20 affiché en continu) |
+| Remontée non prouvée jamais réussie | `ScreenDiver.dive` | `RiseTests` |
+| Urgence et focus : rien ne suit ; erreur : remontée | `ScreenDiver._descend` | `InterruptionTests` |
+| Touche de descente encore lue tenue | `ScreenDiver._surface` | `DiveTests` |
+| Interne, réglage `water` appliqué, réconciliation sans entrée | `engine.py`, `screen_control.py` | `EngineTests` |
+
+`tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
+
 ## Conception des tâches suivantes
 
 Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
@@ -150,13 +179,16 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | Essais de sortie | 3 (cahier) | Taux de réussite par hauteur de berge | A2 |
 | Seuil d’air | 10 (cahier) | Durée de remontée depuis ce seuil | A3 |
 | Délai d’air douteux | 2 s (cahier) | Délai d’apparition des bulles | A3 |
+| `DiveLimits` : descente et remontée 2 blocs/s, réserve 1,5 s, avance et tolérances | supposées, `dive.py` | Vitesses réelles avec `key.sneak` et `key.jump` ; temps d’inversion | A3 |
+| `RELEASE_TRIES`, `RELEASE_WAIT` | 10 essais, 0,05 s, `screen_dive.py` | Temps pendant lequel Maj relâchée se lit encore tenue | A3 |
+| `toggleCrouch` | nom de l’option | Présence et sens dans le fichier du client | A3 |
 | `SwimLimits` : vitesse 1,9 bloc/s, écart 0,6 bloc, remontée 4 s, maintien 20 s, tolérances | supposées, `swim.py` | Chacune en eau calme, puis avec courant | A2 |
 | Hauteur de surface d’une source | 8/9 de la case | Position lue en flottant | A2 |
 | Vitesse de bateau, glissades, comparaison des durées | non fixées | Mesures avant tout choix par durée | A2, A6 |
 
 ## Exigences, modules, tâches et tests
 
-Les tests d’A1 et d’A2 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
+Les tests d’A1, d’A2 et d’A3 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
 
 | Exigence | Module | Tâche | Tests |
 | --- | --- | --- | --- |
@@ -167,8 +199,9 @@ Les tests d’A1 et d’A2 existent. Ceux des autres tâches sont **prévus** (n
 | EAU-04 entrée et sortie | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `BankTests`, `ExitTests` ; `test_screen_swim.py` : `EnterTests`, `LeaveTests`, `EngineTests` |
 | EAU-07 arrêt dans l’eau | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `RiseTests` ; `test_screen_swim.py` : `StopTests`, `InterruptionTests` |
 | EAU-08 dérive | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `DriftTests`, `PathTests` ; `test_screen_swim.py` : `CurrentTests` |
-| EAU-05 plongée | `dive.py` | A3 | `test_dive.py` : remontée inconnue refusée, budget aller et remontée, chaque cause de remontée |
-| EAU-06 air douteux | `air_watch.py` | A3 | `test_air_watch.py` : 20 lu avant et après 2 s d’immersion |
+| EAU-05 plongée | `dive.py`, `runtime/screen_dive.py` | A3 | `test_dive.py` : `PlanTests`, `AscentTests`, `MonitorTests` ; `test_screen_dive.py` : `DiveTests`, `RefusalTests`, `StartTests`, `RiseTests`, `EngineTests` |
+| EAU-06 air douteux | `air_watch.py`, `dive.py` | A3 | `test_air_watch.py` : `AirWatchTests` ; `test_dive.py` : `MonitorTests` ; `test_screen_dive.py` : `RiseTests` |
+| EAU-07 arrêt en plongée | `runtime/screen_dive.py` | A3 | `test_screen_dive.py` : `RiseTests`, `InterruptionTests`, `EngineTests` |
 | BUT-01 but `move_to` | `travel.py`, `goals.py` | A4 | `test_move_to_goal.py` : paramètres, refus d’un moyen imposé |
 | BUT-03 choix revu | `travel.py` | A4 | `test_travel.py` : terrain découvert en route |
 | BUT-04 calcul commun | `travel.py` | A4 | `test_travel_goals.py` : les six buts cités |

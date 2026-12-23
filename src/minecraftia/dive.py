@@ -1,0 +1,174 @@
+"""Plongée : décisions pures (EAU-05, docs/eau-et-bateaux.md, tâche A3). Aucune capture, aucune entrée :
+``runtime.screen_dive`` lit et tient les touches.
+
+Une plongée est **verticale** : le joueur nage d'abord en surface jusqu'au-dessus de la case visée, descend, puis
+remonte par la même colonne. Le chemin de remontée est donc cette colonne d'eau, entièrement vue et découverte.
+
+- ``plan_dive`` refuse avant toute entrée : case non vue, remontée inconnue ou couverte, lave, budget trop court ;
+- ``ascent_refusal`` et ``swept_refusal`` jugent la remontée depuis les colonnes que le corps touche réellement ;
+- ``DiveMonitor`` dit, à chaque lecture de la descente, s'il faut remonter.
+"""
+
+import math
+from dataclasses import dataclass, replace
+
+from .state import Uncertain
+from .swim import DEFAULT_SWIM_LIMITS, SURFACE, SwimRefused, column_of, flat, head_out
+from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE, is_hazard
+from .water_map import REFUSED, USABLE, WATER, is_ground, near_lava, surface
+
+REACHED = "reached"
+REFUSALS = {
+    "unseen_water": "la case visée n'est pas une eau vue.",
+    "target_at_surface": "la case visée est à la surface : la nage suffit.",
+    "ascent_unknown": "le chemin de remontée n'est pas entièrement vu.",
+    "ascent_covered": "le chemin de remontée est couvert.",
+    "hazard_on_path": "danger connu au contact de la colonne.",
+}
+
+
+@dataclass(frozen=True)
+class DiveLimits:
+    """Bornes de la plongée, toutes **à qualifier** en jeu : aucune n'a été mesurée. Les vitesses sont supposées plus
+    lentes que celles attendues, pour surestimer les durées."""
+
+    sink_speed: float = 2.0  # blocs/s, ``key.sneak`` tenue
+    rise_speed: float = 2.0  # blocs/s, ``key.jump`` tenue
+    reserve: float = 1.5  # s gardées pour changer de touche, inverser l'élan et prouver la tête sortie
+    center_tolerance: float = 0.4  # blocs entre le joueur et le centre de la colonne avant de descendre
+    swim_tries: int = 3  # nages au plus pour se placer au-dessus de la case
+    start_delay: float = 0.6  # s avant de juger l'avance
+    block_window: float = 0.8  # s
+    block_ratio: float = 0.35  # part de la descente attendue
+    miss_margin: float = 0.05  # blocs sous le bas de la case visée
+
+    def __post_init__(self):
+        if not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in vars(self).values()):
+            raise Uncertain("Bornes de plongée invalides.")
+
+
+DEFAULT_DIVE_LIMITS = DiveLimits()
+
+
+def body_columns(position):
+    """Colonnes que le corps du joueur touche."""
+    x, z = flat(position)
+    half = PLAYER_HALF_WIDTH - 1e-6
+    return {(math.floor(cx), math.floor(cz)) for cx in (x - half, x + half) for cz in (z - half, z + half)}
+
+
+def ascent_refusal(terrain, fluids, columns, low, level):
+    """Motif qui interdit de remonter droit de la case ``low`` à la surface ``level`` par ``columns``, ou ``None`` :
+    ``hazard_on_path``, ``ascent_covered`` ou ``ascent_unknown``. Chaque case doit être de l'eau **vue**."""
+    found = set()
+    for x, z in columns:
+        state = surface(terrain, fluids, (x, level, z))[0]
+        if state != USABLE:
+            found.add("ascent_covered" if state == REFUSED else "ascent_unknown")
+        for y in range(low, level + 3):  # au-dessus de l'eau : place du corps, tête sortie
+            cell = (x, y, z)
+            known = terrain.get(cell)
+            if known is not None and known.state == SOLID and (known.block is None or is_ground(known.block)):
+                found.add("ascent_unknown" if known.contradictions else "ascent_covered")
+            if y > level:
+                continue
+            if near_lava(fluids, cell):
+                found.add("hazard_on_path")
+            if fluids.state(cell) != WATER:
+                found.add("ascent_unknown")
+    return next((code for code in ("hazard_on_path", "ascent_covered", "ascent_unknown") if code in found), None)
+
+
+def swept_refusal(terrain, fluids, position, drift, seconds, low, level):
+    """``ascent_refusal`` de toutes les colonnes où ``drift`` (blocs/s) peut porter le joueur en ``seconds``."""
+    x, z = flat(position)
+    steps = max(1, math.ceil(math.hypot(*drift) * seconds / 0.1))
+    columns = set()
+    for i in range(steps + 1):
+        share = seconds * i / steps
+        columns |= body_columns((x + drift[0] * share, z + drift[1] * share))
+    return ascent_refusal(terrain, fluids, columns, low, level)
+
+
+@dataclass(frozen=True)
+class DivePlan:
+    """Plongée admise vers la case ``to`` sous la surface ``level`` ; ``seconds`` : durée prévue, réserve comprise."""
+
+    to: tuple
+    level: int
+    seconds: float
+    max_seconds: float
+
+    @property
+    def column(self):
+        return self.to[0], self.to[2]
+
+
+def rise_time(y, level, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+    """Durée estimée pour sortir la tête depuis des pieds à la hauteur ``y``."""
+    return max(0.0, level + SURFACE + swim.head_margin - STANDING_EYE - y) / limits.rise_speed
+
+
+def plan_dive(terrain, fluids, to, level, max_seconds, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+    """``DivePlan``, ou ``SwimRefused`` avec son motif : rien n'a été pressé."""
+    x, y, z = to
+    if y > level or fluids.state(to) != WATER:
+        code = "unseen_water"
+    elif y == level:
+        code = "target_at_surface"
+    else:
+        code = ascent_refusal(terrain, fluids, {(x, z)}, y, level)
+        below = terrain.get((x, y - 1, z))
+        if below is not None and is_hazard(below.block):  # un bloc de magma aspire vers le fond
+            code = "hazard_on_path"
+    if code is not None:
+        raise SwimRefused(code, REFUSALS[code])
+    up = rise_time(y, level, limits, swim)
+    seconds = (level + SURFACE - y) / limits.sink_speed + up + limits.reserve
+    if seconds > max_seconds or up > swim.rise_seconds:
+        raise SwimRefused("dive_too_long", f"aller et remontée estimés à {seconds:.1f} s pour {max_seconds:g} s "
+                                           "admises (water.max_dive_seconds).")
+    return DivePlan((x, y, z), level, seconds, max_seconds)
+
+
+class DiveMonitor:
+    """Descente : ``None`` pour continuer, ``reached`` ou le premier motif de remontée. ``safety`` : ``SafetyWatch``
+    (âge, zone, santé, air bas) ; ``air`` : ``AirWatch`` ; ``clear(position, case basse)`` : ``ascent_refusal`` là où
+    le joueur est réellement. Sous l'eau rien n'est toléré : une lecture sans position ou sans air fait remonter."""
+
+    def __init__(self, plan, safety, air, clear, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+        self.plan, self.safety, self.air, self.clear = plan, safety, air, clear
+        self.limits, self.swim = limits, swim
+        self.started_at, self.history = None, []
+
+    def step(self, reading, now):
+        limits, plan = self.limits, self.plan
+        self.started_at = now if self.started_at is None else self.started_at
+        if not reading.usable:
+            return "unreadable"
+        y, bottom = reading.position[1], plan.to[1]
+        self.air.step(reading.at, head_out(reading.position, plan.level))
+        air = self.air.judge(reading.air, now)
+        why = self.safety.step(replace(reading, air=air), now)
+        if why is not None:
+            return why
+        if air is None:
+            return "air_unknown"
+        if self.air.immersed(now) + rise_time(y, plan.level, limits, self.swim) + limits.reserve > plan.max_seconds:
+            return "dive_timeout"
+        code = self.clear(reading.position, max(bottom, min(math.floor(y), plan.level)))
+        if code is not None:
+            return code
+        if y < bottom + 1:
+            inside = y >= bottom - limits.miss_margin and column_of(reading.position) == plan.column
+            return REACHED if inside else "target_missed"
+        self.history.append((reading.at, y))
+        if reading.at - self.started_at > limits.start_delay + limits.block_window:
+            first = next(entry for entry in self.history if entry[0] >= reading.at - limits.block_window)
+            if first[1] - y < limits.block_ratio * limits.sink_speed * limits.block_window:
+                return "path_blocked"
+        return None
+
+
+__all__ = ["DEFAULT_DIVE_LIMITS", "REACHED", "DiveLimits", "DiveMonitor", "DivePlan", "ascent_refusal", "body_columns",
+           "plan_dive", "rise_time", "swept_refusal"]

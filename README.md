@@ -173,7 +173,7 @@ La clé facultative **`pause_stops_time`** (booléen, à la racine de la configu
 
 La clé facultative **`start_anywhere`** (booléen, défaut `false`) permet de démarrer une session en vue de jeu à **toute position lue dans la zone** (avec la marge de déplacement) au lieu de l’origine exacte ; l’origine reste le centre du rayon (DP7, [docs/deplacement.md](docs/deplacement.md), **simulation seulement**). Absente : refus `not_at_origin` inchangé. Elle n’entre pas dans `asdict(config)`.
 
-La clé facultative **`water`** (objet : `max_dive_seconds`, nombre de 1 à 10, 8 par défaut) borne la durée d’une future plongée, remontée comprise ; aucune action ne l’utilise encore. Une clé inconnue ou une valeur invalide refuse la configuration. Elle n’entre pas dans `asdict(config)`. Voir [eau-et-bateaux.md](docs/eau-et-bateaux.md).
+La clé facultative **`water`** (objet : `max_dive_seconds`, nombre de 1 à 10, 8 par défaut) borne la durée d’une plongée, remontée comprise (capacité interne `dive_to`, simulation seulement ; aucun but ne l’appelle encore). Une clé inconnue ou une valeur invalide refuse la configuration. Elle n’entre pas dans `asdict(config)`. Voir [eau-et-bateaux.md](docs/eau-et-bateaux.md).
 
 La clé facultative **`collect_drops`** (objet : `pickup_delay`, `pickup_timeout`, `max_distance`, `max_drop_age`, nombres positifs bornés) règle le but de ramassage des objets tombés ; absente, les valeurs par défaut s’appliquent (toutes à qualifier en jeu). Elle n’entre pas dans `asdict(config)`. Voir [monde-ramasser.md](docs/monde-ramasser.md) (simulation seulement).
 

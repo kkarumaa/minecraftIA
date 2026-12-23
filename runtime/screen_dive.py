@@ -1,0 +1,168 @@
+"""Plongée au backend écran : ``dive_to`` (EAU-05, EAU-06, EAU-07 ; docs/eau-et-bateaux.md, tâche A3). Les décisions
+sont dans ``minecraftia.dive`` et ``minecraftia.air_watch``.
+
+``ScreenDiver`` ajoute à ``ScreenSwimmer`` une descente entre deux passages à la surface : nage jusqu'au-dessus de la
+case, tête prouvée sortie, ``key.sneak`` tenue et surveillée, puis remontée bornée (``float_up``). Les gardes de surface
+de la nage sont inchangées ; la descente a les siennes.
+
+- Tout arrêt ordinaire, et une erreur imprévue pendant la descente : ``key.sneak`` relâchée, puis remontée bornée.
+- Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit, ``in_water`` le signale.
+"""
+
+import math
+from functools import partial
+
+from runtime.screen_swim import ScreenSwimmer, run_swim
+
+from minecraftia.air_watch import AirWatch
+from minecraftia.dive import (
+    DEFAULT_DIVE_LIMITS,
+    REACHED,
+    DiveMonitor,
+    ascent_refusal,
+    body_columns,
+    plan_dive,
+    swept_refusal,
+)
+from minecraftia.screen_input import InputRefused, resolve_binding
+from minecraftia.swim import ARRIVED, HEAD_OUT, SwimRefused, center, column_of, flat
+from minecraftia.water_config import DEFAULT_WATER
+
+SNEAK = frozenset({"sneak"})
+# Interruptions de la descente qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : la remontée reste due.
+RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
+# ``key.sneak`` est souvent Maj : juste relâchée, Windows peut la dire encore tenue et refuser la remontée. À qualifier.
+RELEASE_TRIES, RELEASE_WAIT = 10, 0.05
+
+
+class ScreenDiver(ScreenSwimmer):
+    """Une demande de plongée. ``water`` : ``WaterSettings`` de la session (``max_dive_seconds``)."""
+
+    def __init__(self, *args, water=DEFAULT_WATER, dive_limits=DEFAULT_DIVE_LIMITS, **options):
+        super().__init__(*args, **options)
+        self.water, self.dive_limits = water, dive_limits
+        self.dive_seconds = self.deepest = None
+
+    def report(self):
+        """Compte rendu de la nage, plus la durée d'immersion et la hauteur la plus basse lues."""
+        return {**super().report(),
+                "dive_seconds": None if self.dive_seconds is None else round(self.dive_seconds, 1),
+                "deepest": None if self.deepest is None else round(self.deepest, 2)}
+
+    def dive(self, to, hint=None):
+        """Descend dans la case ``to`` puis ressort la tête. ``dived`` seulement si les deux sont lus, dans la durée."""
+        limits, column = self.dive_limits, (to[0], to[2])
+        self._begin(hint)
+        plan = plan_dive(self.terrain, self.fluids, to, self.level, self.water.max_dive_seconds, limits, self.limits)
+        self._check_before(to, column)
+        for _ in range(limits.swim_tries):
+            if not self._away(column):
+                break
+            reason = self._go(column, set())
+            if reason != ARRIVED:
+                return self._done("stopped", reason)
+        reason = self._ready(plan)
+        if reason is not None:
+            return self._done("stopped", reason)
+        air, why = self._descend(plan)
+        surfaced = self._surface(self.limits.settle)
+        if surfaced == HEAD_OUT:
+            self.dive_seconds = self.final.at - air.out_at
+        if why == REACHED and surfaced != HEAD_OUT:
+            why = surfaced
+        elif why == REACHED and self.dive_seconds > plan.max_seconds:
+            why = "dive_overrun"
+        return self._done("dived" if why == REACHED else "stopped", why)
+
+    def _away(self, column):
+        return math.dist(flat(self.last.position), center(column)) > self.dive_limits.center_tolerance
+
+    def _check_before(self, to, column):
+        """Derniers refus avant toute entrée : zone, touche de descente, ligne de nage jusqu'à la colonne."""
+        x, z = center(column)
+        if not self.zone_ok((x, to[1] + 0.5, z)):
+            raise SwimRefused("out_of_zone", "la case visée sort de la zone autorisée.")
+        mode = self.profile.sneak_toggle
+        if not mode.ok:
+            raise SwimRefused("sneak_mode_unknown", "réglage « S'accroupir » (maintenir ou basculer) non lu.")
+        if mode.value:
+            raise SwimRefused("sneak_toggled", "« S'accroupir » bascule : relâcher la touche ne ferait pas remonter.")
+        if resolve_binding(self.profile, "key.sneak") == resolve_binding(self.profile, "key.jump"):
+            raise SwimRefused("sneak_is_jump", "une même touche descend et remonte.")
+        if self._away(column):
+            code = self._refusal(column, started=False)
+            if code is not None:
+                raise SwimRefused(code, "la nage jusqu'au-dessus de la case est refusée.")
+
+    def _ready(self, plan):
+        """Tête prouvée sortie, dérive connue, remontée libre depuis la place réelle du joueur, santé et air lus :
+        ``None``, ou le motif qui interdit de descendre."""
+        reason = self._prepare(lambda position, drift: self.last.yaw, measure=self.drift is None)
+        if reason is not None:
+            self.float_up()
+            return reason
+        surfaced = self.float_up()
+        if surfaced != HEAD_OUT:
+            return surfaced
+        start, low = self.final, plan.to[1]
+        here = body_columns(start.position)
+        if (column_of(start.position) != plan.column
+                or ascent_refusal(self.terrain, self.fluids, here, low, self.level) is not None):
+            return "off_column"
+        if swept_refusal(self.terrain, self.fluids, start.position, self.drift, plan.seconds, low, self.level):
+            return "drift"
+        if start.health is None:
+            return "health_unknown"
+        if start.air is None:
+            return "air_unknown"
+        return "low_air" if start.air <= self.limits.low_air else None
+
+    def _descend(self, plan):
+        """Descente surveillée, ``key.sneak`` seule ; ``(AirWatch, motif de la fin)``, touches relâchées."""
+        start, state = self.final, {"why": None}
+        air = AirWatch(start.at)  # preuve de tête sortie dont part le compte de l'immersion
+        self.safety = self._watch()  # sans surface à tenir : la tête doit passer sous l'eau
+        self.safety.health = start.health
+
+        def clear(position, low):
+            return ascent_refusal(self.terrain, self.fluids, body_columns(position), low, self.level)
+
+        monitor = DiveMonitor(plan, self.safety, air, clear, self.dive_limits, self.limits)
+        self.head_out = self.final = None
+
+        def step(reading, now):
+            if reading.usable:
+                y = reading.position[1]
+                self.deepest = y if self.deepest is None else min(self.deepest, y)
+            state["why"] = monitor.step(reading, now)
+            return SNEAK if state["why"] is None else None
+
+        try:
+            self._hold(("sneak",), step, plan.max_seconds + 1.0, "dive_to")
+        except InputRefused:
+            cause = self.reason
+            if cause in RISE_AFTER:
+                self._surface()
+                self.status, self.reason = "interrupted", cause
+            raise
+        return air, state["why"]
+
+    def _surface(self, settle=0.0):
+        """``float_up``, repris tant que la touche de descente relâchée se lit encore tenue."""
+        for left in range(RELEASE_TRIES, -1, -1):
+            try:
+                return self.float_up(settle)
+            except InputRefused as error:
+                if error.code != "modifiers_held" or not left:
+                    raise
+                self.inputs.sleep(RELEASE_WAIT)
+
+
+def run_dive(control, action, before):
+    """Exécute ``dive_to`` par le même circuit que la nage (``run_swim``) : refus, compte rendu et preuve communs."""
+    to = tuple(math.floor(value) for value in action.target)
+    run_swim(control, action, before, make=partial(ScreenDiver, water=control.water_settings),
+             request=lambda diver: diver.dive(to, before.reading.position))
+
+
+__all__ = ["ScreenDiver", "run_dive"]

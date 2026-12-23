@@ -45,6 +45,7 @@ from uuid import uuid4
 
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
+from runtime.screen_dive import run_dive
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
@@ -200,6 +201,7 @@ from minecraftia.survival import (
 )
 from minecraftia.swim import DEFAULT_SWIM_LIMITS
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
+from minecraftia.water_config import DEFAULT_WATER
 from minecraftia.water_map import FluidMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
@@ -1190,6 +1192,7 @@ class ScreenControl:
         # donnée par ``Engine``, dernier compte rendu et sa position de preuve. ``swim_reader`` : lecteur de test.
         self.fluids, self.entry_banks, self.zone = FluidMap(), (), None
         self.swim_limits, self.swim_reader = DEFAULT_SWIM_LIMITS, None
+        self.water_settings = DEFAULT_WATER  # clé ``water`` de la session (A3 : durée maximale d'une plongée)
         self.last_swim = self.swim_final = None
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
@@ -1536,7 +1539,7 @@ class ScreenControl:
             return
         if getattr(action, "label", None) in SWIM_CAPABILITIES:
             self._internal_request(action)
-            run_swim(self, action, before)
+            (run_dive if action.label == "dive_to" else run_swim)(self, action, before)
             return
         if getattr(action, "label", None) in PILLAR_CAPABILITIES:
             self._internal_request(action)

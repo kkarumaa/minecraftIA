@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `9e6e3ff`.
+- **Objectif de la session** — Capacité interne `dive_to` et règle de l'air douteux (EAU-05, EAU-06, EAU-07).
+- **Réalisé** — `dive.py` et `air_watch.py` (décisions pures), `runtime/screen_dive.py` (exécution, sur `ScreenSwimmer`), raccordement de `engine.py`, `screen_control.py`, `screen_swim.py` et `mc.py` (clé `water`) ; `ClientProfile.sneak_toggle` lu dans `options.txt`. `screen_vitals.py` inchangé. Tests `test_dive.py`, `test_air_watch.py`, `test_screen_dive.py`, simulateur `dive_sim.py`. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#a3--ce-qui-est-livré).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Partiel : simulation seulement, aucun essai en jeu.
+- **Décisions** — Plongée verticale : la remontée connue est la colonne d'eau au-dessus de la case. Sous l'eau, une seule lecture sans position ou sans air fait remonter. Une erreur imprévue pendant la descente est suivie d'une remontée ; l'arrêt d'urgence et le focus perdu, jamais. Refus si « S'accroupir » bascule ou si ce réglage n'est pas lu.
+- **Non terminé / blocages** — A4 à A7. Toutes les constantes de plongée sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : vitesses de descente et de remontée, lecture de F3 et des bulles sous l'eau, Maj encore lue tenue juste après son relâchement.
+
 ## 2026-12-23 — Échec intermittent de la suite sur un candidat d'A2, cause non trouvée
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, sur `80a6a84`.

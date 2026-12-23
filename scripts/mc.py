@@ -189,7 +189,7 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
         control.placing = placing
     # Survie (docs/monde-survie.md S5, S8) : permission ``fighting`` (absente : ``attack_entity`` non offert) et seuils
     # ``survival`` des sous-missions (défauts si la clé manque), repris par ``Engine`` à sa création.
-    from minecraftia.state import load_fighting, load_survival
+    from minecraftia.state import load_fighting, load_survival, load_water
 
     fighting = load_fighting(args.config)
     if fighting is not None:
@@ -202,6 +202,7 @@ def prepare_screen_control(args, *, desktop=None, build=None, make_layout=None, 
         control.internal = frozenset(INTERNAL_QUALIFIED)
         control.recipe_book = lambda: session_recipe_book(args.config, control)
         control.survival_limits = survival
+        control.water_settings = load_water(args.config)  # clé facultative ``water`` : durée maximale d'une plongée
     return control, config, hwnd, reports
 
 

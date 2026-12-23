@@ -54,7 +54,8 @@ from minecraftia.swim import (
 from minecraftia.terrain import SOLID, STANDING_EYE
 from minecraftia.water_map import SIDES, USABLE, FluidMap, near_lava, surface
 
-SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water", "stay_afloat")
+# ``dive_to`` (A3) suit le même circuit ; son exécution est dans ``runtime.screen_dive``.
+SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water", "stay_afloat", "dive_to")
 JUMP, FORWARD, SWIM = frozenset({"jump"}), frozenset({"forward"}), frozenset({"jump", "forward"})
 # À la surface, seuls ces motifs abrègent le maintien : relâcher le saut n'aiderait ni l'air, ni la santé à remonter.
 AFLOAT_STOPS = SAFETY - {"low_air", "air_unknown", "low_health", "health_unknown"}
@@ -560,9 +561,10 @@ def feed_fluids(control, f3, at):
         pass
 
 
-def run_swim(control, action, before):
+def run_swim(control, action, before, *, make=ScreenSwimmer, request=None):
     """Exécute ``swim_segment``, ``enter_water`` ou ``leave_water``. ``control.last_swim`` garde le compte rendu, même
-    après une interruption. Refus sans entrée : ``InputRefused``."""
+    après une interruption. Refus sans entrée : ``InputRefused``. ``make`` et ``request(nageur)`` : autre demande menée
+    par le même circuit (``screen_dive``)."""
     control.last_swim = control.swim_final = None
     if control.zone is None:
         raise InputRefused("zone_unknown", "zone_unknown : la zone de la session n'est pas connue du backend.")
@@ -586,14 +588,16 @@ def run_swim(control, action, before):
 
     survival = control.__dict__.get("survival_limits")
     limits = control.swim_limits
-    swimmer = ScreenSwimmer(
+    swimmer = make(
         control.inputs, reader, control.observer.profile, control.terrain, control.fluids,
         zone_ok=lambda position: control.zone.contains(position, limits.zone_margin),
         gain=lambda: control.calibration().yaw.degrees_per_count, look_limits=control._look_limits(), face=face,
         entries=control.entry_banks, limits=limits,
         min_health=(survival if isinstance(survival, SurvivalLimits) else DEFAULT_SURVIVAL).min_health)
     try:
-        if action.label == "leave_water":
+        if request is not None:
+            request(swimmer)
+        elif action.label == "leave_water":
             swimmer.leave(before.reading.position, action.quantity)
         elif action.label == "stay_afloat":
             swimmer.stay(action.quantity, before.reading.position)

@@ -59,6 +59,7 @@ class ClientProfile:
     invert_y: Field[bool] = NOT_READ
     fov: Field[float] = NOT_READ
     reduced_debug_info: Field[bool] = NOT_READ  # réglage joueur ; l'indicateur serveur n'est visible que par F3
+    sneak_toggle: Field[bool] = NOT_READ  # « S'accroupir » : vrai si la touche bascule, faux si elle se maintient
 
     @property
     def reasons(self):
@@ -354,7 +355,8 @@ def build_client_profile(reading, resolution, *, version=None, loader=None, key_
         pause_on_lost_focus=_read(reading, "pauseOnLostFocus", _to_bool),
         mouse_sensitivity=_read(reading, "mouseSensitivity", _to_sensitivity),
         invert_y=_read(reading, "invertYMouse", _to_bool), fov=_read(reading, "fov", _to_fov),
-        reduced_debug_info=_read(reading, "reducedDebugInfo", _to_bool))
+        reduced_debug_info=_read(reading, "reducedDebugInfo", _to_bool),
+        sneak_toggle=_read(reading, "toggleCrouch", _to_bool))
 
 
 def _given(value, name):
