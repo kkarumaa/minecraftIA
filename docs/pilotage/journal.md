@@ -59,6 +59,18 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Aucun but ne fait encore monter un animal, ni ne l'attire vers le bateau.
 - **Passation** — À mesurer d'abord en jeu : ce que F3 désigne en visant un animal assis dans un bateau, puis l'effet de la laisse sur lui.
 
+## 2026-12-23 — Eau et bateaux, tâche D1 : effets, potions, équipement aquatique
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
+- **Objectif de la session** — Lire à l'écran les effets utiles et leur durée, boire une potion possédée si besoin, tenir compte des enchantements lus, porter la limite de plongée à la durée de l'effet (SUB-01, SUB-02).
+- **Réalisé** — `effects.py`, `potions.py`, `runtime/screen_effects.py`, `runtime/screen_potion.py` ; raccordements dans `dive.py`, `air_watch.py`, `runtime/screen_dive.py`, `engine.py`, `screen_control.py`. `screen_vitals.py` inchangé. Tests : `test_effects.py`, `test_dive_breath.py`, `test_screen_potion.py`, images `effect_fixtures.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d1--effets-et-potions).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Premier candidat repris** — `1bbeb216` avait échoué : aucun lecteur de durée. Il est écrit ici.
+- **Deuxième candidat repris** — `6697d7d6` : 13 échecs. Défaut réel de la garde, pas du montage : `target_type` vaut `None` pour tout bloc qui n'est pas une station, et la garde le disait interactif. Viser de la pierre aurait donc toujours interdit de boire. L'identifiant vient maintenant de la lecture réduite.
+- **Décisions** — Une capacité `read_effects` s'ajoute à `drink_potion`, pour les effets que le joueur a déjà. L'effet ne réduit jamais la durée ordinaire de plongée. Profondeur inchangée : six blocs.
+- **Non terminé / blocages** — Aucun but n'appelle encore ces capacités. Toutes les constantes sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : couleur de la durée dans l'inventaire et lisibilité des icônes sous F3.
+
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 
 - **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).

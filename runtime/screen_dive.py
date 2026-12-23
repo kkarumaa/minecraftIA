@@ -14,6 +14,7 @@ de la nage sont inchangées ; la descente a les siennes.
 import math
 from functools import partial
 
+from runtime.screen_effects import breath_of
 from runtime.screen_swim import RISE_AFTER, ScreenSwimmer, run_swim
 
 from minecraftia.air_watch import AirWatch
@@ -32,14 +33,19 @@ from minecraftia.water_config import DEFAULT_WATER
 
 SNEAK = frozenset({"sneak"})
 OVERRUN = "dive_overrun"
+DESCENT_MAX = 50.0  # s : un maintien surveillé dure 60 s au plus ; l'avance minimale exigée finit bien avant
 
 
 class ScreenDiver(ScreenSwimmer):
-    """Une demande de plongée. ``water`` : ``WaterSettings`` de la session (``max_dive_seconds``)."""
+    """Une demande de plongée. ``water`` : ``WaterSettings`` de la session (``max_dive_seconds``). ``breath`` (D1) :
+    ``screen_effects.Breath``, respiration aquatique relue à chaque lecture. Prouvée, elle porte la durée admise à la
+    durée restante moins 10 s, jamais moins que la durée ordinaire ; perdue, la durée ordinaire reprend aussitôt."""
 
-    def __init__(self, *args, water=DEFAULT_WATER, dive_limits=DEFAULT_DIVE_LIMITS, **options):
+    def __init__(self, *args, water=DEFAULT_WATER, dive_limits=DEFAULT_DIVE_LIMITS, breath=None, **options):
         super().__init__(*args, **options)
-        self.water, self.dive_limits = water, dive_limits
+        self.water, self.dive_limits, self.breath, self.breathing = water, dive_limits, breath, False
+        if breath is not None:
+            self.reader = breath.reader(self.reader)
         self.dive_seconds = self.deepest = self.descent_end = self.overrun = None
 
     def report(self):
@@ -48,14 +54,14 @@ class ScreenDiver(ScreenSwimmer):
         basse lue pendant celle-ci."""
         return {**super().report(),
                 "dive_seconds": None if self.dive_seconds is None else round(self.dive_seconds, 2),
-                "dive_overrun": self.overrun, "descent_end": self.descent_end,
+                "dive_overrun": self.overrun, "descent_end": self.descent_end, "breathing": self.breathing,
                 "deepest": None if self.deepest is None else round(self.deepest, 2)}
 
     def dive(self, to, hint=None):
         """Descend dans la case ``to`` puis ressort la tête. ``dived`` seulement si les deux sont lus, dans la durée."""
         limits, column = self.dive_limits, (to[0], to[2])
         self._begin(hint)
-        plan = plan_dive(self.terrain, self.fluids, to, self.level, self.water.max_dive_seconds, limits, self.limits)
+        plan = plan_dive(self.terrain, self.fluids, to, self.level, self._admitted(self.clock()), limits, self.limits)
         self._check_before(to, column)
         for _ in range(limits.swim_tries):
             if not self._away(column):
@@ -67,23 +73,31 @@ class ScreenDiver(ScreenSwimmer):
         if reason is not None:
             return self._done("stopped", reason)
         began = self.final.at
-        deadline = began + plan.max_seconds
+        admitted = self._admitted(began)
+        if plan.seconds > admitted:  # effet perdu ou trop entamé pendant la nage jusqu'à la colonne
+            return self._done("stopped", "dive_too_long")
+        self.breathing = admitted > self.water.max_dive_seconds
         try:
-            why = self._descend(plan, deadline)
+            why = self._descend(plan, began + self.water.max_dive_seconds)
             surfaced = self._surface(self.limits.settle)
             if why == REACHED and surfaced != HEAD_OUT:
                 why = surfaced
             self._done("dived" if why == REACHED else "stopped", why)
         finally:
-            self._judge_time(began, deadline)
+            self._judge_time(began)
         return self
 
-    def _judge_time(self, began, deadline):
+    def _admitted(self, began):
+        """Durée admise, en secondes, d'une plongée commencée à ``began``, jugée sur la dernière lecture de l'effet."""
+        end = None if self.breath is None else self.breath.deadline(self.clock())
+        return self.water.max_dive_seconds if end is None else max(self.water.max_dive_seconds, end - began)
+
+    def _judge_time(self, began):
         """Compare la fin réelle à l'échéance. Dépassée : jamais ``dived``, motif ``dive_overrun``, que la tête soit
         ressortie ou non. Une interruption garde son propre motif : ``dive_overrun`` le dit alors à part."""
         proven = self.head_out is True and self.final is not None
         end = self.final.at if proven else self.clock()
-        self.dive_seconds, self.overrun = end - began, end > deadline
+        self.dive_seconds, self.overrun = end - began, end > began + self._admitted(began)
         if self.overrun and self.status != "interrupted":
             self.reason = OVERRUN
             if self.status == "dived":
@@ -142,7 +156,8 @@ class ScreenDiver(ScreenSwimmer):
         def clear(position, low):
             return ascent_refusal(self.terrain, self.fluids, body_columns(position), low, self.level)
 
-        monitor = DiveMonitor(plan, deadline, self.safety, air, clear, self.dive_limits, self.limits)
+        monitor = DiveMonitor(plan, deadline, self.safety, air, clear, self.dive_limits, self.limits,
+                              None if self.breath is None else self.breath.deadline)
         self.head_out = self.final = None
 
         def step(reading, now):
@@ -153,7 +168,7 @@ class ScreenDiver(ScreenSwimmer):
             return SNEAK if state["why"] is None else None
 
         try:
-            self._hold(("sneak",), step, plan.max_seconds + 1.0, "dive_to")
+            self._hold(("sneak",), step, min(plan.max_seconds, DESCENT_MAX) + 1.0, "dive_to")
         except InputRefused:
             self.descent_end = cause = self.reason
             if cause in RISE_AFTER:
@@ -188,7 +203,8 @@ class ScreenDiver(ScreenSwimmer):
 def run_dive(control, action, before):
     """Exécute ``dive_to`` par le même circuit que la nage (``run_swim``) : refus, compte rendu et preuve communs."""
     to = tuple(math.floor(value) for value in action.target)
-    run_swim(control, action, before, make=partial(ScreenDiver, water=control.water_settings),
+    run_swim(control, action, before,
+             make=partial(ScreenDiver, water=control.water_settings, breath=breath_of(control, before.session_id)),
              request=lambda diver: diver.dive(to, before.reading.position))
 
 
