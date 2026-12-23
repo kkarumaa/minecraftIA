@@ -158,6 +158,12 @@ INTERNAL_RULES = {
     "pillar_up": ("Sauter et poser sous soi le bloc tenu, pour monter d'un bloc.", {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}}),
     "pillar_down": ("Casser le bloc du pilier posé par la session sous le joueur, pour descendre d'un bloc.", {}),
+    # Nage de surface (docs/eau-et-bateaux.md, A2) : internes, jamais au catalogue. ``to`` : colonne ``[x, z]``.
+    "swim_segment": ("Nager droit, tête hors de l'eau, jusqu'au centre d'une colonne d'eau vue.", {
+        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
+    "enter_water": ("Entrer dans la case d'eau vue qui touche un côté de la case du joueur.", {
+        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
+    "leave_water": ("Sortir de l'eau par une berge connue, trois essais par berge.", {}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -175,7 +181,14 @@ INTERNAL_RULES = {
 }
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
-                      "attack_entity", "fight_entity", "pillar_up", "pillar_down")
+                      "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
+                      "leave_water")
+# Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
+# ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
+# horizontaux au plus entre deux lectures d'une demande (à qualifier).
+SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water"})
+SWIM_SUCCESS = frozenset({"arrived", "entered", "landed"})
+SWIM_SPAN = 24.0
 # Recul (lot C) : un coup reçu déplace le joueur. Combat : la stabilité de position n'est jamais exigée (vue de jeu,
 # même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs, à qualifier). Autres actions restées en attente à cause
 # d'un dégât (S6) : ``reconcile`` applique la même tolérance, puis la preuve propre du backend.
@@ -210,6 +223,17 @@ INTERNAL_EVIDENCE = {
     "pillar_down": ("Vue de jeu, bloc sous les pieds posé et prouvé par le pilier de cette session, bloc plein en "
                     "dessous.",
                     "Lecture distincte : pieds un bloc plus bas dans la même colonne."),
+    "swim_segment": ("Vue de jeu, joueur dans une eau vue, arrivée dans la zone à au plus WALK_SEGMENT_MAX blocs, ligne "
+                     "droite de cases d'eau de surface vues, sans bloc ni lave connus.",
+                     "Lecture distincte après l'arrêt des touches de déplacement : tête hors de l'eau, près du centre "
+                     "visé (champ « swim ») ; ni hauteur entière ni immobilité exigées. Autre issue connue : failed."),
+    "enter_water": ("Vue de jeu, pieds posés à une hauteur entière, case d'eau de surface vue contre un côté, à au plus "
+                    "un bloc sous les pieds ; santé et air lus au-dessus des seuils ; case du joueur utilisable comme "
+                    "berge de retour.",
+                    "Lecture distincte : joueur dans la case d'eau visée, tête hors de l'eau."),
+    "leave_water": ("Vue de jeu, joueur dans une eau vue ; berge sans aucun doute ou case d'entrée encore ouverte.",
+                    "Lecture distincte, touches relâchées : joueur posé à la hauteur de la berge. Sinon failed, motif "
+                    "exit_failed après les essais et les autres berges."),
     "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
@@ -462,6 +486,21 @@ def unidentified_message(item, blockers):
             f"comme {item} ; le stock et la destination de cet objet ne sont pas établis.")
 
 
+def with_swim(result, backend):
+    """Ajoute le champ additif ``swim`` (compte rendu de la nage, dont ``in_water``) à une réponse, même refusée ou
+    incertaine. Une issue connue qui n'est pas celle demandée (arrêt, ``exit_failed``) devient ``failed``, code
+    ``action_failed`` : rien n'est en attente et l'observation reste jointe."""
+    report = getattr(backend, "swim_report", None)
+    found = report() if callable(report) else None
+    if found is None:
+        return result
+    result = {**result, "swim": found}
+    if result.get("status") == "confirmed" and found.get("status") not in SWIM_SUCCESS:
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('status')} : {found.get('reason')} (dans l'eau : {found.get('in_water')})."}
+    return result
+
+
 def with_break(result, found):
     """Ajoute le champ additif ``break`` à une réponse de ``break_block``. Un bloc **intact prouvé**
     (``not_broken``) est un échec : statut ``failed`` (additif v1, 2026-12-18), code ``action_failed``, rendu d'abord à
@@ -530,6 +569,27 @@ def plan_walk_segment(config, reading, to):
             bed_distance(config, end) >= bed_distance(config, reading.position)):
         raise Uncertain("De nuit, seul un trajet qui rapproche du lit est permis.")
     return Action("walk_segment", target=end, seconds=0.0)
+
+
+def afloat(reading):
+    """``reading`` sans l'exigence d'immobilité, qu'un nageur ne remplit jamais ; une immobilité non lue reste
+    refusée par ``check_state``."""
+    return replace(reading, stationary=True) if type(reading.stationary) is bool else reading
+
+
+def plan_swim(config, reading, name, to=None):
+    """Préconditions visibles du moteur pour la nage ; ``target`` : centre de la colonne visée, à la hauteur lue. L'eau
+    vue, les berges, la santé et l'air relèvent du backend."""
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
+        raise Uncertain("La nage exige la vue de jeu avec position et angles lus.")
+    if to is None:
+        return Action(name, seconds=0.0)
+    end = walk_end(reading, to)
+    if math.hypot(end[0] - reading.position[0], end[2] - reading.position[2]) > WALK_SEGMENT_MAX:
+        raise Uncertain(f"Tronçon de nage de plus de {WALK_SEGMENT_MAX:g} blocs.")
+    if not config.zone.contains(end, WALK_ZONE_MARGIN):
+        raise Uncertain("L'arrivée de la nage sort de la zone autorisée (avec marge).")
+    return Action(name, target=end, seconds=0.0)
 
 
 def plan_pillar(config, reading, name, item=None):
@@ -688,9 +748,11 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
-    check_state(config, reading)
+    check_state(config, afloat(reading) if name in ("swim_segment", "leave_water") else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
+    if name in SWIM_ACTIONS:
+        return plan_swim(config, reading, name, args.get("to"))
     if name == "walk_segment":
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
@@ -861,6 +923,11 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
     if (before.size != after.size or new_meta.get("focused") is False
             or any(old_meta.get(k) != new_meta.get(k) for k in ("window", "pid", "hwnd"))):
         raise Uncertain("La fenêtre de jeu a changé ou perdu le focus.")
+    if action.label in SWIM_ACTIONS:  # le backend compare ensuite cette lecture à sa preuve (``effect_proven``)
+        check_state(config, afloat(new))
+        if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
+            raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la nage demandée.")
+        return
     check_state(config, new)
     if action.label in RECOIL_ACTIONS or recoil and action.label in RECOIL_RECONCILE:
         verify_recoil(before, after, action)
@@ -1007,6 +1074,9 @@ class Engine:
         self.survival = limits if isinstance(limits, SurvivalLimits) else None
         self.last_damage = None
         self.pending_damage = None  # baisse de santé de l'action en attente (S6) : réconciliation avec recul toléré
+        attach = getattr(backend, "attach_zone", None)
+        if callable(attach):  # la nage surveille la zone à chaque lecture, pendant l'exécution
+            attach(getattr(config, "zone", None))
 
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``
@@ -1046,7 +1116,7 @@ class Engine:
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
                     "reconcile": ("Relire la position ; jamais de renvoi." if name in (
-                        "walk_segment", "step_segment", "pillar_up", "pillar_down")
+                        "walk_segment", "step_segment", "pillar_up", "pillar_down", *SWIM_ACTIONS)
                                   else "Relire la position ; le balayage ne modifie rien, jamais de renvoi."
                                   if name == "scan_area"
                                   else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"
@@ -1337,6 +1407,8 @@ class Engine:
             inspected = getattr(self.backend, "inspect_report", None)
             if ran and ran[0].label == "inspect_block" and inspected is not None and (found := inspected()) is not None:
                 result = {**result, "inspect": found}  # champ additif : issue de la revérification (B7)
+            if ran and ran[0].label in SWIM_ACTIONS:
+                result = with_swim(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1379,7 +1451,7 @@ class Engine:
             if isinstance(detail, str) and detail and refused["code"] == "precondition":
                 # Ajout v1 (2026-12-18) : motif précis du refus (``no_support``, ``out_of_reach``…), ``code`` inchangé.
                 refused["detail_code"] = detail
-            return refused
+            return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
         result = {"status": outcome.status, "reason": str(outcome.error),
                   "code": "stopped" if isinstance(outcome.error, Stopped) else
                   "effect_unverified" if outcome.status == "uncertain" else
@@ -1417,6 +1489,8 @@ class Engine:
         report = getattr(self.backend, "break_report", None)
         if action.label == "break_block" and report is not None and (found := report()) is not None:
             result = with_break(result, found)  # champ additif : résultat du cassage réconcilié par relecture
+        if action.label in SWIM_ACTIONS:
+            result = with_swim(result, self.backend)
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)
             if action.label == label and survived is not None and (found := survived()) is not None:

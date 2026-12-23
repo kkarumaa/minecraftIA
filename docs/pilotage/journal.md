@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A2 : nage, entrée, sortie et courant
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e2f6dd4`.
+- **Objectif de la session** — Capacités internes `swim_segment`, `enter_water`, `leave_water`, surveillées et prouvées.
+- **Réalisé** — `swim.py` (décisions pures), `runtime/screen_swim.py` (exécution), raccordement de `engine.py` et `screen_control.py`, carte des fluides alimentée par `_scan_fluid` (`fluid_hits` inchangé) ; simulateur `tests/water_sim.py`, tests `test_swim.py` et `test_screen_swim.py`. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#gardes-et-tests).
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Une issue connue mais non réussie est `failed`, avec le champ `swim`. Après `exit_failed`, tête tenue hors de l'eau 20 s au plus. Les berges un bloc plus hautes restent admises, après celles au ras de l'eau.
+- **Non terminé / blocages** — A3 à A7. Toutes les constantes de nage sont à qualifier ; santé et air peuvent être masqués par F3 à grande échelle, la nage est alors refusée ou arrêtée.
+- **Passation** — À mesurer d'abord en jeu : vitesse, remontée, hauteur de berge franchie, lecture de l'air sous F3. A4 appellera ces capacités et devra enchaîner sans laisser le joueur couler.
+
 ## 2026-12-23 — Eau et bateaux, tâche A1 : carte de l'eau, berges et réglage
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `73819e9`.

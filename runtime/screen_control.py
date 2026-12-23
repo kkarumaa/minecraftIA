@@ -50,6 +50,7 @@ from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
 from runtime.screen_source import DesktopApi
 from runtime.screen_survey import survey
+from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 
@@ -197,7 +198,9 @@ from minecraftia.survival import (
     prove_eat,
     vitals_of,
 )
+from minecraftia.swim import DEFAULT_SWIM_LIMITS
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
+from minecraftia.water_map import FluidMap
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -248,7 +251,7 @@ OPERATOR_QUALIFIED = (*SESSION_QUALIFIED, "sleep")
 # simulation seulement, même permission.
 INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment", "step_segment", "select_hotbar",
                       "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
-                      "pillar_up", "pillar_down")
+                      "pillar_up", "pillar_down", *SWIM_CAPABILITIES)  # nage (A2) : simulation seulement
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -263,7 +266,7 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-                               "inspect_block", "pillar_up", "pillar_down"})
+                               "inspect_block", "pillar_up", "pillar_down", *SWIM_CAPABILITIES})
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -1183,6 +1186,11 @@ class ScreenControl:
         self.leaf_distances = {}  # feuille -> (``distance`` lue, instant) : ``runtime.screen_survey``
         self._surveyor = self._quick_reading = None
         self.fluid_hits = {}
+        # Nage (docs/eau-et-bateaux.md, A2) : fluides vus et cases d'entrée de la session (jamais enregistrés), zone
+        # donnée par ``Engine``, dernier compte rendu et sa position de preuve. ``swim_reader`` : lecteur de test.
+        self.fluids, self.entry_banks, self.zone = FluidMap(), (), None
+        self.swim_limits, self.swim_reader = DEFAULT_SWIM_LIMITS, None
+        self.last_swim = self.swim_final = None
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
@@ -1298,7 +1306,24 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
+                          else self._swim_offered() if name in SWIM_CAPABILITIES
                           else "look" in offered if name == "inspect_block" else "close" in offered))
+
+    def _swim_offered(self):
+        """Nage : vue de jeu prouvée par la dernière lecture et zone de la session connue. L'immobilité, qui retire la
+        marche, n'est pas exigée."""
+        read = self.observer.last_read
+        interface = None if read is None else read.observation.interface
+        return (self.zone is not None and interface is not None and interface.ok
+                and interface.value is Interface.WORLD)
+
+    def attach_zone(self, zone):
+        """Zone de la session, donnée par ``Engine`` : surveillée à chaque lecture pendant la nage."""
+        self.zone = zone
+
+    def swim_report(self):
+        """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
+        return self.last_swim
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -1508,6 +1533,10 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "scan_area":
             self._scan_area(action, before)
+            return
+        if getattr(action, "label", None) in SWIM_CAPABILITIES:
+            self._internal_request(action)
+            run_swim(self, action, before)
             return
         if getattr(action, "label", None) in PILLAR_CAPABILITIES:
             self._internal_request(action)
@@ -1813,7 +1842,7 @@ class ScreenControl:
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
-        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES + PILLAR_CAPABILITIES:
+        if name in WALK_CAPABILITIES + SCAN_CAPABILITIES + PILLAR_CAPABILITIES + SWIM_CAPABILITIES:
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -1934,6 +1963,9 @@ class ScreenControl:
             return
         if action.label in PILLAR_CAPABILITIES:
             pillar_proven(self, action, after)
+            return
+        if action.label in SWIM_CAPABILITIES:
+            swim_proven(self, action, after)
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -3470,6 +3502,7 @@ class ScreenControl:
         self.fluid_hits[tuple(cell)] = {"id": identifier, "scan": number}
         if len(state["fluids"]) < SCAN_HITS_KEPT:
             state["fluids"].append({"block": list(cell), "id": identifier})
+        feed_fluids(self, read.f3, time.time())
 
     def read_smelt_status(self):
         """Lecture seule demandée par ``Engine.query`` : ``smelt_status`` en dictionnaire."""
@@ -3478,6 +3511,7 @@ class ScreenControl:
     def before_reconcile(self):
         """Crochet de ``Engine.reconcile`` : relit sans aucun bouton l'effet du dernier clic de case resté sans preuve
         (pointeur garé d'abord), avant que le moteur relise les deux inventaires. Jamais de renvoi."""
+        reopen_swim(self)
         if self.stack_pending is not None:
             self.reconcile_stack()
         if self.batch_pending is not None:

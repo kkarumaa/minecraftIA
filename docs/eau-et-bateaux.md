@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : A1 écrite (carte des fluides, berges, réglage `water`) ; A2 à A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft. Les tests d’A1 sont des simulations. Aucun trajet existant ne change : la carte des fluides n’est encore appelée par aucune action.
+**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`) et A2 (nage, entrée, sortie, courant) écrites ; A3 à A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Aucun trajet existant ne change : aucun but n’appelle encore la nage.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Elle reste la règle tant qu’une case n’est pas **reconnue** comme eau.
 
@@ -43,9 +43,50 @@ Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est
 
 `{"water": {"max_dive_seconds": 8}}` : nombre de 1 à 10, 8 par défaut. Clé inconnue, booléen, autre type ou valeur hors bornes : configuration refusée avec le nom de la clé. Validée par `Config.load`, lue à part par `state.load_water`, hors de `asdict(config)`.
 
+## A2 : ce qui est livré
+
+Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen_swim.py`, déclaration et preuve dans `engine.py`. Les trois capacités sont **internes** : absentes du catalogue de la manageuse.
+
+| Capacité | Départ | Issue réussie |
+| --- | --- | --- |
+| `swim_segment {to: [x, z]}` | Dans une eau vue ; chaque case de la ligne est de l’eau de surface vue ; 12 blocs au plus | `arrived` : près du centre visé, tête hors de l’eau |
+| `enter_water {to: [x, z]}` | Pieds posés, case d’eau contre un côté, au plus un bloc plus bas ; santé et air lus | `entered` : dans la case, tête hors de l’eau |
+| `leave_water {}` | Dans une eau vue | `landed` : posé à la hauteur de la berge, touches relâchées |
+
+**Déroulement d’un tronçon.** Saut tenu jusqu’à la tête sortie, dérive mesurée sans touche de déplacement, regard tourné vers le cap compensé, nage, puis avance relâchée. Le saut reste tenu : la lecture de preuve, distincte, se fait tête hors de l’eau. Ni hauteur entière ni immobilité ne sont exigées.
+
+**À chaque lecture** : lisibilité et âge, zone, santé, air, tête, avance, écart à la ligne, cap ; la garde de la fenêtre et de l’arrêt d’urgence précède chaque lecture. Santé et air viennent d’une bande du bas de l’écran ; non lus pendant 1 s, ils arrêtent la nage.
+
+**Courant et obstacle.** L’écart à la ligne ou le cap perdu fait remesurer la dérive. Une avance insuffisante écarte la colonne devant le joueur et cherche un autre trajet par l’eau vue ; sinon le joueur rejoint l’eau de la berge connue la plus proche et la demande est rendue non réussie. Six tronçons au plus par trajet.
+
+**Sortie.** Trois essais par berge, trois berges au plus : d’abord celles sans aucun doute et les cases d’entrée, un bloc à monter comptant comme quatre cases de nage. Ensuite `exit_failed`, tête tenue hors de l’eau pendant 20 s au plus : au-delà, les touches sont relâchées avec l’action, et l’appelant doit agir.
+
+**Berge d’entrée.** La case où le joueur était posé, position lue juste avant d’entrer, est retenue pour la session (quatre au plus). Elle vaut berge de retour même en herbe, sauf si la carte la refuse depuis (bloc, danger, lave) ou si l’eau vue n’y mène plus.
+
+**Compte rendu.** Le champ additif `swim` porte `status`, `reason`, `in_water` (`null` si une coupure pendant l’entrée empêche de le savoir), `head_out`, tronçons, essais, dérive et berge. Une issue connue mais non réussie est `failed` (`action_failed`), sans rien en attente. Après un arrêt d’urgence ou une perte de focus, l’issue est incertaine et se réconcilie par une simple relecture.
+
+**Moteur.** L’immobilité n’est plus exigée pour ces trois capacités seulement. La zone est transmise au backend, qui la surveille à chaque lecture.
+
+### Gardes et tests
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Case non vue, lave, bloc connu | `swim.line_refusal` | `test_swim` : `PathTests` ; `test_screen_swim` : `SegmentTests` |
+| Lecture illisible ou vieille, zone, santé, air, tête sous l’eau | `swim.SafetyWatch.step` | `SafetyTests` ; `StopTests` |
+| Avance, écart, cap, durée | `swim.SwimMonitor.step` | `SwimTests`, `DriftTests` |
+| Dérive impossible à compenser | `swim.compensate` | `DriftTests` |
+| Remontée bornée | `swim.RiseMonitor`, `ScreenSwimmer.float_up` | `RiseTests` ; `StopTests` (joueur coulé au moment de l’arrêt) |
+| Joueur posé à la hauteur attendue | `swim.ExitMonitor.land`, `screen_swim.swim_proven` | `ExitTests` ; `EngineTests` |
+| Trois essais, autre berge, `exit_failed` | `ScreenSwimmer.leave` | `LeaveTests` |
+| Case d’entrée encore ouverte | `swim.entry_open` | `BankTests`, `EnterTests` |
+| Urgence, focus, exception : rien ne suit | `ScreenSwimmer._hold`, `_read` | `InterruptionTests` |
+| Coupure entre deux maintiens jamais prise pour un refus sans entrée | `ScreenSwimmer._hold` | `InterruptionTests` |
+
+`tests/water_sim.py` simule flottaison, coulée, courant, collisions, air et noyade sur horloge simulée. Ses constantes viennent du code vanilla **de mémoire** : il éprouve les règles, il ne mesure rien. Un bateau s’y ajoute par un corps dont le cap diffère du regard.
+
 ## Conception des tâches suivantes
 
-Les noms de modules d’A2 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
+Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
 
 | Tâche | Module pur proposé | Capacités internes | Règles principales |
 | --- | --- | --- | --- |
@@ -102,21 +143,23 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | Essais de sortie | 3 (cahier) | Taux de réussite par hauteur de berge | A2 |
 | Seuil d’air | 10 (cahier) | Durée de remontée depuis ce seuil | A3 |
 | Délai d’air douteux | 2 s (cahier) | Délai d’apparition des bulles | A3 |
-| Vitesses de nage et de bateau, glissades, dérive | non fixées | Mesures avant tout choix par durée | A2, A6 |
+| `SwimLimits` : vitesse 1,9 bloc/s, écart 0,6 bloc, remontée 4 s, maintien 20 s, tolérances | supposées, `swim.py` | Chacune en eau calme, puis avec courant | A2 |
+| Hauteur de surface d’une source | 8/9 de la case | Position lue en flottant | A2 |
+| Vitesse de bateau, glissades, comparaison des durées | non fixées | Mesures avant tout choix par durée | A2, A6 |
 
 ## Exigences, modules, tâches et tests
 
-Les tests d’A1 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
+Les tests d’A1 et d’A2 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
 
 | Exigence | Module | Tâche | Tests |
 | --- | --- | --- | --- |
 | EAU-01 carte de l’eau | `water_map.py` | A1 | `test_water_map.py` : `FluidStateTests`, `RayTests`, `RecordTests`, `DoubtTests`, `SimulatedPondTests` |
 | EAU-02 berges | `water_map.py` | A1 | `test_water_map.py` : `BankTests`, `ExitSearchTests`, `SimulatedPondTests` |
 | BUT-06 réglage `water` | `water_config.py`, `state.py` | A1 | `test_water_config.py` : `WaterConfigTests` |
-| EAU-03 tronçon de nage | `swim.py` | A2 | `test_swim.py` : case non vue refusée, tête sous l’eau, preuve après l’arrêt des touches |
-| EAU-04 entrée et sortie | `swim.py` | A2 | `test_swim.py` : 3 essais, autre berge, `exit_failed` |
-| EAU-07 arrêt dans l’eau | `swim.py`, `runtime/screen_swim.py` | A2 | `test_screen_swim.py` : remontée bornée, urgence et focus perdu sans touche tenue, `in_water` |
-| EAU-08 dérive | `swim.py` | A2 | `test_swim.py` : cap corrigé, autre trajet, berge proche |
+| EAU-03 tronçon de nage | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `PathTests`, `SwimTests`, `SafetyTests` ; `test_screen_swim.py` : `SegmentTests`, `WaterReaderTests`, `EngineTests` |
+| EAU-04 entrée et sortie | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `BankTests`, `ExitTests` ; `test_screen_swim.py` : `EnterTests`, `LeaveTests`, `EngineTests` |
+| EAU-07 arrêt dans l’eau | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `RiseTests` ; `test_screen_swim.py` : `StopTests`, `InterruptionTests` |
+| EAU-08 dérive | `swim.py`, `runtime/screen_swim.py` | A2 | `test_swim.py` : `DriftTests`, `PathTests` ; `test_screen_swim.py` : `CurrentTests` |
 | EAU-05 plongée | `dive.py` | A3 | `test_dive.py` : remontée inconnue refusée, budget aller et remontée, chaque cause de remontée |
 | EAU-06 air douteux | `air_watch.py` | A3 | `test_air_watch.py` : 20 lu avant et après 2 s d’immersion |
 | BUT-01 but `move_to` | `travel.py`, `goals.py` | A4 | `test_move_to_goal.py` : paramètres, refus d’un moyen imposé |
@@ -135,11 +178,15 @@ Les tests d’A1 existent. Ceux des autres tâches sont **prévus** (noms de fic
 | DOC-01, ACC-01 | documentation et recette | A7 | Définis en A7 |
 | REG-01, TST-01 | tout le chantier | A1 à A6 | Suite complète du projet à chaque tâche ; tests nouveaux dans des fichiers nouveaux |
 
-REG-01 et TST-01 sont cités par le plan d’A1 sans énoncé : ils sont lus ici comme « aucune régression » et « tests automatisés avec cas de refus ».
+REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec refus et gardes.
 
 ## Limites connues
 
-- **La ligne de fluide peut sortir de l’écran.** Mesure N0 : à l’échelle 4 en 1104 px de haut, les étiquettes de `grass_block` la repoussent sous le bas. Une berge en herbe peut donc rester `return_bank_unconfirmed`. C’est le premier point à mesurer en jeu ; s’il se confirme, A2 aura besoin d’une autre preuve, à décider avec le joueur.
+- **La ligne de fluide peut sortir de l’écran.** Mesure N0 : à l’échelle 4 en 1104 px de haut, les étiquettes de `grass_block` la repoussent sous le bas. Une berge en herbe peut donc rester `return_bank_unconfirmed`. C’est le premier point à mesurer en jeu. A2 y répond pour la seule case d’où le joueur est entré (berge d’entrée).
+- **Berge un bloc plus haute** : le nageur simulé ne s’y hisse pas. Elle reste admise, en dernier, jusqu’à une mesure en jeu.
+- **Santé et air sous F3** : à grande échelle, le texte de F3 peut masquer la barre d’air. La nage est alors refusée ou arrêtée, jamais supposée sûre.
+- **Entre deux actions, les touches sont relâchées** : le joueur coule lentement. Chaque demande commence donc par une remontée.
+- **Une seule carte de l’eau suffit à nager** : elle n’est alimentée que par le balayage `scan_area`, et une eau couverte ou modifiée depuis n’est pas revue avant le départ.
 - La forme exacte de la ligne et l’affichage de `minecraft:empty` viennent du code de 1.20.6, jamais d’un écran observé.
 - Une dalle ou une couche de neige ne fait jamais une berge : F3 n’en donne pas la hauteur.
 - Le courant n’est pas lu : la carte ne distingue pas une source d’une eau qui coule.
