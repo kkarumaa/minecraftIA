@@ -130,7 +130,7 @@ NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observati
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 # Valeurs de « kind » d'un but de sous-mission.
-GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to")
+GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to", "bucket")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -271,8 +271,13 @@ def parse_goal(goal, config):
     (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est jamais ouvert hors de la
     configuration."""
     if not isinstance(goal, dict) or goal.get("kind") not in GOAL_KINDS:
-        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks ou move_to.")
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks, move_to ou "
+                        "bucket.")
     kind = goal["kind"]
+    if kind == "bucket":  # seau (docs/eau-et-bateaux.md, C1) : import tardif, sans cycle
+        from .bucket_run import parse_bucket_goal
+
+        return parse_bucket_goal(goal, config)
     if kind == "move_to":  # trajet vers une case (docs/eau-et-bateaux.md, A4) : import tardif, sans cycle
         from .move_run import parse_move_goal
 
@@ -1929,6 +1934,10 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
 
             run = MoveRun(parsed, env, max_actions=max(max_actions, MAX_MOVE_ACTIONS), max_seconds=max_seconds,
                           poll=poll)
+        elif type(parsed).__name__ == "BucketGoal":  # seau (docs/eau-et-bateaux.md, C1)
+            from .bucket_run import BucketRun
+
+            run = BucketRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         else:
             run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
                           objective=objective, night=night)

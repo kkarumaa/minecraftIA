@@ -402,6 +402,56 @@ def plan_rapids(config, reading, name, to=None):
     return replace(planned, target=end)
 
 
+# Seau (docs/eau-et-bateaux.md, C1) : internes, jamais au catalogue. ``explicit`` : la manageuse a demandé elle-même de
+# verser de la lave. Issue connue mais non réussie : ``failed``, champ ``bucket``.
+BUCKET_FLUID = {"type": "string", "enum": ["water", "lava"]}
+BUCKET_RULES = {
+    "fill_bucket": ("Remplir le seau vide tenu à la source vue à une case.", {"at": BLOCK, "fluid": BUCKET_FLUID}),
+    "empty_bucket": ("Vider le seau tenu dans une case libre, contre un bloc plein.", {
+        "at": BLOCK, "fluid": BUCKET_FLUID, "explicit": {"type": "boolean", "optional": True}}),
+}
+BUCKET_SUCCESS = frozenset({"filled", "emptied"})
+BUCKET_ACTIONS = frozenset(BUCKET_RULES)
+INTERNAL_RULES.update(BUCKET_RULES)
+INTERNAL_EVIDENCE.update(dict.fromkeys(BUCKET_RULES, (
+    "Vue de jeu, joueur immobile, seau tenu et quantité lus, case dans la zone et à portée ; source relue juste avant, "
+    "ou case prouvée libre. Lave versée : demande explicite, loin du joueur, de son retrait et de tout ce qui brûle.",
+    "Une impulsion de key.use, puis une lecture distincte : objet tenu changé et source disparue ou apparue (champ "
+    "« bucket »). Ni l'un ni l'autre : failed. Un seul : incertain, puis failed à la relecture ; jamais de renvoi.")))
+GAME_VIEW_INTERNAL += tuple(BUCKET_RULES)
+
+
+def plan_bucket(config, reading, name, args):
+    """Préconditions du seau visibles du moteur ; ``item`` : fluide, ``kind`` ``explicit`` : lave demandée. Le reste
+    relève du backend."""
+    from .bucket import EVAPORATES, MESSAGES
+
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Le seau exige la vue de jeu avec position et angles lus.")
+    at, explicit = tuple(args["at"]), args.get("explicit") is True
+    if not config.zone.contains(block_center(at)):
+        raise Uncertain("La case du seau est hors de la zone autorisée.")
+    if name == "empty_bucket" and args["fluid"] == "water" and reading.dimension in EVAPORATES:
+        raise Uncertain("evaporates : " + MESSAGES["evaporates"])
+    if name == "empty_bucket" and args["fluid"] == "lava" and not explicit:
+        raise Uncertain("lava_not_requested : " + MESSAGES["lava_not_requested"])
+    return Action(name, target=at, item=args["fluid"], kind="explicit" if explicit else None, seconds=0.0)
+
+
+def with_bucket(result, backend):
+    """Ajoute le champ additif ``bucket`` ; une issue connue qui n'est pas celle demandée devient ``failed``, comme
+    ``with_swim``."""
+    report = getattr(backend, "bucket_report", None)
+    found = report() if callable(report) else None
+    if found is None:
+        return result
+    result = {**result, "bucket": found}
+    if result.get("status") == "confirmed" and found.get("status") not in BUCKET_SUCCESS:
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('status')} : {found.get('reason')} (seau tenu : {found.get('held')})."}
+    return result
+
+
 def station_kind(config, block):
     """``chest``, ``crafting_table`` ou ``furnace`` si ``block`` est déclaré dans la configuration, sinon ``None``."""
     block = None if block is None else tuple(block)
@@ -963,6 +1013,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_ACTIONS:
         return plan_boat(config, reading, name, args.get("at"), args.get("seconds"), args.get("to"))
+    if name in BUCKET_ACTIONS:
+        return plan_bucket(config, reading, name, args)
     if name == "walk_segment":
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
@@ -1143,6 +1195,11 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         check_state(config, afloat(new))
         if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'action du bateau.")
+        return
+    if action.label in BUCKET_ACTIONS:  # de même ; l'eau versée peut pousser le joueur
+        check_state(config, afloat(new))
+        if new.screen != "jeu" or math.dist(old.position, new.position) > RECOIL_MAX:
+            raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'usage du seau.")
         return
     if action.label in FIRE_ACTIONS:  # de même : le backend compare ensuite cette lecture à sa preuve
         check_state(config, afloat(new))
@@ -1686,6 +1743,8 @@ class Engine:
                 result = with_swim(result, self.backend)
             if ran and ran[0].label in BOAT_ACTIONS:
                 result = with_boat(result, self.backend)
+            if ran and ran[0].label in BUCKET_ACTIONS:
+                result = with_bucket(result, self.backend)
             if ran and ran[0].label in FIRE_ACTIONS:
                 result = with_fire(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
@@ -1733,6 +1792,8 @@ class Engine:
                 refused["detail_code"] = detail
             if ran[0].label in BOAT_ACTIONS:
                 return with_boat(refused, self.backend)
+            if ran[0].label in BUCKET_ACTIONS:
+                return with_bucket(refused, self.backend)
             if ran[0].label in FIRE_ACTIONS:
                 return with_fire(refused, self.backend)
             return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
@@ -1778,6 +1839,8 @@ class Engine:
             result = with_swim(result, self.backend)
         if action.label in BOAT_ACTIONS:
             result = with_boat(result, self.backend)
+        if action.label in BUCKET_ACTIONS:
+            result = with_bucket(result, self.backend)
         if action.label in FIRE_ACTIONS:
             result = with_fire(result, self.backend)
         self._restore_held()

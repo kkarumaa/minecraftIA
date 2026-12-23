@@ -727,3 +727,62 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 - Une dalle ou une couche de neige ne fait jamais une berge : F3 n’en donne pas la hauteur.
 - Le courant n’est pas lu : la carte ne distingue pas une source d’une eau qui coule.
 - Les fluides de mods restent inconnus.
+
+## C1 : seaux
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/bucket.py`, but dans `src/minecraftia/bucket_run.py`, exécution dans `runtime/screen_bucket.py` (sur le circuit de `ScreenBoater`). L’usage du seau dans les trajets relève de C2.
+
+**But.** `{"kind": "bucket", "action": "fill" | "empty", "fluid": "water" | "lava", "at": [x, y, z], "pour_lava"?: true}`. `at` est la case exacte de la source à prendre ou à verser : le but n’en choisit jamais une autre. `pour_lava` est exigé pour verser de la lave, et refusé ailleurs. Les capacités `fill_bucket {at, fluid}` et `empty_bucket {at, fluid, explicit?}` sont **internes**.
+
+**Déroulement.** Le but regarde les cases inconnues dont dépend la décision (`scan_area`), refuse si la case est interdite, s’approche par le calcul de trajet commun, tient le seau (`hold_item`), relit l’objet tenu, puis fait une seule demande. Avant l’unique impulsion de `key.use`, une lecture complète montre encore la source, ou la face d’appui et la case sans fluide.
+
+**Preuve.** Objet tenu changé **et** source disparue ou apparue, sur une même lecture. La règle tient dans une seule fonction, `bucket.judge`. F3 distingue une source (`minecraft:water`) d’une eau qui coule (`minecraft:flowing_water`) : c’est la source qui est jugée. Avec une pile de seaux vides, la quantité tenue baisse de un et un seau plein de plus apparaît dans une case libre de la barre rapide ; sans case libre lue, la demande est refusée.
+
+| Lectures après l’appui | Issue |
+| --- | --- |
+| Les deux preuves | `filled` ou `emptied` |
+| Ni l’une ni l’autre, prouvé des deux côtés | `failed`, `no_effect` |
+| Une seule, ou lecture manquante | incertain ; jamais renvoyé |
+
+Un effet incertain est relu sans aucune entrée. Des lectures concordantes, objet tenu lu, closent alors la demande en `failed` : `fluid_unchanged`, `held_unchanged` ou `effect_unknown`, avec l’objet tenu réellement lu. Rien ne reste en attente sans fin tant que l’écran se lit.
+
+**Lave versée.** `bucket.pour_zone` calcule au pire où elle peut couler : chute, puis 4 cases à plat (8 dans le Nether). Refus si une case de ce trajet ou de son bord est inconnue ou n’est pas un bloc plein ordinaire, si un bloc inflammable connu est à 3 cases, si le joueur est à 2 cases ou moins, ou si aucun chemin connu, à plat, ne l’en éloigne à 5 cases. En pratique, elle se verse dans un trou à trois blocs du joueur, pas sur un sol plat.
+
+### Gardes et tests de C1
+
+**S** = `tests/test_screen_bucket.py`, **G** = `tests/test_bucket_goal.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Les deux preuves ensemble | `bucket.py`, `judge` | S `JudgeTests.test_only_the_two_proofs_together_are_a_success`, `EffectTests.test_a_single_proof_is_uncertain_then_closed_by_readings_alone` |
+| Seau plein retrouvé hors de la pile | `bucket.py`, `held_effect` | S `FillTests.test_a_full_bucket_that_is_not_found_is_no_success` |
+| Pile ou barre non lue, aucune case libre | `bucket.py`, `held_refusal` | S `FillTests.test_refusals_press_nothing` (`held_unknown`, `hotbar_unread`, `no_free_slot`) |
+| Source vue, qui ne coule pas, ni renouvelée ni douteuse | `bucket.py`, `site_refusal` | S `FillTests.test_refusals_press_nothing`, `test_an_unknown_neighbour_is_named` ; G `test_a_lake_is_refused_before_any_input_and_no_other_source_is_chosen` |
+| Source relue juste avant l’appui, entité, bloc interactif, objet tenu | `bucket.py`, `sight_refusal` | S `FillTests.test_refusals_press_nothing` (un cas par motif) |
+| Case où verser libre, face d’appui prouvée | `bucket.py`, `sight_refusal` | S `EmptyTests.test_refusals_press_nothing` |
+| Eau dans le Nether | `bucket.py`, `site_refusal` ; `engine.py`, `plan_bucket` ; `bucket_run.py`, `BucketRun._start` | S `EmptyTests.test_water_is_never_poured_in_the_nether`, `EngineTests.test_the_engine_refuses_lava_without_a_request_the_nether_and_the_zone` ; G `test_water_in_the_nether_is_refused_before_any_input` |
+| Lave : demande explicite | `bucket_run.py`, `parse_bucket_goal` ; `engine.py`, `plan_bucket` ; `bucket.py`, `site_refusal` | G `ParseTests.test_everything_else_is_refused_with_its_reason` ; S `EngineTests` (même test), `LavaTests.test_only_on_an_explicit_request` |
+| Lave : près du joueur | `bucket.py`, `stand_refusal` | S `LavaTests.test_never_near_the_player` |
+| Lave : chemin de retrait | `bucket.py`, `retreat` | S `LavaTests.test_never_without_a_known_way_back` |
+| Lave : bloc inflammable connu | `bucket.py`, `site_refusal` | S `LavaTests.test_never_near_a_known_flammable_block` |
+| Lave : case ou bord inconnu, chute trop longue | `bucket.py`, `pour_zone` | S `LavaTests.test_never_beside_an_unknown_cell`, `ZoneTests` |
+| Marge d’une lave connue autour du joueur | `bucket.py`, `stand_refusal` | S `FillTests.test_refusals_press_nothing` (`lava_near`) |
+| Une seule impulsion ; lecture postérieure à l’appui | `screen_bucket.py`, `_prove` | S `BucketCase.ended`, `EffectTests.test_a_reading_older_than_the_press_proves_nothing` |
+| Urgence, focus, erreur : rien ne suit, puis relecture seule | `screen_bucket.py`, circuit de `ScreenBoater` | S `EffectTests.test_stop_focus_or_error_send_nothing_more_then_readings_settle`, `EngineTests.test_an_emergency_stop_is_settled_by_readings_alone` ; G `test_an_emergency_stop_or_a_lost_focus_is_followed_by_nothing` |
+| Seau rempli, eau toujours là : clos en `failed`, jamais renvoyé | `screen_bucket.py`, `_prove` | S `EngineTests.test_a_source_that_renews_is_closed_as_a_failure_and_never_pressed_again` ; G `test_an_uncertain_effect_is_read_again_and_never_sent_again` |
+| Lecture du moteur contraire à la preuve | `screen_bucket.py`, `bucket_proven` | S `EngineTests.test_a_reading_that_contradicts_the_proof_is_not_confirmed` |
+| Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_internal_only` |
+| Seau relu en main avant la demande | `bucket_run.py`, `BucketRun._grasp` | G `test_the_bucket_must_be_read_in_hand` |
+| Regards et places bornés | `bucket_run.py`, `BucketRun._reach`, `_pour` | G `test_a_cell_that_stays_unknown_is_a_refusal_that_names_it`, `test_a_view_that_fails_is_tried_from_a_few_other_places` |
+
+### Limites de C1
+
+- **Remplir dans un lac ou une rivière est refusé pour l’instant** (`renewing_source`). Deux sources voisines renouvellent la case en environ 0,25 s (valeur supposée, à qualifier) : la disparition de l’eau ne serait pas prouvable. Voisine inconnue : `renewal_unknown`, avec les cases à regarder. Assouplir la preuve revient au joueur.
+- Une source peut laisser place à une eau qui coule : la source est alors comptée disparue.
+- En créatif, l’objet tenu ne change pas : jamais une réussite.
+- La ligne de fluide doit être à l’écran au moment de l’appui. Contre un bloc aux nombreuses étiquettes (herbe), elle peut en sortir : `fluid_unread`.
+- Seuls des blocs `minecraft:` pleins servent d’appui. Une dimension de mod où l’eau s’évapore n’est pas reconnue d’avance.
+- Dans la carte, une lave ramassée reste de la lave tant qu’une lecture ne désigne pas sa case.
+- La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
+
+**À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.

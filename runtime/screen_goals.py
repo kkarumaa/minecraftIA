@@ -267,7 +267,7 @@ class ScreenGoalEnv:
         """Réconcilie le dernier pas incertain par une simple relecture, sans aucune entrée ni renvoi."""
         result = self.engine.reconcile() if self.reconciler is None else self.reconciler()
         return Outcome(result.get("status", "uncertain"), str(result.get("reason", "")), str(result.get("code", "")),
-                       {key: result[key] for key in ("swim", "boat") if isinstance(result.get(key), dict)})
+                       {key: result[key] for key in ("swim", "boat", "bucket") if isinstance(result.get(key), dict)})
 
     # -- bateau (docs/eau-et-bateaux.md, A6) ------------------------------------------------------------------
 
@@ -292,6 +292,15 @@ class ScreenGoalEnv:
         known = self.known_inventory()
         items += [cell[0] for cell in getattr(known, "slots", ()) if cell]
         return next((item for item in items if boat_kind(item) is not None), None)
+
+    def bucket_offered(self):
+        """Les deux capacités du seau, ``hold_item`` et ``scan_area`` sont exécutées par la session (but ``bucket``)."""
+        return (all(self.engine.permits(name, internal=True) for name in ("fill_bucket", "empty_bucket"))
+                and {"hold_item", "scan_area"} <= set(getattr(self.control, "internal", ())))
+
+    def bucket_held(self, observation):
+        """Objet tenu lu avec ``observation`` (``ScreenControl.held_item``), ou ``None``."""
+        return self.control.held_item(observation)
 
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
@@ -319,6 +328,8 @@ class ScreenGoalEnv:
             data["swim"] = result["swim"]
         if isinstance(result.get("boat"), dict):  # compte rendu du bateau, ``in_boat`` compris
             data["boat"] = result["boat"]
+        if isinstance(result.get("bucket"), dict):
+            data["bucket"] = result["bucket"]
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 

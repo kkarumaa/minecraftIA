@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche C1 : seaux, but `bucket`
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
+- **Objectif de la session** — Remplir ou vider un seau d'eau ou de lave à une case donnée, avec preuve (SEA-01).
+- **Réalisé** — `bucket.py` (décisions pures), `bucket_run.py` (but), `runtime/screen_bucket.py` (exécution). Raccordement de `goals.py`, `mcp.py`, `engine.py`, `screen_control.py`, `screen_goals.py` et `sub_missions.py` (nécessaire à `delegate`). Tests : `test_screen_bucket.py`, `test_bucket_goal.py`, simulateur `bucket_sim.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c1--seaux).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Le maître retient le refus `renewing_source` : une eau que deux sources voisines renouvellent n'est pas prise, car sa disparition ne serait pas prouvable ; assouplir la preuve revient au joueur. Un effet incertain que les lectures éclairent est clos en `failed`, jamais laissé en attente.
+- **Non terminé / blocages** — Toutes les constantes sont à qualifier. Usage du seau dans les trajets : C2.
+- **Défaut relevé, non corrigé** — `sub_missions.goal_performer` ne transmet pas le champ `boat` au but : par `delegate`, `Crossing` ne voit pas le compte rendu du bateau (A6).
+- **Passation** — À mesurer d'abord en jeu : l'identifiant affiché pour une source et une eau qui coule, le délai de renouvellement, la portée réelle d'une lave versée.
+
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `3f7afe8`.
