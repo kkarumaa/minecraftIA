@@ -131,6 +131,32 @@ class PocketTests(CaveScreenCase):
         self.explore(102)
         self.comes_back("air_unknown")
 
+    def test_a_flooded_pocket_read_full_after_a_long_immersion_stays_unknown(self):
+        """L'air lu passe d'un coup de 16 à 20, à la hauteur où la tête serait sortie : ce n'est pas une hausse."""
+        self.build(103, false=(103,))
+        full = []
+
+        def shown(air):
+            if self.world.position[0] > 103 and self.world.position[1] > LEVEL - 0.6:
+                full.append(self.clock())
+            return 20 if full else 16 if self.world.head_under else 20
+        self.world.shown_air = shown
+        self.explore(103)
+        self.comes_back("air_unknown")
+        self.assertTrue(full)
+
+    def test_a_refill_already_over_when_the_examination_starts_is_still_seen(self):
+        """Immersion courte : l'air est plein dès les premières lectures de la poche. La hausse depuis le dernier air lu
+        sous l'eau le prouve ; sans elle, un air plein après 2 s d'immersion resterait inconnu."""
+        self.build(102)
+
+        def shorten(world):
+            world.air_ticks = 280
+        self.when(lambda world: world.position[0] > 102.2, shorten)
+        self.explore(102)
+        self.surfaced("pocket", "proven", 102)
+        self.assertLess(self.current.report()["dive_seconds"], 4.0)
+
     def test_a_pocket_closed_by_a_block_is_not_surfaced(self):
         self.build(102, hidden={(102, LEVEL + 1, 100)})
         self.explore(102)

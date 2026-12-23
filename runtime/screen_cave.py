@@ -22,6 +22,7 @@ from runtime.screen_swim import JUMP, learn_afloat, run_swim
 from minecraftia.air_watch import FULL_AIR, AirWatch
 from minecraftia.cave import (
     DEFAULT_CAVE_LIMITS,
+    FALSE_POCKET,
     PROVEN,
     AirProof,
     Guide,
@@ -52,6 +53,7 @@ class ScreenCaver(ScreenRapids):
         self.cave_limits, self.learn = cave_limits, learn
         self.home = self.leg = self.turned_back = self.air = self.exit = None
         self.passed, self.barred, self.breathed = [], set(), False
+        self.proof = self.below = self.found = None  # poche visée : examen, dernier air lu avant, verdict
 
     def report(self):
         """Compte rendu de la nage, plus : poches prouvées, dernier air prouvé (``None`` si le retour a dû finir à une
@@ -117,6 +119,7 @@ class ScreenCaver(ScreenRapids):
             return why
         began = self.last.at
         self.air, self.barred = AirWatch(began), set()
+        self.proof = self.below = self.found = None
         try:
             why = self._submerged(partial(self._cross, leg), self._return)
             if why != PROVEN and self.breathed:
@@ -143,8 +146,20 @@ class ScreenCaver(ScreenRapids):
 
     def _immersion(self, reading, now):
         """Met à jour le compte de l'immersion ; rend la lecture, air douteux retiré. Seuls comptent la surface de l'air
-        de départ, et un air lu plein sous respiration aquatique prouvée : l'air du joueur est alors entier."""
+        de départ, un air lu plein sous respiration aquatique prouvée (l'air du joueur est alors entier), et la poche
+        visée, tête sortie, **après** une hausse de l'air lu : jamais la seule position dans une poche non prouvée."""
         breathing = self._breathing() is not None
+        self.found = None
+        if not breathing:
+            goal = self.leg.goal
+            if column_of(reading.position) == goal[::2] and head_out(reading.position, goal[1]):
+                if self.proof is None:
+                    self.proof = AirProof(reading.at, self.below)
+                self.found = self.proof.step(reading)
+                if self.proof.breathed:
+                    self.air.step(reading.at, True)
+            elif self.proof is None:
+                self.below = reading.air
         if self.leg.home[::2] == column_of(reading.position):
             self.air.step(reading.at, head_out(reading.position, self.leg.home[1]))
         if breathing and reading.air is not None and reading.air >= FULL_AIR:
@@ -164,6 +179,8 @@ class ScreenCaver(ScreenRapids):
         why = safety.step(judged, now)
         if why is None and judged.air is None:
             why = "air_unknown"
+        if why is None and self.found == FALSE_POCKET:
+            why = FALSE_POCKET
         if why is None and self._late(guide, reading.position, now):
             why = "dive_timeout"
         if why is None and way_refusal(self.terrain, self.fluids, guide.behind(reading.position)) is not None:
@@ -238,7 +255,7 @@ class ScreenCaver(ScreenRapids):
         """Saut tenu à la surface de ``water`` : ``proven`` une fois l'air prouvé et relu plein, sinon le motif.
         ``guide`` : trajet de l'aller, dont le retour reste gardé tant que le joueur n'est pas prouvé respirer."""
         limits, began = self.cave_limits, self.clock()
-        proof, safety = AirProof(began), self._under_watch(self.last)
+        safety, own = self._under_watch(self.last), AirProof(began) if guide is None else None
         state = {"why": None, "turns": 0, "turned": -math.inf, "under": None, "sight": self._breathing() is not None}
         self.breathed = False
 
@@ -246,8 +263,9 @@ class ScreenCaver(ScreenRapids):
             if not reading.usable:
                 return "unreadable"
             seen = reading if guide is None else self._immersion(reading, now)
+            breathes = guide is not None and self.proof is not None and self.proof.breathed
             why = safety.step(seen, now)
-            if why is not None and not (why == "low_air" and proof.breathed):
+            if why is not None and not (why == "low_air" and breathes):
                 return why
             if column_of(reading.position) != column_of(water) or not head_out(reading.position, water[1]):
                 state["under"] = reading.at if state["under"] is None else state["under"]
@@ -261,10 +279,10 @@ class ScreenCaver(ScreenRapids):
             if not sight:
                 if state["sight"]:  # effet perdu pendant l'examen : l'air plein lu avant ne prouve rien
                     return "air_unknown"
-                found = proof.step(reading)
+                found = self.found if own is None else own.step(reading)
                 if found is not None:
                     return found
-            if guide is not None and not proof.breathed and self._late(guide, reading.position, now):
+            if guide is not None and not breathes and self._late(guide, reading.position, now):
                 return "pocket_unproven"
             if now - began > limits.fill_seconds:
                 return "air_not_full"
@@ -275,7 +293,7 @@ class ScreenCaver(ScreenRapids):
             return JUMP if state["why"] is None else None
 
         self._released(partial(self._hold, ("jump",), step, limits.fill_seconds + 2.0, LABEL))
-        self.breathed = guide is not None and proof.breathed
+        self.breathed = guide is not None and self.proof is not None and self.proof.breathed
         if state["why"] == PROVEN:
             self.final, self.head_out = self.last, True
         return state["why"]

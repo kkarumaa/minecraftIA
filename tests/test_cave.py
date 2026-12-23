@@ -186,6 +186,14 @@ class AirProofTests(unittest.TestCase):
         self.assertEqual(self.feed((0.1, 20), (2.4, 20))[1][-1], PROVEN)
         self.assertEqual(self.feed((0.1, 20), (1.5, None), (2.4, 20))[1], [None] * 3)
 
+    def test_the_rise_is_judged_from_the_last_air_read_under_water(self):
+        for before, breathed in ((19, True), (18, True), (20, False), (16, False), (None, False)):
+            with self.subTest(before=before):
+                proof = AirProof(0.0, before)
+                self.assertIsNone(proof.step(SwimReading(0.1, (0, 0, 0), 0.0, 20, 20)))
+                self.assertEqual(proof.breathed, breathed)
+                self.assertEqual(proof.step(SwimReading(0.3, (0, 0, 0), 0.0, 20, 20)), PROVEN if breathed else None)
+
     def test_the_bubbles_gone_at_zero_air_are_not_a_rise(self):
         proof, seen = self.feed((0.1, 1), (0.8, 20), (1.0, 20))
         self.assertEqual((seen, proof.breathed), ([None] * 3, False))

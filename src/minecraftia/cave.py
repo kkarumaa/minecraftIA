@@ -326,15 +326,20 @@ class AirProof:
     """Air prouvé par l'air **lu**, tête sortie d'après la position. Sous l'eau et sans effet, l'air baisse : il ne
     remonte jamais et ne reste pas plein. ``step`` rend ``proven`` (air plein), ``false_pocket`` ou ``None``.
     ``breathed`` : une hausse a été lue, le joueur respire. Sous respiration aquatique, l'air ne prouve rien :
-    l'appelant relit alors l'eau de la poche."""
+    l'appelant relit alors l'eau de la poche.
 
+    ``before`` : dernier air lu tête encore sous l'eau. La hausse se juge depuis lui : après une courte immersion, l'air
+    peut être déjà plein quand l'examen commence, et la hausse aurait été manquée. Un saut de plus de ``STEP`` points
+    entre deux lectures n'est pas une hausse : l'air ne revient que peu à peu."""
+
+    STEP = 2  # points : une bulle entière, à qualifier
     LAG = 0.3  # s : baisse encore due à l'immersion
-    FLOOR = 4  # points : à 0, le jeu ne dessine plus de bulle et l'écran se lit plein ; ce saut n'est pas une hausse
+    FLOOR = 4  # points : à 0, le jeu ne dessine plus de bulle et l'écran se lit plein
     STEADY = DOUBT_SECONDS + 0.2  # s d'air plein qui excluent une immersion
     AGREE = 0.1  # s d'air plein concordant après une hausse
 
-    def __init__(self, started_at):
-        self.started_at, self.last, self.full_since, self.breathed = started_at, None, None, False
+    def __init__(self, started_at, before=None):
+        self.started_at, self.last, self.full_since, self.breathed = started_at, before, None, False
 
     def step(self, reading):
         air, before = reading.air, self.last
@@ -347,7 +352,7 @@ class AirProof:
             if reading.at - self.started_at > self.LAG:
                 self.breathed = False
                 return FALSE_POCKET
-        if before is not None and air > before >= self.FLOOR:
+        if before is not None and before >= self.FLOOR and before < air <= before + self.STEP:
             self.breathed = True
         if air < FULL_AIR:
             self.full_since = None

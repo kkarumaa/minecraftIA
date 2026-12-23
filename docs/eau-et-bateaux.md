@@ -1290,7 +1290,7 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 | `return_closed` | Chemin de retour connu fermé |
 | `false_pocket`, `pocket_unproven`, `not_surfaced` | Poche démentie ou non prouvée |
 
-**Poche prouvée par lecture.** La position ne suffit pas : dans une poche noyée, le joueur monte aussi haut. L’air lu doit y **remonter** jusqu’à 20, ou rester à 20 pendant 2,2 s. Une baisse dément la poche. Dès qu’une hausse est lue, le joueur respire : si l’air ne redevient pas plein en 10 s, il reste là (`air_not_full`) au lieu de repartir l’air entamé.
+**Poche prouvée par lecture.** La position ne suffit pas : dans une poche noyée, le joueur monte aussi haut. L’air lu doit y **remonter** jusqu’à 20. La hausse se juge depuis le dernier air lu sous l’eau, car après une courte immersion l’air peut être plein dès les premières lectures. Un saut de plus de 2 points entre deux lectures n’est pas une hausse. Dès la hausse lue, tête sortie à la poche, le compte de l’immersion repart. Sans hausse, un air lu plein après 2 s d’immersion reste inconnu : demi-tour. À la surface de départ, sans immersion à comparer, l’air doit rester à 20 pendant 2,2 s. Une baisse dément la poche. Dès qu’une hausse est lue, le joueur respire : si l’air ne redevient pas plein en 10 s, il reste là (`air_not_full`) au lieu de repartir l’air entamé.
 
 **Retour.** Le chemin de l’aller à l’envers. S’il est fermé, ou si l’avance y manque : un autre chemin connu vers le même air, puis la poche visée ou un autre air connu. Quatre essais au plus. Fini ailleurs qu’au départ : `exit` donne la surface atteinte et `air` vaut `null`, car cet air n’est pas prouvé. Aucune autre garde que la fenêtre, l’arrêt d’urgence et ces bornes ne l’interrompt.
 
