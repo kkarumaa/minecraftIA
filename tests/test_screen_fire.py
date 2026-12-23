@@ -4,6 +4,7 @@
 import sys
 import unittest
 import unittest.mock
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +21,7 @@ from lava_sim import LavaWorld
 from minecraftia.engine import RULES, Engine
 from minecraftia.lava import FireMemory
 from minecraftia.navigation import Action
-from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
+from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
 from minecraftia.swim import SwimRefused
 from minecraftia.water_map import WATER
 from test_screen_swim import CONFIG, WaterObserver
@@ -152,6 +153,50 @@ class KnownFailureTests(FireCase):
         self.refused("unreadable")
 
 
+class MarginGroundTests(FireCase):
+    """Dans la lave sans sol sûr connu : sortir quand même, sur le sol connu le plus proche, avec un motif distinct."""
+
+    def keep_ground(self, columns):
+        for cell in [cell for cell in self.terrain.cells if (cell[0], cell[2]) not in LAVA_POOL | POND | columns]:
+            del self.terrain.cells[cell]
+
+    def test_the_player_leaves_the_lava_for_margin_ground_and_says_so(self):
+        self.build(yaw=-90.0)
+        self.keep_ground({(104, 100)})
+        self.current.escape()
+        report = self.ends("burning", "margin_ground")
+        self.assertEqual((report["in_lava"], report["on_margin_ground"], report["on_safe_ground"],
+                          report["extinguished"]), (False, True, False, False))
+        self.assertFalse(self.world.in_lava)
+        self.assertTrue(self.world.on_ground)
+        self.assertGreater(self.world.health, 0)
+
+    def test_from_margin_ground_the_player_goes_on_to_the_known_water(self):
+        self.build(yaw=-90.0)
+        self.keep_ground({(x, 100) for x in range(104, 107)} | {(107, z) for z in (99, 100, 101)})
+        for x in range(104, 107):
+            for z in (99, 101):
+                self.fluids.observe((x, 64, z), LAVA_ID, 2.0)  # aucun sol n'est hors de la marge
+        self.current.escape()
+        self.ends("extinguished", "in_known_water")
+        self.assertFalse(self.world.burning)
+
+    def test_safe_ground_is_preferred_to_a_nearer_margin_ground(self):
+        self.build()
+        self.forget_water()
+        self.current.escape()
+        self.assertTrue(self.ends("burning", "no_known_water")["on_safe_ground"])
+        self.assertGreaterEqual(self.world.position[0], 105)
+
+    def test_burning_out_of_the_lava_margin_ground_is_no_goal(self):
+        self.build((104.5, 65.0, 100.5))
+        self.keep_ground({(104, z) for z in (99, 100, 101)})
+        self.memory.note("lava", self.clock())
+        with self.assertRaises(SwimRefused) as caught:
+            self.current.escape()
+        self.assertEqual((caught.exception.code, self.keys), ("no_safe_ground", []))
+
+
 class StopTests(FireCase):
     """Arrêts en route : tout est relâché, plus rien n'est pressé."""
 
@@ -173,6 +218,25 @@ class StopTests(FireCase):
 
     def test_a_dead_player(self):
         self.stop(lambda world: "forward" in world.keys, lambda world: setattr(world, "health", 0), "dead")
+
+    def test_in_the_water_the_rise_starts_before_the_fire_is_proven_out(self):
+        self.build()
+        self.when(lambda world: world.in_water, lambda world: None)
+        self.current.escape()
+        self.ends("extinguished", "in_known_water")
+        at, name, _ = self.pressed_after(self.changed)[0]
+        self.assertEqual(name, "jump")
+        self.assertLess(at - self.changed, 0.2)
+
+    def test_a_head_that_never_comes_out_is_not_a_success(self):
+        def drag(world):
+            def hold_down(sim):
+                sim.position[1] = min(sim.position[1], 62.0)
+            world.on_tick = hold_down
+        self.build()
+        self.when(lambda world: world.in_water, drag)
+        self.current.escape()
+        self.assertFalse(self.ends("stopped", "not_surfaced")["head_out"])
 
     def walled(self, columns):
         """Murs présents mais absents des cartes ; santé sans fin, pour juger la seule durée."""
@@ -197,10 +261,11 @@ class StopTests(FireCase):
 
 
 class InterruptionTests(FireCase):
-    """Arrêt d'urgence, focus perdu, exception : relâchement immédiat, aucune entrée ensuite."""
+    """Arrêt d'urgence, focus perdu, exception : relâchement immédiat, aucune entrée ensuite, à chaque étape."""
 
     MOMENTS = {"in_lava": lambda world: "forward" in world.keys and world.in_lava,
-               "on_ground": lambda world: "forward" in world.keys and world.position[0] > 106,
+               "on_ground": lambda world: "forward" in world.keys and 106 < world.position[0] < 107,
+               "entering": lambda world: "forward" in world.keys and world.column() in POND,
                "in_water": lambda world: "jump" in world.keys and world.in_water}
 
     def cut(self, moment, effect, code, yaw=0.0):
@@ -214,23 +279,48 @@ class InterruptionTests(FireCase):
         self.assertLess(self.clock() - self.changed, 0.1)
         return report
 
-    def test_an_emergency_stop(self):
-        for moment in self.MOMENTS:
-            with self.subTest(moment):
-                self.cut(moment, lambda: setattr(self.desktop, "stop_at", self.clock()), "stopped")
+    def stopped_or_unfocused(self, moment):
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(code):
+                self.cut(moment, lambda name=attribute: setattr(self.desktop, name, self.clock()), code)
 
-    def test_a_lost_focus(self):
-        for moment in self.MOMENTS:
-            with self.subTest(moment):
-                self.cut(moment, lambda: setattr(self.desktop, "lost_focus_at", self.clock()), "focus_lost")
+    def test_stop_or_lost_focus_while_leaving_the_lava(self):
+        self.stopped_or_unfocused("in_lava")
 
-    def test_an_unexpected_error(self):
+    def test_stop_or_lost_focus_on_the_way_to_the_water(self):
+        self.stopped_or_unfocused("on_ground")
+
+    def test_stop_or_lost_focus_while_entering_the_water(self):
+        self.stopped_or_unfocused("entering")
+
+    def test_stop_or_lost_focus_while_rising_in_the_water(self):
+        self.stopped_or_unfocused("in_water")
+
+    def test_an_unexpected_error_out_of_the_water_presses_nothing_more(self):
         def broken(now):
             raise RuntimeError("panne")
-        for moment in self.MOMENTS:
+        for moment in ("in_lava", "on_ground"):
             with self.subTest(moment):
                 # Regard déjà aligné : l'erreur est levée par une lecture, pas après la fin d'un mouvement.
                 self.cut(moment, lambda: setattr(self.world, "blind", broken), "error", yaw=-90.0)
+
+    def test_an_unexpected_error_in_the_water_still_ends_with_the_head_out(self):
+        def once(now):
+            self.world.blind = lambda now: False
+            raise RuntimeError("panne")
+        self.build()
+        self.when(self.MOMENTS["in_water"], lambda world: setattr(world, "blind", once))
+        with self.assertRaises(InputAborted):
+            self.current.escape()
+        self.assertTrue(self.ends("interrupted", "error")["head_out"])
+        self.assertEqual([name for _, name, _ in self.pressed_after(self.changed)], ["jump"])
+
+    def test_the_rise_of_a_swimmer_is_never_started_in_the_lava(self):
+        self.build()
+        self.current._note(self.world.read())
+        self.current._rise_after("error")  # appelée par ``ScreenSwimmer._hold`` depuis A4
+        self.current._rise_in_water()
+        self.assertEqual(self.keys, [])
 
     def test_a_stop_between_two_runs(self):
         self.build(SAFE)
@@ -242,12 +332,14 @@ class InterruptionTests(FireCase):
         self.assertEqual(self.keys, [])
 
 
-class EngineTests(FireCase):
-    def start(self, position=IN_LAVA):
-        self.build(position, yaw=-90.0)
-        self.world.health = 40  # le temps de plusieurs demandes
+class EngineCase(FireCase):
+    OFFERED = frozenset({"escape_fire", "stay_afloat", "leave_water", "swim_segment"})
+
+    def start(self, position=IN_LAVA, **options):
+        self.build(position, yaw=-90.0, **options)
+        self.world.health = 80  # le temps de plusieurs demandes
         self.control = control = ScreenControl(WaterObserver(self.world, self.profile, self.clock), self.inputs)
-        control.internal, control.swim_reader = frozenset({"escape_fire", "stay_afloat"}), self.world
+        control.internal, control.swim_reader = self.OFFERED, self.world
         control.terrain, control.fluids = self.terrain, self.fluids
         control.calibration = lambda: SimpleNamespace(yaw=SimpleNamespace(degrees_per_count=self.world.gain))
         patch = unittest.mock.patch("minecraftia.engine.time",
@@ -262,11 +354,139 @@ class EngineTests(FireCase):
     def propose(self, name="escape_fire", internal=True, **args):
         return self.engine.propose(name, args, self.engine.observe(), internal=internal)
 
+    def burn(self):
+        """Contact avec la lave, retenu à l'instant."""
+        self.control.fire_memory.note("lava", self.clock(), CONFIG.dimension)
+
+    def other_action(self):
+        """Motif rendu à une action ordinaire : ``fire_first`` dit que la réaction la bloque."""
+        return self.propose("swim_segment", to=[108, 100]).get("reason", "")
+
+
+class BreathingTests(EngineCase):
+    """``fire_first`` n'empêche jamais de respirer et ne fige pas une session."""
+
+    UNDER = (109.5, 63.0, 100.5)  # au fond d'une eau de deux blocs, tête dessous
+
+    def test_a_head_under_seen_water_is_never_held_back(self):
+        for name, seconds, status in (("stay_afloat", 5, "afloat"), ("leave_water", 60, "landed")):
+            with self.subTest(name):
+                self.start(self.UNDER, depth=2)
+                self.assertTrue(self.world.head_under)
+                self.burn()
+                result = self.propose(name, seconds=seconds)
+                self.assertEqual((result["status"], result["swim"]["status"]), ("confirmed", status), result)
+                self.assertIsNone(self.control.fire_memory.cause(self.clock(), CONFIG.dimension))
+
+    def test_in_unseen_water_only_the_water_itself_is_refused_never_the_breathing(self):
+        self.start(self.UNDER, depth=2)
+        self.forget_water()
+        self.world.air_ticks = 150
+        self.burn()
+        for name in ("stay_afloat", "leave_water"):
+            with self.subTest(name):
+                self.assertEqual(self.propose(name, seconds=5)["detail_code"], "not_in_water")
+        result = self.propose()  # sans air, la réaction ne part pas marcher au fond
+        self.assertEqual((result["status"], result["detail_code"], self.keys), ("refused", "breathe_first", []), result)
+
+    def test_seen_lava_beside_seen_water_does_not_hold_the_breathing(self):
+        self.start(self.UNDER, depth=2)
+        self.fluids.observe((109, 64, 100), "minecraft:lava", 2.0)
+        self.world.position[0] = 110.0  # le corps touche la case de lave et sa voisine d'eau
+        self.assertNotIn("fire_first", self.propose("stay_afloat", seconds=5).get("reason", ""))
+
+    def test_an_expired_contact_holds_nothing(self):
+        self.start(SAFE)
+        self.burn()
+        self.assertIn("fire_first", self.other_action())
+        self.clock.advance(15.1)
+        self.assertNotIn("fire_first", self.other_action())
+
+    def test_a_reaction_that_cannot_run_gives_way(self):
+        def unknown_mouse():
+            raise InputRefused("unknown_mouse_settings", "sensibilité inconnue")
+
+        def outside():
+            self.control.zone = SimpleNamespace(contains=lambda position, margin=0.0: False)
+        for code, change in (("out_of_zone", outside),
+                             ("unknown_mouse_settings", lambda: setattr(self.control, "calibration", unknown_mouse))):
+            with self.subTest(code):
+                self.start()
+                change()
+                self.assertIn("fire_first", self.other_action())
+                self.assertEqual(self.propose()["detail_code"], code)
+                self.assertNotIn("fire_first", self.other_action())
+                self.assertEqual(self.keys, [])
+
+    def test_margin_ground_without_water_gives_way(self):
+        self.start()
+        for cell in [cell for cell in self.terrain.cells if (cell[0], cell[2]) not in LAVA_POOL | {(104, 100)}]:
+            del self.terrain.cells[cell]
+        result = self.propose()
+        self.assertEqual((result["status"], result["fire"]["reason"]), ("failed", "margin_ground"), result)
+        self.assertNotIn("fire_first", self.other_action())
+
+    def test_lost_readings_leave_a_session_that_goes_on(self):
+        self.start()
+        self.when(lambda world: "forward" in world.keys, lambda world: setattr(world, "blind", lambda now: True))
+        self.assertEqual(self.propose()["status"], "uncertain")
+        self.assertEqual(self.engine.reconcile()["status"], "failed")
+        self.assertIsNone(self.engine.pending)
+        self.world.blind = lambda now: False
+        self.assertEqual(self.propose()["status"], "confirmed")
+
+    def test_an_interrupted_reaction_does_not_hold_the_breathing(self):
+        self.start()
+        self.when(lambda world: "jump" in world.keys and world.in_water,
+                  lambda world: setattr(self.desktop, "stop_file", True))
+        self.assertEqual(self.propose()["status"], "uncertain")
+        self.desktop.stop_file, pending = False, self.engine.pending
+        self.assertEqual(self.propose("stay_afloat", seconds=5)["status"], "confirmed")
+        self.assertIs(self.engine.pending, pending)
+        self.clock.advance(0.5)  # touches relâchées, le joueur s'enfonce dans l'eau vue
+        self.assertEqual(self.engine.reconcile()["fire"]["status"], "extinguished")
+        self.assertIsNone(self.engine.pending)
+
+    def left(self, action, position=IN_LAVA):
+        """Effet incertain d'``action``, puis réaction demandée."""
+        self.start(position)
+        seen = self.engine.observe()
+        x, _, z = seen.reading.position
+        self.held = (replace(seen, reading=replace(seen.reading, position=(x, 66.0, z))), action)
+        self.engine.pending = self.held
+        return self.propose()
+
+    def test_a_walk_left_by_the_escape_is_closed_as_unknown(self):
+        self.left(Action("walk_segment", target=(105.5, 65.0, 100.5)))
+        self.assertIs(self.engine.pending, self.held)
+        self.assertEqual(self.propose("stay_afloat", seconds=5)["status"], "confirmed")
+        self.assertIs(self.engine.pending, self.held)
+        self.assertEqual(self.propose("swim_segment", to=[109, 100])["status"], "refused")
+        result = self.engine.reconcile()
+        self.assertEqual((result["status"], result["effect"]), ("failed", "unknown"), result)
+        self.assertIn("left_by_fire", result["reason"])
+        self.assertIsNone(self.engine.pending)
+
+    def test_an_inventory_effect_is_never_closed_but_does_not_hold_the_breathing(self):
+        self.left(Action("transfer_exact", target=(102, 65, 100), item="minecraft:coal", quantity=1))
+        self.assertEqual(self.propose("stay_afloat", seconds=5)["status"], "confirmed")
+        self.assertEqual(self.engine.reconcile()["status"], "uncertain")
+        self.assertIs(self.engine.pending, self.held)
+
+    def test_without_a_proven_contact_an_uncertain_effect_stays_as_it_was(self):
+        result = self.left(Action("walk_segment", target=(105.5, 65.0, 102.5)), SAFE)
+        self.assertEqual(result["detail_code"], "not_burning", result)
+        self.assertEqual(self.propose("stay_afloat", seconds=5)["status"], "refused")
+        self.assertEqual(self.engine.reconcile()["status"], "uncertain")
+        self.assertIs(self.engine.pending, self.held)
+
+
+class EngineTests(EngineCase):
     def test_the_reaction_is_confirmed_although_health_went_down(self):
         self.start()
         result = self.propose()
         self.assertEqual((result["status"], result["fire"]["status"]), ("confirmed", "extinguished"), result)
-        self.assertLess(self.world.health, 40)
+        self.assertLess(self.world.health, 80)
         self.assertIsNone(self.engine.pending)
         self.released()
 
@@ -284,9 +504,9 @@ class EngineTests(FireCase):
         self.assertIn("fire_first", result["reason"])
         self.assertEqual(self.keys, [])
         self.start(SAFE)
-        self.assertNotIn("fire_first", self.propose("stay_afloat", seconds=5)["reason"])
-        self.control.fire_memory.note("lava", self.clock(), CONFIG.dimension)
-        self.assertIn("fire_first", self.propose("stay_afloat", seconds=5)["reason"])
+        self.assertNotIn("fire_first", self.other_action())
+        self.burn()
+        self.assertIn("fire_first", self.other_action())
 
     def test_it_gives_way_only_while_the_maps_offer_nothing_more(self):
         self.start()
@@ -327,7 +547,7 @@ class EngineTests(FireCase):
         result = self.propose()
         self.assertEqual((result["status"], result["fire"]["status"]), ("confirmed", "extinguished"), result)
         self.assertIs(self.engine.pending, held)
-        self.assertEqual(self.propose("stay_afloat", seconds=5)["status"], "refused")
+        self.assertEqual(self.propose("swim_segment", to=[109, 100])["status"], "refused")
 
 
 if __name__ == "__main__":

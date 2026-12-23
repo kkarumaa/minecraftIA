@@ -146,7 +146,27 @@ class RouteTests(MapCase):
         for cell in list(self.terrain.cells):
             if (cell[0], cell[2]) not in LAVA_POOL and not (100 <= cell[0] <= 104 and 98 <= cell[2] <= 102):
                 del self.terrain.cells[cell]
+        # Jamais un sol sûr. Mais LAV-03 demande de sortir : dans la lave, il reste le dernier recours, et la réaction
+        # s'y arrête avec son propre motif, ``margin_ground`` (``test_screen_fire.MarginGroundTests``).
         self.assertIsNone(self.view().to_ground())
+        route = self.view().to_margin()
+        self.assertEqual(self.columns(route), [(103, 100), (104, 100)])
+        self.assertFalse(self.view().safe(route[-1]))
+
+    def test_standing_on_margin_ground_is_out_of_the_lava_but_not_safe(self):
+        for position, posed in (((104.5, 65.0, 100.5), True), ((103.9, 65.0, 100.5), True), (IN_LAVA, False),
+                                ((104.5, 65.3, 100.5), False)):
+            with self.subTest(position):
+                view = self.view(position)
+                self.assertEqual((view.posed(), view.standing_safe()), (posed, False))
+
+    def test_margin_ground_leads_to_the_water_only_by_its_own_route(self):
+        for x in range(104, 107):
+            for z in (99, 101):
+                self.fluids.observe((x, LEVEL, z), LAVA_ID, 2.0)
+        view = self.view((104.5, 65.0, 100.5))
+        self.assertIsNone(view.water_spot((105, 100)))  # la règle ordinaire reste stricte
+        self.assertEqual(self.columns(view.to_water_by_margin()), [(x, 100) for x in range(104, 109)])
 
     def test_a_hazard_a_wall_or_the_zone_moves_or_ends_the_route(self):
         self.terrain.placed((105, 64, 100), "minecraft:magma_block", 2.0)

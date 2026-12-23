@@ -82,7 +82,7 @@ class LavaWorld(WaterWorld):
                 self.health = max(0, self.health - 1)
 
     def maps(self, *, margin=3):
-        """Cartes d'un monde entièrement vu, ``hidden`` et ``unseen`` exceptés."""
+        """Cartes d'un monde entièrement vu, ``hidden`` excepté."""
         terrain, fluids = TerrainMap(), FluidMap(DIMENSION)
         columns = self.water | self.lava
         xs, zs = [x for x, _ in columns], [z for _, z in columns]

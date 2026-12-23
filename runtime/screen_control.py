@@ -1347,10 +1347,10 @@ class ScreenControl:
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
         return self.last_swim
 
-    def fire_alert(self, state):
-        """Cause prouvée qui donne la priorité à ``escape_fire`` (``lava`` ou ``fire``), lue par ``Engine`` avant toute
-        autre action ; ``None`` sinon."""
-        return fire_alert(self, state.reading)
+    def fire_alert(self, state, name=None):
+        """Cause prouvée qui donne à ``escape_fire`` la priorité sur l'action ``name`` (``lava`` ou ``fire``), lue par
+        ``Engine`` avant toute autre action ; ``None`` sinon."""
+        return fire_alert(self, state.reading, name)
 
     def fire_report(self):
         """Champ additif ``fire`` : compte rendu de la dernière réaction au feu ou à la lave."""

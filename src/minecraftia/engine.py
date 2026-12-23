@@ -300,6 +300,10 @@ INTERNAL_EVIDENCE = {
 FIRE_ACTIONS = frozenset({"escape_fire"})
 FIRE_SUCCESS = frozenset({"extinguished"})
 FIRE_SPAN = 48.0
+# Respirer passe avant l'extinction : hors d'un contact lu avec la lave ou le feu, ``fire_first`` ne les refuse jamais
+# (``look_afloat`` : A4). ``FIRE_KEEPS`` : effets d'inventaire, qu'une fuite ne permet jamais de clore.
+FIRE_BREATHES = frozenset({"leave_water", "stay_afloat", "look_afloat"})
+FIRE_KEEPS = frozenset({"transfer_exact", "craft", "smelt", "collect"})
 INTERNAL_RULES["escape_fire"] = (
     "Joueur en feu ou dans la lave : sortir vers le sol sûr connu le plus proche, puis s'éteindre dans l'eau "
     "connue.", {})
@@ -1150,7 +1154,9 @@ class Engine:
         self.survival = limits if isinstance(limits, SurvivalLimits) else None
         self.last_damage = None
         self.pending_damage = None  # baisse de santé de l'action en attente (S6) : réconciliation avec recul toléré
-        self._fire_held = None  # effet incertain mis de côté le temps d'``escape_fire`` (B2)
+        # B2 : effets incertains mis de côté le temps de fuir ou de respirer ; ceux qu'une fuite au contact prouvé a
+        # laissés derrière elle (``_settle_passed``).
+        self._fire_held, self._fire_passed = [], ()
         attach = getattr(backend, "attach_zone", None)
         if callable(attach):  # la nage surveille la zone à chaque lecture, pendant l'exécution
             attach(getattr(config, "zone", None))
@@ -1391,12 +1397,15 @@ class Engine:
 
     def propose(self, name, args, observation, *, before_execute=None, internal=False):
         self._closing = name == "close"
-        if internal and name in FIRE_ACTIONS and self.pending is not None and self._fire_held is None and (
-                self.pending[1].label not in FIRE_ACTIONS):
-            # Priorité (B2) : un effet incertain n'empêche pas de fuir la lave. Il est mis de côté, jamais oublié.
-            self._fire_held, self.pending, self.pending_damage = (self.pending, self.pending_damage), None, None
+        if internal and self.pending is not None and self._sets_aside(name):
+            # Priorité (B2) : un effet incertain n'empêche ni de fuir la lave ni de respirer : il attend de côté.
+            self._fire_held.append((self.pending, self.pending_damage))
+            self.pending = self.pending_damage = None
         try:
-            return self._propose(name, args, observation, before_execute=before_execute, internal=internal)
+            result = self._propose(name, args, observation, before_execute=before_execute, internal=internal)
+            if internal and name in FIRE_ACTIONS and (result.get("fire") or {}).get("cause") is not None:
+                self._fire_passed = tuple(held for held, _ in self._fire_held)  # contact prouvé : le joueur a dû partir
+            return result
         finally:
             self._closing = False
             if self.pending is None:
@@ -1404,9 +1413,42 @@ class Engine:
             self._restore_held()
 
     def _restore_held(self):
-        """L'effet incertain mis de côté par ``escape_fire`` redevient l'effet en attente, à réconcilier."""
-        if self.pending is None and self._fire_held is not None:
-            (self.pending, self.pending_damage), self._fire_held = self._fire_held, None
+        """Le dernier effet incertain mis de côté (B2) redevient l'effet en attente, à réconcilier."""
+        if self.pending is None and self._fire_held:
+            self.pending, self.pending_damage = self._fire_held.pop()
+
+    def _passed(self):
+        """L'effet en attente a-t-il été laissé derrière lui par un joueur qui a fui un contact prouvé ?"""
+        return any(self.pending is held for held in self._fire_passed)
+
+    def _sets_aside(self, name):
+        """``escape_fire`` passe devant tout effet incertain d'une autre action ; respirer, devant celui de la fuite et
+        ceux qu'elle a laissés."""
+        label = self.pending[1].label
+        if name in FIRE_ACTIONS:
+            return label not in FIRE_ACTIONS
+        return name in FIRE_BREATHES - {label} and (label in FIRE_ACTIONS or self._passed())
+
+    def _settle_passed(self):
+        """Clôt un effet laissé par la fuite et que sa preuve ordinaire ne peut plus établir, le joueur étant parti :
+        lecture distincte en vue de jeu, issue ``failed``, effet ``unknown``, jamais une réussite. ``None`` : rien n'est
+        clos (lecture refusée, effet d'inventaire de ``FIRE_KEEPS``)."""
+        before, action = self.pending
+        if not self._passed() or action.label in FIRE_KEEPS:
+            return None
+        try:
+            after = self.observe()
+            check_state(self.config, afloat(after.reading))
+        except (ValueError, RuntimeError, OSError):
+            return None
+        if after.reading.screen != "jeu" or after.tick <= before.tick:
+            return None
+        self.pending = self.pending_damage = None
+        self._leftover_seen = False
+        self._restore_held()
+        return {"status": "failed", "code": "action_failed", "effect": "unknown", "observation": after.public(),
+                "reason": f"left_by_fire : le joueur a dû fuir la lave ou le feu ; l'effet de {action.label} n'est pas "
+                          "établi, relire la cible avant toute reprise."}
 
     def _damage_taken(self):
         """Baisse de santé lue entre la lecture qui précède l'action (``pending``) et celle qui la confirme
@@ -1437,7 +1479,7 @@ class Engine:
             if not same_evidence(observation, before):
                 raise Uncertain("L’état a changé depuis la proposition.")
             alert = getattr(self.backend, "fire_alert", None)
-            cause = alert(before) if callable(alert) and name not in FIRE_ACTIONS else None
+            cause = alert(before, name) if callable(alert) and name not in FIRE_ACTIONS else None
             if isinstance(cause, str):
                 raise Uncertain(f"fire_first : contact prouvé avec {'la lave' if cause == 'lava' else 'le feu'} ; "
                                 "escape_fire passe avant toute autre action.")
@@ -1572,7 +1614,7 @@ class Engine:
             self._closing = self.pending[1].label == "close"
             observation = self.confirm(*self.pending, recoil=self.pending_damage is not None)
         except (ValueError, RuntimeError, OSError) as exc:
-            return {"status": "uncertain", "reason": str(exc)}
+            return self._settle_passed() or {"status": "uncertain", "reason": str(exc)}
         finally:
             self._closing = False
         _, action = self.pending
@@ -1591,7 +1633,7 @@ class Engine:
             result = with_swim(result, self.backend)
         if action.label in FIRE_ACTIONS:
             result = with_fire(result, self.backend)
-            self._restore_held()
+        self._restore_held()
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)
             if action.label == label and survived is not None and (found := survived()) is not None:

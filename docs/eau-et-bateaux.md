@@ -160,33 +160,90 @@ Un bloc plein connu n’est pas douteux, à condition de fournir la carte du ter
 `escape_fire {}` est **interne**, absente du catalogue. Issue réussie : `extinguished`, le joueur étant relu dans une eau vue pendant 0,1 s, puis tête hors de l’eau.
 
 1. **Preuve.** Le corps, à la position lue, touche une case où de la lave ou un bloc de feu a été lu. Le contact est retenu 15 s (lave) ou 8 s (feu), dans la même dimension, jusqu’à l’eau. Sinon : `not_burning`, sans entrée.
-2. **Sortie** vers le sol sûr connu le plus proche, hors de la marge. Le trajet passe par la lave vue et par les bords connus, même dans la marge : c’est le seul cas permis.
-3. **Extinction** dans l’eau de surface connue la plus proche, par des sols sûrs, puis remontée bornée d’A2.
+2. **Sortie** vers le sol sûr connu le plus proche, hors de la marge. Le trajet passe par la lave vue et par les bords connus, même dans la marge.
+   **Dans la lave, sans sol sûr atteignable** : le sol connu le plus proche, même dans la marge. De là, un sol sûr, puis l’eau connue, au besoin par d’autres sols de la marge. Sinon la réaction s’arrête : `margin_ground`. Hors de la lave, un sol de la marge n’est jamais un but, et les trajets ordinaires gardent la marge stricte.
+3. **Extinction** dans l’eau de surface connue la plus proche, hors de la marge. Respirer passe d’abord : la remontée bornée d’A2 part dès que le joueur est dans l’eau, et l’extinction se prouve pendant ce temps.
 
 Chaque tronçon est borné, puis relu touches relâchées ; le trajet est recalculé depuis cette lecture. Douze tronçons au plus. Une colonne où l’avance manque est écartée pour la suite de la demande. La baisse de santé n’arrête pas la fuite.
 
 | Issue connue, non réussie | Sens |
 | --- | --- |
 | `no_safe_ground` | Aucun sol sûr connu atteignable. Refus sans entrée si rien n’a été pressé. |
+| `margin_ground` | Sorti de la lave sur un sol de la marge, sans sol sûr ni eau atteignables : état `burning`. |
 | `no_known_water` | Aucune eau connue atteignable. Joueur sorti de la lave : état `burning`. |
 | `path_refused`, `legs_spent` | Pas de ligne droite sûre, ou tronçons épuisés. |
 | `unreadable`, `stale`, `out_of_zone`, `dead` | Arrêt : tout est relâché, aucune entrée ensuite. |
+| `breathe_first` | Des bulles sont lues hors de toute eau vue : le joueur est sous une eau non vue, ou en sort. La réaction ne marche pas au fond. |
+| `not_surfaced` | Remontée manquée dans l’eau vue. |
 
-**Priorité.** Tant que le contact est prouvé ou retenu, le moteur refuse toute autre action en vue de jeu (`fire_first`). Un effet incertain d’une autre action ne retient pas la fuite : il est mis de côté, puis redevient l’effet en attente. Après une des quatre premières issues ci-dessus, les autres actions redeviennent possibles **tant que les cartes n’ont rien appris** : l’appelant peut chercher un sol ou de l’eau. Arrêt d’urgence et focus perdu passent avant tout : relâchement immédiat, aucune entrée ensuite, réconciliation par simple relecture.
+**Priorité.** Tant que le contact est prouvé ou retenu, le moteur refuse toute autre action en vue de jeu (`fire_first`). Arrêt d’urgence et focus perdu passent avant tout : relâchement immédiat, aucune entrée ensuite, réconciliation par simple relecture.
 
-Le champ additif `fire` porte `status`, `reason`, `cause`, `in_lava`, `in_water` (`null` : non prouvé), `head_out`, `extinguished`, `on_safe_ground`, tronçons, lectures et santé au début et à la fin.
+**Respiration.** `leave_water`, `stay_afloat` et `look_afloat` ne sont refusées par `fire_first` que si le joueur est lu dans la lave ou le feu et dans aucune eau vue. Un contact seulement retenu ne les retient jamais, même si `in_water` est inconnu. Elles passent aussi devant l’effet en attente d’`escape_fire` et devant ceux que la fuite a laissés.
+
+**La session ne se fige pas :**
+
+- `no_safe_ground`, `margin_ground`, `no_known_water`, `path_refused`, `legs_spent`, `out_of_zone`, raccourci ou réglages de souris inconnus : la réaction cède sa priorité **tant que les cartes n’ont rien appris**. L’appelant peut alors chercher un sol ou de l’eau.
+- Un effet incertain d’une autre action ne retient pas la fuite : il attend de côté, puis redevient l’effet en attente. Si le contact était prouvé et que sa preuve ordinaire échoue, `reconcile` le clôt sur une lecture distincte : `failed`, `effect: "unknown"`, motif `left_by_fire`. Il faut relire la cible avant toute reprise.
+- Exception : un effet d’inventaire (`transfer_exact`, `craft`, `smelt`, `collect`) n’est jamais clos ainsi, pour ne rien dupliquer. Il laisse passer la fuite et la respiration, pas le reste.
+
+**Erreur imprévue.** Hors de l’eau vue, rien ne suit. Dans l’eau vue, la tête ressort par une remontée bornée, et l’issue reste `interrupted`.
+
+Le champ additif `fire` porte `status`, `reason`, `cause`, `in_lava`, `in_water` (`null` : non prouvé), `head_out`, `extinguished`, `on_safe_ground`, `on_margin_ground`, tronçons, lectures et santé au début et à la fin.
+
+**Lien avec la nage.** `ScreenFire` hérite de `ScreenSwimmer` et en appelle `__init__`, `_read`, `_hold` et `float_up` (qui appelle `_rested`). Il remplace `report` et `_rise_after`. Depuis A4, `_hold` déclenche `_rise_after` après une erreur imprévue : dans la lave, cette remontée tiendrait le saut sans surface connue. Elle est donc neutralisée ici, et `_rise_in_water` la remplace dans l’eau vue seulement.
 
 ### Gardes et tests de B2
 
-| Garde | Où | Test |
+Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `screen_fire.py` et `screen_swim.py` dans `runtime/`. Tests de `tests/test_lava.py` (L) et `tests/test_screen_fire.py` (F).
+
+| Garde | Fichier, fonction | Test |
 | --- | --- | --- |
-| Marge, diagonales, case douteuse | `lava.lava_refusal`, `water_map.near_lava` | `test_lava` : `MarginTests` |
-| Contact prouvé, durée retenue | `lava.burning_contact`, `lava.FireMemory` | `ContactTests` ; `test_screen_fire` : `KnownFailureTests` |
-| Sol et eau sûrs, zone, ligne droite | `lava.FireMap` | `RouteTests` ; `EscapeTests` |
-| Lecture, zone, mort ; tronçon borné, passage empêché | `lava.FireWatch`, `lava.RunMonitor` | `MonitorTests` ; `StopTests` |
-| Sans sol ou sans eau : jamais réussi | `ScreenFire._give_up`, `engine.with_fire` | `KnownFailureTests`, `EngineTests` |
-| Urgence, focus, exception : rien ne suit | `ScreenFire._guarded`, `ScreenSwimmer._hold` | `InterruptionTests` |
-| Priorité, effet en attente gardé | `engine._propose`, `engine.propose`, `screen_fire.fire_alert` | `EngineTests` |
+| Marge, diagonales comprises | `lava.py`, `lava_refusal` | L `MarginTests.test_a_known_cell_is_refused_up_to_the_margin_diagonals_included` |
+| Case douteuse près de la lave | `lava.py`, `lava_refusal` | L `MarginTests.test_a_doubtful_cell_near_known_lava_is_refused_and_a_far_one_is_not` |
+| Voisine douteuse qui touche la lave | `lava.py`, `lava_refusal` | L `MarginTests.test_a_doubtful_neighbour_that_touches_lava_refuses_a_known_cell` |
+| Marge appliquée à la nage | `water_map.py`, `near_lava` | L `MarginTests.test_swimming_applies_the_margin_to_a_diagonal_lava` |
+| Marge des pieds et de la tête à la marche | `lava.py`, `margin_refusal` | L `MarginTests.test_walking_judges_the_feet_and_the_head` |
+| Contact prouvé par la position seulement | `lava.py`, `burning_contact` | L `ContactTests.test_lava_is_proven_only_where_the_body_overlaps_it` |
+| Contact retenu, durée bornée | `lava.py`, `FireMemory.cause` | L `ContactTests.test_a_contact_is_kept_for_a_bounded_time_in_its_dimension` |
+| Rien ne part sans cause prouvée | `screen_fire.py`, `ScreenFire._escape` | F `KnownFailureTests.test_a_cause_that_is_not_proven_starts_nothing` |
+| Sol sûr hors de la marge | `lava.py`, `FireMap.safe` | L `RouteTests.test_the_nearest_safe_ground_is_beyond_the_margin` |
+| Sol sûr préféré à un sol de la marge plus proche | `screen_fire.py`, `ScreenFire._next` | F `MarginGroundTests.test_safe_ground_is_preferred_to_a_nearer_margin_ground` |
+| Dans la lave, sol de la marge en dernier recours | `screen_fire.py`, `ScreenFire._next` | F `MarginGroundTests.test_the_player_leaves_the_lava_for_margin_ground_and_says_so` |
+| De ce sol, suite vers l’eau connue | `lava.py`, `FireMap.to_water_by_margin` | F `MarginGroundTests.test_from_margin_ground_the_player_goes_on_to_the_known_water` |
+| Hors de la lave, marge stricte | `screen_fire.py`, `ScreenFire._next` | F `MarginGroundTests.test_burning_out_of_the_lava_margin_ground_is_no_goal` |
+| Vers l’eau, sols sûrs seulement | `lava.py`, `FireMap.water_spot` | L `RouteTests.test_the_way_to_the_water_uses_safe_ground_only` |
+| Danger, mur et zone | `lava.py`, `FireMap.ground` | L `RouteTests.test_a_hazard_a_wall_or_the_zone_moves_or_ends_the_route` |
+| Corps jamais au-dessus d’une colonne refusée | `lava.py`, `FireMap.next_end` | L `RouteTests.test_a_straight_line_never_sweeps_a_refused_column` |
+| Lecture perdue ou vieille, zone, mort | `lava.py`, `FireWatch.step` | L `MonitorTests.test_a_loss_of_health_does_not_stop_but_the_other_guards_do` |
+| Lecture perdue en route : arrêt | `screen_fire.py`, `ScreenFire._run` | F `StopTests.test_lost_readings` |
+| Tronçon borné, tenu sur sa ligne | `lava.py`, `RunMonitor.step` | L `MonitorTests.test_a_run_on_the_ground_is_bounded_and_kept_on_its_line` |
+| Passage empêché : autre côté | `screen_fire.py`, `ScreenFire._escape` | F `StopTests.test_an_unseen_wall_sends_the_player_to_another_side` |
+| Fuite bornée dans le temps | `screen_fire.py`, `ScreenFire._escape` | F `StopTests.test_a_player_who_cannot_leave_the_lava_is_given_up_in_a_bounded_time` |
+| Sans sol : motif, aucune entrée | `screen_fire.py`, `ScreenFire._give_up` | F `KnownFailureTests.test_without_any_safe_ground_nothing_is_pressed` |
+| Sans eau : jamais réussi | `engine.py`, `with_fire` | F `EngineTests.test_without_known_water_the_result_is_a_failure` |
+| Dans l’eau, remontée avant la preuve d’extinction | `screen_fire.py`, `ScreenFire._douse` | F `StopTests.test_in_the_water_the_rise_starts_before_the_fire_is_proven_out` |
+| Tête non ressortie : jamais réussi | `screen_fire.py`, `ScreenFire._douse` | F `StopTests.test_a_head_that_never_comes_out_is_not_a_success` |
+| Urgence et focus : sortie de la lave | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_while_leaving_the_lava` |
+| Urgence et focus : trajet vers l’eau | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_on_the_way_to_the_water` |
+| Urgence et focus : entrée dans l’eau | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_while_entering_the_water` |
+| Urgence et focus : remontée | `screen_swim.py`, `ScreenSwimmer._hold` | F `InterruptionTests.test_stop_or_lost_focus_while_rising_in_the_water` |
+| Urgence sans touche tenue | `screen_fire.py`, `ScreenFire._guarded` | F `InterruptionTests.test_a_stop_between_two_runs` |
+| Erreur imprévue hors de l’eau : rien ne suit | `screen_fire.py`, `ScreenFire._rise_in_water` | F `InterruptionTests.test_an_unexpected_error_out_of_the_water_presses_nothing_more` |
+| Erreur imprévue dans l’eau : tête ressortie | `screen_fire.py`, `ScreenFire._rise_in_water` | F `InterruptionTests.test_an_unexpected_error_in_the_water_still_ends_with_the_head_out` |
+| Remontée de la nage neutralisée dans la lave | `screen_fire.py`, `ScreenFire._rise_after` | F `InterruptionTests.test_the_rise_of_a_swimmer_is_never_started_in_the_lava` |
+| Priorité sur toute autre action | `engine.py`, `Engine._propose` | F `EngineTests.test_it_comes_before_any_other_action` |
+| Tête sous une eau vue : respiration permise | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_a_head_under_seen_water_is_never_held_back` |
+| Eau non vue : respiration jamais refusée par le feu, fuite refusée | `screen_fire.py`, `fire_alert`, `ScreenFire._submerged` | F `BreathingTests.test_in_unseen_water_only_the_water_itself_is_refused_never_the_breathing` |
+| Eau vue à côté de lave vue | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_seen_lava_beside_seen_water_does_not_hold_the_breathing` |
+| Contact expiré | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_an_expired_contact_holds_nothing` |
+| Réaction impossible : priorité cédée | `screen_fire.py`, `run_fire` | F `BreathingTests.test_a_reaction_that_cannot_run_gives_way` |
+| Sans issue : priorité cédée, cartes inchangées | `screen_fire.py`, `fire_alert` | F `EngineTests.test_it_gives_way_only_while_the_maps_offer_nothing_more` |
+| Lecture perdue : la session continue | `screen_fire.py`, `fire_proven` | F `BreathingTests.test_lost_readings_leave_a_session_that_goes_on` |
+| Fuite interrompue : respiration permise | `engine.py`, `Engine._sets_aside` | F `BreathingTests.test_an_interrupted_reaction_does_not_hold_the_breathing` |
+| Effet en attente : ne retient pas la fuite, jamais oublié | `engine.py`, `Engine.propose` | F `EngineTests.test_an_uncertain_effect_does_not_hold_the_reaction_and_is_not_forgotten` |
+| Effet laissé par la fuite : clos sans réussite | `engine.py`, `Engine._settle_passed` | F `BreathingTests.test_a_walk_left_by_the_escape_is_closed_as_unknown` |
+| Effet d’inventaire : jamais clos | `engine.py`, `Engine._settle_passed` | F `BreathingTests.test_an_inventory_effect_is_never_closed_but_does_not_hold_the_breathing` |
+| Sans contact prouvé, rien n’est assoupli | `engine.py`, `Engine._passed` | F `BreathingTests.test_without_a_proven_contact_an_uncertain_effect_stays_as_it_was` |
 
 ### Limites de B2
 

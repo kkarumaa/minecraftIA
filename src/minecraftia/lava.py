@@ -179,7 +179,7 @@ class FireLimits:
     still: float = 0.15  # s de lectures concordantes, joueur posé
     rest_max: float = 1.0  # s d'attente de cette pose
     wet_seconds: float = 0.1  # s de lectures concordantes dans l'eau vue qui valent extinction
-    wet_max: float = 1.5  # s d'attente de cette preuve
+    full_air: int = 20  # points : en dessous, des bulles sont affichées, le joueur est ou était sous l'eau
 
     def __post_init__(self):
         if not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in vars(self).values()):
@@ -263,13 +263,34 @@ class FireMap:
         spot = self.ground(column)
         return spot if self.safe(spot) else None
 
+    def margin_water_spot(self, column):
+        """``water_spot``, sols de la marge compris : seulement pour un joueur sorti de la lave sur un tel sol.
+        L'eau, elle, reste hors de la marge."""
+        return self.water_spot(column) or self.ground(column)
+
+    def posed(self):
+        """Hors de la lave et du feu, le joueur est-il posé sur un sol connu, même dans la marge ?"""
+        columns = {(x, z) for x, _, z in body_cells(self.position)}
+        return (burning_contact(self.terrain, self.fluids, self.position) is None
+                and abs(self.position[1] - self.levels[0]) <= 0.05
+                and any(self.ground(column) is not None for column in columns))
+
     def to_ground(self):
         """Trajet vers le sol sûr connu le plus proche, en colonnes, ou ``None``."""
         return self._search(self.escape_spot, self.safe)
 
+    def to_margin(self):
+        """Trajet vers le sol connu hors de la lave le plus proche, même dans la marge : dernier recours d'un joueur
+        **dans la lave**, quand aucun sol sûr n'est connu."""
+        return self._search(self.escape_spot, lambda spot: spot.kind == GROUND)
+
     def to_water(self):
         """Trajet vers l'eau connue la plus proche par des sols sûrs, ou ``None``."""
         return self._search(self.water_spot, lambda spot: spot.kind == WATER)
+
+    def to_water_by_margin(self):
+        """Comme ``to_water``, par des sols de la marge au besoin (``margin_water_spot``)."""
+        return self._search(self.margin_water_spot, lambda spot: spot.kind == WATER)
 
     def _search(self, spot_of, goal):
         """Plus court trajet par les côtés ; à longueur égale, le moins de lave. Une fois au sol, jamais de retour dans

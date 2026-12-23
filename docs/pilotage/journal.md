@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Lave, tâche B2 : marge et réaction d'urgence
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
+- **Objectif de la session** — Marge commune autour de la lave (LAV-01), sortie et extinction d'un joueur en feu ou dans la lave (LAV-03).
+- **Réalisé** — `lava.py`, `runtime/screen_fire.py`, `near_lava` étendue, capacité interne `escape_fire` et priorité `fire_first` dans `engine.py` et `screen_control.py` ; `lava_sim.py`, `test_lava.py`, `test_screen_fire.py`. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#gardes-et-tests-de-b2).
+- **Premier candidat refusé** — `9eecd20` : tests verts, audit en refus. Sans sol hors marge, le joueur restait dans la lave. Corrigé : sol connu de la marge en dernier recours, motif `margin_ground`. Corrigés aussi : cas où `fire_first` ou un effet en attente retenait la respiration ou figeait la session.
+- **Vérifications** — Non lancées par l'exécutant sur la correction, tests déroulés à la main. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Dans l'eau, respirer passe avant l'extinction. Un effet laissé par la fuite se clôt en `failed`, effet `unknown`, jamais réussi ; un effet d'inventaire reste en attente.
+- **Non terminé / blocages** — Aucun but n'appelle encore `escape_fire`. Constantes à qualifier.
+- **Passation** — B3 : `margin_refusal` dans les trajets, appel d'`escape_fire` sur `fire_first`.
+
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `9e6e3ff`.

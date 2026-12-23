@@ -8,8 +8,9 @@ regard tourne : chaque instant compte et le joueur y avance lentement. Au sol, l
 
 - La réaction ne part que d'un contact **prouvé** avec de la lave ou du feu, lu ou retenu (``lava.FireMemory``).
 - Réussie seulement si le joueur est relu dans une eau vue, puis la tête hors de l'eau. Sans sol sûr ou sans eau connue,
-  l'issue porte son motif.
-- Arrêt d'urgence, focus perdu, envoi en échec, exception : tout est relâché, **aucune** entrée ne suit.
+  l'issue porte son motif. Dans la lave, un sol connu de la marge vaut mieux que rester : ``margin_ground``.
+- Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit. Erreur imprévue : de même,
+  sauf dans l'eau vue, où la tête ressort d'abord.
 """
 
 import math
@@ -17,7 +18,7 @@ import math
 from runtime.screen_swim import ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker
 
-from minecraftia.engine import Stopped
+from minecraftia.engine import FIRE_BREATHES, Stopped
 from minecraftia.lava import (
     DEFAULT_FIRE_LIMITS,
     GROUND,
@@ -35,11 +36,17 @@ from minecraftia.swim import HEAD_OUT, SwimRefused, center, column_ahead, flat
 from minecraftia.water_map import LAVA, WATER
 
 FIRE_CAPABILITIES = ("escape_fire",)
-FIRE_STOPS = frozenset({"unreadable", "stale", "out_of_zone", "dead"})  # jamais suivis d'une nouvelle entrée
-# Issues connues après lesquelles la réaction cède sa priorité, tant que les cartes n'ont rien appris de plus.
-FIRE_GIVEN_UP = frozenset({"no_safe_ground", "no_known_water", "path_refused", "legs_spent"})
+BREATHE = "breathe_first"
+FIRE_STOPS = frozenset({"unreadable", "stale", "out_of_zone", "dead", BREATHE})  # jamais suivis d'une nouvelle entrée
+# Interruptions qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : dans l'eau vue, la remontée reste due.
+RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
+# Issues connues après lesquelles la réaction cède sa priorité, tant que les cartes n'ont rien appris de plus : la
+# redemander aussitôt donnerait la même issue, et bloquerait la session.
+FIRE_GIVEN_UP = frozenset({"no_safe_ground", "margin_ground", "no_known_water", "path_refused", "legs_spent",
+                           "out_of_zone", "unknown_binding"})
 PROOF_DRIFT = 1.5  # blocs : écart admis entre la preuve de la réaction et la lecture suivante du moteur
 MISSING = {
+    "margin_ground": "sorti de la lave sur un sol de la marge ; ni sol sûr ni eau connue à portée.",
     "no_safe_ground": "aucun sol sûr connu à portée.",
     "no_known_water": "aucune eau connue à portée par des sols sûrs, au niveau du joueur.",
     "path_refused": "aucune ligne droite sûre vers la suite du trajet.",
@@ -54,16 +61,19 @@ class ScreenFire(ScreenSwimmer):
         super().__init__(*args, **options)
         self.memory, self.dimension, self.fire = memory, dimension, fire_limits
         self.cause = self.contact = self.first_health = self.last_health = None
-        self.ashore = self.extinguished = False
+        self.ashore = self.margin = self.extinguished = False  # sol sûr ; sol de la marge, au sortir de la lave
+        self.been_in_lava = self.been_wet = False  # lus pendant cette demande
+        self.wet_since = None
         self.avoid = set()  # colonnes où l'avance a manqué pendant cette demande
 
     def report(self):
         """Compte rendu additif ``fire``. ``in_lava`` et ``in_water`` : ``None`` quand rien ne le prouve."""
-        in_lava = True if self.contact == LAVA else False if self.ashore or self.extinguished else None
-        return {"status": self.status, "reason": self.reason, "cause": self.cause, "in_lava": in_lava,
+        out = self.ashore or self.margin or self.extinguished
+        return {"status": self.status, "reason": self.reason, "cause": self.cause,
+                "in_lava": True if self.contact == LAVA else False if out else None,
                 "in_water": self.in_water, "head_out": self.head_out, "extinguished": self.extinguished,
-                "on_safe_ground": self.ashore, "legs": self.legs, "readings": self.readings,
-                "health": [self.first_health, self.last_health]}
+                "on_safe_ground": self.ashore, "on_margin_ground": self.margin, "legs": self.legs,
+                "readings": self.readings, "health": [self.first_health, self.last_health]}
 
     def escape(self):
         """Mène la réaction. ``SwimRefused`` : rien n'a été pressé."""
@@ -73,7 +83,23 @@ class ScreenFire(ScreenSwimmer):
             if self.status != "interrupted":
                 self.status = "interrupted" if self.emitted else "refused"
                 self.reason = self.cut or getattr(error, "code", "error")
+            if self.status == "interrupted" and self.reason in RISE_AFTER and isinstance(error, Exception):
+                self._rise_in_water()
             raise
+
+    def _rise_in_water(self):
+        """Après une erreur imprévue, touches relâchées : remontée bornée si la dernière lecture est dans l'eau vue.
+        Ailleurs (lave, sol), rien n'est pressé. L'issue garde le motif de l'erreur."""
+        cells = () if self.last is None else touching(self.fluids, self.last.position, WATER)
+        if not cells or burning_contact(self.terrain, self.fluids, self.last.position) is not None:
+            return
+        reason, self.level = self.reason, top_cell(self.fluids, cells, WATER)
+        self.float_up()
+        self.status, self.reason = "interrupted", reason
+
+    def _rise_after(self, code):
+        """Remontée que la nage déclenche depuis ``_hold`` après une erreur imprévue (A4) : sans objet ici, dans la lave
+        elle tiendrait le saut sans surface connue. ``_rise_in_water`` la remplace."""
 
     def _escape(self):
         self.safety = FireWatch(self.clock(), zone_ok=self.zone_ok, limits=self.fire)
@@ -89,6 +115,8 @@ class ScreenFire(ScreenSwimmer):
         self.cause = self.contact or self.memory.cause(self.clock(), self.dimension)
         if self.cause is None:
             raise SwimRefused("not_burning", "aucun contact prouvé avec de la lave ou du feu.")
+        if self._submerged():
+            raise SwimRefused(BREATHE, "l'air baisse dans une eau non vue : respirer d'abord.")
         for _ in range(self.fire.max_legs):
             if self.contact is None and self._wet():
                 why = self._douse()
@@ -97,15 +125,9 @@ class ScreenFire(ScreenSwimmer):
                 if why != "not_wet":
                     return self._finish("stopped", why)
             else:
-                view = FireMap(self.terrain, self.fluids, self.last.position, self.zone_ok, self.fire, self.avoid)
-                self.ashore = view.standing_safe()
-                spot_of = view.water_spot if self.ashore else view.escape_spot
-                route = view.to_water() if self.ashore else view.to_ground()
-                if route is None:
-                    return self._give_up("no_known_water" if self.ashore else "no_safe_ground")
-                spot = view.next_end(route, spot_of)
+                spot, reason = self._next()
                 if spot is None:
-                    return self._give_up("path_refused")
+                    return self._give_up(reason)
                 why = self._run(spot)
                 if why in FIRE_STOPS:
                     return self._finish("stopped", why)
@@ -118,11 +140,34 @@ class ScreenFire(ScreenSwimmer):
 
     # -- étapes ------------------------------------------------------------------------------------------------------
 
+    def _next(self):
+        """``(colonne à atteindre, None)``, ou ``(None, motif)``. Le sol sûr est toujours préféré. **Dans la lave**
+        seulement, à défaut, le sol connu le plus proche, même dans la marge : rester dans la lave serait pire. De là,
+        un sol sûr, puis l'eau connue, sinon ``margin_ground``."""
+        view = FireMap(self.terrain, self.fluids, self.last.position, self.zone_ok, self.fire, self.avoid)
+        self.ashore = view.standing_safe()
+        self.margin = not self.ashore and self.been_in_lava and view.posed()
+        ways = [(view.to_water, view.water_spot)] if self.ashore else [(view.to_ground, view.escape_spot)]
+        missing = "no_known_water" if self.ashore else "margin_ground" if self.margin else "no_safe_ground"
+        if self.contact == LAVA:
+            ways.append((view.to_margin, view.escape_spot))
+        elif self.margin:
+            ways.append((view.to_water_by_margin, view.margin_water_spot))
+        reason = missing
+        for find, spot_of in ways:
+            route = find()
+            spot = None if route is None else view.next_end(route, spot_of)
+            if spot is not None:
+                return spot, None
+            if route is not None and not self.margin:
+                reason = "path_refused"
+        return None, reason
+
     def _run(self, spot):
         """Un tronçon droit vers ``spot``, touches relâchées à la fin ; rend le motif de sa fin."""
         limits, target, lava = self.fire, center(spot.column), self.contact == LAVA
         self.legs += 1
-        self.ashore = False
+        self.ashore = self.margin = False
         if not lava:
             why = self._turn(target)
             if why is not None:
@@ -140,6 +185,8 @@ class ScreenFire(ScreenSwimmer):
                 why = "wet"
             if why is None and reading.usable and self.contact == LAVA and not lava:
                 why = "in_lava"
+            if why is None and self._submerged():
+                why = BREATHE
             if why is None:
                 why = state["monitor"].step(reading, now)
             state["why"] = why
@@ -203,27 +250,41 @@ class ScreenFire(ScreenSwimmer):
                 return None
 
     def _douse(self):
-        """Extinction : joueur relu dans l'eau vue pendant ``wet_seconds``, sans touche, puis tête hors de l'eau.
-        ``None``, ``not_wet`` ou le motif de l'arrêt."""
-        until, since = self.clock() + self.fire.wet_max, None
-        while since is None or self.last.at - since < self.fire.wet_seconds:
-            if self.clock() > until:
-                return "not_wet"
-            self._pause(self.fire.pause)
-            why = self._seen()
-            if why is not None:
-                return why
-            if self.contact is not None or not self._wet():
-                since = None
-            elif since is None:
-                since = self.last.at
+        """Dans l'eau vue : la remontée part **aussitôt**, respirer passe avant l'extinction, que ``_read`` prouve pendant
+        ce temps. ``None``, ``not_wet`` ou le motif d'une remontée manquée."""
         self.level = top_cell(self.fluids, touching(self.fluids, self.last.position, WATER), WATER)
-        self.memory.clear()
-        self.extinguished = self.in_water = True
         surfaced = self.float_up(self.limits.settle)
-        return None if surfaced == HEAD_OUT else surfaced
+        self.in_water = True
+        if surfaced != HEAD_OUT:
+            return surfaced
+        if not self.extinguished:
+            self.final = None
+            return "not_wet"
+        return None
 
     # -- lectures et fin ---------------------------------------------------------------------------------------------
+
+    def _read(self):
+        """Lecture de la nage. Chacune compte pour l'extinction : joueur lu dans l'eau vue, sans contact avec la lave ni
+        le feu, pendant ``wet_seconds`` d'affilée."""
+        reading = super()._read()
+        if reading.usable:
+            contact = burning_contact(self.terrain, self.fluids, reading.position)
+            if contact is not None:
+                self.extinguished = False
+            if contact is not None or not touching(self.fluids, reading.position, WATER):
+                self.wet_since = None
+            elif self.wet_since is None:
+                self.wet_since = reading.at
+            elif reading.at - self.wet_since >= self.fire.wet_seconds and not self.extinguished:
+                self.extinguished = True
+                self.memory.clear()
+        return reading
+
+    def _submerged(self):
+        """Des bulles sont lues alors qu'aucune eau vue ne touche le joueur : il est sous une eau non vue, ou en sort."""
+        return (self.contact is None and not self.been_wet and self.last.air is not None
+                and self.last.air < self.fire.full_air)
 
     def _note(self, reading):
         """Retient une lecture utilisable et ce qu'elle prouve : contact, eau, santé."""
@@ -231,7 +292,9 @@ class ScreenFire(ScreenSwimmer):
         self.contact = burning_contact(self.terrain, self.fluids, reading.position)
         if self.contact is not None:
             self.memory.note(self.contact, reading.at, self.dimension)
+        self.been_in_lava = self.been_in_lava or self.contact == LAVA
         self.in_water = True if self._wet() else None
+        self.been_wet = self.been_wet or self.in_water is True
         if reading.health is not None:
             self.first_health = reading.health if self.first_health is None else self.first_health
             self.last_health = reading.health
@@ -246,6 +309,8 @@ class ScreenFire(ScreenSwimmer):
             if reading.usable:
                 self._note(reading)
             why = self.safety.step(reading, self.clock())
+            if why is None and reading.usable and self._submerged():
+                why = BREATHE
             if why is not None or reading.usable:
                 return why
             self._pause(self.fire.pause)
@@ -268,7 +333,7 @@ class ScreenFire(ScreenSwimmer):
         """Rien de connu pour continuer : refus si aucune entrée n'est partie, sinon issue connue et non réussie."""
         if not self.emitted:
             raise SwimRefused(reason, MISSING[reason])
-        return self._finish("burning" if self.ashore else "stopped", reason)
+        return self._finish("burning" if self.ashore or self.margin else "stopped", reason)
 
     def _finish(self, status, reason):
         """Clôt la demande sur une lecture postérieure au relâchement. Sans elle : ``uncertain``."""
@@ -277,7 +342,7 @@ class ScreenFire(ScreenSwimmer):
             if reading.usable:
                 self._note(reading)
                 self.final = reading
-        if self.ashore:
+        if self.ashore or self.margin:
             self.in_water = False
         self.status, self.reason = "uncertain" if self.final is None else status, reason
         return self
@@ -289,19 +354,23 @@ def _known(control):
     return len(control.terrain), len(control.fluids)
 
 
-def fire_alert(control, reading):
-    """``lava`` ou ``fire`` si la réaction doit passer avant toute autre action, sinon ``None``. Elle cède sa priorité
+def fire_alert(control, reading, name=None):
+    """``lava`` ou ``fire`` si la réaction doit passer avant l'action ``name``, sinon ``None``. Elle cède sa priorité
     après une issue de ``FIRE_GIVEN_UP`` tant que les cartes n'ont rien appris : chercher un sol ou de l'eau reste
-    possible."""
+    possible. Un contact seulement **retenu** ne retient jamais une action de ``FIRE_BREATHES`` : l'eau où le joueur se
+    trouve peut n'avoir pas été vue. Dans une eau vue, rien ne les retient, pas même la lave touchée à côté."""
     if ("escape_fire" not in control.internal or control.zone is None or reading.screen != "jeu"
             or reading.position is None or control.fluids.dimension not in (None, reading.dimension)):
         return None
     now, memory = control.inputs.clock(), control.fire_memory
     cause = burning_contact(control.terrain, control.fluids, reading.position)
+    wet = bool(touching(control.fluids, reading.position, WATER))
     if cause is not None:
         memory.note(cause, now, reading.dimension)
-    elif touching(control.fluids, reading.position, WATER):
+    elif wet:
         memory.clear()
+    if name in FIRE_BREATHES and (wet or cause is None):
+        return None
     cause = cause or memory.cause(now, reading.dimension)
     if cause is None:
         control.fire_given_up = None
@@ -319,7 +388,11 @@ def run_fire(control, before):
     dimension = before.reading.dimension
     if control.fluids.dimension not in (None, dimension):
         raise InputRefused("other_dimension", "other_dimension : la lave et l'eau vues sont dans une autre dimension.")
-    control.calibration()  # réglages de souris inconnus : ``InputRefused``, avant toute entrée
+    try:
+        control.calibration()
+    except InputRefused:  # réglages de souris inconnus, avant toute entrée : la réaction est impossible, elle cède
+        control.fire_given_up = _known(control)
+        raise
     reader = control.swim_reader
     if reader is None:
         if control._tracker is None:
