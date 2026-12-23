@@ -1289,12 +1289,21 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 | `path_closed`, `unseen_on_path`, `unseen_cell`, `hazard_on_path`, `pull_on_path` | Case devant devenue fermée, douteuse ou dangereuse ; corps qui déborde sur une case inconnue |
 | `return_closed` | Chemin de retour connu fermé |
 | `false_pocket`, `pocket_unproven`, `not_surfaced` | Poche démentie ou non prouvée |
+| `sight_overrun` | Lecture complète de la poche plus longue que sa réserve |
 
 **Poche prouvée par lecture.** La position ne suffit pas : dans une poche noyée, le joueur monte aussi haut. L’air lu doit y **remonter** jusqu’à 20. La hausse se juge depuis le dernier air lu sous l’eau, car après une courte immersion l’air peut être plein dès les premières lectures. Un saut de plus de 2 points entre deux lectures n’est pas une hausse. Dès la hausse lue, tête sortie à la poche, le compte de l’immersion repart. Sans hausse, un air lu plein après 2 s d’immersion reste inconnu : demi-tour. À la surface de départ, sans immersion à comparer, l’air doit rester à 20 pendant 2,2 s. Une baisse dément la poche. Dès qu’une hausse est lue, le joueur respire : si l’air ne redevient pas plein en 10 s, il reste là (`air_not_full`) au lieu de repartir l’air entamé.
 
 **Retour.** Le chemin de l’aller à l’envers. S’il est fermé, ou si l’avance y manque : un autre chemin connu vers le même air, puis la poche visée ou un autre air connu. Quatre essais au plus. Fini ailleurs qu’au départ : `exit` donne la surface atteinte et `air` vaut `null`, car cet air n’est pas prouvé. Aucune autre garde que la fenêtre, l’arrêt d’urgence et ces bornes ne l’interrompt.
 
 **Respiration aquatique (D1).** L’air du joueur reste entier tant que l’effet est prouvé : le compte de l’immersion repart à chaque lecture qui le montre. L’aller peut donc être plus long, mais **le retour seul tient toujours dans la durée ordinaire**, l’effet pouvant se perdre à tout moment. L’air lu ne prouve plus rien : le regard se baisse, et une lecture complète doit montrer de nouveau l’eau de la poche et, au-dessus, la case des yeux sans fluide.
+
+**Durée de cette lecture.** Elle est synchrone : l’observateur n’accepte ni délai ni annulation, et aucune garde de la nage ne joue avant son retour. Trois règles l’encadrent :
+
+- elle ne part que si l’effet prouvé, déjà réduit de ses 10 s de marge, couvre la réserve (`sight_seconds`, 1,5 s) **et** le retour avec sa marge, et si ce total tient aussi dans la durée ordinaire, l’effet étant supposé perdu dès le départ ; sinon `pocket_unproven` et retour ;
+- sa durée réelle est mesurée et rendue (`sight_seconds`). Au-delà de la réserve : `sight_overrun`, retour immédiat, aucune seconde lecture, même si elle montre une poche ;
+- rien n’est décidé avant une nouvelle lecture de l’air et de l’effet. Effet perdu : `air_unknown`, retour, et le compte de l’immersion part de la dernière preuve **avant** la lecture.
+
+**Pire temps sans air.** Effet perdu juste après sa dernière preuve, lecture dans sa réserve : la tête est ressortie au plus tard à `max_dive_seconds`, soit **8 s** (10 s au réglage maximal), si les vitesses supposées tiennent. Une lecture plus longue de *d* secondes que la réserve porte ce temps à **8 + *d*** (10 + *d*) : le code le constate mais ne peut pas l’empêcher. De mémoire, l’air dure 15 s : la noyade commencerait pour *d* supérieur à 7 s (5 s). Au-delà d’environ 12 s d’examen, le maintien expire : retour aussi, rendu `interrupted`, `plan_timeout`.
 
 **Interruption.** Arrêt d’urgence, focus perdu : tout est relâché, rien ne suit, `in_water` vaut `true` et `head_out` `null` ; une relecture sans entrée réconcilie. Erreur imprévue : retour par le chemin connu, issue `interrupted`.
 
@@ -1319,6 +1328,10 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 | Poche fausse | `cave.py`, `AirProof` | C `AirProofTests` ; S `PocketTests` |
 | Air relu plein avant de repartir | `screen_cave.py`, `_passage`, `_prove_air` | S `PocketTests` |
 | Effet : poche relue, retour toujours ordinaire | `screen_cave.py`, `_sight` ; `cave.py`, `admitted` | S `BreathTests` ; C `PlanTests` |
+| Lecture complète admise seulement si l’effet la couvre avec le retour | `screen_cave.py`, `_sight_refused` | S `SightTests.test_an_effect_too_short_for_the_reading_and_the_return_forbids_the_reading`, `test_the_time_of_the_reading_counts_when_the_effect_is_gone` |
+| Lecture plus longue que sa réserve : retour, sans nouvelle tentative | `screen_cave.py`, `_sight` | S `SightTests.test_a_reading_longer_than_its_reserve_ends_in_a_return_without_another_try` |
+| Effet et air relus après la lecture, avant tout verdict | `screen_cave.py`, `_prove_air` | S `SightTests.test_an_effect_lost_during_the_reading_never_proves_the_pocket` |
+| Urgence, focus pendant la lecture : rien ne suit | `screen_swim.py`, `_learn`, `_hold` ; `screen_cave.py`, `_prove_air` | S `SightTests.test_a_stop_or_a_lost_focus_during_the_reading_sends_nothing_more` |
 | Urgence, focus : rien ne suit ; erreur : retour | `screen_swim.py`, `_hold` ; `screen_cave.py`, `_rise_after` | S `InterruptionTests`, `EngineTests` |
 | Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_it_is_internal_only` |
 
@@ -1329,7 +1342,7 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 - Le retour n’est prouvé à temps que si les vitesses réelles ne sont pas pires que celles supposées.
 - Un effet de respiration présent mais non lu par la session fait croire à une poche noyée. L’air y reste plein tant que l’effet dure.
 - « Maj » encore lue tenue plus de 4 s après une descente arrête tout sous l’eau (`modifiers_held`), comme en A3.
-- Pendant la lecture complète d’une poche, sous respiration aquatique, aucune garde ne joue.
+- Pendant la lecture complète d’une poche, sous respiration aquatique, aucune garde de la nage ne joue et rien ne l’interrompt : le dépassement se constate après coup. Elle contrôle elle-même l’arrêt d’urgence et le focus autour de ses captures ; dans tous les cas, la garde des entrées les contrôle avant tout nouvel appui.
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 
 **À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof`, `SIGHT_TOLERANCE`, et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.

@@ -21,8 +21,9 @@ from cave_sim import CaveWorld
 from minecraftia.air_watch import AirWatch
 from minecraftia.cave import Guide
 from minecraftia.effects import WATER_BREATHING, EffectBook
-from minecraftia.engine import RULES, Engine
+from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
+from minecraftia.state import FocusLost
 from minecraftia.swim import SwimRefused
 from minecraftia.water_config import DEFAULT_WATER
 from minecraftia.water_map import EMPTY_FLUID
@@ -282,6 +283,87 @@ class BreathTests(CaveScreenCase):
         self.explore(104)
         self.assertIn(self.current.report()["reason"], ("air_unknown", "pocket_unproven", "dive_timeout"))
         self.surfaced("stopped", self.current.report()["reason"], 100)
+
+
+class SightTests(CaveScreenCase):
+    """Lecture complète d'une poche sous respiration aquatique : aucune garde ne joue pendant qu'elle dure."""
+
+    def at_pocket(self, effect, pocket=104, **options):
+        """``effect()`` pendant la lecture de la poche ; la première lecture est celle de l'air de départ."""
+        self.build(pocket, **{"breath": 90.0, **options})
+        look, self.looks = self.current.learn, []
+
+        def learn():
+            self.looks.append(self.clock())
+            if len(self.looks) == 2:
+                effect()
+            return look()
+        self.current.learn = learn
+
+    def test_a_reading_longer_than_its_reserve_ends_in_a_return_without_another_try(self):
+        self.at_pocket(lambda: self.clock.advance(2.0))
+        self.explore(104)
+        report = self.surfaced("stopped", "sight_overrun", 100)
+        self.assertEqual((len(self.looks), report["pockets"]), (2, []))
+        self.assertGreaterEqual(report["sight_seconds"], 2.0)
+
+    def test_a_long_reading_within_its_reserve_still_proves_the_pocket(self):
+        self.at_pocket(lambda: self.clock.advance(1.4))
+        self.explore(104)
+        self.surfaced("pocket", "proven", 104)
+
+    def test_an_effect_lost_during_the_reading_never_proves_the_pocket(self):
+        for seconds, flooded in ((1.0, ()), (1.0, (104,)), (2.0, ())):
+            with self.subTest(seconds=seconds, flooded=flooded):
+                def lose(seconds=seconds):
+                    self.icons.clear()
+                    self.clock.advance(seconds)
+                self.at_pocket(lose, false=flooded)
+                self.explore(104)
+                self.surfaced("stopped", "air_unknown", 100)
+                # De la dernière preuve de l'effet à la tête sortie, lecture comprise.
+                self.assertLessEqual(self.clock() - self.looks[1], DEFAULT_WATER.max_dive_seconds)
+
+    def test_the_time_of_the_reading_counts_when_the_effect_is_gone(self):
+        self.build(103)
+        caver = self.current
+        caver.air = AirWatch(0.0)
+        guide = Guide(line(100, 103), (103, LEVEL, 100), self.terrain, 0.0)
+        position = (103.5, 64.2, 100.5)
+        reserve, back = caver.cave_limits.sight_seconds, guide.back(position)
+        now = DEFAULT_WATER.max_dive_seconds - reserve - back
+        ends = {"at": 100.0}
+        caver.breath = SimpleNamespace(deadline=lambda at: ends["at"])
+        self.assertFalse(caver._sight_refused(guide, position, now - 0.01))
+        self.assertTrue(caver._sight_refused(guide, position, now + 0.01))
+        ends["at"] = 1.0 + reserve + back
+        self.assertFalse(caver._sight_refused(guide, position, 0.99))
+        self.assertTrue(caver._sight_refused(guide, position, 1.01))
+
+    def test_an_effect_too_short_for_the_reading_and_the_return_forbids_the_reading(self):
+        self.at_pocket(lambda: None, pocket=102, breath=17.5)  # 7,5 s une fois la marge retirée
+        self.explore(102)
+        self.surfaced("stopped", "pocket_unproven", 100)
+        self.assertEqual(len(self.looks), 1)
+
+    def test_a_stop_or_a_lost_focus_during_the_reading_sends_nothing_more(self):
+        for attribute, code, error in (("stop_at", "stopped", None), ("lost_focus_at", "focus_lost", None),
+                                       ("stop_at", "stopped", Stopped("arrêt")),
+                                       ("lost_focus_at", "focus_lost", FocusLost("focus"))):
+            with self.subTest(code=code, raised=error is not None):
+                def cut(attribute=attribute, error=error):
+                    self.clock.advance(1.0)
+                    self.changed = self.clock()
+                    setattr(self.desktop, attribute, self.changed)
+                    if error is not None:
+                        raise error
+                self.at_pocket(cut)
+                with self.assertRaises(InputAborted) as caught:
+                    self.explore(104)
+                self.assertTrue(caught.exception.emitted)
+                self.assertIsNone(self.ends("interrupted", code)["head_out"])
+                self.assertEqual([entry for entry in self.keys if entry[0] >= self.changed and entry[2]], [])
+                self.assertEqual((len(self.looks), self.current.report()["pockets"]), (2, []))
 
 
 class RefusalTests(CaveScreenCase):

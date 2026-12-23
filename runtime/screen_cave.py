@@ -42,6 +42,7 @@ CAVE_CAPABILITIES = ("swim_to_pocket",)
 LABEL = "swim_to_pocket"
 HOLD_SECONDS = 55.0  # s : borne d'un maintien ; ``Guide.deadline`` finit bien avant
 SIGHT_TOLERANCE, SIGHT_TURNS = 6.0, 6  # degrés et mouvements du regard vers l'eau de la poche (à qualifier)
+SIGHT_OVERRUN = "sight_overrun"  # lecture complète plus longue que ``CaveLimits.sight_seconds``
 
 
 class ScreenCaver(ScreenRapids):
@@ -54,13 +55,15 @@ class ScreenCaver(ScreenRapids):
         self.home = self.leg = self.turned_back = self.air = self.exit = None
         self.passed, self.barred, self.breathed = [], set(), False
         self.proof = self.below = self.found = None  # poche visée : examen, dernier air lu avant, verdict
+        self.sight_seconds = None  # durée réelle de la plus longue lecture complète
 
     def report(self):
         """Compte rendu de la nage, plus : poches prouvées, dernier air prouvé (``None`` si le retour a dû finir à une
         autre surface, ``exit``), motif du demi-tour."""
         return {**super().report(), "pockets": [list(water) for water in self.passed],
                 "air": None if self.home is None else list(self.home), "turned_back": self.turned_back,
-                "exit": None if self.exit is None else list(self.exit)}
+                "exit": None if self.exit is None else list(self.exit),
+                "sight_seconds": None if self.sight_seconds is None else round(self.sight_seconds, 2)}
 
     def _rise_after(self, cause):
         """Pendant un passage, la sortie de secours est le chemin de retour, jamais un saut sous le plafond."""
@@ -256,7 +259,8 @@ class ScreenCaver(ScreenRapids):
         ``guide`` : trajet de l'aller, dont le retour reste gardé tant que le joueur n'est pas prouvé respirer."""
         limits, began = self.cave_limits, self.clock()
         safety, own = self._under_watch(self.last), AirProof(began) if guide is None else None
-        state = {"why": None, "turns": 0, "turned": -math.inf, "under": None, "sight": self._breathing() is not None}
+        state = {"why": None, "turns": 0, "turned": -math.inf, "under": None, "verdict": None,
+                 "sight": self._breathing() is not None}
         self.breathed = False
 
         def judge(reading, now):
@@ -282,6 +286,9 @@ class ScreenCaver(ScreenRapids):
                 found = self.found if own is None else own.step(reading)
                 if found is not None:
                     return found
+            if state["verdict"] is not None:  # lecture complète finie : effet et air viennent d'être relus
+                full = reading.air is not None and reading.air >= FULL_AIR
+                return "pocket_unproven" if state["verdict"] == PROVEN and not full else state["verdict"]
             if guide is not None and not breathes and self._late(guide, reading.position, now):
                 return "pocket_unproven"
             if now - began > limits.fill_seconds:
@@ -316,17 +323,30 @@ class ScreenCaver(ScreenRapids):
             self._turn_by(*(max(-self.limits.max_turn, min(self.limits.max_turn, gap)) for gap in gaps))
             state["turned"] = self.clock()
             return None
-        if guide is not None and self._late(guide, reading.position, now, self.cave_limits.sight_seconds):
+        if self._sight_refused(guide, reading.position, now):
             return "pocket_unproven"
         above = water[0], water[1] + 1, water[2]
         before = self.fluids.get(above), self.fluids.get(water)
-        self._learn(self.learn)
+        began = self.clock()
+        try:
+            self._learn(self.learn)
+        finally:
+            spent = self.clock() - began
+            self.sight_seconds = max(spent, self.sight_seconds or 0.0)
         after = self.fluids.get(above), self.fluids.get(water)
         fresh = after[0] is not before[0] and after[1] is not before[1]
         dry = self.fluids.state(above) == DRY and self.fluids.state(water) == WATER
-        if fresh and dry:
-            return PROVEN
-        return "pocket_unproven" if dry else "false_pocket"
+        state["verdict"] = (SIGHT_OVERRUN if spent > self.cave_limits.sight_seconds else FALSE_POCKET if not dry
+                            else PROVEN if fresh else "pocket_unproven")
+        return None  # jugé par ``judge`` sur la lecture suivante : effet et air relus d'abord
+
+    def _sight_refused(self, guide, position, now):
+        """La lecture complète ne s'interrompt pas. Elle ne part que si l'effet prouvé (déjà réduit de sa marge) couvre
+        la réserve de lecture **et** le retour, et si ce total tient aussi sans l'effet, perdu dès le départ."""
+        end, reserve = self._breathing(), self.cave_limits.sight_seconds
+        back = 0.0 if guide is None else guide.back(position)
+        return (end is None or now + reserve + back > end
+                or guide is not None and self._late(guide, position, now, reserve))
 
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
