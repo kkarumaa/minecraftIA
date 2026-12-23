@@ -243,13 +243,40 @@ class InterruptionTests(SwimCase):
             with self.subTest(name):
                 self.interrupt(name, lambda: setattr(self.desktop, "lost_focus_at", self.clock()), "focus_lost")
 
-    def test_a_focus_lost_seen_by_the_reader_or_an_unexpected_error(self):
-        for error, code in ((FocusLost("focus"), "focus_lost"), (RuntimeError("panne"), "error")):
-            for name in self.REQUESTS:
-                with self.subTest(name=name, code=code):
-                    def broken(now, error=error):
-                        raise error
-                    self.interrupt(name, lambda broken=broken: setattr(self.world, "blind", broken), code)
+    def test_a_focus_lost_seen_by_the_reader(self):
+        for name in self.REQUESTS:
+            with self.subTest(name):
+                def broken(now):
+                    raise FocusLost("focus")
+                self.interrupt(name, lambda broken=broken: setattr(self.world, "blind", broken), "focus_lost")
+
+    def test_an_unexpected_error_is_followed_by_a_bounded_rise(self):
+        """Changé en A4. Motif : « une erreur imprévue en nage (ni urgence ni focus) est suivie d'une remontée, comme
+        dans screen_dive.py ». Seul le saut est pressé, l'erreur est rendue comme avant ; une erreur qui dure coupe
+        aussi la remontée, sans autre essai."""
+        for lasting in (False, True):
+            for name, (position, request, in_water) in self.REQUESTS.items():
+                with self.subTest(name=name, lasting=lasting):
+                    self.build(position)
+                    marks = []
+
+                    def broken(now, lasting=lasting, marks=marks):
+                        if lasting or len(marks) == 1:
+                            marks.append("raised")
+                            raise RuntimeError("panne")
+                        return False
+
+                    def change(world, broken=broken, marks=marks):
+                        marks.append(len(self.keys))
+                        world.blind = broken
+                    self.when(lambda world: "forward" in world.keys, change)
+                    with self.assertRaises(InputAborted) as caught:
+                        request(self.current)
+                    report = self.ends("interrupted", "error", in_water=in_water)
+                    self.assertTrue(caught.exception.emitted)
+                    pressed = [key for _, key, down in self.keys[marks[0]:] if down]
+                    self.assertEqual(pressed, ["jump"])
+                    self.assertIs(report["head_out"], None if lasting else True)
 
     def test_a_cut_between_two_holds_is_never_a_refusal_without_input(self):
         swimmer = self.build()

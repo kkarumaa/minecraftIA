@@ -24,10 +24,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .engine import WALK_ZONE_MARGIN
 from .goals import ACTION_SECONDS, ANNOUNCE_OVERHEAD, GoalReport, GoalRun, _item, _Stop
+from .harvest import DEFAULT_REACH, block_reach
 from .state import Uncertain
 
 MAX_PLACEMENTS = 64  # poses au plus par but
+MAX_PLACE_MOVES = 40  # pas d'approche au plus par but (backend qui lit les fluides) ; à qualifier
 GOAL_KEYS = {"kind", "placements", "resume"}
 PLACEMENT_KEYS = {"target", "item"}
 MAX_RESUME_ID = 118  # comme ``smelt`` / ``resume`` (identifiant de sous-mission)
@@ -174,6 +177,7 @@ class PlacePlanRun(GoalRun):
         self.held = None  # sans lecteur : objet mis en main par le dernier ``hold_item`` confirmé de ce but
         self.fresh_hold = False  # vrai entre un ``hold_item`` confirmé et la pose suivante
         self.retried = set()  # index des poses déjà proposées une seconde fois
+        self.moves = 0  # pas d'approche (``_approach_place``)
 
     # -- compte rendu -----------------------------------------------------------------------------------
 
@@ -319,7 +323,35 @@ class PlacePlanRun(GoalRun):
                           held={"item": held[0], "count": held[1]})
         self.phase = "place"
 
+    def _approach_place(self):
+        """Cible hors de portée, backend qui lit les fluides : un pas vers elle, à pied ou à la nage, puis la pose est
+        reprise (docs/eau-et-bateaux.md, A4). Sans lecture des fluides : aucun déplacement, comme avant. Vrai si ce
+        tour a servi à l'approche."""
+        if not self.trip.offered():
+            return False
+        target = self.goal.placements[self.index][0]
+        position = self.read(self.env.observe).reading.position
+        if position is None or block_reach(position, target) <= DEFAULT_REACH:
+            return False
+        if self.moves >= MAX_PLACE_MOVES:
+            self._stop_at("blocked", "path_blocked", "approach", "Trop de pas d'approche.")
+        if not self.moves:
+            self.max_actions += 2 * MAX_PLACE_MOVES  # l'approche ne prend rien au budget des poses
+        self.moves += 1
+        zone, steps = getattr(self.env.config, "zone", None), getattr(self.env, "step_offered", None)
+        try:
+            move = self.trip.next(
+                position, target, steps=bool(callable(steps) and steps()),
+                contains=None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN)))
+        except Uncertain as error:
+            self._stop_at("blocked", "no_route", "approach", str(error))
+        if move is not None:
+            self.act(move[0], {"to": move[1]})
+        return True
+
     def _place(self):
+        if self._approach_place():
+            return
         target, item = self.goal.placements[self.index]
         outcome, extra = self._propose("place_block", {"target": list(target), "item": item})
         place = extra.get("place") if isinstance(extra.get("place"), dict) else None

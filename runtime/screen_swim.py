@@ -59,6 +59,10 @@ SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water", "stay_afloat"
 JUMP, FORWARD, SWIM = frozenset({"jump"}), frozenset({"forward"}), frozenset({"jump", "forward"})
 # À la surface, seuls ces motifs abrègent le maintien : relâcher le saut n'aiderait ni l'air, ni la santé à remonter.
 AFLOAT_STOPS = SAFETY - {"low_air", "air_unknown", "low_health", "health_unknown"}
+# Interruptions qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : la remontée reste due. ``OWN_RISE`` :
+# maintiens dont l'appelant remonte lui-même (plongée), ou qui sont déjà cette remontée.
+RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
+OWN_RISE = ("swim_rise", "dive_to")
 WALK_PITCH = 35.0
 VITALS_BAND = 64  # px d'interface au bas de la fenêtre : santé, faim, air et marge de lecture
 ENTRY_KEPT = 4  # cases d'entrée retenues, la plus récente d'abord
@@ -540,8 +544,20 @@ class ScreenSwimmer:
                 error.emitted = True  # un maintien précédent a agi : jamais un refus « sans entrée »
             self.emitted = getattr(error, "emitted", False)
             self.status, self.reason, self.head_out = "interrupted", self.cut or error.code, None
+            if self.emitted and self.cut is None and error.code in RISE_AFTER and label not in OWN_RISE:
+                self._rise_after(error.code)
             raise
         self.emitted = True
+
+    def _rise_after(self, cause):
+        """Erreur imprévue, ni arrêt d'urgence ni focus : une remontée bornée, puis l'erreur est rendue comme avant."""
+        try:
+            self.float_up()
+        except InputRefused:
+            pass  # la remontée a été coupée à son tour : ``_hold`` a déjà tout relâché
+        self.status = "interrupted"
+        if self.reason not in ("stopped", "focus_lost"):
+            self.reason = cause
 
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------

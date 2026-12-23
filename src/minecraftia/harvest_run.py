@@ -185,6 +185,11 @@ class HarvestRun(GoalRun):
             self.actions = self.series_actions + self.collector.actions
         return super().abort(reason, status, close_menu=False, **evidence)
 
+    def _crossing(self):
+        """Le ramassage en cours mène son propre trajet : c'est lui qui peut avoir le joueur dans l'eau."""
+        inner = self.collector
+        return inner.trip if inner is not None and inner.trip.wet is not False else self.trip
+
     # -- pas proposés -----------------------------------------------------------------------------------------
 
     def _try(self, name, args):

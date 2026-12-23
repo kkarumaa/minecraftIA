@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A4 : `move_to` et trajets à la nage
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
+- **Objectif de la session** — But `move_to` et calcul de trajet marche et nage commun aux buts (BUT-01, BUT-03, BUT-04, BUT-05, BUT-07).
+- **Réalisé** — `travel.py` (choix pur), `travel_run.py` (pas dans l'eau, mise au sec), `move_run.py` (but), `route.py` découpé sans changer `next_move`. Raccordement de `goals.py`, `collect_run.py`, `tree_run.py`, `harvest_run.py`, `place_plan.py`, `sub_missions.py`, `screen_goals.py`, `mcp.py`. `scan_area` lit aussi l'eau de cases choisies (`water`). Remontée après une erreur imprévue en nage. Tests `test_travel.py`, `test_move_to_goal.py`, `test_travel_goals.py`, `test_travel_engine.py`, simulateur `travel_sim.py`. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#a4--ce-qui-est-livré).
+- **Test existant modifié** — `test_screen_swim.InterruptionTests`, un seul : l'erreur imprévue y interdisait toute touche ensuite. Motif : « une erreur imprévue en nage (ni urgence ni focus) est suivie d'une remontée, comme dans screen_dive.py ». La partie sur le focus perdu est inchangée.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Partiel : simulation seulement, aucun essai en jeu.
+- **Décisions** — Sortie inconnue cherchée depuis la terre ou une berge confirmée : un nageur ne peut pas balayer. Un dégât dans l'eau est rendu `hazard` ; une lecture perdue garde `observation_unavailable`. Mise au sec de 60 s au moins, même après la fin du temps du but. `place_blocks` s'approche d'une cible hors de portée, seulement si les fluides sont lus.
+- **Non terminé / blocages** — A5 à A7. Durées de trajet, bornes et distances de visée à qualifier. Une berge en herbe dont la ligne de fluide sort de l'écran n'est jamais confirmée : la traversée vers elle est refusée.
+- **Passation** — À mesurer d'abord en jeu : la ligne de fluide en visant une berge en herbe, puis la durée réelle d'une entrée, d'un tronçon et d'une sortie.
+
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `9e6e3ff`.

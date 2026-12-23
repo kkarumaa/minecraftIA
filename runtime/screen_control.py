@@ -3446,7 +3446,10 @@ class ScreenControl:
             self.last_scan = survey(self, action.target, before)
             return
         number = self.scans
-        plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
+        if action.kind == "water":  # cases choisies, lecture complète à chaque regard : la ligne de fluide est lue
+            plan = tuple(aim_angles(before.reading.position, cell, before.reading.yaw) for cell in action.target)
+        else:
+            plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
         started = time.monotonic()
         state = {"scan": number, "status": "running", "step": action.quantity, "band": action.kind,
                  "planned": len(plan), "looks": 0, "reads": 0, "cells": 0, "blocks": {}, "fluids": [],

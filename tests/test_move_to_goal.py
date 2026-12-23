@@ -1,0 +1,257 @@
+"""But ``move_to`` (BUT-01, BUT-03, BUT-05, BUT-07) **en simulation** : paramètres, trajets, chaque motif, mise au sec,
+schéma MCP. Monde et durées de ``travel_sim`` ; aucune fenêtre, aucune entrée réelle."""
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from goal_sim import FindSimulation, find_config
+from minecraftia.engine import RULES
+from minecraftia.goals import Outcome, parse_goal, run_goal
+from minecraftia.mcp import GOAL
+from minecraftia.move_run import MoveRun, parse_move_goal
+from minecraftia.state import Uncertain
+from test_sub_missions import Fixture, delegate, statuses
+from travel_sim import START, ZONE, RiverEnv, failed, report, river
+
+AT = (112, 65, 100)
+CONFIG = SimpleNamespace(zone=ZONE)
+RIVER = river(104, 108)
+
+
+def move(env, at=AT, **goal):
+    run = MoveRun(parse_move_goal({"kind": "move_to", "at": list(at), **goal}, CONFIG), env)
+    return run.run()
+
+
+class MoveCase(unittest.TestCase):
+    def ends(self, found, status, reason, in_water=False):
+        evidence = found.evidence
+        self.assertEqual((found.status, found.reason, evidence["in_water"]), (status, reason, in_water), evidence)
+        self.assertEqual((evidence["in_boat"], evidence["boat_left"]), (False, None))
+        self.assertEqual(len(evidence["position"]), 3)
+        return evidence
+
+
+class ParseTests(unittest.TestCase):
+    def test_at_and_optional_seconds_only(self):
+        parsed = parse_goal({"kind": "move_to", "at": list(AT)}, CONFIG)
+        self.assertEqual((parsed.at, parsed.seconds), (AT, 180))
+        self.assertEqual(parse_goal({"kind": "move_to", "at": list(AT), "seconds": 90}, CONFIG).seconds, 90)
+        for bad in ({}, {"at": [1, 2]}, {"at": [112.0, 65, 100]}, {"at": [300, 65, 100]}, {"at": list(AT), "seconds": 5},
+                    {"at": list(AT), "seconds": True}, {"at": list(AT), "mode": "swim"}, {"at": list(AT), "boat": True}):
+            with self.subTest(bad), self.assertRaises(Uncertain):
+                parse_goal({"kind": "move_to", **bad}, CONFIG)
+
+    def test_an_invalid_goal_sends_nothing(self):
+        env = RiverEnv(RIVER)
+        found = run_goal(env, {"kind": "move_to", "at": [300, 65, 100]})
+        self.assertEqual((found.reason, env.log), ("invalid_goal", []))
+
+    def test_the_mcp_schema_offers_the_goal_without_any_means(self):
+        self.assertIn("move_to", GOAL["properties"]["kind"]["enum"])
+        self.assertEqual((GOAL["required"], GOAL["additionalProperties"]), (["kind"], False))
+        self.assertFalse({"mode", "modes", "means", "boat", "swim"} & set(GOAL["properties"]))
+        self.assertFalse({"move_to", "enter_water", "swim_segment", "leave_water", "stay_afloat"} & set(RULES))
+
+
+class TripTests(MoveCase):
+    def test_a_short_crossing(self):
+        env = RiverEnv(RIVER)
+        evidence = self.ends(move(env), "succeeded", "arrived")
+        self.assertEqual(env.log, [("walk_segment", {"to": [103, 100]}), ("enter_water", {"to": [104, 100]}),
+                                   ("swim_segment", {"to": [108, 100]}), ("leave_water", {"seconds": 120}),
+                                   ("walk_segment", {"to": [112, 100]})])
+        self.assertEqual((evidence["position"], evidence["modes"]), ([112.5, 65.0, 100.5], ["walk", "swim"]))
+
+    def test_a_faster_way_round_wins(self):
+        env = RiverEnv(river(104, 108, range(99, 102)))
+        evidence = self.ends(move(env), "succeeded", "arrived")
+        self.assertEqual((set(env.names()), evidence["modes"]), ({"walk_segment"}, ["walk"]))
+
+    def test_a_long_crossing_is_cut_in_legs_and_has_no_boat(self):
+        env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5))
+        self.ends(move(env), "succeeded", "arrived")
+        self.assertGreaterEqual(env.names().count("swim_segment"), 2)
+        self.assertEqual((env.names().count("enter_water"), env.names().count("leave_water")), (1, 1))
+
+    def test_a_mixed_trip_lands_between_two_rivers(self):
+        env = RiverEnv(river(102, 104) | river(108, 110))
+        self.ends(move(env), "succeeded", "arrived")
+        self.assertEqual((env.names().count("enter_water"), env.names().count("leave_water")), (2, 2))
+
+    def test_unread_water_is_aimed_at_before_it_is_used(self):
+        env = RiverEnv(RIVER, fluids=False)
+        found = move(env)
+        self.assertEqual(found.status, "succeeded", found.evidence)
+        names = env.names()
+        self.assertIn("scan_area", names[:names.index("enter_water")])
+        self.assertIsNot(found.evidence["in_water"], True)
+
+    def test_an_obstacle_met_in_the_water_changes_the_trip(self):
+        env = RiverEnv(RIVER)
+        env.script = {"swim_segment": [failed("stopped", "path_blocked")]}
+        self.ends(move(env), "succeeded", "arrived")
+        self.assertNotEqual([args for name, args in env.log if name == "swim_segment"][1], {"to": [108, 100]})
+
+    def test_a_goal_that_starts_in_the_water_gets_out(self):
+        env = RiverEnv(RIVER, position=(106.5, 64.2, 100.5))
+        env.afloat = True
+        self.ends(move(env), "succeeded", "arrived")
+        self.assertNotIn("enter_water", env.names())
+
+    def test_at_night_a_crossing_must_bring_closer_to_the_bed(self):
+        away = RiverEnv(RIVER, bed=(95, 65, 100), phase="nuit")
+        self.ends(move(away), "blocked", "no_route")
+        self.assertNotIn("enter_water", away.names())
+        closer = RiverEnv(RIVER, bed=(113, 65, 101), phase="nuit")
+        self.ends(move(closer), "succeeded", "arrived")
+
+
+class BlockedTests(MoveCase):
+    """Chaque motif de BUT-05, et ce que devient le joueur."""
+
+    def test_no_route_without_a_proven_far_bank(self):
+        far = {(x, z) for x in range(109, 122) for z in range(80, 122)}
+        env = RiverEnv(RIVER, unreadable=far)
+        self.ends(move(env), "blocked", "no_route")
+        self.assertIn("scan_area", env.names())  # la berge a été visée, sa ligne de fluide ne se lit pas
+        self.assertNotIn("enter_water", env.names())
+
+    def test_drift(self):
+        env = RiverEnv(RIVER)
+        env.script = {"swim_segment": [failed("stopped", "drift")] * 9}
+        self.ends(move(env), "blocked", "drift")
+        self.assertEqual(env.names()[-1], "leave_water")
+
+    def test_exit_failed_keeps_the_head_out_for_the_rest_of_the_goal(self):
+        env = RiverEnv(RIVER)
+        env.script = {"leave_water": [failed("exit_failed", "exit_missed")]}
+        self.ends(move(env, seconds=200), "blocked", "exit_failed", in_water=True)
+        self.assertGreaterEqual(env.clock - 1000.0, 199.0)
+        self.assertEqual(env.names().count("leave_water"), 1)
+        self.assertEqual(set(env.names()[-4:]), {"stay_afloat"})
+
+    def test_low_air_and_low_health_still_lead_ashore(self):
+        for reason, seen in (("low_air", "low_air"), ("low_air", "air_unknown"), ("low_health", "low_health")):
+            with self.subTest(seen):
+                env = RiverEnv(RIVER)
+                env.script = {"swim_segment": [failed("stopped", seen)], "leave_water": [failed("stopped", seen)]}
+                self.ends(move(env), "blocked", reason)
+                self.assertEqual(env.names()[-3:], ["leave_water", "stay_afloat", "leave_water"])
+
+    def test_hazard_when_only_lava_closes_the_way(self):
+        env = RiverEnv(RIVER, lava=True)
+        self.ends(move(env), "blocked", "hazard")
+        self.assertLessEqual(set(env.names()), {"walk_segment"})  # au plus s'approcher ; jamais dans la lave
+
+    def test_damage_is_reconciled_once_then_the_player_is_brought_ashore(self):
+        env = RiverEnv(RIVER)
+        env.script = {"swim_segment": [Outcome("uncertain", "damage_taken", "effect_unverified", {
+            "swim": report("stopped", "damage"), "damage": {"health_before": 20, "health_after": 18}})]}
+        self.ends(move(env), "blocked", "hazard")
+        self.assertEqual(env.names()[-2:], ["reconcile", "leave_water"])
+
+    def test_budget_exhausted_in_the_water(self):
+        env = RiverEnv(RIVER)
+        env.slow = 60.0
+        self.ends(move(env, seconds=60), "blocked", "budget_exhausted")
+        self.assertEqual(env.names()[-1], "leave_water")
+
+    def test_an_emergency_stop_sends_nothing_more(self):
+        for code in ("stopped", "focus_lost"):
+            with self.subTest(code):
+                env = RiverEnv(RIVER)
+                env.script = {"swim_segment": [Outcome("uncertain", code, "effect_unverified", {
+                    "swim": report("interrupted", code)})]}
+                found = move(env)
+                self.assertEqual((found.status, found.evidence["in_water"]), ("uncertain", True), found.evidence)
+                self.assertEqual(env.names()[-1], "swim_segment")
+
+    def test_an_unknown_state_is_never_taken_for_dry_land(self):
+        env = RiverEnv(RIVER, unreadable={(103, z) for z in range(80, 122)})  # rive de départ jamais prouvée sèche
+        env.script = {"enter_water": [failed("stopped", "unreadable", in_water=None)],
+                      "leave_water": [Outcome("refused", "état changé", "precondition")]}
+        self.ends(move(env), "blocked", "observation_unavailable", in_water=None)
+        after = env.names()[env.names().index("enter_water") + 1:]
+        self.assertEqual(set(after), {"leave_water", "stay_afloat", "scan_area"})  # sortir, flotter, puis regarder
+
+    def test_an_unknown_state_ends_at_once_on_ground_proven_dry(self):
+        env = RiverEnv(RIVER)
+        env.script = {"enter_water": [failed("stopped", "unreadable", in_water=None)]}
+        self.ends(move(env), "blocked", "observation_unavailable")
+        self.assertEqual(env.names()[-1], "enter_water")
+
+    def test_refusals_never_end_the_rescue(self):
+        env = RiverEnv(RIVER)
+        held = Outcome("refused", "modifiers_held : touche encore lue tenue.", "precondition")
+        env.script = {"swim_segment": [Outcome("uncertain", "modifiers_held", "effect_unverified", {
+            "swim": report("interrupted", "modifiers_held")})], "leave_water": [held] * 4, "stay_afloat": [held] * 4}
+        evidence = self.ends(move(env), "blocked", "drift")
+        self.assertEqual((evidence["cause"], env.names()[-1]), ("effect_unverified", "leave_water"))
+        self.assertEqual((env.names().count("reconcile"), env.names().count("stay_afloat")), (1, 4))
+
+    def test_an_emergency_stop_ends_the_rescue(self):
+        env = RiverEnv(RIVER)
+        env.script = {"swim_segment": [failed("stopped", "low_air")], "leave_water": [Outcome(
+            "uncertain", "F8", "stopped", {"swim": report("interrupted", "stopped")})]}
+        evidence = self.ends(move(env), "blocked", "stopped", in_water=True)
+        self.assertEqual((evidence["blocked_reason"], env.names()[-1]), ("low_air", "leave_water"))
+
+    def test_an_unexpected_failure_of_a_step_still_leads_ashore(self):
+        env = RiverEnv(RIVER)
+        env.script = {"swim_segment": [RuntimeError("panne")]}
+        found = move(env)
+        self.assertEqual((found.status, found.reason, found.evidence["in_water"]), ("uncertain", "step_failed", False))
+        self.assertEqual(env.names()[-1], "leave_water")
+
+    def test_a_cancelled_goal_leaves_the_water_first(self):
+        env = RiverEnv(RIVER)
+        run = MoveRun(parse_move_goal({"kind": "move_to", "at": list(AT)}, CONFIG), env)
+        while "enter_water" not in env.names():
+            run.step()
+        run.reach_shore()
+        self.ends(run.abort("cancelled", close_menu=True), "blocked", "cancelled")
+        self.assertEqual(env.names()[-1], "leave_water")
+
+
+class NoFluidTests(MoveCase):
+    def test_a_backend_without_fluids_only_walks(self):
+        env = RiverEnv(river(104, 108, range(99, 102)))
+        env.fluids = None
+        self.ends(move(env), "succeeded", "arrived", in_water=None)
+        self.assertEqual(set(env.names()), {"walk_segment"})
+        env = RiverEnv(RIVER)
+        env.fluids = None
+        self.ends(move(env), "blocked", "no_route", in_water=None)
+        self.assertEqual((env.position, env.log), (START, []))
+
+
+class DelegateMoveTests(Fixture, unittest.TestCase):
+    """Entrée publique : ``delegate`` par les serveurs JSON et MCP, backend sans marche ni lecture des fluides."""
+
+    def test_move_to_is_delegated_and_reported(self):
+        for kind in ("json", "mcp"):
+            with self.subTest(kind):
+                self.database = self.database.with_name(f"{kind}.sqlite3")
+                config = find_config()
+                rig = self.rig(sim=FindSimulation(config, self.clock), config=config)
+                at = [int(value // 1) for value in config.zone.origin]
+                at[0] += 1
+                replies = self.serve(rig, [delegate(goal={"kind": "move_to", "at": at}), *statuses(5)], kind)
+                self.assertEqual(replies[0].value["status"], "in_progress", replies[0].error)
+                self.assertEqual(replies[0].value["deadline_seconds"], 210)
+                found = replies[-1].value["result"]["report"]
+                self.assertEqual((found["status"], found["reason"]), ("blocked", "no_route"), found)
+                self.assertLessEqual({"position", "in_water", "in_boat", "modes", "boat_left"}, set(found["evidence"]))
+                self.assertEqual(rig.sim.executed, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

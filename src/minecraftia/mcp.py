@@ -43,7 +43,8 @@ CRITERIA = {"anyOf": [*CHOICE["anyOf"], object_schema({
 PLACEMENT = object_schema({"target": BLOCK, "item": {"type": "string",
                                                      "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"}})
 GOAL = {"type": "object", "properties": {
-    "kind": {"enum": ["craft", "smelt", "find", "collect_drops", "harvest", "place_blocks"]},
+    # ``move_to`` (ajout additif v1, docs/eau-et-bateaux.md) : ``at`` (case des pieds) et ``seconds`` facultatif.
+    "kind": {"enum": ["craft", "smelt", "find", "collect_drops", "harvest", "place_blocks", "move_to"]},
     "item": {"type": "string", "pattern": f"^{ITEM.pattern}$|^[a-z0-9_./-]+$"},
     "quantity": integer(1, 2304), "source": BLOCK, "table": BLOCK, "furnace": BLOCK,
     "destination": {"anyOf": [BLOCK, {"const": "player"}]}, "resume": {"type": "string", "minLength": 1,

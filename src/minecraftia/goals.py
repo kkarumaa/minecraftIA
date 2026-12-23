@@ -84,10 +84,11 @@ from .explore import (
 from .harvest import HarvestGoal, parse_harvest_goal
 from .interactions import near
 from .recipes import DEFAULT_COOKING_TIME
-from .route import next_move, visible
+from .route import visible
 from .smelting import NOT_AUTOMATIC, SMELT_MAX
 from .state import Uncertain
 from .survival import DEFAULT_SURVIVAL, survival_stop, vitals_memory
+from .travel_run import Crossing
 
 MIN_APPROACH_PROGRESS = 0.3  # blocs : un tronçon confirmé qui avance moins est sans avance (obstacle)
 MAX_STALLED_SEGMENTS = 2  # tronçons sans avance consécutifs avant l'arrêt ``path_blocked`` (avec carte)
@@ -129,7 +130,7 @@ NO_CLOSE_REASONS = ("stopped", "focus_lost", "wall_budget_exhausted", "observati
 CLOSED_PHASES = ("close_source_end", "close_table", "close_furnace_end", "close_destination")  # menu déjà fermé
 MENU_OF = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 # Valeurs de « kind » d'un but de sous-mission.
-GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks")
+GOAL_KINDS = ("craft", "smelt", "collect_drops", "harvest", "find", "place_blocks", "move_to")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -270,8 +271,12 @@ def parse_goal(goal, config):
     (motif lisible) si un champ manque, est inconnu ou désigne un bloc non déclaré. Rien n'est jamais ouvert hors de la
     configuration."""
     if not isinstance(goal, dict) or goal.get("kind") not in GOAL_KINDS:
-        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find ou place_blocks.")
+        raise Uncertain("But : « kind » vaut craft, smelt, collect_drops, harvest, find, place_blocks ou move_to.")
     kind = goal["kind"]
+    if kind == "move_to":  # trajet vers une case (docs/eau-et-bateaux.md, A4) : import tardif, sans cycle
+        from .move_run import parse_move_goal
+
+        return parse_move_goal(goal, config)
     if kind == "collect_drops":
         return parse_collect_goal(goal, config)
     if kind == "harvest":  # récolte d'une série de blocs (docs/monde-recolter.md)
@@ -753,6 +758,8 @@ class GoalRun:
         self.refresh, self.refresh_to = False, None
         self.stock_seen = Counter()
         self.choice_log = []
+        self.trip = Crossing(self)  # trajets à pied et à la nage (docs/eau-et-bateaux.md, A4)
+        self.ending = None  # fin du but retenue le temps de mettre le joueur au sec
 
     # -- mécanique commune -------------------------------------------------------------------------
 
@@ -768,17 +775,53 @@ class GoalRun:
         requêtes)."""
         if self.report is not None:
             return self.report
+        if self.ending is not None:  # le but est fini, mais le joueur n'est pas prouvé au sec
+            crossing = self._crossing()
+            if crossing.save():
+                return None
+            stop = self.ending
+            if crossing.cut and stop.reason not in ("stopped", "focus_lost"):  # interrompu pendant la mise au sec
+                stop.evidence["blocked_reason"], stop.reason = stop.reason, crossing.cut
+            return self._finish(stop)
         try:
             self._budget()
-            self.advance()
+            if not self.trip.step():  # dans l'eau, le trajet mène seul jusqu'à la berge
+                self.advance()
         except _Stop as stop:
+            if self._crossing().saving(stop):
+                return self._retain(stop)
             return self._finish(self._close_on_block(stop))
         except Uncertain as error:  # lecture impossible ou arrêt d'urgence : aucun pas n'est repris
             code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
             reason = code if code in ("stopped", "focus_lost") else getattr(error, "goal_reason", "") or \
                 "observation_unavailable"  # ``not_at_origin`` : vue de jeu hors de l'origine, aucun déplacement tenté
-            return self._finish(_Stop("blocked", reason, detail=str(error)))
+            stop = _Stop("blocked", reason, detail=str(error))
+            return self._retain(stop) if self._crossing().saving(stop) else self._finish(stop)
+        except Exception as error:
+            # Panne d'un pas : la session conclut ``step_failed`` ; joueur dans l'eau, il est mis au sec d'abord.
+            stop = _Stop("uncertain", "step_failed", detail=f"{type(error).__name__}: {error}")
+            if not self._crossing().saving(stop):
+                raise
+            return self._retain(stop)
         return None
+
+    def _retain(self, stop):
+        """Retient la fin du but : les tours suivants mettent le joueur au sec (``Crossing.save``)."""
+        self.ending = stop
+        return None
+
+    def _crossing(self):
+        """Trajet qui a la charge du joueur (celui du ramassage en cours, pour une récolte)."""
+        return self.trip
+
+    def time_left(self):
+        """Secondes que le but accorde encore."""
+        return self.max_seconds - (self.env.now() - self.started)
+
+    def reach_shore(self):
+        """Annulation par la manageuse, joueur dans l'eau : une demande de sortie avant de rendre la main."""
+        if self.report is None:
+            self._crossing().reach_shore()
 
     def _close_on_block(self, stop, key="close_on_block", cancelled=False):
         """Un but ``blocked`` qui laisse un menu connu ouvert (coffre, établi, four, inventaire) le ferme lui-même par
@@ -891,6 +934,8 @@ class GoalRun:
             evidence["choices_made"] = list(self.choice_log)  # les pas gardés sont les derniers : le choix y survit
         if self.day_unknown is not None:
             evidence["day_unknown"] = dict(self.day_unknown)  # la nuit n'a pas pu être évaluée avec une heure connue
+        if self.trip.used:  # champ additif, seulement après un passage dans l'eau
+            evidence["travel"] = self.trip.report()
         self.report = GoalReport(stop.status, stop.reason, tuple(stop.missing), tuple(stop.produced), self.actions,
                                  evidence)
         return self.report
@@ -1196,8 +1241,10 @@ class GoalRun:
                 zone = getattr(self.env.config, "zone", None)
                 contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
                 steps = getattr(self.env, "step_offered", None)
-                name, to = next_move(terrain, start, block, contains=contains,
-                                     steps=bool(steps is not None and steps()))
+                move = self.trip.next(start, block, contains=contains, steps=bool(steps is not None and steps()))
+                if move is None:  # regard ou pas dans l'eau : la position est relue au tour suivant
+                    return
+                name, to = move
                 args = {"to": to}
         except Uncertain as error:
             raise _Stop("blocked", "not_in_position", station=kind, needed=name, detail=str(error)) from error
@@ -1608,6 +1655,9 @@ class FindRun(GoalRun):
     def _left(self):
         return self.budget - (self.env.now() - self.started)
 
+    def time_left(self):
+        return min(super().time_left(), self._left())
+
     def _snapshot(self):
         terrain = self.env.terrain
         fluids = self._backend("fluid_hits")
@@ -1755,12 +1805,17 @@ class FindRun(GoalRun):
         if not options:
             self._not_found("no_route" if covered["fraction"] < 1.0 else "radius_exhausted",
                             detail="Aucune colonne praticable connue au bord de l'inconnu dans le rayon.")
-        move, failures = None, []
+        move, failures, before = None, [], self._snapshot()
         for column, feet, _gain in options:
             try:
-                move = next_move(terrain, position, (column[0], feet, column[1]), contains=contains, reach=0.0,
-                                 steps=self._offered("step_offered"),
-                                 arrive=lambda point, c=column: column_of(point) == c)
+                move = self.trip.next(position, (column[0], feet, column[1]), contains=contains, reach=0.0,
+                                      steps=self._offered("step_offered"),
+                                      arrive=lambda point, c=column: column_of(point) == c)
+                if move is None:  # regard ou entrée dans l'eau vers cette colonne : ce que le regard a vu compte
+                    self.target, self.leg_moves = (column, feet), 0
+                    self._absorb(before)
+                    self._check_found(position)
+                    return
             except Uncertain as error:
                 self.tried.add(column)
                 failures.append(str(error).split(":")[0])
@@ -1869,6 +1924,11 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
             from .place_plan import PlacePlanRun
 
             run = PlacePlanRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
+        elif type(parsed).__name__ == "MoveGoal":  # trajet (docs/eau-et-bateaux.md, A4)
+            from .move_run import MAX_MOVE_ACTIONS, MoveRun
+
+            run = MoveRun(parsed, env, max_actions=max(max_actions, MAX_MOVE_ACTIONS), max_seconds=max_seconds,
+                          poll=poll)
         else:
             run = GoalRun(parsed, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll, chooser=chooser,
                           objective=objective, night=night)

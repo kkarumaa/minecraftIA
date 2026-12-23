@@ -149,7 +149,9 @@ INTERNAL_RULES = {
         "step": {**integer(15, 90), "optional": True},
         "band": {"type": "string", "enum": ["level", "ground", "all"], "optional": True},
         # Cases précises à regarder, au lieu du tour complet (récolte d'arbre) : chacune une fois, sauf déjà apprise.
-        "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_SCAN_CELLS, "optional": True}}),
+        "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_SCAN_CELLS, "optional": True},
+        # Avec ``targets`` : une lecture complète par regard, qui alimente aussi la carte des fluides (A4).
+        "water": {"type": "boolean", "optional": True}}),
     # Revérification d'une case (docs/monde-construire.md, B7) : regarder le centre de la case et la relire par la
     # lecture réduite de F3. Aucune modification du monde ; résultat dans le champ additif ``inspect``.
     "inspect_block": ("Regarder le centre d'une case et la relire (lecture réduite de F3) : bloc plein et son "
@@ -672,7 +674,9 @@ def plan_scan_area(config, reading, args):
         cells = tuple(dict.fromkeys(tuple(cell) for cell in args["targets"]))
         if any(math.dist((x, y + STANDING_EYE, z), block_center(cell)) > INSPECT_RANGE for cell in cells):
             raise Uncertain(f"Une case à regarder est à plus de {INSPECT_RANGE:g} blocs de l'œil (portée de F3).")
-        return Action("scan_area", target=cells, kind="cells", seconds=0.0)
+        return Action("scan_area", target=cells, kind="water" if args.get("water") is True else "cells", seconds=0.0)
+    if "water" in args:
+        raise Uncertain("Lire l'eau exige les cases à regarder (targets).")
     step, band = args.get("step", DEFAULT_YAW_STEP), args.get("band", "all")
     if len(scan_plan(reading.yaw, step, band)) > MAX_SCAN_LOOKS:
         raise Uncertain(f"Balayage de plus de {MAX_SCAN_LOOKS} regards : pas trop fin pour cette bande.")
