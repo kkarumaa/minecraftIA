@@ -17,6 +17,14 @@ from minecraftia.goals import Outcome, parse_goal, run_goal
 from minecraftia.mcp import GOAL
 from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.state import Uncertain
+from minecraftia.travel_run import (
+    LEAVE_SLICE,
+    MAX_CROSSINGS,
+    MAX_LOOKS,
+    MAX_LOST,
+    MAX_SURFACE_LOOKS,
+    STAY_SLICE,
+)
 from minecraftia.water_map import DRY
 from test_sub_missions import Fixture, delegate, statuses
 from travel_sim import START, STONE, ZONE, RiverEnv, failed, report, river
@@ -262,7 +270,58 @@ class BlockedTests(MoveCase):
         self.assertEqual(env.names()[-1], "leave_water")
 
 
+class BoundTests(MoveCase):
+    """Bornes de ``Crossing`` : chaque compteur part près de sa borne, le but s'arrête au lieu de continuer."""
+
+    def begin(self, env, seconds=600, **counters):
+        run = MoveRun(parse_move_goal({"kind": "move_to", "at": list(AT), "seconds": seconds}, CONFIG), env)
+        for name, value in counters.items():
+            setattr(run.trip, name, value)
+        return run
+
+    def test_no_crossing_beyond_the_bound(self):
+        env = RiverEnv(RIVER)
+        self.ends(self.begin(env, entered=MAX_CROSSINGS).run(), "blocked", "no_route")
+        self.assertNotIn("enter_water", env.names())
+
+    def test_no_look_from_the_ground_beyond_the_bound(self):
+        env = RiverEnv(RIVER, fluids=False)
+        self.ends(self.begin(env, looks=MAX_LOOKS).run(), "blocked", "no_route", in_water=None)
+        self.assertLessEqual(set(env.names()), {"walk_segment"})
+
+    def test_no_look_from_the_water_beyond_the_bound(self):
+        env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
+        self.ends(self.begin(env, surface_looks=MAX_SURFACE_LOOKS - 1).run(), "blocked", "no_route")
+        names = env.names()
+        self.assertEqual([names.count(name) for name in ("enter_water", "look_afloat", "leave_water")], [1, 1, 1])
+        self.assertLess(env.position[0], 90.0)
+
+    def test_an_unseen_water_is_searched_a_bounded_number_of_times(self):
+        env = RiverEnv(RIVER, unreadable={(103, z) for z in range(80, 122)})
+        env.script = {"enter_water": [failed("stopped", "unreadable", in_water=None)]}
+        self.ends(self.begin(env).run(), "blocked", "observation_unavailable", in_water=None)
+        self.assertEqual(sum(args == {"band": "ground"} for _, args in env.log), MAX_LOST)
+
+    def test_a_rescue_is_cut_in_slices_and_a_cancellation_is_bounded(self):
+        env = RiverEnv(RIVER)
+        env.script = {"leave_water": [failed("exit_failed", "exit_missed")]}
+        run = self.begin(env)
+        while "enter_water" not in env.names():
+            run.step()
+        began = env.clock
+        run.reach_shore()
+        self.assertGreater(env.clock - began, LEAVE_SLICE - 5)
+        self.assertLessEqual(env.clock - began, LEAVE_SLICE)
+        self.assertLessEqual(max(args["seconds"] for name, args in env.log if name == "stay_afloat"), STAY_SLICE)
+
+
 class NoFluidTests(MoveCase):
+    def test_swimming_not_offered_leaves_the_water_a_hole(self):
+        env = RiverEnv(RIVER)
+        env.swim_offered = lambda: False
+        self.ends(move(env), "blocked", "no_route")
+        self.assertEqual((env.position, env.log), (START, []))
+
     def test_a_backend_without_fluids_only_walks(self):
         env = RiverEnv(river(104, 108, range(99, 102)))
         env.fluids = None

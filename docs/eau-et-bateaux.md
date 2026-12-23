@@ -182,23 +182,50 @@ Une erreur imprévue pendant la nage, ni urgence ni focus, est suivie d'une remo
 
 | Garde | Où | Test |
 | --- | --- | --- |
-| Clé inconnue, moyen imposé, cible hors zone, durée | `move_run.parse_move_goal` | `test_move_to_goal` : `ParseTests` |
-| Durée la plus courte, réponse déterministe | `travel._Graph.search`, `travel.plan_trip` | `test_travel` : `DurationTests` ; `test_move_to_goal` : `TripTests` |
-| Eau vue jamais marchée | `travel.DryTerrain` | `TripTests` (le simulateur refuse toute marche dans l'eau) |
-| Berge douteuse visée, puis seulement essayée ; jamais sans berge de retour | `travel._Water.exits`, `swim.exit_banks` | `test_travel` : `DoubtTests` ; `test_move_to_goal` : `BlockedTests` (herbe sans retour) ; `test_travel_dive` : `SearchTests` |
-| Recherche à la nage : berge de retour, temps du retour et marge | `travel.plan_trip` (`OutOfTime`), `return_seconds` | `test_travel` : `ExploreTests` ; `test_move_to_goal` : `BlockedTests` (demi-tour) |
-| Observation depuis la surface : santé, air, zone, urgence, focus, tête, aucune avance | `ScreenSwimmer.look` | `test_travel_dive` : `LookTests` |
-| Immobilité exigée par `scan_area` | `navigation.check_state` | `test_travel_dive` : `LookTests` |
-| Case douteuse visée, puis évitée | `travel.sight`, `aim_cells`, `_wades` ; `ScreenControl._scan_area` | `DoubtTests` ; `test_travel_engine` : `WaterScanTests` |
-| Recherche avec berge de retour | `travel.plan_trip`, `water_map.exit_search` | `test_travel` : `SearchTests` |
-| Nuit | `Crossing._night_refuses` | `TripTests` |
-| Tronçons, regards et traversées bornés | `Crossing._missed`, `_plan`, `_enter` | `BlockedTests` |
-| Chaque motif d'arrêt | `Crossing._raise`, `MoveRun._finish` | `BlockedTests` |
-| Mise au sec malgré refus, sortie manquée, effet incertain, état inconnu, panne | `Crossing.save`, `GoalRun.step` | `BlockedTests` ; de bout en bout, dans le monde simulé, `test_travel_dive` : `RescueTests` |
-| Annulation, urgence, focus | `Crossing.reach_shore`, `saving`, `save` | `BlockedTests` ; `RescueTests` (annulation) |
-| Erreur imprévue en nage | `ScreenSwimmer._hold`, `_rise_after` | `test_screen_swim` : `InterruptionTests` |
-| Calcul commun aux buts | `Crossing.next` | `test_travel_goals` : `CrossingGoalTests` |
-| Sans lecture des fluides | `Crossing.offered` | `test_travel_goals` : `NoFluidGoalTests` ; `test_move_to_goal` : `NoFluidTests` |
+Le test cité échoue sans la garde. Fichiers de code dans `src/minecraftia/`, sauf `screen_swim.py`, `screen_control.py` et `screen_goals.py` dans `runtime/`. Fichiers de test dans `tests/`.
+
+| Garde | Fichier : fonction | Fichier de test : test |
+| --- | --- | --- |
+| Mise au sec reprise après chaque refus | `travel_run.py` : `Crossing.save`, `_rest` | `test_move_to_goal.py` : `test_refusals_never_end_the_rescue` ; de bout en bout, `test_travel_dive.py` : `test_refused_exits_are_asked_again_until_the_player_stands_ashore` |
+| `exit_failed` : tête hors de l'eau jusqu'à la fin du temps | `travel_run.py` : `Crossing.save` | `test_move_to_goal.py` : `test_exit_failed_keeps_the_head_out_for_the_rest_of_the_goal` ; `test_travel_dive.py` : `test_a_failed_exit_keeps_the_head_out_until_the_time_is_spent` |
+| Lecture perdue, puis `in_water` à `null` : jamais pris pour « au sec » | `travel_run.py` : `Crossing.save`, `_settle` | `test_travel_dive.py` : `test_a_lost_reading_then_an_unknown_state_still_ends_ashore` ; `test_move_to_goal.py` : `test_an_unknown_state_is_never_taken_for_dry_land` |
+| Temps du but écoulé dans l'eau : 60 s pour sortir | `travel_run.py` : `Crossing.save` (`MIN_RESCUE`) | `test_move_to_goal.py` : `test_budget_exhausted_in_the_water` |
+| Dégât : effet réconcilié, puis sortie | `travel_run.py` : `Crossing._settle` | `test_move_to_goal.py` : `test_damage_is_reconciled_once_then_the_player_is_brought_ashore` |
+| Panne d'un pas : sortie d'abord | `goals.py` : `GoalRun.step` | `test_move_to_goal.py` : `test_an_unexpected_failure_of_a_step_still_leads_ashore` |
+| Annulation : au sec avant de rendre la main | `travel_run.py` : `Crossing.reach_shore` | `test_travel_dive.py` : `test_a_cancelled_goal_takes_the_player_ashore_first` ; `test_move_to_goal.py` : `test_a_cancelled_goal_leaves_the_water_first` |
+| Urgence et focus perdu : aucune entrée ensuite, côté but | `travel_run.py` : `Crossing.saving`, `save` | `test_move_to_goal.py` : `test_an_emergency_stop_sends_nothing_more`, `test_an_emergency_stop_ends_the_rescue` |
+| Urgence et focus perdu : aucune entrée ensuite, côté nage | `screen_swim.py` : `ScreenSwimmer._hold`, `_read` | `test_screen_swim.py` : `test_an_emergency_stop`, `test_a_lost_focus`, `test_a_focus_lost_seen_by_the_reader` |
+| Erreur imprévue en nage : remontée bornée | `screen_swim.py` : `ScreenSwimmer._rise_after` | `test_screen_swim.py` : `test_an_unexpected_error_is_followed_by_a_bounded_rise` |
+| Demi-tour : pas suivant, retour et marge couverts | `travel.py` : `plan_trip` (`OutOfTime`), `return_seconds` | `test_travel.py` : `test_a_swimmer_advances_then_looks_then_turns_back_in_time` ; `test_move_to_goal.py` : `test_a_search_turns_back_in_time_to_land` |
+| Recherche à la nage : seulement avec une berge de retour | `travel.py` : `plan_trip` | `test_travel.py` : `test_without_a_return_bank_nothing_is_searched_from_the_water` |
+| Recherche depuis la terre : traversée seulement vers une berge avec retour | `travel.py` : `plan_trip` ; `water_map.py` : `exit_search` | `test_travel.py` : `test_a_search_goes_through_the_water_only_to_a_bank_with_a_return` |
+| Berge en herbe : essayée seulement avec un retour | `travel.py` : `_Water.exits` ; `swim.py` : `exit_banks` | `test_travel.py` : `test_a_doubtful_bank_needs_a_return_bank` ; `test_move_to_goal.py` : `test_grass_without_a_return_bank_is_never_tried` ; `test_travel_dive.py` : `test_grass_alone_is_never_tried` |
+| Berge en herbe : après les berges sûres de même hauteur | `swim.py` : `exit_banks` | `test_travel.py` : `test_confirmed_banks_come_before_doubtful_ones_of_the_same_height` |
+| Berge manquée jamais visée de nouveau | `travel.py` : `_Water` (`barred`) | `test_travel.py` : `test_a_missed_bank_is_not_tried_again` |
+| Case douteuse visée avant d'être empruntée | `travel.py` : `plan_trip`, `aim_cells` | `test_move_to_goal.py` : `test_unread_water_is_aimed_at_before_it_is_used` ; `test_travel.py` : `test_a_doubtful_far_bank_is_aimed_at_first_then_only_tried` |
+| Colonne peut-être inondée : visée, puis évitée | `travel.py` : `DryTerrain.classify`, `_wades` | `test_travel.py` : `test_a_column_the_seen_water_may_flood_is_aimed_at_then_avoided` |
+| Regard qui prouve bien la case voulue | `travel.py` : `sight` | `test_travel.py` : `test_a_look_chosen_by_sight_proves_the_water_and_its_surface` |
+| Lecture complète à chaque case d'eau visée | `screen_control.py` : `ScreenControl._scan_area` | `test_travel_engine.py` : `test_each_cell_gets_a_complete_reading_of_the_fluid_line` |
+| `scan_area` : joueur immobile exigé | `navigation.py` : `check_state` | `test_travel_dive.py` : `test_the_engine_feeds_both_maps_and_a_scan_still_needs_a_still_player` |
+| `look_afloat` : dégât, air, zone | `screen_swim.py` : `ScreenSwimmer.look` ; `swim.py` : `SafetyWatch.step` | `test_travel_dive.py` : `test_health_air_and_zone_stop_it` |
+| `look_afloat` : santé sous le seuil | mêmes fonctions | `test_travel_dive.py` : `test_a_low_health_allows_no_look` |
+| `look_afloat` : tête restée sous l'eau | mêmes fonctions | `test_travel_dive.py` : `test_a_head_kept_under_stops_it_then_rises` |
+| `look_afloat` : urgence, focus | `screen_swim.py` : `ScreenSwimmer._hold` | `test_travel_dive.py` : `test_an_emergency_stop_or_a_lost_focus_releases_everything` |
+| `look_afloat` : aucune avance, tête hors de l'eau | `screen_swim.py` : `ScreenSwimmer.look` | `test_travel_dive.py` : `test_every_cell_is_looked_at_with_the_head_out_and_no_move` |
+| Bornes de `Crossing` : traversées | `travel_run.py` : `Crossing._enter` | `test_move_to_goal.py` : `test_no_crossing_beyond_the_bound` |
+| Bornes : regards depuis la terre | `travel_run.py` : `Crossing._plan` | `test_move_to_goal.py` : `test_no_look_from_the_ground_beyond_the_bound` |
+| Bornes : regards depuis l'eau | `travel_run.py` : `Crossing._explore` | `test_move_to_goal.py` : `test_no_look_from_the_water_beyond_the_bound` |
+| Bornes : tronçons manqués | `travel_run.py` : `Crossing._missed` | `test_move_to_goal.py` : `test_drift` |
+| Bornes : recherche d'une eau non vue | `travel_run.py` : `Crossing.save` (`MAX_LOST`) | `test_move_to_goal.py` : `test_an_unseen_water_is_searched_a_bounded_number_of_times` |
+| Bornes : tranches et durée d'une annulation | `travel_run.py` : `Crossing.save`, `reach_shore` | `test_move_to_goal.py` : `test_a_rescue_is_cut_in_slices_and_a_cancellation_is_bounded` |
+| Sans lecture des fluides, ou nage non offerte : `next_move` | `travel_run.py` : `Crossing.offered`, `next` | `test_move_to_goal.py` : `test_a_backend_without_fluids_only_walks`, `test_swimming_not_offered_leaves_the_water_a_hole` ; `test_travel_goals.py` : `test_a_tree_across_the_water_stays_out_of_reach`, `test_place_blocks_never_moves` |
+| Aucune eau vue : même pas que `next_move` | `travel.py` : `plan_trip` | `test_travel.py` : `test_without_any_seen_water_the_step_is_the_one_of_next_move` |
+| Capacités hors catalogue, aucun moyen dans le but | `engine.py` : `INTERNAL_RULES`, `Engine.permits` ; `mcp.py` : `GOAL` | `test_screen_swim.py` : `test_internal_only` ; `test_move_to_goal.py` : `test_the_mcp_schema_offers_the_goal_without_any_means` |
+| Clé inconnue, moyen imposé, cible hors zone, durée | `move_run.py` : `parse_move_goal` | `test_move_to_goal.py` : `test_at_and_optional_seconds_only` |
+| Nuit : traversée seulement vers le lit | `travel_run.py` : `Crossing._night_refuses` | `test_move_to_goal.py` : `test_at_night_a_crossing_must_bring_closer_to_the_bed` |
+| Marche non exécutée par la session : jamais supposée | `travel.py` : `_Graph.neighbours` ; `screen_goals.py` : `can_walk` | `test_travel.py` : `test_without_walking_no_trip_counts_on_a_side_bank` ; `test_travel_dive.py` : `test_an_unseen_bank_is_found_from_the_surface` |
+| Durée la plus courte, réponse déterministe | `travel.py` : `_Graph.search` | `test_travel.py` : `test_the_estimated_time_decides_and_is_deterministic` |
+| Eau vue jamais marchée | `travel.py` : `DryTerrain.classify` | `test_move_to_goal.py` : `test_a_short_crossing` (le simulateur refuse toute marche dans l'eau) |
 
 ## Conception des tâches suivantes
 

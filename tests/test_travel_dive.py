@@ -244,6 +244,28 @@ class LookTests(SeaCase):
         self.look(zone_ok=lambda position: not self.learned)
         self.ends("stopped", "out_of_zone")
 
+    def test_a_head_kept_under_stops_it_then_rises(self):
+        self.CELLS = tuple((x, 64, z) for x in range(102, 110) for z in (99, 101))
+
+        def drag(world):
+            until = self.clock() + 2.5
+
+            def hold_down(sim):
+                if self.clock() < until:
+                    sim.position[1], sim.velocity[1] = 63.0, 0.0
+            world.on_tick = hold_down
+        self.look(drag)
+        self.assertTrue(self.ends("stopped", "head_under")["head_out"])
+        self.assertLess(len(self.learned), len(self.CELLS))
+        self.assertFalse(self.world.head_under)
+
+    def test_a_low_health_allows_no_look(self):
+        self.look()
+        self.world.health, seen = 11, len(self.learned)
+        self.current.look(self.CELLS, lambda: self.learned.append(self.clock()) or True)
+        self.ends("stopped", "low_health")
+        self.assertEqual(len(self.learned), seen)
+
     def test_an_emergency_stop_or_a_lost_focus_releases_everything(self):
         for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
             with self.subTest(code):
