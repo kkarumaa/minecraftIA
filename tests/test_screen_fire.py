@@ -17,14 +17,15 @@ from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenContr
 from runtime.screen_fire import ScreenFire
 
 import screen_fixtures as fx
-from lava_sim import LavaWorld
+from lava_sim import LAVA_ID, LavaWorld
 from minecraftia.engine import RULES, Engine
-from minecraftia.lava import FireMemory
+from minecraftia.lava import DEFAULT_FIRE_LIMITS, FireMemory
 from minecraftia.navigation import Action
 from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
-from minecraftia.swim import SwimRefused
+from minecraftia.swim import DEFAULT_SWIM_LIMITS, SwimRefused
 from minecraftia.water_map import WATER
 from test_screen_swim import CONFIG, WaterObserver
+from water_sim import TICK
 
 LAVA_POOL = {(x, z) for x in range(101, 104) for z in range(99, 102)}
 POND = {(x, z) for x in range(108, 111) for z in range(99, 102)}
@@ -67,12 +68,14 @@ class FireCase(unittest.TestCase):
         def on_tick(world):
             if not done and condition(world):
                 done.append(True)
-                self.changed = self.clock()
+                self.changed, self.mark = self.clock(), len(self.keys)
                 effect(world)
         self.world.on_tick = on_tick
 
-    def pressed_after(self, at):
-        return [entry for entry in self.keys if entry[0] > at and entry[2]]
+    def pressed_after(self):
+        """Appuis qui suivent l'événement de ``when``, dans l'ordre des entrées : l'horloge simulée n'avance qu'aux
+        lectures et aux attentes, un appui peut donc porter la même heure que l'événement."""
+        return [entry for entry in self.keys[self.mark:] if entry[2]]
 
     def released(self):
         self.assertEqual((self.desktop.down, self.world.keys), (set(), set()))
@@ -205,7 +208,7 @@ class StopTests(FireCase):
         self.when(condition, effect)
         self.current.escape()
         report = self.ends(status, reason)
-        self.assertEqual(self.pressed_after(self.changed), [])
+        self.assertEqual(self.pressed_after(), [])
         self.assertLess(self.clock() - self.changed, 1.0)
         return report
 
@@ -221,12 +224,25 @@ class StopTests(FireCase):
 
     def test_in_the_water_the_rise_starts_before_the_fire_is_proven_out(self):
         self.build()
-        self.when(lambda world: world.in_water, lambda world: None)
+        entered, jumps, on_input = [], [], self.desktop.on_input
+        # ``on_tick`` précède chaque pas : le joueur lu dans l'eau ici y est entré au pas d'avant.
+        self.when(lambda world: world.in_water, lambda world: entered.append(world.ticked - TICK))
+
+        def watch(event):
+            on_input(event)
+            if event[0] == "key" and self.keys[-1][1:] == ("jump", True):
+                jumps.append((self.clock(), self.current.extinguished))
+        self.desktop.on_input = watch
         self.current.escape()
-        self.ends("extinguished", "in_known_water")
-        at, name, _ = self.pressed_after(self.changed)[0]
-        self.assertEqual(name, "jump")
-        self.assertLess(at - self.changed, 0.2)
+        self.assertTrue(self.ends("extinguished", "in_known_water")["head_out"])
+        self.assertFalse(self.world.head_under)
+        self.assertEqual(len(entered), 1)  # l'entrée dans l'eau a bien eu lieu
+        at, proven = jumps[-1]
+        self.assertFalse(proven, "le saut a attendu la preuve d'extinction")
+        self.assertGreaterEqual(at, entered[0])
+        self.assertLess(at - entered[0], DEFAULT_FIRE_LIMITS.wet_seconds)
+        after = [(name, down) for when, name, down in self.keys if when >= at and name == "jump"]
+        self.assertEqual(after, [("jump", True), ("jump", False)])  # tenu sans interruption jusqu'à la tête sortie
 
     def test_a_head_that_never_comes_out_is_not_a_success(self):
         def drag(world):
@@ -275,7 +291,7 @@ class InterruptionTests(FireCase):
             self.current.escape()
         report = self.ends("interrupted", code)
         self.assertTrue(caught.exception.emitted)
-        self.assertEqual(self.pressed_after(self.changed), [])
+        self.assertEqual(self.pressed_after(), [])
         self.assertLess(self.clock() - self.changed, 0.1)
         return report
 
@@ -308,12 +324,20 @@ class InterruptionTests(FireCase):
         def once(now):
             self.world.blind = lambda now: False
             raise RuntimeError("panne")
+
+        def fail(world):
+            world.position[1], world.velocity[1] = 62.0, 0.0  # tête sous l'eau : sans remontée, elle y resterait
+            world.blind = once
         self.build()
-        self.when(self.MOMENTS["in_water"], lambda world: setattr(world, "blind", once))
+        self.when(self.MOMENTS["in_water"], fail)
         with self.assertRaises(InputAborted):
             self.current.escape()
         self.assertTrue(self.ends("interrupted", "error")["head_out"])
-        self.assertEqual([name for _, name, _ in self.pressed_after(self.changed)], ["jump"])
+        self.assertFalse(self.world.head_under)
+        after = self.keys[self.mark:]  # l'erreur relâche le saut, puis la remontée le reprend aussitôt
+        self.assertEqual([entry[1:] for entry in after], [("jump", False), ("jump", True), ("jump", False)])
+        self.assertLess(after[1][0] - self.changed, 0.1)
+        self.assertLessEqual(after[2][0] - after[1][0], DEFAULT_SWIM_LIMITS.rise_seconds)
 
     def test_the_rise_of_a_swimmer_is_never_started_in_the_lava(self):
         self.build()
