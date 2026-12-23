@@ -322,6 +322,31 @@ def locate(terrain, fluids, position, still, entries=()):
     return None, None
 
 
+def off_water(fluids, level, position):
+    """La lecture montre-t-elle le joueur hors de l'eau, dans une colonne qui n'est pas de l'eau vue ? Au-dessus de la
+    surface, ou dans une case prouvée sèche. Ce n'est pas une preuve de terre ferme : ``locate`` la donne."""
+    x, z = column_of(position)
+    return fluids.state((x, level, z)) != WATER and (
+        position[1] > level + SURFACE or fluids.state((x, math.floor(position[1]), z)) == DRY)
+
+
+def ground_hazard(terrain, fluids, position):
+    """Danger connu là où le joueur est posé : ``lava_near``, ``bank_hazard`` ou ``None``. Mêmes règles que les berges
+    (``water_map.judge_bank``)."""
+    x, z = column_of(position)
+    feet = math.floor(position[1] + 0.05)
+    if near_lava(fluids, (x, feet, z)) or near_lava(fluids, (x, feet - 1, z)):
+        return "lava_near"
+    return "bank_hazard" if terrain.classify((x, feet, z)) == "hazard" else None
+
+
+def rests(seen, reading, limits=DEFAULT_SWIM_LIMITS):
+    """Ajoute une lecture à ``seen`` (vidée dès que le joueur bouge) ; vrai après ``land_still`` s au même endroit."""
+    seen[:] = [entry for entry in seen if math.dist(entry[1], reading.position) <= 0.02]
+    seen.append((reading.at, reading.position))
+    return reading.at - seen[0][0] >= limits.land_still
+
+
 # -- dérive -----------------------------------------------------------------------------------------------------------
 
 class DriftMeter:
@@ -470,11 +495,21 @@ class SwimMonitor:
 
 class ExitMonitor:
     """Sortie vers ``shore`` : poussée (``push``) jusqu'à la hauteur et dans la colonne attendues, puis, toutes touches
-    relâchées, joueur **posé** (``land``)."""
+    relâchées, joueur **posé** (``land``). ``stray`` : joueur lu hors de l'eau sur une **autre** colonne ; ``land`` rend
+    alors ``aside`` une fois le joueur immobile, et l'appelant juge où il est. ``fluids`` : carte des fluides, sans
+    laquelle aucune autre colonne n'est reconnue."""
 
-    def __init__(self, shore, started_at, limits=DEFAULT_SWIM_LIMITS):
-        self.shore, self.started_at, self.limits = shore, started_at, limits
-        self.released_at, self.landed, self.over = None, [], False
+    def __init__(self, shore, started_at, limits=DEFAULT_SWIM_LIMITS, fluids=None):
+        self.shore, self.started_at, self.limits, self.fluids = shore, started_at, limits, fluids
+        self.released_at, self.landed, self.over, self.aside = None, [], False, False
+
+    def stray(self, reading, now):
+        """Vrai une seule fois, à la première lecture hors de l'eau sur une autre colonne : tout relâcher aussitôt."""
+        if (self.aside or self.fluids is None or not reading.usable or column_of(reading.position) == self.shore.column
+                or not off_water(self.fluids, self.shore.water[1], reading.position)):
+            return False
+        self.aside, self.released_at, self.landed = True, now, []
+        return True
 
     def push(self, reading, now):
         limits, (x, z) = self.limits, self.shore.column
@@ -493,12 +528,15 @@ class ExitMonitor:
 
     def land(self, reading, now):
         limits, feet = self.limits, self.shore.feet
-        if reading.usable:
+        if reading.usable and self.aside:
+            if not off_water(self.fluids, self.shore.water[1], reading.position):
+                return "exit_missed"  # retombé dans l'eau
+            if rests(self.landed, reading, limits):
+                return "aside"
+        elif reading.usable:
             near = math.dist(flat(reading.position), center(self.shore.column)) <= 1.5
             if near and abs(reading.position[1] - feet[1]) <= 0.05:
-                self.landed = [entry for entry in self.landed if math.dist(entry[1], reading.position) <= 0.02]
-                self.landed.append((reading.at, reading.position))
-                if reading.at - self.landed[0][0] >= limits.land_still:
+                if rests(self.landed, reading, limits):
                     return "landed"
             else:
                 self.landed = []
@@ -510,5 +548,5 @@ class ExitMonitor:
 __all__ = ["ARRIVED", "DEFAULT_SWIM_LIMITS", "HEAD_OUT", "NOT_SURFACED", "REROUTE", "RETRY", "SAFETY", "SURFACE",
            "DriftMeter", "ExitMonitor", "RiseMonitor", "SafetyWatch", "Shore", "SwimLimits", "SwimMonitor",
            "SwimReading", "SwimRefused", "center", "column_ahead", "column_of", "compensate", "entry_open",
-           "exit_banks", "head_out",
+           "exit_banks", "ground_hazard", "head_out", "off_water", "rests",
            "known_banks", "line_refusal", "nearest_water", "surface_level", "swimmable", "water_path", "water_route"]

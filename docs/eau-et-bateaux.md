@@ -62,6 +62,17 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 
 **Sortie.** Trois essais par berge, trois berges au plus : d’abord celles sans aucun doute et les cases d’entrée, au ras de l’eau ; celles un bloc plus hautes viennent toujours après (hauteur franchissable **à qualifier**). Ensuite `exit_failed`.
 
+**Sortie sur une autre colonne (A8, simulation seulement).** Le long d’une berge murée, le joueur peut glisser et monter à côté. Dès qu’une lecture le montre hors de l’eau sur une autre colonne que la berge visée, toutes les touches sont relâchées, puis il est relu jusqu’à être immobile :
+
+| Où il est posé | Issue | `in_water` |
+| --- | --- | --- |
+| Berge connue, ou sol plein prouvé sec | `landed`, `bank` : case réelle des pieds | `false` |
+| Sol non prouvé sec | `stopped`, `bank_unproven` | `null` |
+| Lave au contact, bloc dangereux, hors zone, dégât ou santé basse | `stopped` : `lava_near`, `bank_hazard`, `out_of_zone`, `damage`, `low_health` | `false` si la terre ferme est prouvée, sinon `null` |
+| Retombé dans l’eau, ou jamais lu immobile en 1,5 s | essai manqué : remontée, essais et maintien à la surface continuent | `true` si l’eau est vue, sinon `null` |
+
+Aucun saut ne suit les trois premières lignes : la tête y est lue hors de l’eau et le joueur repose sur un bloc. Après tout essai ou trajet manqué, un joueur lu hors de l’eau est d’abord relu sans aucune touche, avec la garde d’urgence et de focus, avant un nouveau saut. Avec `bank_unproven`, l’appelant doit rebalayer ; `move_to` s’arrête avec `observation_unavailable` après sa mise au sec, et avec `hazard` près de la lave ou sur un bloc dangereux. Une sortie réussie sur une autre berge que `to` reste comptée comme telle par `Crossing.step`.
+
 **Tête hors de l’eau aussi longtemps que la session le permet.** Le backend ne connaît pas l’échéance de la session : l’appelant la lui donne. `seconds` est le temps qui reste ; après les essais, tout ce qui en reste se passe tête hors de l’eau. `stay_afloat` renouvelle ce maintien, 600 s au plus par action. Il se découpe en maintiens d’au plus 30 s, chacun avec sa propre échéance de relâchement, et chaque lecture est surveillée : lecture perdue, zone, dégât ou tête restée sous l’eau y mettent fin avec leur motif. Sans `seconds`, `leave_water` tient 20 s, le temps pour l’appelant de renouveler. A4 devra passer le temps restant du but et enchaîner.
 
 **Berge d’entrée.** La case où le joueur était posé, position lue juste avant d’entrer, est retenue pour la session (quatre au plus). Elle vaut berge de retour même en herbe, sauf si la carte la refuse depuis (bloc, danger, lave) ou si l’eau vue n’y mène plus.
@@ -84,6 +95,8 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 | Joueur posé à la hauteur attendue | `swim.ExitMonitor.land`, `screen_swim.swim_proven` | `ExitTests` ; `EngineTests` |
 | Après une coupure : sortie jamais supposée, eau non vue jamais prise pour la terre ferme | `swim.locate`, `screen_swim.swim_proven` | `LocateTests` ; `EngineTests` (`reconciled_exit` : berge connue, eau non vue, mauvaise hauteur, case d’entrée) |
 | Trois essais, autre berge, `exit_failed` | `ScreenSwimmer.leave` | `LeaveTests` |
+| Monté sur une autre colonne : avance relâchée, sol jugé, danger et zone jamais réussis (A8) | `swim.ExitMonitor.stray`, `swim.ground_hazard`, `ScreenSwimmer._ground` | `test_swim` : `StrayTests` ; `test_screen_swim` : `AsideTests` |
+| Joueur à terre : relu sans touche avant tout nouveau saut (A8) | `ScreenSwimmer._settled` | `AsideTests` |
 | Tête tenue hors de l’eau pendant tout le temps accordé, maintien borné et surveillé | `ScreenSwimmer._keep_afloat` | `LeaveTests` (120 s), `StayTests` |
 | Case d’entrée encore ouverte | `swim.entry_open` | `BankTests`, `EnterTests` |
 | Urgence, focus, exception : rien ne suit | `ScreenSwimmer._hold`, `_read` | `InterruptionTests` |
