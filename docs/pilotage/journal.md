@@ -18,18 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 3d68922e63db1829bbd39762d08640f4c35e1653
-## 2026-12-23 — Eau et bateaux, tâche C8 : bloc ordinaire pris pour une visée non lue
-
-- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
-- **Objectif de la session** — Vérifier puis corriger le refus du seau devant un bloc ordinaire, et chercher la même confusion dans les autres capacités de l'eau.
-- **Réalisé** — Défaut confirmé : `F3Format.block_type` rend `None`, valide, pour tout bloc qui n'est ni coffre, ni établi, ni four, ni lit, et `bucket_sight` le disait non lu. Seau à terre et seau en trajet étaient donc toujours refusés (`target_unread`) devant de la pierre. L'identifiant vient maintenant de la lecture réduite de D1, partagée (`aimed_block`, `runtime/screen_tracker.py`) ; potions inchangées. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c1--seaux).
-- **Tests** — Le montage de `test_screen_bucket.py` rend désormais le type vide de la vraie lecture ; il donnait à tort l'identifiant complet. Une entrée de test est changée pour cette raison, aucun attendu.
-- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
-- **Revue de `target_type`** — Pêche, combat, réaction au feu, passagers et navigation ne s'en servent pas. Bateau (`boat_sight`) et coffre de bateau : un bloc ordinaire y est bien permis, mais un bloc interactif hors stations (tonneau, coffre piégé, porte) n'y est **pas** reconnu.
-- **Non terminé / blocages** — Ce défaut de `boat_sight` est signalé et non corrigé : fichiers de C6. Le montage de `test_screen_boat.py` rend lui aussi un type que la vraie lecture ne donne pas.
-- **Passation** — Corriger `boat_sight` avec `aimed_block`. En jeu, mesurer la durée ajoutée avant l'appui par la lecture réduite et son étalonnage.
-=======
 ## 2026-12-23 — Lave et eaux difficiles, tâche B5 : priorité rendue après un nouveau contact
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
@@ -40,7 +28,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — « Ailleurs » est une autre colonne `(x, z)`, celle d'où les trajets sont cherchés. Trois priorités rendues au plus par de nouveaux contacts, cartes inchangées et joueur toujours en feu.
 - **Non terminé / blocages** — Au-delà de cette borne, un contact vraiment nouveau ne rend plus la priorité avant que les cartes changent ou que le feu s'éteigne.
 - **Passation** — Voir en jeu si le courant d'une lave qui coule change souvent la colonne du joueur : `FIRE_RENEWALS` est à qualifier.
->>>>>>> 8ce986c2a91ee477bd36917c1ffa7af64585fff9
+
+## 2026-12-23 — Eau et bateaux, tâche C8 : bloc ordinaire pris pour une visée non lue
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Vérifier puis corriger le refus du seau devant un bloc ordinaire, et chercher la même confusion dans les autres capacités de l'eau.
+- **Réalisé** — Défaut confirmé : `F3Format.block_type` rend `None`, valide, pour tout bloc qui n'est ni coffre, ni établi, ni four, ni lit, et `bucket_sight` le disait non lu. Seau à terre et seau en trajet étaient donc toujours refusés (`target_unread`) devant de la pierre. L'identifiant vient maintenant de la lecture réduite de D1, partagée (`aimed_block`, `runtime/screen_tracker.py`) ; potions inchangées. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c1--seaux).
+- **Tests** — Le montage de `test_screen_bucket.py` rend désormais le type vide de la vraie lecture ; il donnait à tort l'identifiant complet. Une entrée de test est changée pour cette raison, aucun attendu.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Revue de `target_type`** — Pêche, combat, réaction au feu, passagers et navigation ne s'en servent pas. Bateau (`boat_sight`) et coffre de bateau : un bloc ordinaire y est bien permis, mais un bloc interactif hors stations (tonneau, coffre piégé, porte) n'y est **pas** reconnu.
+- **Non terminé / blocages** — Ce défaut de `boat_sight` est signalé et non corrigé : fichiers de C6. Le montage de `test_screen_boat.py` rend lui aussi un type que la vraie lecture ne donne pas.
+- **Passation** — Corriger `boat_sight` avec `aimed_block`. En jeu, mesurer la durée ajoutée avant l'appui par la lecture réduite et son étalonnage.
 
 ## 2026-12-23 — Eau et bateaux, tâche C2 : seau en trajet
 
