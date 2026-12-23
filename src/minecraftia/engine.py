@@ -570,7 +570,6 @@ def with_swim(result, backend):
     return result
 
 
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
 def with_boat(result, backend):
     """Ajoute le champ additif ``boat`` ; une issue connue qui n'est pas celle demandée devient ``failed``, comme
     ``with_swim``."""
@@ -586,7 +585,6 @@ def with_boat(result, backend):
     return result
 
 
-=======
 def with_fire(result, backend):
     """Ajoute le champ additif ``fire`` (compte rendu de ``escape_fire``) à une réponse, même refusée ou incertaine. Une
     issue connue autre que l'extinction devient ``failed``, code ``action_failed`` : jamais une réussite."""
@@ -612,7 +610,6 @@ def plan_fire(config, state):
     return Action("escape_fire", seconds=0.0)
 
 
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
 def with_break(result, found):
     """Ajoute le champ additif ``break`` à une réponse de ``break_block``. Un bloc **intact prouvé**
     (``not_broken``) est un échec : statut ``failed`` (additif v1, 2026-12-18), code ``action_failed``, rendu d'abord à
@@ -892,13 +889,9 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
-    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} or name == "leave_boat" else reading)
-=======
     if name in FIRE_ACTIONS:
         return plan_fire(config, state)
-    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} else reading)
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
+    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} or name == "leave_boat" else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
@@ -1085,17 +1078,15 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         if new.screen != "jeu" or span > SWIM_SPAN:  # sans cible (sortie, maintien) : la dérive n'a que la zone
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la nage demandée.")
         return
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
     if action.label in BOAT_ACTIONS:  # de même : preuve du backend (``effect_proven``)
         check_state(config, afloat(new))
         if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'action du bateau.")
-=======
+        return
     if action.label in FIRE_ACTIONS:  # de même : le backend compare ensuite cette lecture à sa preuve
         check_state(config, afloat(new))
         if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > FIRE_SPAN:
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la réaction demandée.")
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
         return
     check_state(config, new)
     if action.label in RECOIL_ACTIONS or recoil and action.label in RECOIL_RECONCILE:
@@ -1632,13 +1623,10 @@ class Engine:
                 result = {**result, "inspect": found}  # champ additif : issue de la revérification (B7)
             if ran and ran[0].label in SWIM_ACTIONS:
                 result = with_swim(result, self.backend)
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
             if ran and ran[0].label in BOAT_ACTIONS:
                 result = with_boat(result, self.backend)
-=======
             if ran and ran[0].label in FIRE_ACTIONS:
                 result = with_fire(result, self.backend)
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1682,13 +1670,10 @@ class Engine:
             if isinstance(detail, str) and detail and refused["code"] == "precondition":
                 # Ajout v1 (2026-12-18) : motif précis du refus (``no_support``, ``out_of_reach``…), ``code`` inchangé.
                 refused["detail_code"] = detail
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
             if ran[0].label in BOAT_ACTIONS:
                 return with_boat(refused, self.backend)
-=======
             if ran[0].label in FIRE_ACTIONS:
                 return with_fire(refused, self.backend)
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
             return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
         result = {"status": outcome.status, "reason": str(outcome.error),
                   "code": "stopped" if isinstance(outcome.error, Stopped) else
@@ -1730,14 +1715,11 @@ class Engine:
             result = with_break(result, found)  # champ additif : résultat du cassage réconcilié par relecture
         if action.label in SWIM_ACTIONS:
             result = with_swim(result, self.backend)
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
         if action.label in BOAT_ACTIONS:
             result = with_boat(result, self.backend)
-=======
         if action.label in FIRE_ACTIONS:
             result = with_fire(result, self.backend)
         self._restore_held()
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)
             if action.label == label and survived is not None and (found := survived()) is not None:

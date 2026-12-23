@@ -153,7 +153,6 @@ Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 b
 
 `tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
 
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
 ## A4 : ce qui est livré
 
 Partiel : simulation seulement. Choix du trajet dans `src/minecraftia/travel.py` (pur), pas dans l'eau et mise au sec dans `src/minecraftia/travel_run.py` (`Crossing`), but `move_to` dans `src/minecraftia/move_run.py`.
@@ -363,7 +362,7 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
 - **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
-=======
+
 ## B2 : lave, marge et réaction d’urgence
 
 **Simulation seulement** : rien n’a été essayé dans Minecraft. Décisions pures dans `src/minecraftia/lava.py`, exécution dans `runtime/screen_fire.py`. Aucun but ni trajet n’appelle encore la réaction, et la marche n’applique pas encore la marge : ce raccordement est la tâche B3.
@@ -479,7 +478,6 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 - `tests/lava_sim.py` suit le jeu vanilla **de mémoire** : il éprouve les règles, il ne mesure rien.
 
 **À qualifier** : `LAVA_MARGIN`, `DOUBT_MARGIN`, hauteurs des fluides, `BURN_SECONDS`, toutes les bornes de `FireLimits` (vitesses, glissades, délais) et `FIRE_SPAN`.
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
 
 ## Conception des tâches suivantes
 

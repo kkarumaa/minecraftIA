@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
 ## 2026-12-23 — Eau et bateaux, tâche A8 : sortie sur une colonne voisine de la berge visée
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `6ebebfb`.
@@ -57,7 +56,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Navigation, accostage et récupération : A6. Toutes les constantes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : hauteur lue une fois assis (bateau et radeau), entité affichée par F3, place de descente selon le regard.
 - **Fusion avec A4** — Conflits de texte dans `engine.py` et la documentation : les deux côtés gardés. Deux effets d'A4 sur A5, sans conflit signalé : le nageur remonte maintenant lui-même après une erreur imprévue, donc `leave_boat` n'ajoute plus une seconde remontée ; `leave_water` essaie aussi les berges au seul doute des pieds, donc les deux tests de durée ferment les autres berges par un bloc connu, attendus inchangés. Un test ajouté : remontée du nageur coupée par un arrêt ou un focus perdu. Tests non lancés par l'exécutant.
-=======
+
 ## 2026-12-23 — Lave, tâche B2 : marge et réaction d'urgence
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
@@ -68,7 +67,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Dans l'eau, respirer passe avant l'extinction. Un effet laissé par la fuite se clôt en `failed`, effet `unknown`, jamais réussi ; un effet d'inventaire reste en attente.
 - **Non terminé / blocages** — Aucun but n'appelle encore `escape_fire`. Constantes à qualifier.
 - **Passation** — B3 : `margin_refusal` dans les trajets, appel d'`escape_fire` sur `fire_first`.
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
+- **Fusion avec A4, A5 et A8** — Conflits de texte : tous les blocs gardés. Un effet sans conflit signalé : la marge, plus large, refuse la berge visée dans un scénario de `test_screen_swim.AsideTests` (lave en diagonale). La lave y est placée plus loin : berge visée admise, colonne voisine dans la marge, attendus inchangés. Tests non lancés par l'exécutant.
 
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 

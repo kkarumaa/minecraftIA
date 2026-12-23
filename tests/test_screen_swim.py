@@ -449,8 +449,8 @@ class AsideTests(SwimCase):
 
     def test_a_dangerous_or_forbidden_column_stops_and_is_never_a_success(self):
         def lava():
-            for z in (101, 102, 103):
-                self.fluids.observe((111, LEVEL + 1, z), LAVA, 2.0)
+            # Dans la marge des colonnes voisines, hors de celle de la berge visée (B2 : diagonales et doutes compris).
+            self.fluids.observe((111, LEVEL + 1, 103), LAVA, 2.0)
 
         def magma():
             for z in (101, 102, 103):

@@ -1212,15 +1212,12 @@ class ScreenControl:
         self.swim_limits, self.swim_reader = DEFAULT_SWIM_LIMITS, None
         self.water_settings = DEFAULT_WATER  # clé ``water`` de la session (A3 : durée maximale d'une plongée)
         self.last_swim = self.swim_final = None
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
         # Bateau (A5) : bateau posé et prouvé par la session, dernière demande et son compte rendu.
         self.boat = self.boater = self.last_boat = None
         self.boat_limits = DEFAULT_BOAT_LIMITS
-=======
         # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
         # cartes à la dernière réaction sans issue.
         self.fire_memory, self.last_fire, self.fire_final, self.fire_given_up = FireMemory(), None, None, None
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
         self.scans = 0
         # Poser un bloc (docs/monde-poser.md) : permission ``placing`` de la session (``None`` : capacité non offerte),
         # constantes « à qualifier » et dernier résultat prouvé.
@@ -1336,12 +1333,8 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
                           else self._swim_offered() if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES
-=======
-                          else self._swim_offered() if name in SWIM_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1360,11 +1353,10 @@ class ScreenControl:
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
         return self.last_swim
 
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
     def boat_report(self):
         """Champ additif ``boat`` : compte rendu de la dernière demande de bateau, bateau de la session compris."""
         return self.last_boat
-=======
+
     def fire_alert(self, state, name=None):
         """Cause prouvée qui donne à ``escape_fire`` la priorité sur l'action ``name`` (``lava`` ou ``fire``), lue par
         ``Engine`` avant toute autre action ; ``None`` sinon."""
@@ -1373,7 +1365,6 @@ class ScreenControl:
     def fire_report(self):
         """Champ additif ``fire`` : compte rendu de la dernière réaction au feu ou à la lave."""
         return self.last_fire
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
 
     def _hotbar_offered(self):
         """``select_hotbar`` n'est offerte qu'en vue de jeu prouvée avec la case choisie lue (jamais sous un menu)."""
@@ -2027,13 +2018,11 @@ class ScreenControl:
         if action.label in SWIM_CAPABILITIES:
             swim_proven(self, action, after)
             return
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
         if action.label in BOAT_CAPABILITIES:
             boat_proven(self, action, after)
-=======
+            return
         if action.label in FIRE_CAPABILITIES:
             fire_proven(self, after)
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
             return
         if action.label in WALK_CAPABILITIES:
             walk = self.last_walk
@@ -3588,11 +3577,8 @@ class ScreenControl:
         """Crochet de ``Engine.reconcile`` : relit sans aucun bouton l'effet du dernier clic de case resté sans preuve
         (pointeur garé d'abord), avant que le moteur relise les deux inventaires. Jamais de renvoi."""
         reopen_swim(self)
-<<<<<<< 3f7afe8b559d6ff4b1f514c18334c65aaeeaccee
         reopen_boat(self)
-=======
         reopen_fire(self)
->>>>>>> d1240ae4031e8281397a6d8a7ade03327973dee2
         if self.stack_pending is not None:
             self.reconcile_stack()
         if self.batch_pending is not None:
