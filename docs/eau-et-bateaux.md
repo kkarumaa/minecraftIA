@@ -1,8 +1,8 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement) et A6 (navigation, reprise du bateau, choix du moyen) écrites ; A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations.
+**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation).** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. La [procédure d’essai en jeu de la livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 et suivantes) est écrite et n’a pas été jouée.
 
-Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Elle reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
+Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Pour l’eau, DE1 la remplace : **l’eau vue peut être traversée**, à la nage ou en bateau. QD7 reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
 
 ## Principes
 
@@ -73,7 +73,7 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 
 Aucun saut ne suit les trois premières lignes : la tête y est lue hors de l’eau et le joueur repose sur un bloc. Après tout essai ou trajet manqué, un joueur lu hors de l’eau est d’abord relu sans aucune touche, avec la garde d’urgence et de focus, avant un nouveau saut. Avec `bank_unproven`, l’appelant doit rebalayer ; `move_to` s’arrête avec `observation_unavailable` après sa mise au sec, et avec `hazard` près de la lave ou sur un bloc dangereux. Une sortie réussie sur une autre berge que `to` reste comptée comme telle par `Crossing.step`.
 
-**Tête hors de l’eau aussi longtemps que la session le permet.** Le backend ne connaît pas l’échéance de la session : l’appelant la lui donne. `seconds` est le temps qui reste ; après les essais, tout ce qui en reste se passe tête hors de l’eau. `stay_afloat` renouvelle ce maintien, 600 s au plus par action. Il se découpe en maintiens d’au plus 30 s, chacun avec sa propre échéance de relâchement, et chaque lecture est surveillée : lecture perdue, zone, dégât ou tête restée sous l’eau y mettent fin avec leur motif. Sans `seconds`, `leave_water` tient 20 s, le temps pour l’appelant de renouveler. A4 devra passer le temps restant du but et enchaîner.
+**Tête hors de l’eau aussi longtemps que la session le permet.** Le backend ne connaît pas l’échéance de la session : l’appelant la lui donne. `seconds` est le temps qui reste ; après les essais, tout ce qui en reste se passe tête hors de l’eau. `stay_afloat` renouvelle ce maintien, 600 s au plus par action. Il se découpe en maintiens d’au plus 30 s, chacun avec sa propre échéance de relâchement, et chaque lecture est surveillée : lecture perdue, zone, dégât ou tête restée sous l’eau y mettent fin avec leur motif. Sans `seconds`, `leave_water` tient 20 s, le temps pour l’appelant de renouveler. A4 passe le temps restant du but et enchaîne.
 
 **Berge d’entrée.** La case où le joueur était posé, position lue juste avant d’entrer, est retenue pour la session (quatre au plus). Elle vaut berge de retour même en herbe, sauf si la carte la refuse depuis (bloc, danger, lave) ou si l’eau vue n’y mène plus.
 
@@ -159,7 +159,7 @@ Partiel : simulation seulement. Choix du trajet dans `src/minecraftia/travel.py`
 
 **But.** `{"kind": "move_to", "at": [x, y, z], "seconds"?}` : `at` est la case des **pieds** à l'arrivée, dans la zone avec la marge de la marche ; `seconds` de 60 à 600, 180 par défaut. Toute autre clé est refusée, dont un moyen de déplacement.
 
-**Choix du trajet.** Un seul graphe réunit les cases où marcher (`route.Ground`) et les cases d'eau de surface vues ; le trajet le plus court en **secondes estimées** gagne, sans modèle. À pied : 0,23 s par bloc connu, 0,77 s par bloc inconnu. À la nage : 0,53 s par bloc, plus 15 s d'entrée, de sortie et de mise en route. Un détour à pied plus rapide l'emporte donc. Le trajet est recalculé après chaque pas. Le bateau (A6) s'ajoutera par ses arêtes et sa vitesse.
+**Choix du trajet.** Un seul graphe réunit les cases où marcher (`route.Ground`) et les cases d'eau de surface vues ; le trajet le plus court en **secondes estimées** gagne, sans modèle. À pied : 0,23 s par bloc connu, 0,77 s par bloc inconnu. À la nage : 0,53 s par bloc et 3 s par tronçon de 12 blocs (environ 0,78 s par bloc), plus 12 s d'entrée et de sortie et un premier tronçon de 3 s. Un détour à pied plus rapide l'emporte donc. Le trajet est recalculé après chaque pas. Le bateau (A6) s'y ajoute par ses arêtes et sa vitesse.
 
 **Berge visée.** Une traversée n'est retenue que si `leave_water` finirait sur cette berge : le calcul reprend sa préférence (au ras de l'eau d'abord, puis la plus proche). Une berge un bloc plus haute n'est donc pas visée si l'eau vue mène aussi à une berge au ras de l'eau.
 
@@ -193,8 +193,6 @@ Une erreur imprévue pendant la nage, ni urgence ni focus, est suivie d'une remo
 
 ### Gardes et tests d'A4
 
-| Garde | Où | Test |
-| --- | --- | --- |
 Le test cité échoue sans la garde. Fichiers de code dans `src/minecraftia/`, sauf `screen_swim.py`, `screen_control.py` et `screen_goals.py` dans `runtime/`. Fichiers de test dans `tests/`.
 
 | Garde | Fichier : fonction | Fichier de test : test |
@@ -242,7 +240,7 @@ Le test cité échoue sans la garde. Fichiers de code dans `src/minecraftia/`, s
 
 ## A5 : ce qui est livré
 
-Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`, exécution dans `runtime/screen_boat.py`. Les trois capacités sont **internes**, sans raccordement à un but ni à un trajet (A6).
+Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`, exécution dans `runtime/screen_boat.py`. Les trois capacités sont **internes** ; A6 les raccorde aux trajets.
 
 | Capacité | Départ | Issue réussie |
 | --- | --- | --- |
@@ -355,13 +353,13 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 
 ### Limites d’A5
 
-- **Un bateau posé ne permet pas de redescendre aussitôt** : au centre de l’eau libre la plus proche, il est à 1,5 bloc de la berge. `leave_boat` attend l’accostage d’A6.
+- **Un bateau posé ne permet pas de redescendre aussitôt** : au centre de l’eau libre la plus proche, il est à 1,5 bloc de la berge. Il faut d’abord l’accoster (`sail_segment`, A6).
 - Un autre bateau de la même entité, venu exactement à la place du bateau de la session, ne s’en distingue pas.
 - Embarquer depuis l’eau n’est pas offert : la visée exige un joueur immobile.
 - En créatif, la quantité ne baisse pas : la pose reste incertaine.
 - La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
-- **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
+- **Défaut de `leave_water` (A2) relevé par A5, traité par A8** (simulation seulement) : un nageur monté sur la colonne voisine de la berge visée est désormais reconnu (voir [A2](#a2--ce-qui-est-livré), « Sortie sur une autre colonne »).
 
 ## B1 : rapides, chutes, bulles et glace
 
@@ -602,18 +600,19 @@ Tests : **S** = `tests/test_screen_sail.py`, **T** = `tests/test_travel_boat.py`
 - Après trois échecs à bord, le but s’arrête (`drift`) avec le joueur assis : `in_boat` vaut `true`.
 - Un joueur assis au démarrage dans un bateau inconnu de la session n’est pas reconnu comme tel : aucun trajet, aucune entrée.
 
-## Conception des tâches suivantes
+## Conception commune de la livraison A
 
-Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
-
-| Tâche | Module pur proposé | Capacités internes | Règles principales |
+| Tâche | Modules | Capacités ou but | Règles principales |
 | --- | --- | --- | --- |
-| A2 nage | `swim.py` | `swim_segment {to: [x, z]}`, `enter_water`, `leave_water` | Ligne droite entre cases d’eau vues, tête hors de l’eau. Dérive compensée par le cap, sinon autre trajet ou berge proche. Sortie : 3 essais, puis autre berge, puis `exit_failed`. |
-| A3 plongée | `dive.py`, `air_watch.py` | `dive_to {to: [x, y, z]}` | Remontée connue avant de plonger ; aller et remontée ≤ `max_dive_seconds`. Remontée immédiate si durée atteinte, air ≤ 10 ou inconnu, dégât, avance faible. |
-| A4 but et trajets | `travel.py` | but `move_to {at, seconds?}` | Le but ne nomme pas de moyen. Choix revu à chaque tronçon. Même calcul pour `find`, `harvest`, `collect_drops`, `place_blocks`, `craft`, `smelt`. |
-| A5 bateau | `boat.py` | `place_boat {at}`, `board_boat`, `leave_boat` | Objets `*_boat` et `*_raft`. Pose : un seul `key.use`, preuve par l’entité et la quantité −1. Embarquement : position et hauteur sur 2 lectures. Descente : `key.sneak`. |
-| A6 navigation | `sail.py`, puis `travel.py` | `sail_segment {to: [x, z]}`, `recover_boat` | Cap déduit du déplacement. Seul le bateau posé par la session est repris. État relu après interruption. Choix déterministe par durée estimée marche, nage, bateau. |
-| A7 | documentation | aucune | Documentation et recette. |
+| A1 carte | `water_map.py`, `water_config.py` | aucune ; clé `water` | L’eau n’est crue que lue. Berge de retour sans aucun doute. |
+| A2 nage, A8 sortie | `swim.py`, `runtime/screen_swim.py` | `swim_segment`, `enter_water`, `leave_water`, `stay_afloat` | Ligne droite entre cases d’eau vues, tête hors de l’eau. Sortie : 3 essais, 3 berges au plus, puis `exit_failed`. |
+| A3 plongée | `dive.py`, `air_watch.py`, `runtime/screen_dive.py` | `dive_to {to: [x, y, z]}` | Remontée connue avant de plonger ; aller et remontée ≤ `max_dive_seconds`. |
+| A4 but et trajets | `travel.py`, `travel_run.py`, `move_run.py` | but `move_to {at, seconds?}` ; `look_afloat` | Le but ne nomme aucun moyen. Choix revu après chaque pas. Même calcul pour `find`, `harvest`, `collect_drops`, `place_blocks`, `craft`, `smelt`. |
+| A5 bateau | `boat.py`, `runtime/screen_boat.py` | `place_boat {at}`, `board_boat`, `leave_boat` | Objets `*_boat` et `*_raft`. Un seul `key.use` par pose. |
+| A6 navigation | `sail.py`, `runtime/screen_sail.py` | `sail_segment {to: [x, z]}`, `recover_boat` | Cap déduit du déplacement. Seul le bateau posé par la session est repris. |
+| A7 | documentation | aucune | Documentation et procédure d’essai. |
+
+La plongée (`dive_to`) n’est appelée par aucun but ni trajet.
 
 **Arrêt dans l’eau (EAU-07).** Tout arrêt ordinaire déclenche une remontée **bornée**. Arrêt d’urgence ou perte de focus : toutes les touches sont relâchées, aucune entrée de remontée n’est envoyée, et `in_water` est signalé.
 
@@ -621,15 +620,9 @@ Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités,
 
 ### Raccordements
 
-| Où | Quoi | Tâche |
-| --- | --- | --- |
-| `runtime/screen_control.py`, `_scan_fluid` | Alimenter une `FluidMap` de session avec la lecture complète déjà faite, à côté de `fluid_hits` inchangé | A2 |
-| `runtime/` : nouveaux modules `screen_swim.py`, `screen_boat.py` | Exécution, sur le modèle de `screen_walk.py` | A2, A3, A5, A6 |
-| `engine.py` | Déclaration et preuve des capacités internes | A2, A3, A5, A6 |
-| `goals.py`, `collect_run.py` | Remplacer l’appel direct à `route.next_move` par le calcul commun de `travel.py` | A4 |
-| `mcp.py` | Schéma du but `move_to` seulement | A4 |
+La carte des fluides de la session (`ScreenControl.fluids`) est alimentée par les lectures complètes de `scan_area` et de `look_afloat`. `engine.py` déclare et prouve les capacités, toutes **internes** ; `mcp.py` ne publie que le schéma du but `move_to`. `mc.py json --screen` et `mcp --screen` les rendent exécutables par les buts, et lisent la clé `water`.
 
-Un backend sans lecture des fluides garde l’ancien comportement : `travel.py` rend alors exactement le pas de `route.next_move`. Les capacités restent hors du catalogue de la manageuse.
+Un backend sans lecture des fluides garde l’ancien comportement : `Crossing.next` rend alors exactement le pas de `route.next_move`. Les capacités restent hors du catalogue de la manageuse.
 
 ## Motifs d’arrêt de `move_to`
 
@@ -647,9 +640,20 @@ Fin `succeeded`, ou `blocked` avec l’un de ces motifs :
 
 Le compte rendu ajoute `in_water`, `in_boat`, les modes utilisés et le bateau laissé sur place.
 
+S’y ajoutent les arrêts communs à tous les buts (`stopped`, `focus_lost`, `observation_unavailable`, `unexpected_screen`, `low_food`, `vitals_unknown`). Un effet resté non réconcilié rend `uncertain`.
+
+Motifs des capacités internes, dans le champ `swim` ou `boat` :
+
+| Famille | Motifs d’arrêt ou de refus principaux |
+| --- | --- |
+| Nage | `unreadable`, `stale`, `out_of_zone`, `damage`, `low_health`, `health_unknown`, `low_air`, `air_unknown`, `head_under`, `not_surfaced` (sûreté) ; `off_course`, `heading_lost`, `end_missed`, `look_unaligned`, `path_blocked`, `drift`, `timeout` ; `exit_failed`, `lava_near`, `bank_hazard`, `bank_unproven` |
+| Plongée | refus de [A3](#a3--ce-qui-est-livré) ; `dive_timeout`, `dive_overrun`, `target_missed`, `off_column`, `modifiers_held` |
+| Bateau | `place_absent`, `place_unproven`, `water_unconfirmed`, `not_boarded`, `board_unproven`, `bank_too_far`, `no_known_bank`, `still_seated`, `on_boat`, `leave_unproven` |
+| Navigation et reprise | `no_progress`, `heading_lost`, `height_changed`, `off_lane`, `fell_in_water`, `not_broken`, `item_missing`, `ambiguous_boat`, `boat_not_found`, `out_of_reach` |
+
 ## Constantes à qualifier
 
-Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en tête de `water_map.py`.
+Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses de marche de `Pace` viennent des mesures du déplacement). Les constantes d’A1 sont regroupées en tête de `water_map.py`. La [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) dit à quelle étape chacune se mesure.
 
 | Constante | Valeur | À mesurer | Tâche |
 | --- | --- | --- | --- |
@@ -671,7 +675,7 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | `Pace` : entrée 6 s, sortie 6 s, tronçon 3 s, marche d'un bloc 1,5 s, chute 0,3 s par bloc | supposées, `travel.py` | Durées réelles, lectures comprises ; la marche à plat est mesurée | A4 |
 | `SIGHT`, `EDGE`, `MAX_AIMS`, `SEARCH_GAIN` | 15 blocs, 0,06 bloc, 16 cases, 3 blocs, `travel.py` | Distance où un regard prouve encore une eau et une berge | A4 |
 | Bornes de `Crossing` : 8 regards, 3 échecs, 6 traversées, tranches de 120 s et 30 s, 60 s au moins, attentes de 0,5 à 2 s | supposées, `travel_run.py` | Durée d'une sortie difficile, coulée entre deux maintiens | A4 |
-| `RETURN_MARGIN`, `FLOAT_HEIGHT`, `NEAR_EDGE`, `Pace.doubt` | 15 s, 0,8 bloc, 3 cases, 10 s, `travel.py` | Retour réel, hauteur des yeux saut tenu, réussite d'une sortie sur l'herbe | A4 |
+| `RETURN_MARGIN`, `FLOAT_HEIGHT`, `NEAR_EDGE`, `Pace.doubt` | 15 s, 1,0 bloc, 3 cases, 10 s, `travel.py` | Retour réel, hauteur des yeux saut tenu, réussite d'une sortie sur l'herbe | A4 |
 | Observation depuis la surface : 1,5°, 4 mouvements par case, 40 s, 12 par but | `SwimLimits`, `MAX_SURFACE_LOOKS` | Durée d'une lecture complète en flottant, lecture de F3 en mouvement | A4 |
 | `MAX_PLACE_MOVES`, `move_run.MAX_REFUSALS` | 40 et 3 | Approches réelles | A4 |
 | Hauteurs assises : bateau 0,111, radeau 0,423 ; flottaison 0,523 | supposées, `boat.py` | Position lue par F3 une fois assis | A5 |
@@ -681,10 +685,17 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | Reprise : portée d’un coup 3 blocs, 20 coups, attente 0,05 s, ramassage 2 s | supposées, `sail.py` | Coups nécessaires à la main et avec un outil, distance de ramassage | A6 |
 | `Pace` : pose 6 s, embarquement 3 s, 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
 | Bornes du bateau dans `Crossing` : 3 poses, 2 échecs, 6 reprises, 8 blocs de poursuite, 30 s de marge | supposées, `travel_run.py` | Dérive réelle d’un bateau quitté | A6 |
+| Autres `SwimLimits` : tronçon 12 blocs, avance restante 0,2 s, mesure de dérive 1 s, poussée de sortie 3 s, pose 1,5 s, 6 tronçons, maintien renouvelé par 30 s, marge de zone 0,3 | supposées, `swim.py` | Dérive après relâchement, durée d’une sortie réussie | A2 |
+| `DOUBT_SECONDS` ; `center_tolerance`, `swim_tries`, `miss_margin` | 2 s, `air_watch.py` ; 0,4 bloc, 3, 0,05 bloc, `dive.py` | Apparition des bulles, placement avant la descente | A3 |
+| `VITALS_BAND` | 64 px d’interface, `runtime/screen_swim.py` | Santé et air lus à l’échelle d’interface du joueur, F3 affiché | A2 |
+| `WALK_PITCH`, `ENTRY_KEPT`, `PROOF_DRIFT`, `ENTER_REACH` | 35°, 4, 1,5 bloc, 1,2 bloc, `runtime/screen_swim.py` | Regard avant l’entrée, écart entre la preuve et la relecture | A2 |
+| `DOUBT_COST`, `SURFACE_TRIES`, `SAME_PLACE`, `MAX_AFLOAT_CELLS` | 0,02 s, `travel.py` ; 3 et 2 blocs, `travel_run.py` ; 16, `engine.py` | Cases restées douteuses après un regard de nageur | A4 |
+| `MAX_REFUSED`, `MAX_LEAVES`, `MAX_LOST` | 4, 3, 3, `travel_run.py` | Refus répétés pendant une mise au sec | A4 |
+| Autres `BoatLimits` : portée 4,5 blocs, largeur 1,375, hauteur 0,5625 | supposées, `boat.py` | Portée de pose et d’embarquement | A5 |
 
 ## Exigences, modules, tâches et tests
 
-Les tests d’A1 à A5 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
+Tous les tests cités existent, dans `tests/` ; ce sont des simulations.
 
 | Exigence | Module | Tâche | Tests |
 | --- | --- | --- | --- |
@@ -711,8 +722,9 @@ Les tests d’A1 à A5 existent. Ceux des autres tâches sont **prévus** (noms 
 | BAT-06 reprise du bateau | `sail.py`, `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
 | BAT-07 interruption | `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `SailTests`, `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
 | BUT-02 choix du moyen | `travel.py` | A6 | `test_travel_boat.py` : `ChoiceTests` |
-| DOC-01, ACC-01 | documentation et recette | A7 | Définis en A7 |
-| REG-01, TST-01 | tout le chantier | A1 à A6 | Suite complète du projet à chaque tâche ; tests nouveaux dans des fichiers nouveaux |
+| EAU-04 sortie à côté de la berge visée | `swim.py`, `runtime/screen_swim.py`, `travel_run.py` | A8 | `test_swim.py` : `StrayTests` ; `test_screen_swim.py` : `AsideTests` |
+| DOC-01, ACC-01 | documentation et recette | A7 | Aucun test : relecture face au code ; [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu), non jouée |
+| REG-01, TST-01 | tout le chantier | A1 à A8 | Suite complète du projet à chaque tâche |
 
 REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec refus et gardes.
 

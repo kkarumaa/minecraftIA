@@ -1852,3 +1852,160 @@ Corrections apportées pendant la série (simulation, puis vérifiées en jeu) :
 - **Amorce de la souris** (`ScreenControl.prime_mouse`, actif dans `build_screen_control`). Au premier regard de la session, ou après toute lecture hors vue de jeu (`ScreenAdapter.last_menu_seq`), le moteur émet un mouvement d'un count sans preuve attendue, puis relit F3 avant le regard prouvé. Le plan vient de `screen_aim.mouse_prime`.
 - **`inspect_block` inscrit dans la carte du terrain** le bloc qu'il prouve (source `probe`). La pose suivante connaît ainsi un appui de forme partielle (visée accroupie, puis provisoire).
 - **Cassage** : une relecture si la préparation à froid a vieilli la lecture complète (voir 10.102, étape 1).
+
+### 10.104 Livraison A : cadre commun des essais en jeu
+
+**Non jouée.** Niveau de preuve actuel de tout ce qui suit : **simulation seulement** ([eau et bateaux](eau-et-bateaux.md)). Les valeurs citées sont des suppositions à remplacer, pas des mesures. Les sections vont du moins risqué au plus risqué : lecture seule, gestes du joueur, regard, maintien sur place, nage, bateau, but complet, plongée, interruptions. Une section n’est commencée que si la précédente n’a laissé aucun arrêt inexpliqué.
+
+**Accord et cadre.** Accord du joueur avant **chaque série** d’entrées. Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification-Nature` ([monde de qualification naturel](monde-qualification.md#monde-de-qualification-naturel)), **restauré avant chaque série** (`restaurer.py --monde MinecraftIA-Qualification-Nature`, comparaison IDENTIQUE) puis après la dernière. De jour, `/time set 1000`, `/weather clear`, santé et faim pleines, F3 affiché, fichier d’arrêt surveillé, F8 à portée. Un opérateur reste au clavier : **après un arrêt d’urgence ou une perte de focus, aucune entrée ne suit, et c’est au joueur de ressortir de l’eau à la main**.
+
+**Préparation commune.** Les sites se repèrent ou se construisent par commandes d’opérateur après chaque restauration ; les ajouter à la référence figée demande un accord distinct du joueur. Coordonnées relevées dans `captures/monde-nature/reperes.md` (ignoré par Git), jamais dans le dépôt. `config.local.json` : clé `screen`, zone de rayon 64 au plus, `start_anywhere: true`, `water: {\"max_dive_seconds\": 8}`.
+
+| Site | Contenu |
+| --- | --- |
+| G | Berge en herbe au ras de l’eau |
+| P | Berge de pierre, sable ou gravier au ras de l’eau (témoin sans longues étiquettes) |
+| H | Berge un bloc plus haute que l’eau |
+| M | Berge murée (deux blocs de haut) sur quelques cases, à côté d’une berge basse |
+| E | Eau libre d’au moins 12 blocs de long |
+| L | Eau libre de plus de 30 blocs, pour le seuil nage/bateau |
+| F | Eau d’au moins 6 blocs de profondeur, à ciel ouvert |
+
+**Demande.** Les capacités de l’eau sont internes. Chaque « demande » ci-dessous est `Engine.propose(nom, args, observation, internal=True)`, appelée par un script d’opérateur local non versionné, comme en 10.102 et 10.103, avec les capacités internes du backend et la clé `water` chargées comme le fait `mc.py`. Toute une série reste dans **un seul processus** : la carte des fluides, les berges d’entrée et le bateau de la session ne vivent qu’en mémoire. Le but `move_to` passe par `mc.py json --screen` (`delegate`). Aucune eau n’est connue avant un `scan_area {targets: [...], water: true}`.
+
+**À consigner à chaque étape :** commit, demande, réponse complète (champs `swim` ou `boat`), motifs, durée, valeurs mesurées, état du monde après restauration. **Arrêt de la série** pour tous les essais : issue annoncée réussie alors que l’écran la contredit, `in_water` à `false` sur un joueur dans l’eau, touche restée enfoncée, perte de santé non expliquée, ou air à la moitié (10 bulles sur 20 points) sans remontée.
+
+**Ce que ce monde ne permet pas d’essayer** (le monde n’a pas été relevé pour cette procédure) :
+
+- serveur multijoueur (latence, autres joueurs, bateau d’un autre joueur venu seul), Forge, fluides et bateaux de mods ;
+- courant : une rivière de génération naturelle est faite de sources, on n’y en attend pas (à constater). La dérive sous courant n’est mesurable que si de l’eau qui coule est construite par commandes ;
+- la présence des sites M, L et F n’est pas garantie : sinon les construire par commandes, et noter qu’il s’agit d’une eau construite ;
+- la portée du regard au-delà de ce que la zone de 64 blocs permet ;
+- les rapides, chutes, colonnes de bulles, glace et lave (livraison B, procédure à écrire plus tard).
+
+### 10.105 Lecture seule : la ligne « Targeted Fluid »
+
+Aucune entrée du moteur : le joueur vise à la main, le script lit (`F3Reading.target_fluid`, `target_block`).
+
+- **Préparation :** joueur à terre aux sites G, puis P, à 1, 4, 8 et 15 blocs de l’eau visée ; échelle d’interface et résolution notées.
+- **Demande :** observation seule. Viser l’eau, puis le dessus d’un bloc sec au sol, puis une case d’herbe haute, puis le ciel.
+- **Attendu :** l’eau est lue avec ses coordonnées ; en visant une case sans fluide, F3 affiche `minecraft:empty` (supposé d’après le code, jamais observé) ; sur l’herbe, la liste d’étiquettes peut repousser la ligne hors de l’écran : alors rien n’est appris.
+- **Mesure :** pour chaque cas, ligne lue ou non, identifiant exact, distance maximale de lecture, écart entre la case calculée et la case lue à 20 blocs.
+- **Constante remplacée :** `EMPTY_FLUID`, `RAY_EDGE`, `NOT_GROUND`, `SIGHT`, `EDGE`.
+- **Arrêt :** eau jamais lue depuis la berge, ou `minecraft:empty` jamais affiché. Sans lui aucune case n’est prouvée sèche, donc aucune berge n’est utilisable : corriger avant toute nage.
+
+### 10.106 Lecture seule : F3, santé et air en surface et sous l’eau
+
+- **Préparation :** site F. Le joueur entre dans l’eau à la main.
+- **Demande :** observation continue pendant qu’il flotte, saut tenu, puis plonge et reste jusqu’à la moitié de l’air.
+- **Attendu :** position, angles et ligne de fluide lisibles en surface et sous l’eau ; santé et air lus dans la bande du bas ; aucune bulle à l’air plein.
+- **Mesure :** part des lectures utilisables, délai d’apparition de la première bulle après l’immersion, affichage à air 0 (ne pas provoquer la noyade : le constater seulement si le joueur l’accorde, sinon noter « non constaté »), barre d’air masquée ou non par le texte de F3, hauteur lue saut tenu (minimum, maximum) et yeux au-dessus de l’eau.
+- **Constante remplacée :** `DOUBT_SECONDS`, `VITALS_BAND`, `SURFACE` (8/9), `head_margin`, `HEAD_PROOF`, `FLOAT_HEIGHT`.
+- **Arrêt :** air ou santé illisibles sous F3 : la nage serait refusée ou arrêtée, aucune section suivante avant correction.
+
+### 10.107 Gestes du joueur : vitesses, flottaison, Maj et `toggleCrouch`
+
+Aucune entrée du moteur ; le script enregistre les positions.
+
+- **Préparation :** sites E et F ; « S’accroupir » réglé sur « maintenir », puis sur « basculer » pour le seul contrôle final.
+- **Demande :** à la main : nager en ligne droite saut tenu ; lâcher l’avance ; lâcher toutes les touches ; descendre Maj tenue ; relâcher Maj puis tenir le saut ; sortir sur P en poussant.
+- **Attendu :** vitesse stable, court élan après le relâchement, coulée lente sans touche, descente puis remontée.
+- **Mesure :** vitesse de nage ; dérive en eau calme sur 1 s ; vitesse de coulée ; avance restante après l’arrêt ; vitesses de descente et de remontée ; blocs perdus entre le relâchement de Maj et la remontée établie ; `toggleCrouch` présent dans `options.txt`, sa valeur dans les deux réglages.
+- **Constante remplacée :** `SwimLimits.speed`, `glide_seconds`, `drift_seconds`, `drift_window`, `rise_seconds` ; `DiveLimits.sink_speed`, `rise_speed`, `turn_depth` ; nom et sens de `toggleCrouch`. Les constantes de `tests/water_sim.py` et `tests/dive_sim.py` sont à corriger d’après ces mesures.
+- **Arrêt :** `toggleCrouch` non lu : ne jouer ni 10.113 (débarquement) ni 10.116 (plongée).
+
+### 10.108 Regard seul : carte et berges
+
+- **Préparation :** joueur immobile à terre en G, puis en P.
+- **Demande :** `scan_area {targets: [cases d’eau et sol des berges, 16 au plus], water: true}`.
+- **Attendu :** eau inscrite, dessus prouvé sec, berge P praticable sans doute ; berge G praticable avec la case des pieds en doute, ou inconnue.
+- **Mesure :** durée d’un regard complet ; cases apprises, restées douteuses et pourquoi.
+- **Constante remplacée :** `LOOK_SECONDS`, `MAX_AIMS`, `MAX_LOOKS`, `MAX_BANK_RISE` (constat).
+- **Arrêt :** une case sèche inscrite comme eau, ou l’inverse.
+
+### 10.109 Maintien à la surface et arrêt d’urgence
+
+- **Préparation :** site E balayé (10.108) ; le joueur entre dans l’eau à la main et lâche les touches.
+- **Demande :** `stay_afloat {seconds: 10}`, puis 60 ; puis une demande de 60 interrompue par F8, et une autre par une perte de focus.
+- **Attendu :** `afloat`, tête hors de l’eau ; après F8 ou le focus, saut relâché aussitôt, `interrupted`, aucune autre entrée.
+- **Mesure :** délai jusqu’à la tête sortie ; hauteur entre deux maintiens renouvelés ; délai de relâchement après F8.
+- **Constante remplacée :** `rise_seconds`, `hold_seconds`, `afloat_seconds`, `max_age`, `blind_max`, `vitals_blind`, `head_under`, `STAY_SLICE`.
+- **Arrêt :** tête sous l’eau pendant le maintien, ou touche encore tenue après F8.
+
+### 10.110 Entrée, tronçon de nage et sortie au ras de l’eau
+
+- **Préparation :** sites P puis G, balayés depuis la terre, puis E.
+- **Demande :** `enter_water {to}`, `swim_segment {to}` à 3, 6 puis 12 blocs, `leave_water {seconds: 60}` ; au moins cinq sorties par berge.
+- **Attendu :** `entered`, `arrived`, `landed` avec `in_water: false` ; herbe : berge d’entrée retenue.
+- **Mesure :** durées d’entrée, de tronçon et de sortie ; écart latéral et à l’arrivée ; dérive annoncée (`drift`) ; taux de sortie par essai.
+- **Constante remplacée :** `SwimLimits.max_distance`, `corridor`, `end_tolerance`, `settle`, `aim_tolerance`, `heading_tolerance`, `start_delay`, `block_window`, `block_ratio`, `min_ground_speed`, `lateral_share`, `max_legs`, `enter_seconds`, `enter_depth`, `ENTER_REACH`, `WALK_PITCH`, `exit_seconds`, `land_seconds`, `land_still`, `land_inside`, `exit_tries`, `max_banks`, `ENTRY_KEPT`, `PROOF_DRIFT`, `zone_margin`, `Pace.enter`, `leave`, `swim`, `leg`.
+- **Arrêt :** `exit_failed` sur P, ou joueur resté dans l’eau sans maintien après un échec.
+
+### 10.111 Berge un bloc plus haute et glissade le long d’une berge
+
+- **Préparation :** sites H et M balayés ; en M, une berge basse reste reliée par l’eau vue (retour).
+- **Demande :** `leave_water {seconds: 60, to: [x, z]}` vers H (dix fois) ; puis vers une case murée de M, obstacle non lu posé par commande après le balayage.
+- **Attendu :** H : sortie réussie ou `exit_failed` après les essais (le nageur simulé ne s’y hisse pas) ; M : monté à côté, avance relâchée aussitôt, `landed` avec la case réelle, ou `bank_unproven`.
+- **Mesure :** taux de sortie en H ; glissade le long de M ; délai entre la montée et le relâchement ; lectures avec le joueur posé sur le rebord, centre au-dessus de l’eau.
+- **Constante remplacée :** `MAX_BANK_RISE` (la ramener à 0 si H échoue), `Pace.doubt`.
+- **Arrêt :** avance encore tenue à terre, sauts répétés sur la terre ferme, ou `in_water: false` sans preuve.
+
+### 10.112 Observation depuis la surface
+
+- **Préparation :** eau L, berge de départ connue, berge d’en face non balayée.
+- **Demande :** `enter_water`, puis `look_afloat {targets}` (16 cases au plus) depuis 3, 8 et 15 blocs, puis `leave_water`.
+- **Attendu :** `looked`, cases lointaines apprises, aucune touche de déplacement, tête hors de l’eau.
+- **Mesure :** durée d’une lecture complète en flottant (aucune garde ne joue pendant ce temps), lecture de F3 en mouvement, distance utile au ras de l’eau (7 à 8 blocs supposés).
+- **Constante remplacée :** `look_tolerance`, `look_turns`, `look_settle`, `look_seconds`, `max_turns`, `max_turn`, `SURFACE_TRIES`, `SAME_PLACE`, `MAX_SURFACE_LOOKS`, `MAX_AFLOAT_CELLS`, `NEAR_EDGE`.
+- **Arrêt :** la lecture complète dure assez pour que la tête passe sous l’eau.
+
+### 10.113 Bateau : gestes du joueur, puis pose, embarquement, débarquement
+
+- **Préparation :** site E ou L. Bateaux donnés par commande : chêne, chêne avec coffre, radeau de bambou.
+- **Demande (à la main, lecture seule) :** poser, viser le bateau, monter, avancer, lâcher, tourner, descendre en regardant dans les quatre directions, contre P et contre H ; casser à la main puis avec un outil.
+- **Attendu :** entité lue (`boat` ou `chest_boat` en 1.20.6) ; hauteur assise stable ; descente dans le sens du regard.
+- **Mesure :** entité lue ; hauteur des pieds assis (bateau, radeau) et hauteur de flottaison ; vitesse, inertie (distance et durée après relâchement), rotation en degrés par seconde et après relâchement, bornes du regard à bord ; lieu de descente et distance au centre ; nombre de coups et portée ; délai avant que l’objet revienne ; dimensions.
+- **Constante remplacée :** `seat_boat`, `seat_raft`, `float_height`, `width`, `height`, `dismount`, `push_speed`, `coast`, `turn_rate`, `hit_reach`, `max_hits`, `hit_wait`, `collect_seconds`, `reach`.
+- **Demande (moteur), ensuite :** `scan_area` des neuf cases, `hold_item {item}`, `place_boat {at}`, `board_boat`, puis `sail_segment` jusqu’à la berge (10.114) et `leave_boat {seconds: 60}`. Essai témoin : `leave_boat` au large, refusé `bank_too_far` sans appui.
+- **Attendu :** `placed` (entité et quantité −1), `boarded`, `landed`.
+- **Mesure :** durées de pose et d’embarquement, délai d’apparition du bateau, taux de réussite.
+- **Constante remplacée :** `reach_margin`, `settle`, `read_interval`, `place_reads`, `board_seconds`, `spacing`, `steady_height`, `steady_flat`, `board_radius`, `min_shift`, `still_error`, `seat_tolerance`, `top_tolerance`, `leave_hold`, `leave_seconds`, `blind_max`, `poll`, `search`, `aim_tolerance`, `max_turns`, `max_turn`, `BOAT_REACH`, `Pace.launch`, `board`, `unboard`.
+- **Arrêt :** second bateau posé pour une seule demande, `boarded` à terre, `landed` dans l’eau, ou Maj encore tenue.
+
+### 10.114 Navigation et reprise
+
+- **Préparation :** eau L balayée sur tout le couloir, une berge basse à chaque bout ; aucun autre bateau près du site.
+- **Demande :** `sail_segment {to: [x, z]}` à 4, 8 puis 16 blocs, avec un départ cap opposé ; contre la berge ; `leave_boat` ; `recover_boat` à terre, puis dans l’eau.
+- **Attendu :** `arrived`, joueur assis, arrêt à 0,95 bloc du bord ; `recovered`, un bateau de plus dans la barre rapide.
+- **Mesure :** précision d’arrêt, temps pour trouver le cap, durées d’un tronçon et d’une reprise, dérive d’un bateau quitté.
+- **Constante remplacée :** `SailLimits` : `max_distance`, `half_width`, `margin`, `kept`, `min_tap`, `probe`, `pulse`, `tolerance`, `wide`, `window`, `min_move`, `settle`, `damp`, `slow`, `glide_seconds`, `arrive`, `edge`, `stall_move`, `max_stalls`, `progress_seconds`, `max_turns`, `max_strokes`, `seconds`, `blind_max`, `poll`, `aim_tolerance` ; `Pace.sail`, `sail_leg`, `recover` ; `SAIL_LEG`, `MAX_RECOVERIES`, `MAX_FOLLOW`, `RECOVER_MARGIN`.
+- **Arrêt :** bateau lancé hors de l’eau vue, coup donné sans lecture du bateau visé, joueur à l’eau non signalé.
+
+### 10.115 But `move_to` et seuil nage/bateau
+
+- **Préparation :** eau L ; une série sans bateau, une avec un bateau dans la barre rapide ; départs à terre et dans l’eau.
+- **Demande :** `delegate` `{\"kind\": \"move_to\", \"at\": [x, y, z], \"seconds\": 300}` sur des largeurs de 8, 15, 25 et 40 blocs ; un `request_cancel` au milieu de l’eau.
+- **Attendu :** `succeeded` / `arrived` ; sans bateau la nage, avec bateau le bateau au-delà d’une vingtaine de blocs (calcul supposé : 22 s fixes puis 0,44 s par bloc, contre 15 s puis 0,78 s) ; annulation : au sec avant de rendre la main.
+- **Mesure :** durée totale par largeur et par moyen, durées fixes du bateau (tenir, poser, monter, descendre, reprendre), largeur réelle à partir de laquelle le bateau gagne.
+- **Constante remplacée :** toutes les durées de `Pace` (`walk` et `crouch` sont à confirmer en eau proche, `step` et `drop` sur la berge), `RETURN_MARGIN`, `SEARCH_GAIN`, `DOUBT_COST`, `Pace.unseen`, `MIN_RESCUE`, `LEAVE_SLICE`, `MAX_LEAVES`, `MAX_REFUSED`, `REST`, `MAX_REST`, `MAX_LOST`, `MAX_FAILURES`, `MAX_CROSSINGS`, `MAX_LAUNCHES`, `MAX_BOAT_FAILURES`, `MAX_PLACE_MOVES`, `MAX_MOVE_ACTIONS`, `move_run.MAX_REFUSALS`.
+- **Arrêt :** but rendu avec le joueur dans l’eau sans maintien, ou demi-tour trop tardif.
+
+### 10.116 Plongée
+
+- **Préparation :** site F, ciel ouvert, air plein, un opérateur prêt à ressortir à la main ; « S’accroupir » sur « maintenir ».
+- **Demande :** balayer la colonne ; `dive_to {to: [x, y, z]}` à 2 blocs, puis 3, 4 et 5 sous la surface ; témoin à 6 avec 8 s, refusé `dive_too_long` ; témoin avec « basculer », refusé `sneak_toggled`.
+- **Attendu :** `dived`, tête ressortie avant l’échéance ; aucun appui pour un refus.
+- **Mesure :** `dive_seconds`, `deepest`, marge d’air à la sortie ; temps pendant lequel Maj relâchée se lit encore tenue (`modifiers_held`) ; air lu pendant et après la descente.
+- **Constante remplacée :** `max_dive_seconds` (défaut 8), `release_seconds`, `release_wait`, `turn_depth`, `center_tolerance`, `swim_tries`, `miss_margin`, `DiveLimits.start_delay`, `block_window`, `block_ratio`, `low_air` (seuil 10), `DOUBT_SECONDS`.
+- **Arrêt :** `dive_overrun`, air à 10 ou moins, remontée non engagée après le relâchement : fin de la série de plongée.
+
+### 10.117 Interruptions en action
+
+- **Préparation :** sites et bateau des sections précédentes, une série restaurée par essai.
+- **Demande :** F8, puis perte de focus, pendant `enter_water`, `swim_segment`, `leave_water`, `look_afloat`, `dive_to`, `place_boat`, `sail_segment`, `leave_boat`, `recover_boat` ; puis `reconcile`.
+- **Attendu :** toutes les touches et boutons relâchés, **aucune** remontée ni autre entrée, `in_water` / `in_boat` vrais ou `null` ; la réconciliation ne fait que lire.
+- **Mesure :** délai de relâchement, état rendu par rapport à l’écran.
+- **Constante remplacée :** aucune.
+- **Arrêt :** toute entrée émise après l’arrêt.
+
+Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une étape non jouée reste « simulation seulement ».
