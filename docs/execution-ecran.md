@@ -1859,7 +1859,7 @@ Corrections apportées pendant la série (simulation, puis vérifiées en jeu) :
 
 **Accord et cadre.** Accord du joueur avant **chaque série** d’entrées. Minecraft Java 1.20.6 vanilla, solo, instance FTB, monde `MinecraftIA-Qualification-Nature` ([monde de qualification naturel](monde-qualification.md#monde-de-qualification-naturel)), **restauré avant chaque série** (`restaurer.py --monde MinecraftIA-Qualification-Nature`, comparaison IDENTIQUE) puis après la dernière. De jour, `/time set 1000`, `/weather clear`, santé et faim pleines, F3 affiché, fichier d’arrêt surveillé, F8 à portée. Un opérateur reste au clavier : **après un arrêt d’urgence ou une perte de focus, aucune entrée ne suit, et c’est au joueur de ressortir de l’eau à la main**.
 
-**Préparation commune.** Les sites se repèrent ou se construisent par commandes d’opérateur après chaque restauration ; les ajouter à la référence figée demande un accord distinct du joueur. Coordonnées relevées dans `captures/monde-nature/reperes.md` (ignoré par Git), jamais dans le dépôt. `config.local.json` : clé `screen`, zone de rayon 64 au plus, `start_anywhere: true`, `water: {\"max_dive_seconds\": 8}`.
+**Préparation commune.** Les sites se repèrent ou se construisent par commandes d’opérateur après chaque restauration ; les ajouter à la référence figée demande un accord distinct du joueur. Coordonnées relevées dans `captures/monde-nature/reperes.md` (ignoré par Git), jamais dans le dépôt. `config.local.json` : clé `screen`, zone de rayon 64 au plus, `start_anywhere: true`, `water: {"max_dive_seconds": 8}`.
 
 | Site | Contenu |
 | --- | --- |
@@ -1984,7 +1984,7 @@ Aucune entrée du moteur ; le script enregistre les positions.
 ### 10.115 But `move_to` et seuil nage/bateau
 
 - **Préparation :** eau L ; une série sans bateau, une avec un bateau dans la barre rapide ; départs à terre et dans l’eau.
-- **Demande :** `delegate` `{\"kind\": \"move_to\", \"at\": [x, y, z], \"seconds\": 300}` sur des largeurs de 8, 15, 25 et 40 blocs ; un `request_cancel` au milieu de l’eau.
+- **Demande :** `delegate` `{"kind": "move_to", "at": [x, y, z], "seconds": 300}` sur des largeurs de 8, 15, 25 et 40 blocs ; un `request_cancel` au milieu de l’eau.
 - **Attendu :** `succeeded` / `arrived` ; sans bateau la nage, avec bateau le bateau au-delà d’une vingtaine de blocs (calcul supposé : 22 s fixes puis 0,44 s par bloc, contre 15 s puis 0,78 s) ; annulation : au sec avant de rendre la main.
 - **Mesure :** durée totale par largeur et par moyen, durées fixes du bateau (tenir, poser, monter, descendre, reprendre), largeur réelle à partir de laquelle le bateau gagne.
 - **Constante remplacée :** toutes les durées de `Pace` (`walk` et `crouch` sont à confirmer en eau proche, `step` et `drop` sur la berge), `RETURN_MARGIN`, `SEARCH_GAIN`, `DOUBT_COST`, `Pace.unseen`, `MIN_RESCUE`, `LEAVE_SLICE`, `MAX_LEAVES`, `MAX_REFUSED`, `REST`, `MAX_REST`, `MAX_LOST`, `MAX_FAILURES`, `MAX_CROSSINGS`, `MAX_LAUNCHES`, `MAX_BOAT_FAILURES`, `MAX_PLACE_MOVES`, `MAX_MOVE_ACTIONS`, `move_run.MAX_REFUSALS`.
