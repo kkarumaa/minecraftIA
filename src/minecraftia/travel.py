@@ -41,6 +41,7 @@ from .swim import (
 )
 from .terrain import EMPTY, SOLID, STANDING_EYE
 from .water_map import (
+    DRY,
     LAVA,
     REFUSED,
     SIDES,
@@ -76,6 +77,7 @@ class Pace:
     swim: float = 1 / 1.9  # par bloc
     leg: float = 3.0  # par tronçon de nage : tête sortie, dérive mesurée, arrêt
     doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
+    unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
 
 
 class OutOfTime(Uncertain):
@@ -86,7 +88,10 @@ DEFAULT_PACE = Pace()
 SIGHT = 15.0  # blocs entre l'œil et une case visée (à qualifier : arrondi des angles de F3)
 MAX_AIMS = 16  # cases visées au plus par balayage (``engine.MAX_AFLOAT_CELLS`` en admet autant)
 RETURN_MARGIN = 15.0  # s gardées en plus du retour estimé pendant une recherche à la nage
-FLOAT_HEIGHT = 0.8  # blocs : pieds d'un nageur, saut tenu, au-dessus du bas de la case d'eau de surface
+DOUBT_COST = 0.02  # s par case douteuse : à durée égale, le trajet reste dans l'eau vue
+# Blocs : pieds d'un nageur, saut tenu, au-dessus du bas de la case d'eau de surface. Milieu du balancement simulé
+# (0,7 à 1,25) ; à mesurer en jeu.
+FLOAT_HEIGHT = 1.0
 NEAR_EDGE = 3  # cases d'eau vue devant le nageur au-delà desquelles il avance avant de regarder
 SEARCH_GAIN = 3.0  # blocs gagnés au moins pour aller chercher de plus près
 EDGE = 0.06  # bloc : marge aux bords d'une colonne visée (``water_map.RAY_EDGE`` et un peu plus)
@@ -238,7 +243,7 @@ class _Graph:
             yield from self._swim(node)
             return
         pace, terrain = self.pace, self.ground.terrain
-        for other, _cost in self.ground.neighbours(node):
+        for other, _cost in self.ground.neighbours(node) if WALK in self.modes else ():
             fall = node[1] - other[1]
             if fall:
                 yield other, pace.step + pace.drop * max(0, fall - 1)
@@ -274,7 +279,7 @@ class _Graph:
             (self.attempts.add if nature == "try" else self.attempts.discard)((node, feet))
             if nature == "guess":
                 self.banks.add(ground)
-            yield feet, pace.leave + (pace.doubt if nature == "try" else 0.0)
+            yield feet, pace.leave + {"sure": 0.0, "try": pace.doubt, "guess": pace.unseen}[nature]
         for dx, dz in NEIGHBOURS:
             cell = (x + dx, y, z + dz)
             kind = self.water.kind(cell)
@@ -283,9 +288,9 @@ class _Graph:
             if dx and dz and not (self.water.kind((x + dx, y, z)) and self.water.kind((x, y, z + dz))):
                 continue
             self._note(node, (*cell, rise), cell if kind == "guess" else None)
-            # Case douteuse : sans la part du tronçon, sinon toute case inconnue passerait d'abord pour une berge.
-            leg = 0.0 if kind == "guess" else pace.leg / self.limits.max_distance
-            yield (*cell, rise), math.hypot(dx, dz) * (pace.swim + leg)
+            # À distance égale, l'eau vue passe devant l'eau peut-être : sinon le trajet la quitterait sans fin.
+            seconds = math.hypot(dx, dz) * (pace.swim + pace.leg / self.limits.max_distance)
+            yield (*cell, rise), seconds + (DOUBT_COST if kind == "guess" else 0.0)
 
     def _note(self, node, other, doubt):
         self.doubts[(node, other)] = doubt
@@ -345,7 +350,8 @@ def sight(position, cell, height):
                           for dx in (-1, 0, 1) for dz in (-1, 0, 1)))
         for _, target in options:
             end = target[0] + 0.5, target[2] + 0.5
-            if math.dist(eye, (end[0], level + 0.5, end[1])) >= 19.5:
+            if (math.dist(eye, (end[0], level + 0.5, end[1])) >= 19.5
+                    or math.dist((eye[0], eye[2]), end) < 0.05 * depth):  # trop loin, ou à la butée du regard
                 continue
             if (all(EDGE <= eye[axis] + (end[side] - eye[axis]) * (eye[1] - plane) / depth - cell[axis] <= 1 - EDGE
                     for plane in (height + 0.06, height - 0.06) for side, axis in ((0, 0), (1, 2)))
@@ -424,6 +430,12 @@ def _ahead(graph, path):
     return known
 
 
+def _footing(fluids, position, feet):
+    """Regard à ajouter à un balayage pour prouver sec le sol sous le joueur, s'il ne l'est pas encore."""
+    target = None if fluids.state(feet) == DRY else sight(position, (feet[0], feet[1] - 1, feet[2]), float(feet[1]))
+    return [] if target is None else [target]
+
+
 def _head_cells(terrain, graph, covered):
     """Case de la tête des berges visées, si elle est inconnue : aucun regard vers le sol ne la traverse, et une berge
     ne se juge pas sans elle ni sans le passage au-dessus de l'eau, que ce regard horizontal vide aussi."""
@@ -491,7 +503,8 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
                     if path is not None:
                         break  # le trajet connu reste, sans regarder
                     raise OutOfTime("budget: le temps restant ne couvre plus que le retour à la berge connue.")
-                return Trip(("look_afloat" if wet else "scan_area", [list(cell) for cell in targets]), quick,
+                cells = targets if wet else [*_footing(fluids, position, origin), *targets]
+                return Trip(("look_afloat" if wet else "scan_area", [list(cell) for cell in cells]), quick,
                             _modes(found), aims=covered)
             lead = [] if wet else found[:next(i for i, node in enumerate(found) if len(node) == 4)]
             first = center(doubts[0][::2])

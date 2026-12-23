@@ -17,8 +17,9 @@ from minecraftia.goals import Outcome, parse_goal, run_goal
 from minecraftia.mcp import GOAL
 from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.state import Uncertain
+from minecraftia.water_map import DRY
 from test_sub_missions import Fixture, delegate, statuses
-from travel_sim import START, ZONE, RiverEnv, failed, report, river
+from travel_sim import START, STONE, ZONE, RiverEnv, failed, report, river
 
 AT = (112, 65, 100)
 CONFIG = SimpleNamespace(zone=ZONE)
@@ -113,7 +114,8 @@ class TripTests(MoveCase):
         self.assertEqual((names.count("enter_water"), names.count("leave_water")), (1, 1))
         env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
         env.look_afloat_offered = lambda: False
-        self.ends(move(env, seconds=600), "blocked", "no_route", in_water=None)
+        self.ends(move(env, seconds=600), "blocked", "no_route")  # sol sous le joueur regardé : au sec, prouvé
+        self.assertEqual(env.fluids.state((89, 65, 100)), DRY)
         self.assertNotIn("enter_water", env.names())
 
     def test_an_obstacle_met_in_the_water_changes_the_trip(self):

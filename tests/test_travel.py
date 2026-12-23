@@ -156,6 +156,31 @@ class ExploreTests(unittest.TestCase):
             plan(env, position=shore)
         self.assertNotIsInstance(caught.exception, OutOfTime)
 
+    def test_seen_water_is_never_left_for_water_as_near_but_unseen(self):
+        """Défaut de ``b33d8b6`` : une case douteuse coûtait moins qu'une case vue, les regards passaient d'une rangée
+        à l'autre et le joueur ne quittait jamais la rive."""
+        shore = (87.5, 65.0, 100.5)
+        env = self.lake(shore, seen=89)
+        for x in range(90, 96):  # une seule rangée d'eau vue
+            env.fluids.observe((x, 64, 100), WATER_ID, 1.0)
+            env.fluids.observe((x, 65, 100), EMPTY_FLUID, 1.0)
+        self.assertEqual(plan(env, position=shore, explore=100.0).action, ("walk_segment", [89, 100]))
+
+    def test_a_scan_also_proves_the_ground_under_the_player(self):
+        env = RiverEnv(RIVER, position=BANK, fluids=False)
+        name, targets = plan(env, position=BANK).action
+        self.assertEqual(name, "scan_area")
+        env.propose(name, {"targets": targets, "water": True})
+        self.assertEqual(env.fluids.state((103, 65, 100)), DRY)
+
+    def test_without_walking_no_trip_counts_on_a_side_bank(self):
+        env = RiverEnv(river(101, 109, range(99, 102)))
+        afloat = (107.5, 64.2, 100.5)
+        self.assertEqual(plan(env, (107, 65, 98), afloat, wet=True).exit, (107, 65, 98))
+        with self.assertRaises(Uncertain):
+            plan(env, (107, 65, 95), afloat, wet=True, modes=("swim",))
+        self.assertEqual(plan(env, (107, 65, 95), afloat, wet=True).exit, (107, 65, 98))
+
     def test_a_swimmer_advances_then_looks_then_turns_back_in_time(self):
         env = self.lake((91.5, 64.2, 100.5), seen=97)
         for position, explore, action in (((91.5, 64.2, 100.5), 100.0, "swim_segment"),

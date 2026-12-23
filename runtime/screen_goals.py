@@ -253,6 +253,11 @@ class ScreenGoalEnv:
         return all(self.engine.permits(name, internal=True)
                    for name in ("enter_water", "swim_segment", "leave_water", "stay_afloat"))
 
+    def can_walk(self):
+        """La session exécute-t-elle ``walk_segment`` ? Distinct de ``walk_offered``, faux dès que le joueur bouge, donc
+        toujours dans l'eau : un trajet se choisit aussi à la nage, avant de savoir la marche offerte à l'arrivée."""
+        return "walk_segment" in getattr(self.control, "internal", ())
+
     def look_afloat_offered(self):
         """Observation depuis la surface offerte : sans elle, aucune berge inconnue n'est cherchée à la nage."""
         return self.engine.permits("look_afloat", internal=True)

@@ -19,11 +19,12 @@ from .navigation import bed_distance
 from .route import next_move
 from .state import Uncertain
 from .swim import center, column_ahead, locate
-from .travel import SWIM, WALK, OutOfTime, plan_trip
+from .travel import MODES, SWIM, WALK, OutOfTime, plan_trip
 
 # Bornes, toutes **à qualifier**.
 MAX_LOOKS = 8  # balayages de cases douteuses par but
 MAX_SURFACE_LOOKS = 12  # observations depuis la surface par but
+SURFACE_TRIES = 3  # regards d'un nageur vers une même case, de la même place, avant de l'écarter
 SAME_PLACE = 2.0  # blocs : plus loin, une case restée douteuse peut être visée de nouveau
 MAX_FAILURES = 3  # tronçons ou sorties manqués avant de renoncer à la traversée
 MAX_CROSSINGS = 6  # entrées dans l'eau par but
@@ -60,6 +61,7 @@ class Crossing:
         self.closed, self.avoid = {}, set()  # case visée -> d'où ; colonnes d'eau où l'avance a manqué
         self.barred = set()  # cases des pieds de berges où la sortie a manqué
         self.surface_looks = 0  # observations depuis la surface
+        self.aimed = {}  # case -> (d'où, regards d'un nageur vers elle)
         self.turned = self.searched = False  # demi-tour faute de temps ; plus rien à chercher à la nage
         self.exit = None  # berge prévue
         self.last = None  # dernier compte rendu ``swim``
@@ -141,6 +143,9 @@ class Crossing:
         closed = {cell for cell, place in self.closed.items() if math.dist(place, position) < SAME_PLACE}
         if not changes.get("wet") and (self.looks >= MAX_LOOKS or not self._scan_offered()):
             changes.setdefault("guess", False)
+        walks = getattr(env, "can_walk", None)
+        if callable(walks) and not walks():  # aucun trajet ne compte sur une marche que la session n'exécute pas
+            changes["modes"] = tuple(mode for mode in changes.get("modes", MODES) if mode != WALK)
         return plan_trip(env.terrain, env.fluids, position, block, entries=self.entries(), closed=closed,
                          avoid=self.avoid, barred=self.barred, explore=self._explore(), **{**options, **changes})
 
@@ -295,7 +300,12 @@ class Crossing:
                 self.searched, self.exit = True, None
         if name == "look_afloat":
             self.surface_looks += 1
-            self.closed.update(dict.fromkeys(trip.aims, position))
+            for cell in trip.aims:  # les yeux d'un nageur montent et descendent : un regard peut manquer sa case
+                place, count = self.aimed.get(cell, (position, 0))
+                count = count + 1 if math.dist(place, position) < SAME_PLACE else 1
+                self.aimed[cell] = position, count
+                if count >= SURFACE_TRIES:
+                    self.closed[cell] = position
             outcome, swim = self._propose(name, {"targets": to})
             if outcome.status != "confirmed":
                 self._missed(name, outcome, swim)

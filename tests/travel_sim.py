@@ -11,6 +11,7 @@ from minecraftia.screen_walk import swept_columns
 from minecraftia.state import Zone
 from minecraftia.swim import Shore, column_of, exit_banks, line_refusal, surface_level
 from minecraftia.terrain import TerrainMap, direction, traversed
+from minecraftia.travel import FLOAT_HEIGHT
 from minecraftia.water_map import EMPTY_FLUID, FluidMap, crossed_down
 from test_collect_run import PickupEnv
 
@@ -147,7 +148,7 @@ class WaterActs:
         """Depuis la surface, saut tenu : les yeux sont plus hauts que ceux d'un joueur qui coule."""
         assert self.afloat, "observation à la surface demandée à terre"
         for cell in args["targets"]:
-            self._look(tuple(cell), (self.position[0], LEVEL + 0.8, self.position[2]))
+            self._look(tuple(cell), (self.position[0], LEVEL + FLOAT_HEIGHT, self.position[2]))
         self.clock += 0.8 * len(args["targets"])
         return self._done("looked", True)
 
