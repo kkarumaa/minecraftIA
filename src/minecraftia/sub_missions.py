@@ -29,11 +29,13 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from .bucket_run import BucketGoal, BucketRun, announce_bucket
 from .collect_drops import CollectDropsGoal, CollectSettings
 from .collect_run import CollectRun, announce_collect
 from .crafting_plan import PlanTooLarge, bill_of_materials
 from .engine import ITEM, Stopped
 from .explore import FindGoal, announce_find
+from .fish_run import FishGoal, FishRun, announce_fish
 from .goals import (
     ASYNC_POLL,
     CHOICE_ALLOWANCE,
@@ -223,11 +225,23 @@ class SubMissionMixin:
             run = FindRun(parsed, env, max_actions=DEFAULT_MAX_ACTIONS,
                           max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, FishGoal):  # pêche (docs/eau-et-bateaux.md, C3) : ni recettes, ni choix, ni heure
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_fish(parsed)
+            run = FishRun(parsed, env, max_actions=announce["actions_bound"],
+                          max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         if isinstance(parsed, MoveGoal):  # trajet (docs/eau-et-bateaux.md, A4) : ni recettes, ni choix, ni heure
             env = self.goal_env_factory(self.goal_performer)
             announce = announce_move(parsed)
             run = MoveRun(parsed, env, max_actions=announce["actions_bound"],
                           max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
+            return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
+        if isinstance(parsed, BucketGoal):  # seau (docs/eau-et-bateaux.md, C1) : ni recettes, ni choix, ni heure
+            env = self.goal_env_factory(self.goal_performer)
+            announce = announce_bucket(parsed)
+            run = BucketRun(parsed, env, max_actions=announce["actions_bound"],
+                            max_seconds=goal_budget(announce["deadline_seconds"]), poll=ASYNC_POLL)
             return self.start_goal(mission_id, request_id, request, goal, run, env, announce)
         snapshot = remaining_cook = None
         if isinstance(parsed, SmeltGoal) and parsed.resume is not None:
@@ -371,7 +385,11 @@ class SubMissionMixin:
         step = {"status": "uncertain" if record["status"] == "uncertain" else result.get("status", "refused"),
                 "reason": result.get("reason", ""), "code": result.get("code", "")}
         # Champs additifs du moteur s'ils existent : pose, refus structuré de la barre, cassage (``harvest``).
+<<<<<<< 653dc0d9d499634ad53f5b5f61ec180ee8307db3
+        for key in ("place", "hotbar", "break", "swim", "bucket"):
+=======
         for key in ("place", "hotbar", "break", "swim", "boat", "fire"):
+>>>>>>> 8c9f401c44e446d3c3f799a9a352793d449e0de1
             if isinstance(result.get(key), dict):
                 step[key] = result[key]
         if isinstance(result.get("detail_code"), str):  # motif précis d'un refus du moteur (ajout)

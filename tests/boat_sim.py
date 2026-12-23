@@ -21,10 +21,14 @@ REACH = 4.5
 DISMOUNT = 1.272
 MAX_TURN = 105.0  # degrés entre le regard d'un passager et le cap du bateau
 PICKUP = 1.4  # blocs, à plat, entre le joueur et un objet ramassé
+SNEAK_DROP = 0.35  # blocs perdus par les yeux d'un joueur accroupi
 
 
 class SimBoat:
-    def __init__(self, x, y, z, entity="minecraft:boat", *, raft=False, yaw=0.0):
+    def __init__(self, x, y, z, entity="minecraft:boat", *, raft=False, yaw=0.0, item="minecraft:oak_boat",
+                 chest=None):
+        # C4 : ``item`` : objet rendu quand il casse ; ``chest`` : ses 27 cases, ``None`` sans coffre.
+        self.item, self.chest = item, None if chest is None else [*chest, *(None,) * (27 - len(chest))]
         self.position, self.velocity = [x, y, z], [0.0, 0.0, 0.0]
         self.entity, self.raft, self.yaw, self.turn = entity, raft, yaw, 0.0
         self.damage = 0.0  # A6 : un coup de poing ajoute 10, le bateau en perd 1 par pas, il casse au-delà de 40
@@ -77,6 +81,8 @@ class BoatWorld(WaterWorld):
         self.entity_read = self.fluid_read = True
         self.interactive = False
         self.drops, self.strikes, self.unbreakable = [], [], False  # A6 : objets tombés, entités frappées
+        # C4 : bateau dont le coffre est ouvert ; ``opens`` faux : le clic accroupi ne fait rien ; contenus répandus.
+        self.menu, self.opens, self.spilled = None, True, []
 
     # -- physique ------------------------------------------------------------------------------------------------------
 
@@ -123,7 +129,13 @@ class BoatWorld(WaterWorld):
     # -- regard --------------------------------------------------------------------------------------------------------
 
     def eye(self):
-        return self.position[0], self.position[1] + EYE, self.position[2]
+        lowered = SNEAK_DROP if "sneak" in self.keys and self.riding is None else 0.0
+        return self.position[0], self.position[1] + EYE - lowered, self.position[2]
+
+    def press(self, *names):
+        if "escape" in names:
+            self.menu = None
+        super().press(*names)
 
     def aimed(self):
         """Bateau visé, à portée, ou ``None`` ; jamais celui où le joueur est assis."""
@@ -174,6 +186,9 @@ class BoatWorld(WaterWorld):
     def _use(self):
         self.uses += 1
         boat = self.aimed()
+        if boat is not None and boat.chest is not None and "sneak" in self.keys:  # C4 : accroupi, il s'ouvre
+            self.menu = boat if self.opens else None
+            return
         if boat is not None:
             if self.boards and self.riding is None:
                 self.riding, self.stood = boat, None
@@ -181,7 +196,8 @@ class BoatWorld(WaterWorld):
         (item, count), hit = self.held, self.fluid_hit()
         if boat_kind(item) is None or hit is None or self.place == "nothing":
             return
-        new = SimBoat(*hit[1], self.entity, raft=boat_kind(item) == RAFT, yaw=self.yaw)
+        new = SimBoat(*hit[1], self.entity, raft=boat_kind(item) == RAFT, yaw=self.yaw, item=item,
+                      chest=() if "chest" in item else None)
         if self.blocks_box(new.box()):
             return
         if self.place != "count_only":
@@ -197,7 +213,8 @@ class BoatWorld(WaterWorld):
         boat.damage += 10.0
         if boat.damage > 40.0:
             self.boats.remove(boat)
-            self.drops.append((tuple(boat.position), "minecraft:oak_boat"))
+            self.spilled += [stack for stack in boat.chest or () if stack is not None]
+            self.drops.append((tuple(boat.position), boat.item))
 
     # -- lectures ------------------------------------------------------------------------------------------------------
 

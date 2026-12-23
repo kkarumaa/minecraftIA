@@ -364,6 +364,36 @@ INTERNAL_EVIDENCE["escape_fire"] = (
     "depuis peu ; sol sûr connu, puis eau connue, atteignables par des cases vues.",
     "Lecture distincte, touches relâchées : joueur dans une eau vue, tête hors de l'eau. Sans sol sûr ou sans eau "
     "connue : refus sans entrée, ou failed avec son motif. Les flammes à l'écran ne sont pas lues.")
+# Coffre d'un bateau (docs/eau-et-bateaux.md, C4) : internes. L'ouverture suit le circuit du bateau (champ ``boat``) ;
+# le transfert, la preuve exacte de ``transfer_exact`` : effet d'inventaire, jamais clos par une fuite.
+BOAT_CHEST_ACTIONS = frozenset({"open_boat_chest", "transfer_boat_chest"})
+INTERNAL_RULES["open_boat_chest"] = ("Ouvrir le coffre du bateau posé par la session, et lire son contenu.", {})
+INTERNAL_RULES["transfer_boat_chest"] = (
+    "Transférer une pile entière entre le joueur et le coffre du bateau ouvert.", RULES["transfer_exact"][1])
+INTERNAL_EVIDENCE["open_boat_chest"] = (
+    "Vue de jeu, joueur immobile à terre, mains vides, de jour ; bateau à coffre posé et prouvé par la session, visé "
+    "et à portée ; S'accroupir maintenu et non basculé.",
+    "Une impulsion de key.use accroupi, puis lecture distincte : menu de 27 cases, joueur resté à sa place. Resté en "
+    "vue de jeu ou monté à bord : failed.")
+INTERNAL_EVIDENCE["transfer_boat_chest"] = (
+    "Coffre du bateau ouvert par la session, curseur vide, de jour, pile entière de cette quantité, place vérifiée.",
+    "Même menu, curseur vide, variations opposées exactes des deux inventaires.")
+GAME_VIEW_INTERNAL += ("open_boat_chest", "transfer_boat_chest")  # offertes par le backend seul
+BOAT_ACTIONS |= {"open_boat_chest"}
+BOAT_SUCCESS |= {"opened"}
+FIRE_KEEPS |= {"transfer_boat_chest"}
+# Pêche (docs/eau-et-bateaux.md, C3) : interne, simulation seulement. ``seconds`` : attente maximale d'une touche.
+INTERNAL_RULES["fish_once"] = (
+    "Lancer la canne tenue vers l'eau visée, attendre la touche lue à l'écran, ramener.", {
+        "seconds": {**integer(10, 60), "optional": True}})
+GAME_VIEW_INTERNAL += ("fish_once",)
+INTERNAL_EVIDENCE["fish_once"] = (
+    "Vue de jeu, canne tenue et peu usée, santé lue au-dessus du seuil, eau visée (ligne de fluide de F3), aucun "
+    "bouchon déjà visible.",
+    "Une impulsion de key.use, touche lue sur le bouchon, une seconde impulsion, bouchon disparu. Le gain se relit "
+    "en inventaire ; motif et ligne restée à l'eau dans le compte rendu du backend.")
+RECOIL_RECONCILE |= {"fish_once"}  # coup reçu pendant l'attente : réconciliation avec recul toléré
+FISH_SUCCESS = frozenset({"struck", "no_bite"})  # mêmes issues que ``fishing.FISH_SUCCESS`` (sans cycle d'import)
 SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
@@ -402,6 +432,57 @@ def plan_rapids(config, reading, name, to=None):
     if not config.zone.contains(end, WALK_ZONE_MARGIN):
         raise Uncertain("La case à atteindre sort de la zone autorisée (avec marge).")
     return replace(planned, target=end)
+
+
+# Seau (docs/eau-et-bateaux.md, C1) : internes, jamais au catalogue. ``explicit`` : la manageuse a demandé elle-même de
+# verser de la lave. Issue connue mais non réussie : ``failed``, champ ``bucket``.
+BUCKET_FLUID = {"type": "string", "enum": ["water", "lava"]}
+BUCKET_RULES = {
+    "fill_bucket": ("Remplir le seau vide tenu à la source vue à une case.", {"at": BLOCK, "fluid": BUCKET_FLUID}),
+    "empty_bucket": ("Vider le seau tenu dans une case libre, contre un bloc plein.", {
+        "at": BLOCK, "fluid": BUCKET_FLUID, "explicit": {"type": "boolean", "optional": True}}),
+}
+BUCKET_SUCCESS = frozenset({"filled", "emptied"})
+BUCKET_ACTIONS = frozenset(BUCKET_RULES)
+INTERNAL_RULES.update(BUCKET_RULES)
+INTERNAL_EVIDENCE.update(dict.fromkeys(BUCKET_RULES, (
+    "Vue de jeu, joueur immobile, seau tenu et quantité lus, case dans la zone et à portée ; source relue juste avant, "
+    "ou case prouvée libre. Lave versée : demande explicite, loin du joueur, de son retrait et de tout ce qui brûle.",
+    "Une impulsion de key.use, puis une lecture distincte : objet tenu changé et source disparue ou apparue (champ "
+    "« bucket »). Eau qui se renouvelle : le seau relu plein suffit. Ni l'un ni l'autre : failed. Un seul : incertain, "
+    "puis failed à la relecture ; jamais de renvoi.")))
+GAME_VIEW_INTERNAL += tuple(BUCKET_RULES)
+
+
+def plan_bucket(config, reading, name, args):
+    """Préconditions du seau visibles du moteur ; ``item`` : fluide, ``kind`` ``explicit`` : lave demandée. Le reste
+    relève du backend."""
+    from .bucket import EVAPORATES, MESSAGES
+
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Le seau exige la vue de jeu avec position et angles lus.")
+    at, explicit = tuple(args["at"]), args.get("explicit") is True
+    if not config.zone.contains(block_center(at)):
+        raise Uncertain("La case du seau est hors de la zone autorisée.")
+    if name == "empty_bucket" and args["fluid"] == "water" and reading.dimension in EVAPORATES:
+        raise Uncertain("evaporates : " + MESSAGES["evaporates"])
+    if name == "empty_bucket" and args["fluid"] == "lava" and not explicit:
+        raise Uncertain("lava_not_requested : " + MESSAGES["lava_not_requested"])
+    return Action(name, target=at, item=args["fluid"], kind="explicit" if explicit else None, seconds=0.0)
+
+
+def with_bucket(result, backend):
+    """Ajoute le champ additif ``bucket`` ; une issue connue qui n'est pas celle demandée devient ``failed``, comme
+    ``with_swim``."""
+    report = getattr(backend, "bucket_report", None)
+    found = report() if callable(report) else None
+    if found is None:
+        return result
+    result = {**result, "bucket": found}
+    if result.get("status") == "confirmed" and found.get("status") not in BUCKET_SUCCESS:
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('status')} : {found.get('reason')} (seau tenu : {found.get('held')})."}
+    return result
 
 
 def station_kind(config, block):
@@ -649,6 +730,21 @@ def with_fire(result, backend):
     if result.get("status") == "confirmed" and found.get("status") not in FIRE_SUCCESS:
         result = {**result, "status": "failed", "code": "action_failed",
                   "reason": f"{found.get('status')} : {found.get('reason')} (joueur non prouvé éteint)."}
+    return result
+
+
+def with_fish(result, backend):
+    """Ajoute le champ additif ``fish`` (compte rendu de ``fish_once``). Une issue connue autre que la touche ferrée ou
+    le retrait sans prise devient ``failed``, code ``action_failed`` : jamais une réussite."""
+    report = getattr(backend, "fish_report", None)
+    found = report() if callable(report) else None
+    if not found:
+        return result
+    result = {**result, "fish": dict(found)}
+    if result.get("status") == "confirmed" and found.get("outcome") not in FISH_SUCCESS:
+        wet = {True: "oui", False: "non"}.get(found.get("line_in_water"), "inconnu")
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('reason')} (ligne à l'eau : {wet})."}
     return result
 
 
@@ -970,8 +1066,14 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_rapids(config, reading, name, args.get("to"))
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
+    if name in BOAT_CHEST_ACTIONS:
+        from .boat_chest import plan_chest
+
+        return plan_chest(config, state, name, args)
     if name in BOAT_ACTIONS:
         return plan_boat(config, reading, name, args.get("at"), args.get("seconds"), args.get("to"))
+    if name in BUCKET_ACTIONS:
+        return plan_bucket(config, reading, name, args)
     if name == "walk_segment":
         planned = plan_walk_segment(config, reading, args["to"])
         return replace(planned, kind="edge") if args.get("edge") is True else planned
@@ -989,6 +1091,10 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return Action("select_hotbar", quantity=args["slot"], seconds=0.0)
     if name == "inspect_block":
         return plan_inspect_block(config, reading, args["target"])
+    if name == "fish_once":
+        if reading.screen != "jeu":
+            raise Uncertain("not_game_view : pêcher exige la vue de jeu prouvée (aucun menu).")
+        return Action(name, seconds=float(args.get("seconds", 45)))
     if name in ("eat", "attack_entity"):
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : manger ou frapper exige la vue de jeu prouvée (aucun menu).")
@@ -1152,8 +1258,14 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         return
     if action.label in BOAT_ACTIONS:  # de même : preuve du backend (``effect_proven``)
         check_state(config, afloat(new))
-        if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
+        screens = ("jeu", "coffre") if action.label in BOAT_CHEST_ACTIONS else ("jeu",)
+        if new.screen not in screens or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'action du bateau.")
+        return
+    if action.label in BUCKET_ACTIONS:  # de même ; l'eau versée peut pousser le joueur
+        check_state(config, afloat(new))
+        if new.screen != "jeu" or math.dist(old.position, new.position) > RECOIL_MAX:
+            raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'usage du seau.")
         return
     if action.label in FIRE_ACTIONS:  # de même : le backend compare ensuite cette lecture à sa preuve
         check_state(config, afloat(new))
@@ -1184,7 +1296,7 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         if (new.screen != "jeu" or math.dist(old.position, new.position) > POSITION_ERROR
                 or new.target != action.target):
             raise Uncertain("La pose n'est pas confirmée : bloc visé ou position différents de ceux attendus.")
-    elif action.label == "transfer_exact":
+    elif action.label in ("transfer_exact", "transfer_boat_chest"):
         verify_motion(config, old, new, action)
         if (new.screen != "coffre" or before.open_chest != after.open_chest or not after.cursor_empty
                 or any(old_meta.get(k) != new_meta.get(k) for k in ("menu_id", "open_chest_partner"))):
@@ -1232,6 +1344,10 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         verify_motion(config, old, new, action)
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
+    elif action.label == "fish_once":
+        # Aucun déplacement ; le regard peut rester relevé après un arrêt. L'issue est jugée par ``effect_proven``.
+        if new.screen != "jeu" or new.position is None or math.dist(old.position, new.position) > POSITION_ERROR:
+            raise Uncertain("La vue de jeu ou la position a changé pendant le lancer.")
     elif action.label == "eat":
         # Le repas ne déplace pas le joueur : vue de jeu, position et caméra stables ; l'effet est jugé par le backend
         # (``effect_proven``). Un recul (coup reçu) rend la preuve incertaine (sauf réconciliation après dégât).
@@ -1697,8 +1813,12 @@ class Engine:
                 result = with_swim(result, self.backend)
             if ran and ran[0].label in BOAT_ACTIONS:
                 result = with_boat(result, self.backend)
+            if ran and ran[0].label in BUCKET_ACTIONS:
+                result = with_bucket(result, self.backend)
             if ran and ran[0].label in FIRE_ACTIONS:
                 result = with_fire(result, self.backend)
+            if ran and ran[0].label == "fish_once":
+                result = with_fish(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1744,6 +1864,8 @@ class Engine:
                 refused["detail_code"] = detail
             if ran[0].label in BOAT_ACTIONS:
                 return with_boat(refused, self.backend)
+            if ran[0].label in BUCKET_ACTIONS:
+                return with_bucket(refused, self.backend)
             if ran[0].label in FIRE_ACTIONS:
                 return with_fire(refused, self.backend)
             return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
@@ -1789,8 +1911,12 @@ class Engine:
             result = with_swim(result, self.backend)
         if action.label in BOAT_ACTIONS:
             result = with_boat(result, self.backend)
+        if action.label in BUCKET_ACTIONS:
+            result = with_bucket(result, self.backend)
         if action.label in FIRE_ACTIONS:
             result = with_fire(result, self.backend)
+        if action.label == "fish_once":
+            result = with_fish(result, self.backend)
         self._restore_held()
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)

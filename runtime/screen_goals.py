@@ -16,14 +16,17 @@ from runtime.screen_inventory import read_player
 
 from minecraftia.block_place import support_use
 from minecraftia.boat import boat_kind
+from minecraftia.boat_chest import item_may_hold
 from minecraftia.crafting_actions import player_slots
-from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
+from minecraftia.engine import WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
+from minecraftia.fishing import cast_cells
 from minecraftia.goals import Inventory, Outcome
 from minecraftia.lava_bridge import item_refusal as bridge_item_refusal
 from minecraftia.pillar import item_refusal
 from minecraftia.screen_input import InputRefused
 from minecraftia.smelting import job_restore
 from minecraftia.state import Uncertain
+from minecraftia.water_map import WATER, fluid_kind
 
 WAIT_SLICE = 0.25  # s entre deux gardes pendant une attente
 
@@ -271,6 +274,9 @@ class ScreenGoalEnv:
         if result.get("status") != "uncertain" and getattr(self.engine, "pending", None) is not None:
             result = self.engine.reconcile()  # effet mis de côté pendant une fuite (B2) : relu à son tour
         return Outcome(result.get("status", "uncertain"), str(result.get("reason", "")), str(result.get("code", "")),
+<<<<<<< 653dc0d9d499634ad53f5b5f61ec180ee8307db3
+                       {key: result[key] for key in ("swim", "boat", "bucket") if isinstance(result.get(key), dict)})
+=======
                        {key: result[key] for key in ("swim", "boat", "fire") if isinstance(result.get(key), dict)})
 
     # -- lave et eaux difficiles (docs/eau-et-bateaux.md, B3) -----------------------------------------------------
@@ -324,6 +330,7 @@ class ScreenGoalEnv:
     def rapids_offered(self, name):
         """Capacité d'eau difficile (B1) offerte par le moteur."""
         return self.engine.permits(name, internal=True)
+>>>>>>> 8c9f401c44e446d3c3f799a9a352793d449e0de1
 
     # -- bateau (docs/eau-et-bateaux.md, A6) ------------------------------------------------------------------
 
@@ -347,7 +354,44 @@ class ScreenGoalEnv:
         items = [slot.item.value for slot in getattr(hotbar, "slots", ()) if slot.item.ok]
         known = self.known_inventory()
         items += [cell[0] for cell in getattr(known, "slots", ()) if cell]
-        return next((item for item in items if boat_kind(item) is not None), None)
+        # Sans coffre d'abord : un trajet laisse sur place un bateau dont le coffre n'est pas prouvé vide (C4).
+        return min((item for item in items if boat_kind(item) is not None), key=item_may_hold, default=None)
+
+    # -- pêche (docs/eau-et-bateaux.md, C3) ------------------------------------------------------------------
+
+    def fish_offered(self):
+        self.observe()  # l'offre se juge sur une lecture : sans elle, rien n'est offert
+        return self.engine.permits("fish_once", internal=True)
+
+    def fish_report(self):
+        """Compte rendu du dernier lancer (``ScreenControl.last_fish``), ou ``None``."""
+        return getattr(self.control, "last_fish", None)
+
+    def fish_water_aimed(self):
+        """Une lecture neuve montre-t-elle de l'eau sur la ligne de fluide visé ? Aucune entrée."""
+        self._forget_recent()
+        self.engine.observe()
+        read = getattr(self.control.observer, "last_read", None)
+        fluid = getattr(getattr(read, "f3", None), "target_fluid", None)
+        return bool(fluid is not None and fluid.ok and fluid.value and fluid_kind(fluid.value[1]) == WATER)
+
+    def fish_water_cells(self):
+        """Cases d'eau vues à portée de lancer, dans la zone de la session (``fishing.cast_cells``)."""
+        position = self.observe().reading.position
+        if position is None:
+            raise Uncertain("Position illisible : aucune case d'eau choisie.")
+        zone = getattr(self.config, "zone", None)
+        contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+        return cast_cells(self.control.fluids, position, contains)
+
+    def bucket_offered(self):
+        """Les deux capacités du seau, ``hold_item`` et ``scan_area`` sont exécutées par la session (but ``bucket``)."""
+        return (all(self.engine.permits(name, internal=True) for name in ("fill_bucket", "empty_bucket"))
+                and {"hold_item", "scan_area"} <= set(getattr(self.control, "internal", ())))
+
+    def bucket_held(self, observation):
+        """Objet tenu lu avec ``observation`` (``ScreenControl.held_item``), ou ``None``."""
+        return self.control.held_item(observation)
 
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
@@ -378,8 +422,13 @@ class ScreenGoalEnv:
             data["swim"] = result["swim"]
         if isinstance(result.get("boat"), dict):  # compte rendu du bateau, ``in_boat`` compris
             data["boat"] = result["boat"]
+<<<<<<< 653dc0d9d499634ad53f5b5f61ec180ee8307db3
+        if isinstance(result.get("bucket"), dict):
+            data["bucket"] = result["bucket"]
+=======
         if isinstance(result.get("fire"), dict):  # compte rendu de la réaction au feu
             data["fire"] = result["fire"]
+>>>>>>> 8c9f401c44e446d3c3f799a9a352793d449e0de1
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 
