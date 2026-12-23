@@ -19,10 +19,11 @@ from minecraftia.dive import (
     ascent_refusal,
     body_columns,
     plan_dive,
+    return_time,
     swept_refusal,
 )
 from minecraftia.state import Uncertain
-from minecraftia.swim import SafetyWatch, SwimReading, SwimRefused
+from minecraftia.swim import SafetyWatch, SwimLimits, SwimReading, SwimRefused
 from screen_fixtures import FakeClock
 from water_sim import STONE
 
@@ -44,18 +45,19 @@ class PlanTests(MapCase):
         return caught.exception.code
 
     def test_a_seen_open_column_is_planned_within_the_budget(self):
-        plan = plan_dive(self.terrain, self.fluids, (4, 58, 1), LEVEL, 8)
-        self.assertEqual((plan.to, plan.level, plan.column), ((4, 58, 1), LEVEL, (4, 1)))
-        self.assertAlmostEqual(plan.seconds, 7.63, delta=0.02)  # 3,44 s d'aller, 2,68 s de remontée, 1,5 s de réserve
+        plan = plan_dive(self.terrain, self.fluids, (4, 59, 1), LEVEL, 8)
+        self.assertEqual((plan.to, plan.level, plan.column), ((4, 59, 1), LEVEL, (4, 1)))
+        self.assertAlmostEqual(plan.seconds, 7.18, delta=0.01)  # 2,94 s d'aller, 4,23 s gardées pour le retour
 
     def test_the_way_down_and_up_must_fit(self):
-        self.assertEqual(self.code((4, 57, 1)), "dive_too_long")
-        self.assertEqual(self.code((4, 58, 1), 7), "dive_too_long")
+        self.assertEqual(self.code((4, 58, 1)), "dive_too_long")
+        self.assertEqual(self.code((4, 59, 1), 7), "dive_too_long")
         self.assertEqual(self.code((4, 63, 1), 1), "dive_too_long")
-        self.assertLessEqual(plan_dive(self.terrain, self.fluids, (4, 57, 1), LEVEL, 10).seconds, 10)
+        self.assertLessEqual(plan_dive(self.terrain, self.fluids, (4, 58, 1), LEVEL, 10).seconds, 10)
 
     def test_a_rise_longer_than_the_bounded_one_is_refused(self):
-        self.assertEqual(self.code((4, 57, 1), 60, limits=DiveLimits(rise_speed=1.0)), "dive_too_long")
+        self.assertEqual(self.code((4, 57, 1), 60), "dive_too_long")  # 4,48 s pour une remontée bornée à 4 s
+        self.assertEqual(self.code((4, 59, 1), 60, limits=DiveLimits(rise_speed=1.0)), "dive_too_long")
 
     def test_the_cell_must_be_seen_water_under_the_surface(self):
         self.assertEqual(self.code((4, 64, 1)), "target_at_surface")
@@ -82,6 +84,35 @@ class PlanTests(MapCase):
                 DiveLimits(reserve=value)
 
 
+class ReserveTests(MapCase):
+    """Temps gardé pour ressortir la tête : un seul calcul, dont chaque terme compte."""
+
+    def test_the_time_kept_is_the_sum_of_its_worst_terms(self):
+        lost = 2.0 * 0.25 + 1.1  # descendu pendant une lecture, puis perdu à inverser l'élan
+        climb = (LEVEL + 8 / 9 + 0.1 - 1.62 - 61.0 + lost) / 2.0
+        self.assertAlmostEqual(return_time(61.0, LEVEL), 0.25 + 0.5 + climb + 0.25 + 0.25)
+
+    def test_every_delay_lengthens_it(self):
+        known = return_time(61.0, LEVEL)
+        for limits, swim, more in ((DiveLimits(release_seconds=1.0), SwimLimits(), 0.5),
+                                   (DiveLimits(turn_depth=2.1), SwimLimits(), 0.5),
+                                   (DiveLimits(), SwimLimits(max_age=0.35), 0.4),
+                                   (DiveLimits(), SwimLimits(head_margin=0.3), 0.1)):
+            with self.subTest(more=more):
+                self.assertAlmostEqual(return_time(61.0, LEVEL, limits, swim), known + more)
+        self.assertAlmostEqual(return_time(61.0, LEVEL, DiveLimits(), SwimLimits(settle=9.0)), 0.75 + 9.0 + 0.25)
+
+    def test_the_plan_keeps_exactly_the_time_the_monitor_asks_for(self):
+        plan = plan_dive(self.terrain, self.fluids, (4, 59, 1), LEVEL, 8)
+        self.assertAlmostEqual(plan.seconds - (LEVEL + 8 / 9 - 59) / 2.0, return_time(59, LEVEL))
+        with self.assertRaises(SwimRefused):
+            plan_dive(self.terrain, self.fluids, (4, 59, 1), LEVEL, 8, DiveLimits(release_seconds=2.0))
+
+    def test_a_retry_longer_than_the_planned_release_is_refused(self):
+        with self.assertRaises(Uncertain):
+            DiveLimits(release_seconds=0.05, release_wait=0.05)
+
+
 class AscentTests(MapCase):
     def test_every_column_the_body_touches_counts(self):
         self.assertEqual(body_columns((4.5, 60.0, 1.5)), {(4, 1)})
@@ -100,13 +131,13 @@ class AscentTests(MapCase):
 
 
 class MonitorTests(MapCase):
-    """Descente vers ``(4, 58, 1)`` : une seule lecture suffit à chaque motif."""
+    """Descente vers ``(4, 59, 1)``, échéance à 8 s : une seule lecture suffit à chaque motif."""
 
-    def monitor(self, out_at=0.0, clear=lambda position, low: None):
-        plan = plan_dive(self.terrain, self.fluids, (4, 58, 1), LEVEL, 8)
+    def monitor(self, deadline=8.0, clear=lambda position, low: None):
+        plan = plan_dive(self.terrain, self.fluids, (4, 59, 1), LEVEL, 8)
         safety = SafetyWatch(0.0, zone_ok=lambda position: True, min_health=12)
         safety.health = 20
-        return DiveMonitor(plan, safety, AirWatch(out_at), clear)
+        return DiveMonitor(plan, deadline, safety, AirWatch(0.0), clear)
 
     def step(self, y=61.0, at=1.0, *, x=4.5, health=20, air=18, monitor=None):
         reading = SwimReading(at, (x, y, 1.5), 0.0, health, air)
@@ -114,7 +145,7 @@ class MonitorTests(MapCase):
 
     def test_a_healthy_descent_continues_then_reaches_the_cell(self):
         self.assertIsNone(self.step())
-        self.assertEqual(self.step(58.9), REACHED)
+        self.assertEqual(self.step(59.9), REACHED)
 
     def test_the_first_unread_position_or_air_ends_it(self):
         self.assertEqual(self.monitor().step(SwimReading(0.1), 0.1), "unreadable")
@@ -130,14 +161,19 @@ class MonitorTests(MapCase):
         self.assertEqual(self.step(health=19), "damage")
 
     def test_the_time_left_must_always_allow_the_rise(self):
-        # Depuis 61 : 1,18 s de remontée et 1,5 s de réserve.
-        self.assertIsNone(self.step(at=5.2))
-        self.assertEqual(self.step(at=5.4), "dive_timeout")
-        self.assertEqual(self.step(at=5.2, monitor=self.monitor(out_at=-1.0)), "dive_timeout")
+        self.assertIsNone(self.step(at=4.7))  # depuis 61 : 3,23 s à garder
+        self.assertEqual(self.step(at=4.8), "dive_timeout")
+        self.assertEqual(self.step(at=4.7, monitor=self.monitor(deadline=7.0)), "dive_timeout")
+
+    def test_the_deadline_does_not_move_while_the_head_is_still_out(self):
+        monitor = self.monitor(deadline=4.0)
+        self.assertIsNone(self.step(64.5, 0.5, monitor=monitor))  # tête encore sortie : l'air repart, pas l'échéance
+        self.assertEqual(monitor.air.out_at, 0.5)
+        self.assertEqual(self.step(61.0, 0.8, monitor=monitor), "dive_timeout")
 
     def test_passing_below_or_beside_the_cell_is_not_reaching_it(self):
-        self.assertEqual(self.step(57.9), "target_missed")
-        self.assertEqual(self.step(58.5, x=5.5), "target_missed")
+        self.assertEqual(self.step(58.9), "target_missed")
+        self.assertEqual(self.step(59.5, x=5.5), "target_missed")
 
     def test_a_way_up_that_closes_ends_it(self):
         self.assertEqual(self.step(monitor=self.monitor(clear=lambda position, low: "ascent_covered")),

@@ -909,6 +909,16 @@ class ScreenInputs:
         state.phase = "step"
         return True, self.clock()
 
+    def wait_guarded(self, seconds, *, emitted):
+        """Attente **sans aucune entrée** entre deux maintiens d'une même demande, avec la garde du plan (arrêt
+        d'urgence, fenêtre, focus) avant et après. ``emitted`` : la demande a déjà agi. ``InputAborted`` sinon."""
+        state = _Run()
+        state.emitted, state.phase = emitted, "guard"
+        try:
+            self._wait(seconds, state, dict(self.target, input_box=self.desktop.client_box(self.target)))
+        except Exception as exc:
+            raise self._abort(exc, (), state, self.clock(), ()) from exc
+
     def _send_code(self, code, pressed):
         """Touche du clavier ou bouton de souris (``key.attack`` peut être l'un ou l'autre) selon le code."""
         if is_mouse_code(code):

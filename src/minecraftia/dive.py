@@ -5,6 +5,8 @@ Une plongée est **verticale** : le joueur nage d'abord en surface jusqu'au-dess
 remonte par la même colonne. Le chemin de remontée est donc cette colonne d'eau, entièrement vue et découverte.
 
 - ``plan_dive`` refuse avant toute entrée : case non vue, remontée inconnue ou couverte, lave, budget trop court ;
+- ``return_time`` est le **seul** calcul du temps à garder pour ressortir la tête : le plan et la surveillance s'en
+  servent tous deux ;
 - ``ascent_refusal`` et ``swept_refusal`` jugent la remontée depuis les colonnes que le corps touche réellement ;
 - ``DiveMonitor`` dit, à chaque lecture de la descente, s'il faut remonter.
 """
@@ -13,7 +15,7 @@ import math
 from dataclasses import dataclass, replace
 
 from .state import Uncertain
-from .swim import DEFAULT_SWIM_LIMITS, SURFACE, SwimRefused, column_of, flat, head_out
+from .swim import DEFAULT_SWIM_LIMITS, HEAD_PROOF, SURFACE, SwimRefused, column_of, flat, head_out
 from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE, is_hazard
 from .water_map import REFUSED, USABLE, WATER, is_ground, near_lava, surface
 
@@ -30,11 +32,14 @@ REFUSALS = {
 @dataclass(frozen=True)
 class DiveLimits:
     """Bornes de la plongée, toutes **à qualifier** en jeu : aucune n'a été mesurée. Les vitesses sont supposées plus
-    lentes que celles attendues, pour surestimer les durées."""
+    lentes que celles attendues, pour surestimer les durées. Le temps gardé pour la remontée n'est pas un réglage : il
+    se calcule (``return_time``)."""
 
     sink_speed: float = 2.0  # blocs/s, ``key.sneak`` tenue
     rise_speed: float = 2.0  # blocs/s, ``key.jump`` tenue
-    reserve: float = 1.5  # s gardées pour changer de touche, inverser l'élan et prouver la tête sortie
+    release_seconds: float = 0.5  # pire délai prévu entre le relâchement de ``key.sneak`` et la remontée acceptée
+    release_wait: float = 0.05  # s entre deux essais, comprises dans ce délai
+    turn_depth: float = 1.1  # blocs perdus à inverser l'élan : descente sans touche, puis mise en vitesse
     center_tolerance: float = 0.4  # blocs entre le joueur et le centre de la colonne avant de descendre
     swim_tries: int = 3  # nages au plus pour se placer au-dessus de la case
     start_delay: float = 0.6  # s avant de juger l'avance
@@ -45,6 +50,8 @@ class DiveLimits:
     def __post_init__(self):
         if not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in vars(self).values()):
             raise Uncertain("Bornes de plongée invalides.")
+        if self.release_wait >= self.release_seconds:
+            raise Uncertain("Plongée : l'attente entre deux essais dépasse le délai de relâchement prévu.")
 
 
 DEFAULT_DIVE_LIMITS = DiveLimits()
@@ -92,7 +99,7 @@ def swept_refusal(terrain, fluids, position, drift, seconds, low, level):
 
 @dataclass(frozen=True)
 class DivePlan:
-    """Plongée admise vers la case ``to`` sous la surface ``level`` ; ``seconds`` : durée prévue, réserve comprise."""
+    """Plongée admise vers la case ``to`` sous la surface ``level`` ; ``seconds`` : durée prévue au pire."""
 
     to: tuple
     level: int
@@ -104,9 +111,21 @@ class DivePlan:
         return self.to[0], self.to[2]
 
 
-def rise_time(y, level, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
-    """Durée estimée pour sortir la tête depuis des pieds à la hauteur ``y``."""
-    return max(0.0, level + SURFACE + swim.head_margin - STANDING_EYE - y) / limits.rise_speed
+def climb_time(y, level, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+    """Pire durée, ``key.jump`` tenue, jusqu'à la **preuve** de tête sortie, remontée décidée à la hauteur ``y`` :
+
+    - d'abord regagner ce que la descente a encore pris : ``sink_speed`` pendant une lecture, puis ``turn_depth`` ;
+    - puis monter, être lu (une lecture) et le rester ``HEAD_PROOF`` s, au moins une lecture de plus ;
+    - jamais avant ``settle`` s, que la remontée impose à sa preuve."""
+    lost = limits.sink_speed * swim.max_age + limits.turn_depth
+    rise = max(0.0, level + SURFACE + swim.head_margin - STANDING_EYE - (y - lost)) / limits.rise_speed
+    return max(swim.settle, rise + swim.max_age) + max(HEAD_PROOF, swim.max_age)
+
+
+def return_time(y, level, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+    """Temps à garder pour ressortir depuis la hauteur ``y`` : une lecture avant que la décision suivante ne tombe, le
+    pire relâchement prévu de ``key.sneak``, puis ``climb_time``."""
+    return swim.max_age + limits.release_seconds + climb_time(y, level, limits, swim)
 
 
 def plan_dive(terrain, fluids, to, level, max_seconds, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
@@ -123,21 +142,25 @@ def plan_dive(terrain, fluids, to, level, max_seconds, limits=DEFAULT_DIVE_LIMIT
             code = "hazard_on_path"
     if code is not None:
         raise SwimRefused(code, REFUSALS[code])
-    up = rise_time(y, level, limits, swim)
-    seconds = (level + SURFACE - y) / limits.sink_speed + up + limits.reserve
-    if seconds > max_seconds or up > swim.rise_seconds:
+    climb = climb_time(y, level, limits, swim)
+    if climb > swim.rise_seconds:
+        raise SwimRefused("dive_too_long", f"remontée estimée à {climb:.1f} s, au-delà de sa borne "
+                                           f"({swim.rise_seconds:g} s).")
+    seconds = (level + SURFACE - y) / limits.sink_speed + return_time(y, level, limits, swim)
+    if seconds > max_seconds:
         raise SwimRefused("dive_too_long", f"aller et remontée estimés à {seconds:.1f} s pour {max_seconds:g} s "
                                            "admises (water.max_dive_seconds).")
     return DivePlan((x, y, z), level, seconds, max_seconds)
 
 
 class DiveMonitor:
-    """Descente : ``None`` pour continuer, ``reached`` ou le premier motif de remontée. ``safety`` : ``SafetyWatch``
-    (âge, zone, santé, air bas) ; ``air`` : ``AirWatch`` ; ``clear(position, case basse)`` : ``ascent_refusal`` là où
-    le joueur est réellement. Sous l'eau rien n'est toléré : une lecture sans position ou sans air fait remonter."""
+    """Descente : ``None`` pour continuer, ``reached`` ou le premier motif de remontée. ``deadline`` : heure absolue où
+    la tête doit être prouvée sortie ; ``safety`` : ``SafetyWatch`` (âge, zone, santé, air bas) ; ``air`` :
+    ``AirWatch`` ; ``clear(position, case basse)`` : ``ascent_refusal`` là où le joueur est réellement. Sous l'eau rien
+    n'est toléré : une lecture sans position ou sans air fait remonter."""
 
-    def __init__(self, plan, safety, air, clear, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
-        self.plan, self.safety, self.air, self.clear = plan, safety, air, clear
+    def __init__(self, plan, deadline, safety, air, clear, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
+        self.plan, self.deadline, self.safety, self.air, self.clear = plan, deadline, safety, air, clear
         self.limits, self.swim = limits, swim
         self.started_at, self.history = None, []
 
@@ -154,7 +177,7 @@ class DiveMonitor:
             return why
         if air is None:
             return "air_unknown"
-        if self.air.immersed(now) + rise_time(y, plan.level, limits, self.swim) + limits.reserve > plan.max_seconds:
+        if now + return_time(y, plan.level, limits, self.swim) > self.deadline:
             return "dive_timeout"
         code = self.clear(reading.position, max(bottom, min(math.floor(y), plan.level)))
         if code is not None:
@@ -171,4 +194,4 @@ class DiveMonitor:
 
 
 __all__ = ["DEFAULT_DIVE_LIMITS", "REACHED", "DiveLimits", "DiveMonitor", "DivePlan", "ascent_refusal", "body_columns",
-           "plan_dive", "rise_time", "swept_refusal"]
+           "climb_time", "plan_dive", "return_time", "swept_refusal"]

@@ -26,6 +26,7 @@ from .water_map import DRY, REFUSED, SIDES, USABLE, WATER, find_banks, is_ground
 
 ARRIVED, HEAD_OUT, NOT_SURFACED = "arrived", "head_out", "not_surfaced"
 SURFACE = 8 / 9  # hauteur d'eau d'une source dans sa case (vanilla), à qualifier
+HEAD_PROOF = 0.1  # s de lectures concordantes, tête sortie, qui prouvent une remontée (à qualifier)
 
 # Arrêts de sûreté : jamais suivis d'un nouvel essai, seulement de la remontée.
 SAFETY = frozenset({"unreadable", "stale", "out_of_zone", "damage", "low_health", "health_unknown", "low_air",
@@ -398,7 +399,7 @@ class RiseMonitor:
                 self.out_since = None
             elif self.out_since is None:
                 self.out_since = reading.at
-            elif reading.at - self.out_since >= 0.1 and reading.at - self.started_at >= self.settle:
+            elif reading.at - self.out_since >= HEAD_PROOF and reading.at - self.started_at >= self.settle:
                 self.final = reading
                 return HEAD_OUT
         if now - self.started_at > limits.rise_seconds:

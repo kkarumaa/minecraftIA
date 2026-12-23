@@ -26,7 +26,9 @@ from test_screen_swim import AFLOAT, ASHORE, CONFIG, LAVA, LEVEL, POND, SwimCase
 from water_sim import STONE
 
 OVER = (104.5, 64.2, 100.5)
-DEEP = (104, 58, 100)  # 6 blocs sous la surface : le plus profond admis en 8 s
+DEEP = (104, 59, 100)  # 5 blocs sous la surface : le plus profond admis en 8 s
+DEEPER = (104, 58, 100)  # 6 blocs : le plus profond admis en 10 s
+SUPPOSED = {"sink": 0.015, "lift": 0.025}  # descente et remontée aux 2 blocs/s que suppose ``DiveLimits``
 SLOW = 0.0035  # descente d'environ 0,85 bloc/s
 HELD = "toggleCrouch:false\n"  # « S'accroupir » se maintient
 
@@ -63,6 +65,17 @@ class DiveCase(SwimCase):
             effect(world)
         self.when(lambda world: world.position[1] < height, change)
 
+    def keep_sneak(self, seconds, cut=None):
+        """La touche de descente se lit encore tenue ``seconds`` après son relâchement. ``cut`` : attribut du bureau
+        simulé (arrêt d'urgence ou focus) armé 0,7 s après ce relâchement."""
+        def held():
+            up = [at for at, key, down in self.keys if key == "sneak" and not down]
+            if up and cut is not None:
+                self.changed = up[-1] + 0.7
+                setattr(self.desktop, cut, self.changed)
+            return ["Maj"] if up and self.clock() - up[-1] < seconds else []
+        self.desktop.held_modifiers = held
+
     def surfaced(self, status, reason):
         report = self.ends(status, reason)
         self.assertTrue(report["head_out"], report)
@@ -74,8 +87,9 @@ class DiveTests(DiveCase):
     def test_a_dive_reaches_the_cell_and_comes_back_in_time(self):
         self.build().dive(DEEP)
         report = self.surfaced("dived", "reached")
-        self.assertLess(report["deepest"], 59)
-        self.assertGreater(report["deepest"], 57.9)
+        self.assertLess(report["deepest"], 60)
+        self.assertGreater(report["deepest"], 58.9)
+        self.assertEqual((report["descent_end"], report["dive_overrun"]), ("reached", False))
         self.assertLess(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
         self.assertEqual(self.pressed("forward"), [])
         self.assertEqual(len(self.pressed("sneak")), 1)
@@ -88,7 +102,8 @@ class DiveTests(DiveCase):
         self.assertLess(max(self.pressed("forward")), self.pressed("sneak")[0])
 
     def test_the_setting_of_the_session_bounds_the_dive(self):
-        for seconds, y, admitted in ((10, 57, True), (8, 57, False), (7, 58, False)):
+        for seconds, y, admitted in ((10, 58, True), (10, 57, False), (8, 59, True), (8, 58, False),
+                                     (7, 59, False)):
             with self.subTest(seconds=seconds, y=y):
                 diver = self.build(water=WaterSettings(seconds))
                 if admitted:
@@ -101,13 +116,83 @@ class DiveTests(DiveCase):
 
     def test_sneak_still_read_as_held_only_delays_the_rise(self):
         self.build()
-
-        def held():
-            return ["Maj"] if any(key == "sneak" and not down and self.clock() - at < 0.12
-                                  for at, key, down in self.keys) else []
-        self.desktop.held_modifiers = held
+        self.keep_sneak(0.12)
         self.current.dive(DEEP)
         self.surfaced("dived", "reached")
+
+
+class DeadlineTests(DiveCase):
+    """Durée totale : tenue dans le pire cas prévu ; dépassée, jamais réussie, sans jamais abréger la remontée."""
+
+    def test_the_deepest_dives_admitted_fit_at_the_supposed_speeds_and_the_worst_release(self):
+        for seconds, to in ((8, DEEP), (10, DEEPER)):
+            with self.subTest(seconds=seconds):
+                self.build(water=WaterSettings(seconds), read_seconds=0.15, **SUPPOSED)
+                self.keep_sneak(0.45)
+                self.current.dive(to)
+                report = self.surfaced("dived", "reached")
+                self.assertGreater(report["dive_seconds"], 4)
+                self.assertLessEqual(report["dive_seconds"], seconds)
+
+    def test_a_rise_decided_at_the_last_moment_still_ends_in_time(self):
+        self.build(sink=0.0045, lift=SUPPOSED["lift"], read_seconds=0.24)
+        self.keep_sneak(0.45)
+        self.current.dive(DEEP)
+        report = self.surfaced("stopped", "dive_timeout")
+        self.assertGreater(report["dive_seconds"], 6)
+        self.assertLessEqual(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
+
+    def test_a_slow_rise_goes_on_past_the_deadline_and_is_an_overrun(self):
+        self.build(lift=0.0111)  # environ 0,61 bloc/s : deux remontées bornées
+        self.current.dive(DEEP)
+        report = self.surfaced("stopped", "dive_overrun")
+        self.assertEqual((report["dive_overrun"], report["descent_end"]), (True, "reached"))
+        self.assertGreater(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
+
+    def test_a_cell_reached_but_a_late_head_is_not_a_dive(self):
+        self.build(lift=SUPPOSED["lift"])
+        self.keep_sneak(3.8)
+        self.current.dive(DEEP)
+        report = self.surfaced("stopped", "dive_overrun")
+        self.assertGreater(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
+        self.assertEqual(len([at for at in self.pressed("jump") if at > self.pressed("sneak")[0]]), 1)
+
+
+class ReleaseTests(DiveCase):
+    """Touche de descente encore lue tenue : la remontée est retentée, chaque attente est gardée."""
+
+    def test_a_key_held_past_the_planned_delay_still_ends_with_a_rise(self):
+        self.build()
+        self.keep_sneak(1.5)
+        self.current.dive(DEEP)
+        self.surfaced("dived", "reached")
+        self.assertGreater(self.pressed("jump")[-1] - self.pressed("sneak")[0], 1.5)
+
+    def interrupted(self, code):
+        with self.assertRaises(InputAborted) as caught:
+            self.current.dive(DEEP)
+        self.assertTrue(caught.exception.emitted)
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual([entry for entry in self.keys if entry[0] > self.pressed("sneak")[0] and entry[2]], [])
+        return self.ends("interrupted", code)
+
+    def test_a_key_that_never_lets_go_is_reported_after_a_bounded_wait(self):
+        self.build()
+        self.keep_sneak(float("inf"))
+        report = self.interrupted("modifiers_held")
+        self.assertIsNone(report["head_out"])
+        self.assertEqual(report["descent_end"], "reached")
+        self.assertGreater(report["dive_seconds"], 4)
+        self.assertLess(report["dive_seconds"], 7)
+
+    def test_an_emergency_stop_or_a_lost_focus_during_the_wait_sends_nothing_more(self):
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(code):
+                self.build()
+                self.keep_sneak(2.0, attribute)
+                self.interrupted(code)
+                self.assertGreaterEqual(self.clock(), self.changed)
+                self.assertLess(self.clock() - self.changed, 0.1)
 
 
 class RefusalTests(DiveCase):
@@ -165,7 +250,7 @@ class RiseTests(DiveCase):
         self.assertLess(delay, 0.1)
 
     def test_full_air_read_while_drowning_is_unknown(self):
-        delay, _ = self.rises("air_unknown", 61.0, lambda world: setattr(world, "air_ticks", 0), sink=SLOW)
+        delay, _ = self.rises("air_unknown", 61.4, lambda world: setattr(world, "air_ticks", 0), sink=SLOW)
         self.assertLess(delay, 0.1)  # avant le premier dégât de noyade, une seconde plus tard
 
     def test_air_shown_full_for_the_whole_dive_ends_it_after_two_seconds(self):
@@ -215,8 +300,9 @@ class RiseTests(DiveCase):
             world.on_tick = hold_down
         self.below(60.0, drag)
         self.current.dive(DEEP)
-        report = self.ends("uncertain", "not_surfaced")
+        report = self.ends("uncertain", "dive_overrun")  # deux remontées bornées, au-delà de l'échéance
         self.assertFalse(report["head_out"])
+        self.assertGreater(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
         self.assertLess(self.clock() - self.changed, 12.0)
 
 

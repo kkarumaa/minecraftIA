@@ -5,6 +5,8 @@ sont dans ``minecraftia.dive`` et ``minecraftia.air_watch``.
 case, tête prouvée sortie, ``key.sneak`` tenue et surveillée, puis remontée bornée (``float_up``). Les gardes de surface
 de la nage sont inchangées ; la descente a les siennes.
 
+- L'échéance est absolue, fixée à la dernière preuve de tête sortie avant la descente. Elle décide quand remonter et
+  juge l'issue ; elle n'interrompt **jamais** la remontée, qui garde sa propre borne.
 - Tout arrêt ordinaire, et une erreur imprévue pendant la descente : ``key.sneak`` relâchée, puis remontée bornée.
 - Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit, ``in_water`` le signale.
 """
@@ -29,10 +31,9 @@ from minecraftia.swim import ARRIVED, HEAD_OUT, SwimRefused, center, column_of, 
 from minecraftia.water_config import DEFAULT_WATER
 
 SNEAK = frozenset({"sneak"})
+OVERRUN = "dive_overrun"
 # Interruptions de la descente qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : la remontée reste due.
 RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
-# ``key.sneak`` est souvent Maj : juste relâchée, Windows peut la dire encore tenue et refuser la remontée. À qualifier.
-RELEASE_TRIES, RELEASE_WAIT = 10, 0.05
 
 
 class ScreenDiver(ScreenSwimmer):
@@ -41,12 +42,15 @@ class ScreenDiver(ScreenSwimmer):
     def __init__(self, *args, water=DEFAULT_WATER, dive_limits=DEFAULT_DIVE_LIMITS, **options):
         super().__init__(*args, **options)
         self.water, self.dive_limits = water, dive_limits
-        self.dive_seconds = self.deepest = None
+        self.dive_seconds = self.deepest = self.descent_end = self.overrun = None
 
     def report(self):
-        """Compte rendu de la nage, plus la durée d'immersion et la hauteur la plus basse lues."""
+        """Compte rendu de la nage, plus : durée réelle depuis la dernière tête sortie avant la descente (jusqu'à la
+        preuve suivante, sinon jusqu'à la fin de la demande), dépassement, motif de fin de la descente, hauteur la plus
+        basse lue pendant celle-ci."""
         return {**super().report(),
-                "dive_seconds": None if self.dive_seconds is None else round(self.dive_seconds, 1),
+                "dive_seconds": None if self.dive_seconds is None else round(self.dive_seconds, 2),
+                "dive_overrun": self.overrun, "descent_end": self.descent_end,
                 "deepest": None if self.deepest is None else round(self.deepest, 2)}
 
     def dive(self, to, hint=None):
@@ -64,15 +68,28 @@ class ScreenDiver(ScreenSwimmer):
         reason = self._ready(plan)
         if reason is not None:
             return self._done("stopped", reason)
-        air, why = self._descend(plan)
-        surfaced = self._surface(self.limits.settle)
-        if surfaced == HEAD_OUT:
-            self.dive_seconds = self.final.at - air.out_at
-        if why == REACHED and surfaced != HEAD_OUT:
-            why = surfaced
-        elif why == REACHED and self.dive_seconds > plan.max_seconds:
-            why = "dive_overrun"
-        return self._done("dived" if why == REACHED else "stopped", why)
+        began = self.final.at
+        deadline = began + plan.max_seconds
+        try:
+            why = self._descend(plan, deadline)
+            surfaced = self._surface(self.limits.settle)
+            if why == REACHED and surfaced != HEAD_OUT:
+                why = surfaced
+            self._done("dived" if why == REACHED else "stopped", why)
+        finally:
+            self._judge_time(began, deadline)
+        return self
+
+    def _judge_time(self, began, deadline):
+        """Compare la fin réelle à l'échéance. Dépassée : jamais ``dived``, motif ``dive_overrun``, que la tête soit
+        ressortie ou non. Une interruption garde son propre motif : ``dive_overrun`` le dit alors à part."""
+        proven = self.head_out is True and self.final is not None
+        end = self.final.at if proven else self.clock()
+        self.dive_seconds, self.overrun = end - began, end > deadline
+        if self.overrun and self.status != "interrupted":
+            self.reason = OVERRUN
+            if self.status == "dived":
+                self.status = "stopped"
 
     def _away(self, column):
         return math.dist(flat(self.last.position), center(column)) > self.dive_limits.center_tolerance
@@ -117,8 +134,8 @@ class ScreenDiver(ScreenSwimmer):
             return "air_unknown"
         return "low_air" if start.air <= self.limits.low_air else None
 
-    def _descend(self, plan):
-        """Descente surveillée, ``key.sneak`` seule ; ``(AirWatch, motif de la fin)``, touches relâchées."""
+    def _descend(self, plan, deadline):
+        """Descente surveillée, ``key.sneak`` seule ; rend le motif de sa fin, touches relâchées."""
         start, state = self.final, {"why": None}
         air = AirWatch(start.at)  # preuve de tête sortie dont part le compte de l'immersion
         self.safety = self._watch()  # sans surface à tenir : la tête doit passer sous l'eau
@@ -127,7 +144,7 @@ class ScreenDiver(ScreenSwimmer):
         def clear(position, low):
             return ascent_refusal(self.terrain, self.fluids, body_columns(position), low, self.level)
 
-        monitor = DiveMonitor(plan, self.safety, air, clear, self.dive_limits, self.limits)
+        monitor = DiveMonitor(plan, deadline, self.safety, air, clear, self.dive_limits, self.limits)
         self.head_out = self.final = None
 
         def step(reading, now):
@@ -140,22 +157,34 @@ class ScreenDiver(ScreenSwimmer):
         try:
             self._hold(("sneak",), step, plan.max_seconds + 1.0, "dive_to")
         except InputRefused:
-            cause = self.reason
+            self.descent_end = cause = self.reason
             if cause in RISE_AFTER:
                 self._surface()
                 self.status, self.reason = "interrupted", cause
             raise
-        return air, state["why"]
+        self.descent_end = state["why"]
+        return state["why"]
 
     def _surface(self, settle=0.0):
-        """``float_up``, repris tant que la touche de descente relâchée se lit encore tenue."""
-        for left in range(RELEASE_TRIES, -1, -1):
+        """``float_up`` après la descente. ``key.sneak`` est souvent Maj : juste relâchée, Windows peut la dire encore
+        tenue et refuser la remontée. Les essais continuent alors aussi longtemps qu'une remontée peut durer
+        (``rise_seconds``), au-delà du délai prévu au budget (``release_seconds``) s'il le faut : renoncer laisserait le
+        joueur sous l'eau. Chaque attente est gardée. Ensuite seulement : ``interrupted``, ``modifiers_held``."""
+        until = None
+        while True:
             try:
                 return self.float_up(settle)
             except InputRefused as error:
-                if error.code != "modifiers_held" or not left:
+                if error.code != "modifiers_held":
                     raise
-                self.inputs.sleep(RELEASE_WAIT)
+                until = self.clock() + self.limits.rise_seconds if until is None else until
+                if self.clock() >= until:
+                    raise
+            try:
+                self.inputs.wait_guarded(self.dive_limits.release_wait, emitted=True)
+            except InputRefused as error:
+                self.status, self.reason, self.head_out = "interrupted", error.code, None
+                raise
 
 
 def run_dive(control, action, before):

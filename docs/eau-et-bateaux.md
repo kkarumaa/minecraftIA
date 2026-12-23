@@ -99,11 +99,28 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/dive.py` 
 
 **Refus avant toute entrée.** `unseen_water`, `target_at_surface`, `ascent_unknown`, `ascent_covered`, `hazard_on_path`, `dive_too_long`, `out_of_zone`, `not_in_water`, ligne de nage refusée, `sneak_toggled` ou `sneak_mode_unknown` (« S’accroupir » bascule, ou `toggleCrouch` n’est pas lu dans `options.txt`), `sneak_is_jump`. Un refus ne presse rien : un joueur déjà dans l’eau y coule lentement, à l’appelant d’enchaîner `stay_afloat`.
 
-**Budget.** Descente et remontée estimées avec des vitesses supposées, plus une réserve, doivent tenir dans `water.max_dive_seconds`. Avec 8 s : 6 blocs sous la surface au plus ; avec 10 s : 8. Pendant la descente, la remontée part dès que l’immersion, la remontée estimée et la réserve atteignent la durée admise.
+**Budget.** `dive.return_time` est le seul calcul du temps à garder pour ressortir la tête depuis une hauteur. `plan_dive` et `DiveMonitor` s’en servent tous deux. Il additionne :
+
+| Terme | Calcul | Valeur |
+| --- | --- | --- |
+| Lecture avant la décision suivante | `max_age` | 0,25 s |
+| Pire relâchement prévu de `key.sneak` | `release_seconds` | 0,5 s |
+| Descente pendant cette lecture, puis inversion de l’élan | (`sink_speed` × `max_age` + `turn_depth`) / `rise_speed` | (0,5 + 1,1) / 2 = 0,8 s |
+| Preuve de tête sortie | `max_age` + max(`HEAD_PROOF`, `max_age`) | 0,5 s |
+| **Réserve** | somme | **2,05 s** |
+| Remontée elle-même | hauteur / `rise_speed` | selon la profondeur |
+
+La preuve n’est jamais comptée plus tôt que le `settle` imposé à la remontée. La réserve n’est pas un réglage : changer un terme la change partout. Un délai entre deux essais supérieur ou égal à `release_seconds` est refusé. De plus, la remontée estimée, inversion et preuve comprises, doit tenir dans sa propre borne (`rise_seconds`, 4 s).
+
+Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 blocs** avec 10 s (8,2 s prévues ; la borne de 4 s de la remontée interdit le septième). Sous 3,2 s, aucune plongée n’est admise.
+
+**Échéance.** Heure absolue, fixée à la dernière preuve de tête sortie avant la descente. La remontée part dès que `return_time` ne tient plus avant elle. Elle n’abrège **jamais** la remontée. Dépassée, l’issue n’est jamais `dived` et le motif est `dive_overrun`, que la tête soit ressortie ou non ; une interruption garde son propre motif. La garantie de durée vaut tant que les vitesses et délais réels ne sont pas pires que ceux supposés, tous à qualifier.
+
+**Touche encore lue tenue.** Maj relâchée peut se lire encore tenue et faire refuser la remontée. Les essais continuent pendant 4 s, chacun avec la garde d’urgence et de focus. Ensuite l’issue est `interrupted`, motif `modifiers_held`, `in_water` à `true` : le joueur est encore sous l’eau et l’appelant doit relire puis enchaîner `stay_afloat`.
 
 **Air.** L’immersion se compte depuis la dernière preuve de tête hors de l’eau. Au-delà de 2 s, un air lu 20 est inconnu. Sous l’eau, rien n’est toléré : une seule lecture sans position ou sans air fait remonter.
 
-**Arrêts.** Tout arrêt ordinaire relâche `key.sneak`, puis remonte dans la borne d’A2. Une erreur imprévue pendant la descente aussi : tout est relâché, une remontée est tentée, l’issue reste incertaine. Arrêt d’urgence, focus perdu, envoi en échec : tout est relâché, rien ne suit, `in_water` le signale. Le compte rendu `swim` ajoute `dive_seconds` et `deepest`.
+**Arrêts.** Tout arrêt ordinaire relâche `key.sneak`, puis remonte dans la borne d’A2. Une erreur imprévue pendant la descente aussi : tout est relâché, une remontée est tentée, l’issue reste incertaine. Arrêt d’urgence, focus perdu, envoi en échec : tout est relâché, rien ne suit, `in_water` le signale. Le compte rendu `swim` ajoute `dive_seconds` (durée réelle), `dive_overrun`, `descent_end` (motif de fin de la descente) et `deepest`.
 
 ### Gardes et tests d’A3
 
@@ -115,7 +132,10 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/dive.py` 
 | Air lu 20 douteux, compteur d’immersion | `air_watch.AirWatch` | `test_air_watch` ; `RiseTests` (noyade, 20 affiché en continu) |
 | Remontée non prouvée jamais réussie | `ScreenDiver.dive` | `RiseTests` |
 | Urgence et focus : rien ne suit ; erreur : remontée | `ScreenDiver._descend` | `InterruptionTests` |
-| Touche de descente encore lue tenue | `ScreenDiver._surface` | `DiveTests` |
+| Temps de retour commun au plan et à la surveillance, chaque terme compté | `dive.return_time`, `dive.climb_time` | `ReserveTests`, `PlanTests` |
+| Durée totale tenue dans le pire cas prévu, à la profondeur maximale et au dernier moment | `plan_dive`, `DiveMonitor` | `DeadlineTests` |
+| Échéance absolue ; dépassement jamais `dived`, remontée jamais abrégée | `ScreenDiver._judge_time` | `DeadlineTests`, `RiseTests` ; `MonitorTests` |
+| Touche de descente encore lue tenue : essais bornés, urgence et focus gardés | `ScreenDiver._surface`, `ScreenInputs.wait_guarded` | `ReleaseTests`, `DiveTests` |
 | Interne, réglage `water` appliqué, réconciliation sans entrée | `engine.py`, `screen_control.py` | `EngineTests` |
 
 `tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
@@ -179,8 +199,10 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | Essais de sortie | 3 (cahier) | Taux de réussite par hauteur de berge | A2 |
 | Seuil d’air | 10 (cahier) | Durée de remontée depuis ce seuil | A3 |
 | Délai d’air douteux | 2 s (cahier) | Délai d’apparition des bulles | A3 |
-| `DiveLimits` : descente et remontée 2 blocs/s, réserve 1,5 s, avance et tolérances | supposées, `dive.py` | Vitesses réelles avec `key.sneak` et `key.jump` ; temps d’inversion | A3 |
-| `RELEASE_TRIES`, `RELEASE_WAIT` | 10 essais, 0,05 s, `screen_dive.py` | Temps pendant lequel Maj relâchée se lit encore tenue | A3 |
+| `DiveLimits` : descente et remontée 2 blocs/s, avance et tolérances | supposées, `dive.py` | Vitesses réelles avec `key.sneak` et `key.jump` | A3 |
+| `turn_depth` | 1,1 bloc, `dive.py` | Hauteur perdue entre le relâchement de `key.sneak` et la remontée établie | A3 |
+| `release_seconds`, `release_wait` | 0,5 s et 0,05 s, `dive.py` | Temps pendant lequel Maj relâchée se lit encore tenue | A3 |
+| `HEAD_PROOF` | 0,1 s, `swim.py` | Lectures concordantes, tête sortie | A2, A3 |
 | `toggleCrouch` | nom de l’option | Présence et sens dans le fichier du client | A3 |
 | `SwimLimits` : vitesse 1,9 bloc/s, écart 0,6 bloc, remontée 4 s, maintien 20 s, tolérances | supposées, `swim.py` | Chacune en eau calme, puis avec courant | A2 |
 | Hauteur de surface d’une source | 8/9 de la case | Position lue en flottant | A2 |
