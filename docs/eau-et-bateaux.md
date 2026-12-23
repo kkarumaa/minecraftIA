@@ -1205,7 +1205,6 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 
 **À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
 
-<<<<<<< f55497b68b0dc6f1171f0467f8a9b994d3419e99
 ## D1 : effets et potions
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/effects.py` et `src/minecraftia/potions.py`, exécution dans `runtime/screen_effects.py` et `runtime/screen_potion.py`. Deux capacités **internes** : `read_effects {}` et `drink_potion {effect, seconds}`. Aucun but ne les appelle encore. Aucune potion n’est préparée.
@@ -1267,7 +1266,7 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 - Une vraie perte d’effet sous l’eau laisse le temps de remonter de six blocs ; aucune plongée plus profonde n’est ouverte.
 
 **À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.
-=======
+
 ## C2 : seau en trajet
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions et enchaînement dans `src/minecraftia/bucket_trip.py` (`BucketUse`), porté par `Crossing`. Aucune capacité nouvelle : chaque pas est un `hold_item`, `empty_bucket`, `fill_bucket`, `scan_area` ou `walk_segment` existant, avec sa preuve. `empty_bucket` et `fill_bucket` gagnent le paramètre interne `underfoot` : de l’eau seulement, dans la case du joueur. L’agent local ne verse jamais de lave de lui-même.
@@ -1356,4 +1355,3 @@ Tests dans `tests/test_bucket_trip.py`. Écrits pour échouer si la garde dispar
 - Un joueur assis dans un bateau n’emploie pas le seau.
 
 **À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `bucket_trip.py`.
->>>>>>> dffc12d3db07b53325195200cef74f1c7940c644
