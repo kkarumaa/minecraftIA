@@ -1912,6 +1912,8 @@ class Engine:
                 return with_bucket(refused, self.backend)
             if ran[0].label in FIRE_ACTIONS:
                 return with_fire(refused, self.backend)
+            if ran[0].label in POTION_ACTIONS:
+                return with_potion(refused, self.backend)
             return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
         result = {"status": outcome.status, "reason": str(outcome.error),
                   "code": "stopped" if isinstance(outcome.error, Stopped) else

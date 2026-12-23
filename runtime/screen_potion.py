@@ -20,7 +20,7 @@ from runtime.screen_effects import effect_sprites, look_icons
 from runtime.screen_inventory import InventoryUncertain, _FullRead
 from runtime.screen_tracker import ScreenTracker
 
-from minecraftia.bucket import interactive
+from minecraftia.bucket import interactive, plain
 from minecraftia.effects import DURATION_STYLE, read_panel
 from minecraftia.engine import Stopped
 from minecraftia.menu_roles import slot_indices
@@ -168,6 +168,7 @@ def _refuse(report, code, message=""):
 
 def run_potion(control, action, before):
     """Exécute ``drink_potion`` ou ``read_effects`` ; compte rendu dans ``control.last_potion``, même interrompu."""
+    control.last_potion = None  # un refus d'emblée ne rend jamais le compte rendu d'une demande précédente
     control._internal_request(action)
     if control.stack_pending is not None:
         raise InputRefused("pending", "Un effet reste sans preuve : aucune entrée.")
@@ -207,17 +208,46 @@ def _view(control):
     return read, hud.selected.value
 
 
-def _aim_refusal(f3):
-    """Un clic sur un bloc ou une entité pourrait l'actionner au lieu de faire boire."""
+def _aimed_id(control, block):
+    """Identifiant du bloc visé ``block``, par une lecture réduite neuve, ou ``None`` s'il n'est pas lu. La lecture
+    complète ne le donne pas : ``target_type`` ne nomme que coffre, établi, four et lit, et vaut ``None`` ailleurs."""
+    if control._tracker is None:
+        control._tracker = ScreenTracker(control.observer)
+    control._tracker.layout = None
+    try:
+        track = control._tracker.read()
+    except Stopped as error:  # aucune entrée en cours : refus simple, avec le vrai motif
+        raise InputStopped("stopped", str(error), emitted=False, completed=0,
+                           ended_at=control.inputs.clock()) from error
+    except FocusLost as error:
+        raise InputRefused("focus_lost", f"focus_lost : {error}") from error
+    except Uncertain:
+        return None
+    seen, name = track.target_block, track.target_id
+    same = track.usable and seen.ok and seen.value is not None and tuple(seen.value) == tuple(block)
+    return name.value if same and name.ok and name.value else None
+
+
+def _aim_refusal(control, f3):
+    """Un clic sur un bloc ou une entité pourrait l'actionner au lieu de faire boire. ``None`` : rien n'est visé, ou un
+    bloc plein ordinaire. ``target_unread`` : visée non lue ; ``target_interactive`` : bloc interactif ou entité lus ;
+    ``target_doubtful`` : bloc lu dont l'effet d'un clic n'est pas connu (pupitre, pancarte, plante, mod…)."""
     block, entity = getattr(f3, "target_block", None), getattr(f3, "target_entity", None)
     if block is None or not block.ok or entity is None or not entity.ok:
         return "target_unread"
     if entity.value is not None:
         return "target_interactive"
+    if block.value is None:
+        return None
     kind = getattr(f3, "target_type", None)
-    if block.value is not None and (kind is None or not kind.ok or not kind.value or interactive(kind.value)):
+    if kind is not None and kind.ok and kind.value is not None:
+        return "target_interactive"  # coffre, établi, four ou lit
+    name = _aimed_id(control, block.value)
+    if name is None:
+        return "target_unread"
+    if interactive(name):
         return "target_interactive"
-    return None
+    return None if plain(name) else "target_doubtful"
 
 
 def _drink(control, action, before, report):
@@ -225,7 +255,7 @@ def _drink(control, action, before, report):
     use = resolve_binding(control.observer.profile, "key.use")
     control._break_read(before)
     read, selected = _view(control)
-    why = _aim_refusal(read.f3)
+    why = _aim_refusal(control, read.f3)
     if why is not None:
         _refuse(report, why, "viser un bloc ordinaire, ou rien, avant de boire.")
     slot = slot_indices(Interface.INVENTORY, "player_hotbar")[selected]
@@ -237,7 +267,7 @@ def _drink(control, action, before, report):
     if why is not None:
         _refuse(report, why)
     read, now_selected = _view(control)  # lecture qui a prouvé la fermeture
-    why = "slot_changed" if now_selected != selected else _aim_refusal(read.f3)
+    why = "slot_changed" if now_selected != selected else _aim_refusal(control, read.f3)
     if why is not None:
         _refuse(report, why, "la main ou la visée a changé pendant la lecture de l'inventaire.")
     _hold(control, use, effect, effect in first.effects, read, report)
@@ -264,6 +294,7 @@ def _hold(control, use, effect, had, read, report):
         control._tracker = ScreenTracker(control.observer)
     control._tracker.layout = None
     began = clock()
+    deadline = began + DRINK_SECONDS
     state = {"blind": None, "released": "done"}
 
     def seen():
@@ -278,7 +309,7 @@ def _hold(control, use, effect, had, read, report):
 
     def step():
         now = clock()
-        if now - began >= DRINK_SECONDS or seen():
+        if now >= deadline or seen():
             return None
         try:
             track = control._tracker.read()
@@ -296,7 +327,7 @@ def _hold(control, use, effect, had, read, report):
             if start is not None and math.dist(track.position.value, start) > limits.position_tolerance:
                 state["released"] = "moved"
                 return None
-        control.inputs.sleep(max(0.0, min(WATCH_STEP, began + DRINK_SECONDS - clock())))
+        control.inputs.sleep(max(0.0, min(WATCH_STEP, deadline - clock())))
         return {use}
 
     try:

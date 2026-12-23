@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_control import INTERNAL_QUALIFIED
+from runtime.screen_potion import _aim_refusal
 
 import crafting_fixtures as cf
 import effect_fixtures as ef
@@ -135,6 +136,46 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(prove(full, "Glass Bottle", old)[0], "drunk")
 
 
+class AimTests(unittest.TestCase):
+    """Ce que la visée permet : rien de lu n'est jamais dit interactif, rien d'inconnu n'est jamais permis."""
+
+    CELL = (102, 65, 100)
+    UNREAD = SimpleNamespace(ok=False, value=None)
+
+    @staticmethod
+    def read(value):
+        return SimpleNamespace(ok=True, value=value)
+
+    def judge(self, name=None, *, block=None, kind=None, entity=None, seen=None):
+        """``name`` : identifiant de la lecture réduite (``None`` : illisible) ; ``seen`` : bloc qu'elle lit."""
+        track = SimpleNamespace(usable=True, target_block=self.read(seen or self.CELL),
+                                target_id=self.UNREAD if name is None else self.read(name))
+        control = SimpleNamespace(_tracker=SimpleNamespace(layout=object(), read=lambda: track))
+        return _aim_refusal(control, SimpleNamespace(target_block=block or self.read(self.CELL),
+                                                     target_type=kind or self.read(None),
+                                                     target_entity=entity or self.read(None)))
+
+    def test_nothing_or_an_ordinary_block_is_allowed(self):
+        self.assertIsNone(self.judge(block=self.read(None)))
+        for name in ("minecraft:stone", "minecraft:grass_block", "minecraft:sand"):
+            self.assertIsNone(self.judge(name))
+
+    def test_what_is_not_read_is_never_called_interactive(self):
+        for options in ({"block": self.UNREAD}, {"entity": self.UNREAD}, {"kind": self.UNREAD}, {},
+                        {"name": "minecraft:stone", "seen": (102, 65, 101)}):
+            with self.subTest(options):
+                self.assertEqual(self.judge(**options), "target_unread")
+
+    def test_what_reacts_or_might_react_is_refused(self):
+        for kind in ("chest", "crafting_table", "furnace", "bed"):
+            self.assertEqual(self.judge("minecraft:stone", kind=self.read(kind)), "target_interactive")
+        for name in ("minecraft:barrel", "minecraft:oak_door", "minecraft:lever", "minecraft:trapped_chest"):
+            self.assertEqual(self.judge(name), "target_interactive")
+        self.assertEqual(self.judge("minecraft:stone", entity=self.read("minecraft:villager")), "target_interactive")
+        for name in ("minecraft:lectern", "minecraft:oak_sign", "minecraft:repeater", "autre:machine"):
+            self.assertEqual(self.judge(name), "target_doubtful")
+
+
 class PotionCase(unittest.TestCase):
     """Banc : vue de jeu, inventaire ouvert par sa touche, infobulles et panneau d'effets dessinés, potion bue après
     1,6 s de « utiliser ». ``gives`` : l'effet vient ; ``empties`` : l'objet tenu change."""
@@ -160,8 +201,15 @@ class PotionCase(unittest.TestCase):
         control = self.control
         control.observer.names_loader = lambda language: LANG
         control.effect_icons, control.internal = ef.sprites(), frozenset(POTION_ACTIONS)
+        # Lecture réduite simulée : elle seule donne l'identifiant du bloc visé (la complète n'en garde que les
+        # stations). ``self.aimed`` : identifiant lu, ``None`` s'il est illisible.
+        self.aimed = None if spec.target is None else spec.target_type
+
+        def field(value):
+            return SimpleNamespace(ok=value is not None, value=value)
         control._tracker = SimpleNamespace(layout=None, read=lambda: SimpleNamespace(
-            usable=True, position=SimpleNamespace(value=(100.5, 65.0, 100.5))))
+            usable=True, position=field((100.5, 65.0, 100.5)), target_block=field(spec.target),
+            target_id=field(self.aimed)))
         patch = unittest.mock.patch("minecraftia.engine.time",
                                     SimpleNamespace(monotonic=self.clock, sleep=self.clock.advance))
         patch.start()
@@ -265,6 +313,8 @@ class DrinkTests(PotionCase):
         self.build(**options)
         result = self.ask()
         self.assertEqual((result["status"], result.get("detail_code")), ("refused", code), result)
+        self.assertEqual((result["potion"]["status"], result["potion"]["reason"], result["potion"]["pressed"]),
+                         ("refused", code, False), result)
         self.assertEqual((self.uses(), tuple(self.keys)), ([], keys))
         self.assertIsNone(self.engine.pending)
         self.assertTrue(self.source.world)
@@ -289,6 +339,24 @@ class DrinkTests(PotionCase):
                                     target_props=("facing: east", "type: single"))
         self.refused("target_interactive", keys=(), spec=chest)
         self.assertEqual(self.inputs(), [])
+        # La lecture complète ne nomme pas un tonneau : seul son identifiant, lu à part, l'interdit.
+        self.refused("target_interactive", keys=(), spec=dataclasses.replace(STONE_VIEW,
+                                                                             target_type="minecraft:barrel"))
+        self.assertEqual(self.inputs(), [])
+
+    def test_nothing_aimed_at_is_allowed(self):
+        self.build(spec=dataclasses.replace(STONE_VIEW, target=None))
+        result = self.ask()
+        self.assertEqual((result["status"], result["potion"]["status"]), ("confirmed", "drunk"), result)
+
+    def test_a_target_that_is_not_read_is_refused_with_its_own_reason(self):
+        self.build()
+        self.aimed = None
+        result = self.ask()
+        self.assertEqual((result["status"], result.get("detail_code")), ("refused", "target_unread"), result)
+        self.assertEqual((result["potion"]["status"], result["potion"]["reason"]), ("refused", "target_unread"))
+        self.assertEqual(self.inputs(), [])
+        self.assertIsNone(self.engine.pending)
 
     def test_a_potion_without_any_effect_is_a_known_failure(self):
         self.build(gives=False, empties=False)

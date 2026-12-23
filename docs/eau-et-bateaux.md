@@ -1046,6 +1046,10 @@ Effets reconnus : respiration aquatique, vision nocturne, grâce du dauphin, for
 
 **Boire (SUB-02).** `drink_potion` part de la potion **tenue** (`hold_item` ne distingue pas les potions entre elles). Il ouvre l’inventaire, lit les effets, lit le titre de l’infobulle, referme, tient `key.use` 2 s au plus, relâche dès que l’icône apparaît, puis relit l’inventaire. `seconds` est la durée dont la sous-mission a besoin.
 
+**Visée.** Avant toute entrée, puis juste avant de boire : rien de visé, ou un bloc plein ordinaire, est permis. L’identifiant du bloc vient d’une lecture réduite, car la lecture complète ne nomme que coffre, établi, four et lit. Visée ou identifiant non lus : `target_unread`. Bloc interactif ou entité lus : `target_interactive`. Tout autre bloc (pupitre, pancarte, plante, bloc de mod) : `target_doubtful`.
+
+Une demande refusée par le backend porte aussi le champ `potion` : `status` `refused`, `reason` égal au motif, `pressed` faux. Un refus du moteur lui-même (paramètre invalide, menu ouvert, capacité non offerte) ne le porte pas.
+
 | Lectures après le maintien | Issue |
 | --- | --- |
 | Durée de l’effet augmentée **et** objet tenu changé | `drunk` |
@@ -1069,7 +1073,9 @@ Effets reconnus : respiration aquatique, vision nocturne, grâce du dauphin, for
 | Effet absent, trop court ou entamé avant la descente | `screen_dive.py`, `_admitted` | B `BreathingDiveTests` |
 | Potion inutile, autre effet, à lancer, non lue, case vide | `potions.py`, `drink_refusal` | P `DecisionTests`, `DrinkTests` |
 | Effets illisibles : rien n’est bu | `potions.py`, `drink_refusal` | P `test_effects_that_cannot_be_read_forbid_drinking` |
-| Bloc interactif ou entité visés | `screen_potion.py`, `_aim_refusal` | P `test_a_block_that_would_react_to_the_click_is_refused_before_any_input` (bloc seulement) |
+| Bloc interactif ou entité lus : `target_interactive` ; effet du clic inconnu : `target_doubtful` | `screen_potion.py`, `_aim_refusal` | P `test_a_block_that_would_react_to_the_click_is_refused_before_any_input`, `AimTests` |
+| Visée ou identifiant non lus : `target_unread` | `screen_potion.py`, `_aim_refusal`, `_aimed_id` | P `test_a_target_that_is_not_read_is_refused_with_its_own_reason`, `AimTests` |
+| Rien de visé, ou bloc plein ordinaire : permis | `screen_potion.py`, `_aim_refusal` | P `test_nothing_aimed_at_is_allowed`, `DrinkTests`, `AimTests` |
 | Maintien borné, un seul, relâché dès l’icône vue | `screen_potion.py`, `_hold` | P `DrinkTests` |
 | Les deux preuves ensemble | `potions.py`, `prove_drink` | P `DecisionTests`, `DrinkTests` |
 | Enchantement exact, de la bonne pièce | `potions.py`, `enchantments` | P `NameTests`, `ReadTests` |
