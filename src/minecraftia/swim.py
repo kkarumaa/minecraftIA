@@ -70,6 +70,9 @@ class SwimLimits:
     max_turns: int = 8  # mouvements de souris pour s'orienter dans l'eau
     max_turn: float = 60.0  # degrés par mouvement
     look_settle: float = 0.05  # s entre un mouvement et la lecture qui le juge
+    look_tolerance: float = 1.5  # degrés : observation depuis la surface, où les yeux montent et descendent
+    look_turns: int = 4  # mouvements au plus par case regardée
+    look_seconds: float = 40.0  # durée d'une observation
     settle: float = 0.4  # s entre l'arrêt des touches de déplacement et la lecture de preuve
     rise_seconds: float = 4.0  # borne de la remontée
     afloat_seconds: float = 20.0  # maintien après une sortie manquée si l'appelant n'a pas dit le temps qui reste
@@ -102,6 +105,7 @@ class SwimReading:
     yaw: float | None = None
     health: int | None = None
     air: int | None = None
+    pitch: float | None = None  # utile à la seule observation depuis la surface
 
     @property
     def usable(self):
@@ -259,6 +263,27 @@ def known_banks(terrain, fluids, position, level, entries=(), avoid=()):
     shores = [Shore(bank.water, bank.feet) for bank in find_banks(terrain, fluids)
               if bank.confirmed and bank.water[1] == level]
     shores += [shore for shore in entries if shore.water[1] == level and entry_open(terrain, fluids, shore)]
+    return _reachable(terrain, fluids, position, level, shores, avoid)
+
+
+def exit_banks(terrain, fluids, position, level, entries=(), first=None):
+    """Berges à essayer pour sortir. À hauteur égale, après celles de ``known_banks``, viennent celles dont le **seul**
+    doute est la case des pieds (herbe dont les étiquettes repoussent la ligne de fluide hors de l'écran) : à essayer
+    seulement, la sortie se prouve par le joueur posé. Aucune sans une berge sûre ou une case d'entrée encore
+    accessible, qui reste la seule berge de retour. ``first`` : colonne à essayer avant les autres."""
+    sure = known_banks(terrain, fluids, position, level, entries)
+    if not sure:
+        return ()
+    doubtful = [Shore(bank.water, bank.feet, "doubtful") for bank in find_banks(terrain, fluids)
+                if not bank.confirmed and bank.water[1] == level]
+    taken = {shore.column for shore in sure}
+    shores = [*sure, *(shore for shore in _reachable(terrain, fluids, position, level, doubtful, ())
+                       if shore.column not in taken)]
+    return tuple(sorted(shores, key=lambda shore: (  # tri stable : l'ordre de ``known_banks`` est gardé
+        shore.column != first, abs(shore.feet[1] - level - 1), shore.source == "doubtful")))
+
+
+def _reachable(terrain, fluids, position, level, shores, avoid):
     start = nearest_water(terrain, fluids, position, level)
     found = {}
     for shore in shores:
@@ -484,5 +509,6 @@ class ExitMonitor:
 
 __all__ = ["ARRIVED", "DEFAULT_SWIM_LIMITS", "HEAD_OUT", "NOT_SURFACED", "REROUTE", "RETRY", "SAFETY", "SURFACE",
            "DriftMeter", "ExitMonitor", "RiseMonitor", "SafetyWatch", "Shore", "SwimLimits", "SwimMonitor",
-           "SwimReading", "SwimRefused", "center", "column_ahead", "column_of", "compensate", "entry_open", "head_out",
+           "SwimReading", "SwimRefused", "center", "column_ahead", "column_of", "compensate", "entry_open",
+           "exit_banks", "head_out",
            "known_banks", "line_refusal", "nearest_water", "surface_level", "swimmable", "water_path", "water_route"]

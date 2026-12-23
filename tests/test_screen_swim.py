@@ -67,6 +67,15 @@ class SwimCase(unittest.TestCase):
                      if (cell[0], cell[2]) not in POND and (cell[0], cell[2]) not in columns]:
             del self.fluids.cells[cell]
 
+    def close_banks(self, *columns):
+        """Toute berge hors de ``columns`` est connue fermée (bloc à hauteur de tête). Ajouté en A4 : « si le seul doute
+        porte sur la case des pieds, accepte-la comme sortie à essayer », donc effacer une preuve ne ferme plus une
+        berge."""
+        for x in range(98, 113):
+            for z in range(96, 105):
+                if (x, z) not in POND and (x, z) not in columns:
+                    self.terrain.placed((x, LEVEL + 2, z), STONE, 2.0)
+
     def when(self, condition, effect):
         """``effect(monde)`` une seule fois, au premier pas où ``condition(monde)`` est vraie."""
         done = []
@@ -243,13 +252,40 @@ class InterruptionTests(SwimCase):
             with self.subTest(name):
                 self.interrupt(name, lambda: setattr(self.desktop, "lost_focus_at", self.clock()), "focus_lost")
 
-    def test_a_focus_lost_seen_by_the_reader_or_an_unexpected_error(self):
-        for error, code in ((FocusLost("focus"), "focus_lost"), (RuntimeError("panne"), "error")):
-            for name in self.REQUESTS:
-                with self.subTest(name=name, code=code):
-                    def broken(now, error=error):
-                        raise error
-                    self.interrupt(name, lambda broken=broken: setattr(self.world, "blind", broken), code)
+    def test_a_focus_lost_seen_by_the_reader(self):
+        for name in self.REQUESTS:
+            with self.subTest(name):
+                def broken(now):
+                    raise FocusLost("focus")
+                self.interrupt(name, lambda broken=broken: setattr(self.world, "blind", broken), "focus_lost")
+
+    def test_an_unexpected_error_is_followed_by_a_bounded_rise(self):
+        """Changé en A4. Motif : « une erreur imprévue en nage (ni urgence ni focus) est suivie d'une remontée, comme
+        dans screen_dive.py ». Seul le saut est pressé, l'erreur est rendue comme avant ; une erreur qui dure coupe
+        aussi la remontée, sans autre essai."""
+        for lasting in (False, True):
+            for name, (position, request, in_water) in self.REQUESTS.items():
+                with self.subTest(name=name, lasting=lasting):
+                    self.build(position)
+                    marks = []
+
+                    def broken(now, lasting=lasting, marks=marks):
+                        if lasting or len(marks) == 1:
+                            marks.append("raised")
+                            raise RuntimeError("panne")
+                        return False
+
+                    def change(world, broken=broken, marks=marks):
+                        marks.append(len(self.keys))
+                        world.blind = broken
+                    self.when(lambda world: "forward" in world.keys, change)
+                    with self.assertRaises(InputAborted) as caught:
+                        request(self.current)
+                    report = self.ends("interrupted", "error", in_water=in_water)
+                    self.assertTrue(caught.exception.emitted)
+                    pressed = [key for _, key, down in self.keys[marks[0]:] if down]
+                    self.assertEqual(pressed, ["jump"])
+                    self.assertIs(report["head_out"], None if lasting else True)
 
     def test_a_cut_between_two_holds_is_never_a_refusal_without_input(self):
         swimmer = self.build()
@@ -322,6 +358,7 @@ class LeaveTests(SwimCase):
     def test_after_every_bank_the_exit_fails_with_the_head_kept_out(self):
         self.build(FAR, hidden={(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)})
         self.only_banks((110, 100))
+        self.close_banks((110, 100))
         swimmer = self.current.leave()
         self.assertTrue(self.ends("exit_failed", "exit_missed")["head_out"])
         self.assertEqual(swimmer.tries, DEFAULT_SWIM_LIMITS.exit_tries)
@@ -331,6 +368,7 @@ class LeaveTests(SwimCase):
     def test_a_failed_exit_keeps_the_head_out_for_all_the_time_the_session_allows(self):
         self.build(FAR, hidden={(110, LEVEL + 1, 100), (110, LEVEL + 2, 100)})
         self.only_banks((110, 100))
+        self.close_banks((110, 100))
         under = []
         self.world.on_tick = lambda world: under.append(world.head_under)
         began = self.clock()

@@ -1,0 +1,580 @@
+"""Trajet à pied et à la nage par durée estimée (BUT-02 à BUT-04, docs/eau-et-bateaux.md, tâche A4). Pur : aucune
+lecture, aucune entrée, aucun modèle ; mêmes cartes, même réponse.
+
+``plan_trip`` cherche le trajet le plus rapide sur un graphe commun : cases des pieds de ``route.Ground`` et cases d'eau
+de surface **vues**. Il rend le seul prochain pas (``Trip.action``) : l'appelant relit et replanifie après chacun.
+
+- L'eau vue n'est jamais marchée : pour la marche elle reste un trou (``DryTerrain``).
+- Une traversée n'est retenue que si ``leave_water`` finirait sur la berge voulue : même préférence que
+  ``swim.known_banks``, berge sans aucun doute ou case d'entrée.
+- Une case douteuse (eau peut-être, berge non prouvée) n'est jamais empruntée : si elle raccourcit assez le trajet, le
+  prochain pas est de la **viser** (``scan_area`` avec ``water``). ``closed`` : cases déjà visées sans réponse.
+- Sans trajet complet, ``search`` mène à la place connue la plus proche du but, pour regarder de là. Par l'eau,
+  seulement si ``water_map.exit_search`` trouve une berge de retour.
+
+Un autre moyen (bateau, A6) s'ajoute par ses arêtes dans ``_Graph.neighbours`` et sa vitesse dans ``Pace``.
+"""
+
+import heapq
+import math
+from collections import deque
+from dataclasses import dataclass, replace
+
+from .approach import APPROACH_REACH
+from .explore import LOOK_SECONDS
+from .route import NEIGHBOURS, ROUTE_MAX_NODES, ROUTE_RADIUS, Ground, next_move, standing_origin
+from .screen_target import aim_angles
+from .screen_walk import swept_columns
+from .state import Uncertain
+from .swim import (
+    DEFAULT_SWIM_LIMITS,
+    Shore,
+    center,
+    entry_open,
+    flat,
+    known_banks,
+    line_refusal,
+    nearest_water,
+    surface_level,
+    swimmable,
+    water_path,
+)
+from .terrain import EMPTY, SOLID, STANDING_EYE
+from .water_map import (
+    DRY,
+    LAVA,
+    REFUSED,
+    SIDES,
+    UNKNOWN,
+    USABLE,
+    WATER,
+    column_state,
+    crossed_down,
+    exit_search,
+    find_banks,
+    is_ground,
+    judge_bank,
+    near_lava,
+    surface,
+)
+
+WALK, SWIM = "walk", "swim"
+MODES = (WALK, SWIM)
+NO_ROUTE = "no_route: aucun itinéraire connu, à pied ni à la nage."
+
+
+@dataclass(frozen=True)
+class Pace:
+    """Durées servant au choix, en secondes. Toutes **à qualifier** en jeu, sauf la marche (``screen_walk``, mesurée)
+    ; les autres sont supposées d'après les bornes de la nage."""
+
+    walk: float = 1 / 4.31  # par bloc, sol connu
+    crouch: float = 1 / 1.30  # par bloc, sol inconnu
+    step: float = 1.5  # montée ou descente d'un bloc
+    drop: float = 0.3  # par bloc de chute en plus
+    enter: float = 6.0  # entrée, remontée comprise
+    leave: float = 6.0  # sortie, joueur posé
+    swim: float = 1 / 1.9  # par bloc
+    leg: float = 3.0  # par tronçon de nage : tête sortie, dérive mesurée, arrêt
+    doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
+    unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
+
+
+class OutOfTime(Uncertain):
+    """Le temps restant ne couvre plus que le retour à la berge connue et sa marge."""
+
+
+DEFAULT_PACE = Pace()
+SIGHT = 15.0  # blocs entre l'œil et une case visée (à qualifier : arrondi des angles de F3)
+MAX_AIMS = 16  # cases visées au plus par balayage (``engine.MAX_AFLOAT_CELLS`` en admet autant)
+RETURN_MARGIN = 15.0  # s gardées en plus du retour estimé pendant une recherche à la nage
+DOUBT_COST = 0.02  # s par case douteuse : à durée égale, le trajet reste dans l'eau vue
+# Blocs : pieds d'un nageur, saut tenu, au-dessus du bas de la case d'eau de surface. Milieu du balancement simulé
+# (0,7 à 1,25) ; à mesurer en jeu.
+FLOAT_HEIGHT = 1.0
+NEAR_EDGE = 3  # cases d'eau vue devant le nageur au-delà desquelles il avance avant de regarder
+SEARCH_GAIN = 3.0  # blocs gagnés au moins pour aller chercher de plus près
+EDGE = 0.06  # bloc : marge aux bords d'une colonne visée (``water_map.RAY_EDGE`` et un peu plus)
+
+
+@dataclass(frozen=True)
+class Trip:
+    """``action`` : ``(capacité, argument)`` du prochain pas (``[x, z]``, ``[x, y, z]``, cases à viser, ou ``None`` pour
+    ``leave_water``). ``modes`` : moyens du trajet entier, dans l'ordre ; ``seconds`` : durée estimée ; ``exit`` : case
+    des pieds de la prochaine berge ; ``aims`` : cases douteuses visées ; ``search`` : trajet de recherche."""
+
+    action: tuple
+    seconds: float
+    modes: tuple
+    exit: tuple | None = None
+    aims: tuple = ()
+    search: bool = False
+
+
+class DryTerrain:
+    """Carte du terrain vue par un marcheur : une eau vue est un trou, une lave vue un danger. ``brave`` ignore les
+    dangers : sert seulement à dire si c'est un danger qui ferme le trajet. Une colonne où l'eau monte peut-être
+    jusqu'au corps (``_wades``) est fermée si elle a déjà été visée en vain (``closed``) ou si plus rien ne peut être
+    visé (``strict``) ; sinon ``plan_trip`` la fait viser avant de l'emprunter."""
+
+    def __init__(self, terrain, fluids, brave=False, closed=frozenset(), strict=False):
+        self.terrain, self.fluids, self.brave, self.closed, self.strict = terrain, fluids, brave, closed, strict
+
+    def get(self, cell):
+        return self.terrain.get(cell)
+
+    def classify(self, feet):
+        state = column_state(self.terrain, self.fluids, feet)
+        state = "hole" if state == WATER else "hazard" if state == LAVA else state
+        if self.brave:
+            return "walkable" if state == "hazard" else state
+        if state in ("walkable", "unknown") and (self.strict or (feet[0], feet[1] - 1, feet[2]) in self.closed) \
+                and _wades(self.fluids, feet):
+            return "hole"
+        return state
+
+
+def _wades(fluids, feet):
+    """L'eau vue d'une colonne voisine monte-t-elle peut-être jusqu'au corps d'un joueur en ``feet`` ?"""
+    x, y, z = feet
+    return fluids.state(feet) == UNKNOWN and any(
+        fluids.state((x + dx, level, z + dz)) == WATER for dx, dz in NEIGHBOURS for level in (y, y + 1))
+
+
+def _state(terrain, cell):
+    found = terrain.get(cell)
+    return None if found is None or found.contradictions else found.state
+
+
+def _blocks(terrain, cell):
+    return _state(terrain, cell) == SOLID and is_ground(terrain.get(cell).block)
+
+
+class _Water:
+    """Cases d'eau et sorties. ``guess`` : une eau ou une berge douteuse est admise, sauf dans ``closed``."""
+
+    def __init__(self, terrain, fluids, entries, *, guess, closed, avoid, barred, brave):
+        self.terrain, self.fluids = terrain, fluids
+        self.guess, self.closed, self.avoid, self.brave = guess, closed, avoid, brave
+        self.known, self.landings, self.tries, self.lowest = {}, {}, {}, {}
+        for bank in find_banks(terrain, fluids):
+            if bank.feet not in barred:  # sans aucun doute, ou au seul doute de la case des pieds : à essayer
+                (self.landings if bank.confirmed else self.tries).setdefault(bank.water, []).append(bank.feet)
+        for shore in entries:
+            if entry_open(terrain, fluids, shore):
+                self.landings.setdefault(shore.water, []).append(shore.feet)
+
+    def kind(self, cell):
+        """``sure`` (nageable), ``guess`` (à viser) ou ``None``."""
+        if cell not in self.known:
+            self.known[cell] = self._kind(cell)
+        return self.known[cell]
+
+    def _kind(self, cell):
+        x, y, z = cell
+        if (x, z) in self.avoid:
+            return None
+        if self.brave:
+            if surface(self.terrain, self.fluids, cell)[0] == USABLE:
+                return "sure"
+        elif swimmable(self.terrain, self.fluids, (x, z), y):
+            return "sure"
+        above = (x, y + 1, z)
+        if (not self.guess or cell in self.closed or near_lava(self.fluids, cell)
+                or self.fluids.state(cell) not in (UNKNOWN, WATER) or self.fluids.state(above) in (WATER, LAVA)
+                or _blocks(self.terrain, cell) or _state(self.terrain, above) == SOLID):
+            return None
+        return "guess"
+
+    def _level(self, cell):
+        """Plus petite montée (``|rise|``) des berges utilisables de toute l'eau vue reliée à ``cell``."""
+        if cell not in self.lowest:
+            seen, queue = {cell}, deque([cell])
+            while queue:
+                x, y, z = queue.popleft()
+                for dx, dz in SIDES:
+                    other = (x + dx, y, z + dz)
+                    if other not in seen and swimmable(self.terrain, self.fluids, (other[0], other[2]), y):
+                        seen.add(other)
+                        queue.append(other)
+            rises = [abs(feet[1] - water[1] - 1) for water in seen for feet in self.landings.get(water, ())]
+            low = min(rises, default=math.inf)
+            self.lowest.update(dict.fromkeys(seen, low))
+        return self.lowest[cell]
+
+    def exits(self, cell, entry_rise):
+        """``[(case des pieds, nature)]`` depuis la case d'eau ``cell`` : ``sure``, ``try`` (seul doute : la case des
+        pieds ; seulement si une berge de retour existe) ou ``guess`` (à viser). Une berge plus haute que la plus
+        basse accessible n'est pas retenue : la franchir est à qualifier."""
+        found = []
+        sure = self.kind(cell) == "sure"
+        if sure:
+            low = min(self._level(cell), entry_rise)
+            found += [(feet, "sure") for feet in sorted(self.landings.get(cell, ()))
+                      if abs(feet[1] - cell[1] - 1) == low]
+            if low < math.inf:
+                found += [(feet, "try") for feet in sorted(self.tries.get(cell, ()))
+                          if abs(feet[1] - cell[1] - 1) <= low and (feet, "sure") not in found]
+        if self.guess:
+            x, y, z = cell
+            for side in SIDES:
+                ground, feet = (x + side[0], y, z + side[1]), (x + side[0], y + 1, z + side[1])
+                if (ground in self.closed or (feet, "sure") in found or _state(self.terrain, ground) == EMPTY
+                        or self.fluids.state(ground) in (WATER, LAVA) or self.fluids.state(feet) in (WATER, LAVA)
+                        or near_lava(self.fluids, feet) or self.terrain.classify(feet) not in ("walkable", "unknown")):
+                    continue
+                if sure and judge_bank(self.terrain, self.fluids, cell, side).status == REFUSED:
+                    continue
+                found.append((feet, "guess"))
+        return found
+
+
+class _Graph:
+    """Nœuds : case des pieds ``(x, y, z)``, ou ``(x, y, z, montée de la berge d'entrée)`` dans l'eau."""
+
+    def __init__(self, ground, water, pace, modes, limits):
+        self.ground, self.water, self.pace, self.modes, self.limits = ground, water, pace, modes, limits
+        self.doubts = {}  # ``(nœud, suivant)`` -> case à viser
+        self.attempts = set()  # ``(nœud, suivant)`` : sortie à essayer, au seul doute de la case des pieds
+        self.banks = set()  # cases à viser qui sont le sol d'une berge
+
+    def neighbours(self, node):
+        if len(node) == 4:
+            yield from self._swim(node)
+            return
+        pace, terrain = self.pace, self.ground.terrain
+        for other, _cost in self.ground.neighbours(node) if WALK in self.modes else ():
+            fall = node[1] - other[1]
+            if fall:
+                yield other, pace.step + pace.drop * max(0, fall - 1)
+            else:
+                unknown = self.ground.state(other) == "unknown"
+                yield other, math.dist(node[::2], other[::2]) * (pace.crouch if unknown else pace.walk)
+        if SWIM not in self.modes:
+            return
+        x, y, z = node
+        for dx, dz in SIDES:
+            for level in (y - 1, y - 2):
+                cell, over = (x + dx, level, z + dz), (x + dx, level + 1, z + dz)
+                kind = self.water.kind(cell)
+                if any(_state(terrain, (cell[0], w, cell[2])) == SOLID for w in range(level + 1, y + 2)):
+                    break
+                seen = self.water.fluids.state(cell) == WATER or _state(terrain, cell) == EMPTY
+                if kind is not None and seen and self.ground.inside(cell) and (
+                        kind == "guess" or entry_open(terrain.terrain, self.water.fluids, Shore(cell, node))):
+                    wet = (*cell, y - level - 1)
+                    self._note(node, wet, cell if kind == "guess" else None)
+                    yield wet, pace.enter + pace.leg
+                    break
+                if level == y - 1 and _state(terrain, cell) != EMPTY or self.water.fluids.state(over) == WATER:
+                    break
+
+    def _swim(self, node):
+        pace, (x, y, z, rise) = self.pace, node
+        for feet, nature in self.water.exits((x, y, z), rise):
+            if not self.ground.allowed(feet) or nature != "guess" and not self.ground.passable(feet):
+                continue
+            ground = (feet[0], feet[1] - 1, feet[2])
+            self._note(node, feet, ground if nature == "guess" else None)
+            (self.attempts.add if nature == "try" else self.attempts.discard)((node, feet))
+            if nature == "guess":
+                self.banks.add(ground)
+            yield feet, pace.leave + {"sure": 0.0, "try": pace.doubt, "guess": pace.unseen}[nature]
+        for dx, dz in NEIGHBOURS:
+            cell = (x + dx, y, z + dz)
+            kind = self.water.kind(cell)
+            if kind is None or not self.ground.inside(cell):
+                continue
+            if dx and dz and not (self.water.kind((x + dx, y, z)) and self.water.kind((x, y, z + dz))):
+                continue
+            self._note(node, (*cell, rise), cell if kind == "guess" else None)
+            # À distance égale, l'eau vue passe devant l'eau peut-être : sinon le trajet la quitterait sans fin.
+            seconds = math.hypot(dx, dz) * (pace.swim + pace.leg / self.limits.max_distance)
+            yield (*cell, rise), seconds + (DOUBT_COST if kind == "guess" else 0.0)
+
+    def _note(self, node, other, doubt):
+        self.doubts[(node, other)] = doubt
+
+    def aims(self, path):
+        return tuple(dict.fromkeys(cell for pair in zip(path, path[1:], strict=False)
+                                   if (cell := self.doubts.get(pair)) is not None))
+
+    def search(self, origin, max_nodes):
+        """``(chemin, durée, meilleure place)`` : chemin complet ou ``None``, et case à terre atteinte la plus proche
+        du but ``(estimation en blocs, durée, chemin)``."""
+        ground, fastest = self.ground, min(self.pace.walk, self.pace.swim)
+        best, parent, closest, seen = {origin: 0.0}, {}, None, 0
+        queue = [(ground.estimate(origin) * fastest, 0.0, origin)]
+
+        def path_to(node):
+            path = [node]
+            while path[-1] in parent:
+                path.append(parent[path[-1]])
+            return path[::-1]
+
+        while queue and seen <= max_nodes:
+            _, spent, node = heapq.heappop(queue)
+            if spent > best[node]:
+                continue
+            dry = len(node) == 3
+            if dry and ground.goal(node):
+                return path_to(node), spent, None
+            if dry and node != origin and (closest is None or ground.estimate(node) < closest[0] - 1e-9):
+                closest = ground.estimate(node), spent, node
+            seen += 1
+            for other, seconds in self.neighbours(node):
+                total = spent + seconds
+                if total < best.get(other, math.inf) - 1e-12:
+                    best[other], parent[other] = total, node
+                    heapq.heappush(queue, (total + ground.estimate(other) * fastest, total, other))
+        return None, math.inf, None if closest is None else (closest[0], closest[1], path_to(closest[2]))
+
+
+# -- viser une case ---------------------------------------------------------------------------------------------------
+
+def sight(position, cell, height):
+    """Case dont le centre se vise pour que le regard perce le plan ``height`` dans la colonne de ``cell`` : viser
+    ``cell`` elle-même toucherait, de loin, la surface d'une eau plus proche. ``None`` hors de portée ou impossible."""
+    eye = (position[0], position[1] + STANDING_EYE, position[2])
+    point = (cell[0] + 0.5, height, cell[2] + 0.5)
+    if eye[1] - height < 0.5 or math.dist(eye, point) > SIGHT:
+        return None
+    for level in range(math.floor(height), math.floor(height) - 6, -1):
+        depth = eye[1] - (level + 0.5)
+        if depth <= eye[1] - height:
+            continue
+        scale = depth / (eye[1] - height)
+        far = eye[0] + (point[0] - eye[0]) * scale, eye[2] + (point[2] - eye[2]) * scale
+        x, z = math.floor(far[0]), math.floor(far[1])
+        options = sorted(((math.dist((x + dx + 0.5, z + dz + 0.5), far), (x + dx, level, z + dz))
+                          for dx in (-1, 0, 1) for dz in (-1, 0, 1)))
+        for _, target in options:
+            end = target[0] + 0.5, target[2] + 0.5
+            if (math.dist(eye, (end[0], level + 0.5, end[1])) >= 19.5
+                    or math.dist((eye[0], eye[2]), end) < 0.05 * depth):  # trop loin, ou à la butée du regard
+                continue
+            if (all(EDGE <= eye[axis] + (end[side] - eye[axis]) * (eye[1] - plane) / depth - cell[axis] <= 1 - EDGE
+                    for plane in (height + 0.06, height - 0.06) for side, axis in ((0, 0), (1, 2)))
+                    and (cell[0], cell[1] + 1, cell[2]) in crossed_down(eye, *aim_angles(position, target), cell)):
+                return target  # le même regard prouve aussi la case du dessus sans fluide
+    return None
+
+
+def aim_cells(terrain, position, doubts):
+    """``(cases à viser, douteuses couvertes)`` pour les cases d'eau ou de sol ``doubts``, les plus proches d'abord."""
+    targets, covered = [], []
+    for cell in sorted(doubts, key=lambda cell: (math.dist(center(cell[::2]), flat(position)), cell)):
+        target = sight(position, cell, cell[1] + (1.0 if _blocks(terrain, cell) else 0.94))
+        if target is None:
+            continue
+        covered.append(cell)
+        if target not in targets:
+            targets.append(target)
+        if len(targets) >= MAX_AIMS:
+            break
+    return tuple(targets), tuple(covered)
+
+
+# -- prochain pas -----------------------------------------------------------------------------------------------------
+
+def _modes(path):
+    out = []
+    for node, other in zip(path, path[1:], strict=False):
+        mode = SWIM if len(node) == 4 or len(other) == 4 else WALK
+        if not out or out[-1] != mode:
+            out.append(mode)
+    return tuple(out)
+
+
+def _first_swim(terrain, fluids, position, level, path, avoid, limits):
+    """Prochain pas dans l'eau : sortir par la berge du trajet, nommée, une fois la dernière case d'eau atteinte ;
+    sinon nager droit le plus loin possible le long du trajet."""
+    run = []
+    for node in path:
+        if len(node) != 4:
+            break
+        run.append((node[0], node[2]))
+    leaving = path[len(run)] if len(path) > len(run) else None
+    out = "leave_water", None if leaving is None else [leaving[0], leaving[2]]
+    if leaving is not None and (len(run) == 1 or math.dist(flat(position), center(run[-1])) <= limits.end_tolerance):
+        return out, leaving
+    for column in reversed(run):
+        if math.dist(flat(position), center(column)) > 0.5 and line_refusal(
+                terrain, fluids, position, column, level, avoid=avoid, limits=limits) is None:
+            return ("swim_segment", list(column)), leaving
+    return out, leaving
+
+
+def return_seconds(terrain, fluids, position, entries=(), pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS):
+    """Durée estimée du retour à la berge que ``leave_water`` prendrait : sans aucun doute, ou case d'entrée. ``None``
+    si aucune n'est accessible par l'eau vue."""
+    level = surface_level(terrain, fluids, position)
+    shores = () if level is None else known_banks(terrain, fluids, position, level, entries)
+    if not shores:
+        return None
+    path = water_path(terrain, fluids, nearest_water(terrain, fluids, position, level), shores[0].water_column, level)
+    return _swim_seconds(len(path) - 1, pace, limits) + pace.leave
+
+
+def _swim_seconds(blocks, pace, limits):
+    return blocks * pace.swim + pace.leg * max(1, math.ceil(blocks / limits.max_distance))
+
+
+def _ahead(graph, path):
+    """Début de ``path`` sans aucune case douteuse."""
+    known = [path[0]]
+    for node, other in zip(path, path[1:], strict=False):
+        if graph.doubts.get((node, other)) is not None:
+            break
+        known.append(other)
+    return known
+
+
+def _footing(fluids, position, feet):
+    """Regard à ajouter à un balayage pour prouver sec le sol sous le joueur, s'il ne l'est pas encore."""
+    target = None if fluids.state(feet) == DRY else sight(position, (feet[0], feet[1] - 1, feet[2]), float(feet[1]))
+    return [] if target is None else [target]
+
+
+def _head_cells(terrain, graph, covered):
+    """Case de la tête des berges visées, si elle est inconnue : aucun regard vers le sol ne la traverse, et une berge
+    ne se juge pas sans elle ni sans le passage au-dessus de l'eau, que ce regard horizontal vide aussi."""
+    heads = [(x, y + 2, z) for x, y, z in covered if (x, y, z) in graph.banks]
+    return [cell for cell in heads if _state(terrain, cell) is None]
+
+
+def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH_REACH, steps=True, arrive=None,
+              entries=(), closed=(), avoid=(), barred=(), wet=False, modes=MODES, search=False, brave=False,
+              guess=True, explore=None, pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS,
+              max_nodes=ROUTE_MAX_NODES):
+    """``Trip`` vers ``block`` (critères d'arrivée de ``route.next_move``). ``wet`` : joueur dans une eau vue.
+    ``avoid`` : colonnes d'eau où l'avance a manqué ; ``barred`` : berges où la sortie a manqué. ``Uncertain``
+    ``no_route`` sans trajet. Sans eau vue ni case douteuse utile, le pas est exactement celui de ``next_move``.
+
+    ``explore`` : secondes qui restent pour chercher une berge à la nage (``None`` : jamais). Le nageur avance dans
+    l'eau vue vers les cases douteuses, les regarde depuis la surface (``look_afloat``), et le trajet est recalculé.
+    ``OutOfTime`` dès que ce temps ne couvre plus le pas suivant, le retour à la berge connue et ``RETURN_MARGIN``."""
+    closed, avoid = frozenset(closed), frozenset(avoid)
+    dry = DryTerrain(terrain, fluids, brave, closed, strict=not guess)
+    if wet:
+        level = surface_level(terrain, fluids, position)
+        column = None if level is None else nearest_water(terrain, fluids, position, level)
+        if column is None:
+            raise Uncertain("no_route: le joueur n'est pas dans une eau vue nageable.")
+        rises = [abs(s.feet[1] - s.water[1] - 1) for s in entries if s.water[1] == level]
+        origin, base = (column[0], level, column[1], min(rises, default=math.inf)), (column[0], level + 1, column[1])
+    else:
+        origin, steps = standing_origin(position, steps)
+        base = origin
+
+    def solve(guess, blocked):
+        ground = Ground(dry, base, block, contains=contains, reach=reach, radius=radius, steps=steps, arrive=arrive,
+                        stand=not wet)
+        water = _Water(terrain, fluids, entries, guess=guess, closed=blocked, avoid=avoid - {column} if wet else avoid,
+                       barred=frozenset(barred), brave=brave)
+        graph = _Graph(ground, water, pace, modes, limits)
+        return graph, *graph.search(origin, max_nodes)
+
+    graph, path, seconds, closest = solve(False, closed)
+    back = return_seconds(terrain, fluids, position, entries, pace, limits) if wet and explore is not None else None
+    if wet:  # chercher à la nage : seulement avec une berge de retour, et si le trajet connu ne suffit pas
+        looking = back is not None and (path is None or any(
+            pair in graph.attempts for pair in zip(path, path[1:], strict=False)))
+        place = position[0], level + FLOAT_HEIGHT, position[2]
+    else:
+        looking, place = seconds > pace.enter + pace.leave + pace.leg, position
+
+    def late(cost, home):
+        return explore is None or cost + home + RETURN_MARGIN > explore
+
+    if guess and looking and SWIM in modes:
+        shut = closed
+        for _ in range(3):  # une case douteuse invisible d'ici est écartée, puis le trajet est recalculé
+            other, found, quick, _place = solve(True, shut)
+            doubts = () if found is None else other.aims(found)
+            if not doubts:
+                break
+            ahead = _ahead(other, found) if path is None and explore is not None else []
+            targets, covered = aim_cells(terrain, place, doubts)
+            targets = [*targets, *_head_cells(terrain, other, covered)][:MAX_AIMS]
+            cost = len(targets) * LOOK_SECONDS
+            if targets and quick + cost < seconds and not (wet and len(ahead) > NEAR_EDGE):
+                if wet and late(cost, back):
+                    if path is not None:
+                        break  # le trajet connu reste, sans regarder
+                    raise OutOfTime("budget: le temps restant ne couvre plus que le retour à la berge connue.")
+                cells = targets if wet else [*_footing(fluids, position, origin), *targets]
+                return Trip(("look_afloat" if wet else "scan_area", [list(cell) for cell in cells]), quick,
+                            _modes(found), aims=covered)
+            lead = [] if wet else found[:next(i for i, node in enumerate(found) if len(node) == 4)]
+            first = center(doubts[0][::2])
+            if (not targets and quick < seconds and len(lead) > 1  # trop loin pour viser : s'approcher d'abord
+                    and math.dist(center(lead[-1][::2]), first) <= math.dist(flat(position), first) - 1.0):
+                return Trip(other.ground.first_move(position, lead), quick, _modes(found))
+            if len(ahead) > 1:  # l'eau vue mène vers les cases douteuses : avancer, puis regarder de plus près
+                blocks = sum(len(node) == 4 for node in ahead) - 1
+                there = blocks * pace.swim + pace.leg + (0.0 if wet else pace.enter)
+                if late(there, back + blocks * pace.swim if wet else _swim_seconds(blocks, pace, limits) + pace.leave):
+                    raise OutOfTime("budget: le temps restant ne permet pas de chercher une berge et de revenir.")
+                trip = Trip(("enter_water", None), quick, _modes(found), search=True)
+                if not wet:
+                    return replace(trip, action=("enter_water", [ahead[1][0], ahead[1][2]]))
+                action, leaving = _first_swim(terrain, fluids, position, level, ahead, avoid, limits)
+                return replace(trip, action=action, exit=leaving)
+            if targets:
+                break  # le trajet sûr est plus rapide
+            shut = shut | set(doubts)
+    searching = False
+    if path is None and search and closest is not None:
+        gain = graph.ground.estimate(base) - closest[0]
+        landing = next((node for node, other in zip(closest[2], closest[2][1:], strict=False)
+                        if len(node) == 4 and len(other) == 3), None)
+        if gain >= SEARCH_GAIN and (landing is None or exit_search(terrain, fluids, landing[:3]).allowed):
+            path, seconds, searching = closest[2], closest[1], True
+    if path is None:
+        raise Uncertain(NO_ROUTE)
+    trip = Trip(("", None), seconds, _modes(path), search=searching)
+    if wet:
+        action, leaving = _first_swim(terrain, fluids, position, level, path, avoid, limits)
+        return replace(trip, action=action, exit=leaving)
+    lead = path[:next((i for i, node in enumerate(path) if len(node) == 4), len(path))]
+    if len(lead) == 1 and len(path) > 1:
+        leaving = next((node for node in path[1:] if len(node) == 3), None)
+        return replace(trip, action=("enter_water", [path[1][0], path[1][2]]), exit=leaving)
+    water_seen = any(cell.kind in (WATER, LAVA) for cell in fluids.cells.values())
+    if not water_seen and not searching and SWIM not in trip.modes and not brave:
+        action = next_move(terrain, position, block, contains=contains, reach=reach, radius=radius,
+                           max_nodes=max_nodes, steps=steps, arrive=arrive)
+    else:
+        action = graph.ground.first_move(position, lead)
+    name, to = action
+    columns, feet = ({(to[0], to[2])}, to[1]) if name == "step_segment" else (
+        swept_columns(position, center(to)) - {(base[0], base[2])}, base[1])
+    # Sans regard possible (``guess`` faux), ces colonnes sont déjà fermées par ``DryTerrain``.
+    wading = [(x, feet - 1, z) for x, z in sorted(columns) if guess and not brave and _wades(fluids, (x, feet, z))]
+    if not wading:
+        return replace(trip, action=action)
+    targets, covered = aim_cells(terrain, position, wading)
+    if targets:
+        return replace(trip, action=("scan_area", [list(cell) for cell in targets]), aims=covered)
+    return plan_trip(  # invisibles d'ici : évitées
+        terrain, fluids, position, block, contains=contains, reach=reach, steps=steps, arrive=arrive, entries=entries,
+        closed=closed | set(wading), avoid=avoid, barred=barred, modes=modes, search=search, explore=explore, pace=pace,
+        limits=limits, radius=radius, max_nodes=max_nodes)
+
+
+def blocked_by_hazard(terrain, fluids, position, block, **options):
+    """Le trajet n'est-il fermé que par une lave ou un autre danger connu ? Faux s'il existe sans rien ignorer : il a
+    alors été refusé pour une autre raison (nuit, par exemple)."""
+    found = []
+    for brave in (False, True):
+        try:
+            plan_trip(terrain, fluids, position, block, brave=brave, guess=False, **options)
+            found.append(True)
+        except Uncertain:
+            found.append(False)
+    return found == [False, True]
+
+
+__all__ = ["DEFAULT_PACE", "MODES", "RETURN_MARGIN", "SWIM", "WALK", "DryTerrain", "OutOfTime", "Pace", "Trip",
+           "aim_cells", "blocked_by_hazard", "plan_trip", "return_seconds", "sight"]
