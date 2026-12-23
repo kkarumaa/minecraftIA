@@ -811,7 +811,7 @@ def _classify(read, target, item, support, support_id, held_before, held_now, st
 
 def place_block(request, before, *, observe, track, look_to, press_use, held, terrain=None, settings=PlaceSettings(),
                 journal=None, sleep=time.sleep, clock=time.monotonic, permission=None, reduced_debug_info=None,
-                block_tags=None, sneak_available=True):
+                block_tags=None, sneak_available=True, sneaking=False):
     """Pose ``item`` en ``target`` (``request = (target, item)``) depuis l'observation ``before`` ; rend ``PlaceResult``
     si la pose est prouvée, sinon lève ``PlaceRefused`` (rien n'a été émis pour poser) ou ``PlaceUncertain``.
 
@@ -824,7 +824,8 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
     jars pour ``placing.blocks`` (QP4). Appui interactif (coffre, établi…) : ``press_use(sneak=True)`` (accroupi, la
     touche Sneak effective tenue pendant l'impulsion, relâchée même après échec par la garde des entrées) ; sans
     ``sneak_available`` (touche non liée), un tel appui est écarté (``sneak_unavailable``). ``press_use()`` sans
-    argument pour un appui plein.
+    argument pour un appui plein. ``sneaking`` : ce même chemin accroupi pour tout appui, plein compris (passage au bord
+    de la lave, docs/eau-et-bateaux.md, B3).
 
     Appui de forme partielle (QP2b, ``block_shapes``) : la première visée vise le cube unité ; dès que la lecture
     réduite donne l'identifiant et les propriétés (``target_state``) de l'appui, la visée reprend vers le centre de la
@@ -850,7 +851,7 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
         known = _known(terrain, support)  # identifiant parfois connu de la carte : viser accroupi d'emblée
         known_id = getattr(known, "block", None)
         partial_known = block_shapes.family(known_id) is not None
-        sneak_aim = support_use(known_id, permission) == "sneak" or partial_known
+        sneak_aim = sneaking or support_use(known_id, permission) == "sneak" or partial_known
         boxes = CUBE  # forme visée : cube unité tant que l'appui n'est pas lu (QP2b : forme réelle ensuite)
         provisional = fallback = False  # visée provisoire du cœur de la case (forme partielle connue de la carte)
         for attempt in range(settings.adjustments + 1):
@@ -914,6 +915,8 @@ def place_block(request, before, *, observe, track, look_to, press_use, held, te
                                   + ("de forme partielle, propriétés d'état non lues ou inattendues"
                                      if partial else "n'est pas un appui admissible"))
                 break
+            if sneaking:
+                use = "sneak"
             if use == "sneak" and not sneak_available:
                 code = "sneak_unavailable"
                 if journal is not None:

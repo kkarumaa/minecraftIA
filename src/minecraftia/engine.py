@@ -677,8 +677,15 @@ def with_break(result, found):
     return result
 
 
-def parameters(name, args):
+# Paramètres admis pour un pas interne seulement, absents du catalogue et du protocole. ``sneak`` : pose d'un passage au
+# bord de la lave, accroupi même contre un appui plein (docs/eau-et-bateaux.md, B3).
+INTERNAL_PARAMETERS = {"place_block": {"sneak": {"type": "boolean", "optional": True}}}
+
+
+def parameters(name, args, internal=False):
     specs = (RULES[name] if name in RULES else INTERNAL_RULES[name])[1]
+    if internal:
+        specs = {**specs, **INTERNAL_PARAMETERS.get(name, {})}
     required = {key for key, spec in specs.items() if not spec.get("optional")}
     if not isinstance(args, dict) or not required <= args.keys() <= specs.keys():
         raise Uncertain("Paramètres obligatoires ou clés inattendues.")
@@ -1030,7 +1037,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         target = tuple(args["target"])
         if reading.screen != "jeu" or not config.zone.contains(block_center(target)):
             raise Uncertain("La pose exige la vue de jeu et une case cible dans la zone autorisée.")
-        return Action("place_block", target=target, item=args["item"])
+        return Action("place_block", target=target, item=args["item"],
+                      keys=("key.sneak",) if args.get("sneak") is True else ())  # touche maintenue pendant l'impulsion
     if name == "transfer_exact":
         partner = (state.metadata or {}).get("open_chest_partner")
         if (reading.screen != "coffre" or config.require_day and reading.phase != "jour" or not state.cursor_empty
@@ -1627,7 +1635,7 @@ class Engine:
             if isinstance(cause, str):
                 raise Uncertain(f"fire_first : contact prouvé avec {'la lave' if cause == 'lava' else 'le feu'} ; "
                                 "escape_fire passe avant toute autre action.")
-            action = plan_observed(self.config, before, name, parameters(name, args), self.opened,
+            action = plan_observed(self.config, before, name, parameters(name, args, internal), self.opened,
                                    breaking=getattr(self.backend, "breaking", None),
                                    block_tags=getattr(self.backend, "block_tags", None),
                                    reach=getattr(getattr(self.backend, "break_limits", None), "reach", None))

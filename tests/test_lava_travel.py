@@ -179,9 +179,11 @@ class PassageTests(unittest.TestCase):
         passage, = found.evidence["lava_passages"]
         self.assertEqual((passage["status"], passage["item"]), ("crossed", COBBLE))
         self.assertEqual([cell[0] for cell in passage["placed"]], [105, 106])
+        self.assertEqual([args.get("sneak") for name, args in env.log if name == "place_block"], [True, True])
 
     def test_a_refusal_carries_its_reason(self):
         for stock, code in (("placing_not_permitted", "placing_not_permitted"), ("no_blocks", "no_blocks"),
+                            ("sneak_toggled", "sneak_toggled"), ("sneak_mode_unknown", "sneak_mode_unknown"),
                             ((COBBLE, 1), "no_proven_passage")):  # une pile trop courte
             with self.subTest(code):
                 env = LavaEnv(self.LAVA, stock=stock)

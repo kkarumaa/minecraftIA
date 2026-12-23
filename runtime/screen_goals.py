@@ -298,6 +298,10 @@ class ScreenGoalEnv:
         if not (self.engine.permits("place_block", internal=True) and self.can_walk()
                 and "hold_item" in getattr(self.control, "internal", ())):
             return "placing_not_offered"
+        sneak = getattr(self.control, "sneak_refusal", None)  # jugé ici : avant tout pas du passage
+        code = sneak() if callable(sneak) else "sneak_mode_unknown"
+        if code is not None:
+            return code
         read = getattr(self.control.observer, "last_read", None)
         hotbar = getattr(read, "hotbar", None)
         stacks = [(slot.item.value, slot.count.value) for slot in getattr(hotbar, "slots", ())

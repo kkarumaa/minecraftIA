@@ -572,7 +572,9 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 
 La permission `placing` est demandée pour l’objet et pour chaque case, puis revérifiée à chaque pose. Un bloc inflammable, qui tombe, ou qui n’est pas un appui plein est écarté. Le motif d’un refus est dans `detail` : `placing_not_permitted`, `placing_not_offered`, `no_blocks`, `no_proven_passage`, `night`, `budget`, ou celui de la pose. Le compte rendu gagne `lava_passages` : départ, arrivée, objet, cases posées, issue. Les blocs restent en place.
 
-Pendant la pose, aucune touche n’est tenue : le joueur, immobile au bord, y est porté comme après toute marche accroupie arrêtée à un bord. Il n’est accroupi que pour se déplacer.
+**Accroupi pendant la pose.** Chaque pose du passage suit le chemin des appuis interactifs, même contre un bloc plein : `key.sneak` est pressée avant `key.use`, tenue pendant l’impulsion, puis relâchée, échec compris. La visée vaut pour l’œil debout, que F3 prouve, et pour l’œil abaissé. Entre la marche et cette impulsion, pendant que le regard tourne, aucune touche n’est tenue : le joueur, immobile, est porté par le bord.
+
+« S’accroupir » qui bascule (`sneak_toggled`), réglage non lu (`sneak_mode_unknown`) ou touche non liée (`sneak_unavailable`) : le passage est refusé avant son premier pas. Les poses de `place_blocks` et du pilier ne changent pas, ni le catalogue de la manageuse : le paramètre `sneak` n’est admis que pour un pas interne.
 
 ### Urgence (LAV-03)
 
@@ -617,6 +619,9 @@ Tests : **L** = `tests/test_lava_travel.py`, **H** = `tests/test_hard_travel.py`
 | Bloc absent : retour | `travel_run.py`, `Crossing._turn_back` | L `PassageTests.test_a_block_that_is_not_proven_sends_the_player_back` |
 | Pose incertaine, urgence, focus : rien ne suit | `travel_run.py`, `Crossing._passage_act` | L `PassageTests.test_an_uncertain_placement_ends_the_goal_without_another_input`, `test_an_emergency_stop_on_the_passage_sends_nothing_more` |
 | Colonnes et voisines prouvées | `lava_bridge.py`, `column_kind`, `carries` | L `PassageRuleTests` |
+| Accroupi à chaque pose du passage, et à elles seules | `travel_run.py`, `Crossing._cross_lava` ; `block_place.py`, `place_block` (`sneaking`) ; `engine.py`, `INTERNAL_PARAMETERS` | L `PassageTests.test_two_blocks_are_placed_from_the_edge_each_before_it_is_walked` ; M `EdgePlaceTests.test_sneak_is_down_when_the_block_is_placed_from_the_edge`, `test_only_an_internal_step_may_ask_for_it` |
+| « S’accroupir » qui bascule ou non lu : refus avant de s’engager | `screen_control.py`, `ScreenControl.sneak_refusal` ; `screen_goals.py`, `passage_blocks` | M `EdgePlaceTests.test_a_sneak_key_that_toggles_or_is_unread_is_refused`, `PassageBlockTests` ; L `PassageTests.test_a_refusal_carries_its_reason` |
+| Urgence ou focus perdu pendant la pose : tout relâché, rien ne suit | `screen_control.py`, `ScreenInputs.run` | M `EdgePlaceTests.test_a_stop_or_a_lost_focus_during_the_pulse_releases_everything` |
 | Marche du passage accroupie, rejugée | `lava_bridge.py`, `edge_refusal` ; `ScreenControl._walk` | M `BackendWalkTests.test_the_edge_of_a_passage_is_reached_crouched_and_only_on_proven_columns` |
 | Réaction puis même but | `goals.py`, `GoalRun._flee` ; `travel_run.py`, `Crossing.escape` | L `EscapeTests` |
 | Réactions bornées | `travel_run.py`, `Crossing.escape` | L `EscapeTests.test_the_reactions_are_bounded` |

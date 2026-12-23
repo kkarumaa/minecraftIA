@@ -17,17 +17,22 @@ from runtime.screen_control import LookResult
 from runtime.screen_goals import ScreenGoalEnv
 from runtime.screen_sail import SAIL_CAPABILITIES
 
+import screen_fixtures as fx
+import test_block_place as places
+import test_hold_item as holds
 import test_screen_boat as boats
-from minecraftia.block_place import PlacePermission
-from minecraftia.engine import plan_observed
+from minecraftia.block_place import PlacePermission, PlaceSettings, angles_to, place_block
+from minecraftia.engine import RULES, parameters, plan_observed
 from minecraftia.navigation import Action
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_walk import SNEAKING, STANDING, SegmentResult
+from minecraftia.state import Uncertain
 from minecraftia.water_map import EMPTY_FLUID
 from test_engine_stations import StationCase
 from test_screen_swim import CONFIG
 
 LAVA, ICE, STONE = "minecraft:lava", "minecraft:ice", "minecraft:stone"
+SNEAK, USE = (dict(holds.QWERTY.key_codes.value)[f"key.{name}"] for name in ("sneak", "use"))
 
 
 class FakeWalker:
@@ -145,12 +150,13 @@ class SeatedFireTests(boats.BoatCase):
 class PassageBlockTests(unittest.TestCase):
     """Blocs qu'une session accorde à un passage : permission ``placing`` d'abord."""
 
-    def env(self, placing, *stacks, offered=True):
+    def env(self, placing, *stacks, offered=True, sneak=None):
         def field(value):
             return SimpleNamespace(ok=True, value=value)
         slots = [SimpleNamespace(item=field(item), count=field(count)) for item, count in stacks]
         control = SimpleNamespace(
             placing=placing, internal=frozenset({"walk_segment", "hold_item"}), block_tags=None, last_inventory=None,
+            sneak_refusal=lambda: sneak,
             observer=SimpleNamespace(last_read=SimpleNamespace(hotbar=SimpleNamespace(slots=slots))))
         engine = SimpleNamespace(config=None, permits=lambda name, internal=False: offered)
         return ScreenGoalEnv(engine, control)
@@ -165,6 +171,105 @@ class PassageBlockTests(unittest.TestCase):
                 self.assertEqual(self.env(allowed, stack).passage_blocks(), "no_blocks")
         item, count, refusal = self.env(allowed, (STONE, 64), cobble).passage_blocks()
         self.assertEqual((item, count, refusal((1, 2, 3))), (*cobble, None))
+        for code in ("sneak_toggled", "sneak_mode_unknown"):
+            self.assertEqual(self.env(allowed, cobble, sneak=code).passage_blocks(), code)
+
+
+class EdgePlaceTests(holds.HoldCase):
+    """Pose au bord de la lave : vrai ``place_block``, vrai plan d'entrées, vraie garde ; monde de ``test_block_place``.
+    Le joueur déborde de 0,25 bloc ; l'appui est le bloc plein derrière lui."""
+
+    TARGET = (0, 63, 1)
+
+    def start(self, crouched=True, before_press=lambda: None):
+        self.build(bar=[None] * 9)
+        self.control.qualified = frozenset(self.control.qualified) | {"place_block"}
+        self.control._place_request = lambda action, before: None  # permission et objet tenu : jugés ailleurs
+        self.edge = edge = places.World({(x, 63, z): STONE for x in range(-2, 3) for z in range(-3, 1)},
+                                        position=(0.5, 64.0, 1.25))
+        edge.place_cell, edge.place_id = self.TARGET, STONE
+
+        def place(request, before, *, press_use, sneak_available, sneaking=False, **_):
+            def press(sneak=False):
+                before_press()
+                press_use(sneak=sneak)  # entrées réelles de la session, sur le bureau simulé
+                edge.press_use(sneak=sneak)
+            return place_block(request, edge.observe(), observe=edge.observe, track=edge.track, look_to=edge.look_to,
+                               press_use=press, held=edge.held, permission=places.permission(),
+                               sleep=lambda seconds: None, sneak_available=sneak_available, sneaking=sneaking)
+        self.addCleanup(setattr, screen_control, "place_block", place_block)
+        screen_control.place_block = place
+        self.control._place_block(Action("place_block", target=self.TARGET, item=STONE,
+                                         keys=("key.sneak",) if crouched else ()), None)
+
+    def events(self):
+        return [tuple(event[:3]) for event in self.log if event[0] in ("key", "button")]
+
+    def tearDown(self):
+        self.assertEqual((self.desktop.down, self.control.inputs.holds.owned()), (set(), ()))
+
+    def test_sneak_is_down_when_the_block_is_placed_from_the_edge(self):
+        self.start()
+        self.assertEqual(self.events(), [("key", SNEAK, True), ("button", USE, True), ("button", USE, False),
+                                         ("key", SNEAK, False)])
+        self.assertEqual(self.edge.blocks[self.TARGET], STONE)
+        self.assertTrue(self.control.place_report()["sneaked"])
+        settings = PlaceSettings()
+        middle = 64.0 + (settings.eye_height + settings.sneak_eye_height) / 2  # l'œil abaissé compte dans la visée
+        self.assertAlmostEqual(self.edge.look_calls[-1][1], angles_to((0.5, middle, 1.25), (0.5, 63.5, 1.0))[1])
+
+    def test_another_placement_on_a_plain_block_stays_standing(self):
+        self.start(crouched=False)
+        self.assertEqual(self.events(), [("button", USE, True), ("button", USE, False)])
+
+    def test_a_stop_or_a_lost_focus_during_the_pulse_releases_everything(self):
+        for moment in (("key", SNEAK, True), ("button", USE, True)):  # Maj tenue, puis « utiliser » aussi
+            for attribute in ("stop_at", "lost_focus_at"):
+                def arm(name=attribute, moment=moment):
+                    react = self.desktop.on_input
+
+                    def cut(event):
+                        react(event)
+                        if event == moment:
+                            setattr(self.desktop, name, self.clock())
+                    self.desktop.on_input = cut
+                with self.subTest(moment=moment, attribute=attribute):
+                    with self.assertRaises(InputRefused):
+                        self.start(before_press=arm)
+                    events = self.events()
+                    cut_at = events.index(moment) + 1
+                    self.assertEqual([event for event in events[cut_at:] if event[2]], [])  # plus aucun appui
+                    self.assertEqual({event[1] for event in events[cut_at:]}, {event[1] for event in events[:cut_at]})
+                    self.assertIsNone(self.control.last_place)
+                    self.tearDown()
+
+    def test_a_sneak_key_that_toggles_or_is_unread_is_refused(self):
+        text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
+        action = Action("place_block", target=self.TARGET, item=STONE, keys=("key.sneak",))
+        for extra, code in (("toggleCrouch:true\n", "sneak_toggled"), ("", "sneak_mode_unknown"),
+                            ("toggleCrouch:false\n", None)):
+            with self.subTest(code):
+                self.build(bar=[None] * 9, profile=fx.options_profile(None, text=text + extra))
+                self.control.qualified = frozenset(self.control.qualified) | {"place_block"}
+                self.assertEqual(self.control.sneak_refusal(), code)
+                for keys, expected in ((action.keys, code or "placing_not_permitted"), ((), "placing_not_permitted")):
+                    with self.assertRaises(InputRefused) as caught:
+                        self.control._place_request(Action("place_block", target=self.TARGET, item=STONE, keys=keys),
+                                                    None)
+                    self.assertEqual(caught.exception.code, expected)
+                self.assertEqual(self.events(), [])
+
+    def test_only_an_internal_step_may_ask_for_it(self):
+        self.build(bar=[None] * 9)
+        args = {"target": [102, 65, 101], "item": STONE}
+        crouched = {**args, "sneak": True}
+        state = self.engine.observe()
+        for given, keys in ((args, ()), (crouched, ("key.sneak",))):
+            planned = plan_observed(self.engine.config, state, "place_block", parameters("place_block", given, True))
+            self.assertEqual(planned.keys, keys)
+        with self.assertRaises(Uncertain):
+            parameters("place_block", crouched)
+        self.assertNotIn("sneak", RULES["place_block"][1])
 
 
 if __name__ == "__main__":

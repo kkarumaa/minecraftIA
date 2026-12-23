@@ -288,7 +288,7 @@ class Crossing:
         if missing is not None and at == missing:
             gap = columns[missing][0], feet - 1, columns[missing][1]
             if overhangs(position, gap):
-                code = self._passage_act("place_block", {"target": list(gap), "item": passage.item})
+                code = self._passage_act("place_block", {"target": list(gap), "item": passage.item, "sneak": True})
                 if code is not None:
                     self._turn_back(code)
                     return

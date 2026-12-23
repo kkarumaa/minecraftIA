@@ -1744,6 +1744,8 @@ class ScreenControl:
             raise InputRefused("not_qualified", "Aucune exécution qualifiée pour place_block (ScreenControl).")
         if (self.suspended is not None or self.batch_pending is not None or self.stack_pending is not None):
             raise InputRefused("pending", "Un effet reste sans preuve ou l'entretien est suspendu : aucune entrée.")
+        if "key.sneak" in action.keys and (code := self.sneak_refusal()) is not None:  # passage sur la lave (B3)
+            raise PlaceRefused(code, f"{code} : la pose au bord de la lave exige « S'accroupir » maintenu.")
         if self.placing is None:
             raise PlaceRefused("placing_not_permitted", "La session n'autorise aucune pose (clé placing absente).")
         check_place(action.target, action.item, before, self.placing, held=self.held_item(before),
@@ -1822,7 +1824,8 @@ class ScreenControl:
                                  held=self.held_item, terrain=self.terrain, settings=self.place_settings,
                                  permission=self.placing, journal=journal, block_tags=self.block_tags,
                                  sneak_available=self._sneak_available(),
-                                 sleep=getattr(self.observer, "sleep", time.sleep))
+                                 sleep=getattr(self.observer, "sleep", time.sleep),
+                                 **({"sneaking": True} if "key.sneak" in action.keys else {}))
         except PlaceAbsent as absent:  # échec prouvé (QP3) : rendu à l'agent local, rien en attente, aucun renvoi ici
             self.last_place_report = {"status": "not_placed", "code": absent.code,
                                       "support": None if absent.support is None else list(absent.support),
@@ -1843,6 +1846,16 @@ class ScreenControl:
     def place_report(self):
         """Compte rendu de la dernière pose (champ additif ``place`` de la réponse), ou ``None``."""
         return self.last_place_report
+
+    def sneak_refusal(self):
+        """Motif qui interdit une pose accroupie au bord de la lave (B3), ou ``None`` : réglage « S'accroupir » non lu,
+        ou qui bascule (Maj relâchée laisserait le joueur accroupi, ou l'inverse), touche non liée."""
+        toggle = self.observer.profile.sneak_toggle
+        if not toggle.ok:
+            return "sneak_mode_unknown"
+        if toggle.value:
+            return "sneak_toggled"
+        return None if self._sneak_available() else "sneak_unavailable"
 
     def _sneak_available(self):
         """Vrai si ``key.sneak`` est lié dans le profil (jamais supposé) et distinct de ``key.use`` : un appui
