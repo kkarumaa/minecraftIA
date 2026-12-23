@@ -1459,8 +1459,12 @@ class ScreenControl:
         return limits
 
     def observe(self):
+        """Lecture rendue au moteur, inchangée : seul point de sortie, pour que ``watch_fire`` (B5) les voie toutes."""
+        return watch_fire(self, self._observe())
+
+    def _observe(self):
         if self._open_ended_at is None:
-            return watch_fire(self, self.observer.observe())
+            return self.observer.observe()
         ended_at = self._open_ended_at
         not_before = ended_at + self.open_settle + NOT_BEFORE_MARGIN
         previous = self.observer.last_read
@@ -1535,7 +1539,7 @@ class ScreenControl:
                 and self.suspended is None and self.stack_pending is None)
 
     def observe_parked(self):
-        return self.observer.observe_parked()
+        return watch_fire(self, self.observer.observe_parked())
 
     def observe_report(self, park=None):
         return self.observer.observe_report(park)

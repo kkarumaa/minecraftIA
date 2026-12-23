@@ -649,13 +649,52 @@ class NewContactTests(EngineCase):
             self.inputs.last_input_end = self.clock()
             self.control.observer.observe_since = lambda since, age: self.control.observer.observe()
             self.assertIsNotNone(self.control.proof_after())
-        for read in (fresh, reused):
+
+        def parked():
+            self.control.observer.observe_parked = self.control.observer.observe
+            self.assertIsNotNone(self.control.observe_parked())
+        for read in (fresh, reused, parked):
             with self.subTest(read.__name__):
                 self.abandon()
                 self.move(SAFE)
                 read()
                 self.move(self.HERE)
                 self.assertTrue(self.held())
+
+    def read_after_opening(self, **change):
+        """Première lecture qui suit une ouverture, par le vrai ``ScreenControl`` ; ``change`` : champs lus autrement.
+        Elle est rendue au moteur telle quelle, sans aucune entrée."""
+        observer, real, asked, given = self.control.observer, self.control.observer.observe, [], []
+
+        def observe(not_before=None):
+            asked.append(not_before)
+            state = real()
+            given.append(replace(state, reading=replace(state.reading, **change)))
+            return given[-1]
+        self.control._track_open(self.clock())
+        ended = self.inputs.last_input_end
+        with unittest.mock.patch.object(observer, "observe", observe):
+            self.assertIs(self.engine.observe(), given[0])
+        self.assertEqual(len(asked), 1)
+        self.assertIsNotNone(asked[0])  # c'est bien la lecture stabilisée d'après une ouverture
+        self.assertIsNone(self.control._open_ended_at)
+        self.assertEqual((self.inputs.last_input_end, self.keys), (ended, []))
+
+    def test_a_way_out_read_right_after_an_opening_counts(self):
+        self.abandon()
+        self.move(SAFE)
+        self.read_after_opening()
+        self.move(self.HERE)
+        self.assertTrue(self.held())
+
+    def test_a_menu_still_open_after_an_opening_is_a_missed_reading(self):
+        for screen in ("coffre", "autre"):
+            with self.subTest(screen):
+                self.abandon()
+                self.move(SAFE)
+                self.read_after_opening(screen=screen)
+                self.move(self.HERE)
+                self.assertFalse(self.held())
 
     def test_the_same_contact_never_gives_it_back(self):
         self.abandon()
