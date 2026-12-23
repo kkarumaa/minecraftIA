@@ -161,4 +161,5 @@ Chaque lot commence par la simulation ; chaque série d’entrées en jeu reste 
 - **QD4 — Charge machine** : valider le principe d’un plafond configurable (cadence de lecture, perte de FPS tolérée, par défaut 10 %) ?
 - **QD5 — Essais N0** : autorisés et réalisés le 2026-12-17 (10.85).
 - **QD6 — Carte du terrain** : décidé le 2026-12-17, enregistrée dès N1 (demande du joueur).
-- **QD7 — Eau et fluides** : décidé le 2026-12-17 : l’eau est contournée comme un trou (toute case traversée par un rayon sans bloc est une case à éviter) ; pas de détection visuelle pour l’instant.
+- **QD7 — Eau et fluides** : décidé le 2026-12-17 : l’eau est contournée comme un trou (toute case traversée par un rayon sans bloc est une case à éviter) ; pas de détection visuelle pour l’instant. **Remplacée pour l’eau par DE1.**
+- **DE1 — Eau vue** ([eau et bateaux](eau-et-bateaux.md), partiel : simulation seulement) : **l’eau vue peut être traversée**, à la nage ou en bateau, par les trajets des buts. La marche ne change pas : elle ne passe jamais par l’eau, et une case vide non reconnue comme eau reste un trou. Sans lecture des fluides ou sans nage offerte, la règle de QD7 s’applique telle quelle. La lave reste évitée.

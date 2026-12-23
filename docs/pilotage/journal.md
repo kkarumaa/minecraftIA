@@ -18,6 +18,36 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
+## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
+
+- **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).
+- **Vérifications** : tests simulés écrits (`test_fishing.py`, `test_fish_goal.py`), déroulés à la main par l'exécutant, non lancés par lui.
+- **Non qualifié** : rien dans Minecraft ; cadence de la bande du bouchon, couleur et mouvement du bouchon, barre de durabilité.
+- **Hors liste de la consigne** : `sub_missions.py` (aiguillage du but délégué), accepté.
+- **Corrections avant audit** : visée de l'eau par le but, regard relevé après le lancer, issues non réussies rendues `failed`, `line_in_water` relu après interruption, tests du trajet complet (`test_fish_engine.py`).
+- **En jeu, à mesurer en premier** : cadence de la bande du bouchon et durée des relectures.
+
+## 2026-12-23 — Eau et bateaux, tâche A7 : documentation et procédure d’essai, livraison A
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
+- **Objectif de la session** — Mettre la documentation de la livraison A en accord avec le code et écrire la procédure d’essai en jeu.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md) (statut, conception commune, motifs, constantes, exigences, limites d’A5) ; [procédure A](../execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu), 10.104 à 10.117 ; `manager.md`, `README.md` (`move_to`, `water`) ; `deplacement.md` (DE1 remplace QD7 pour l’eau) ; `etat.md`. Aucun code ni test modifié.
+- **Vérifications** — Relecture face au code. Suite non lancée par l'exécutant : le service l'exécute sur le commit candidat. Partiel : simulation seulement ; la procédure n’a pas été jouée.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Toutes les constantes de la livraison A restent à mesurer. La procédure de la livraison B reste à écrire.
+- **Passation** — Demander l’accord du joueur, puis jouer 10.105 (ligne « Targeted Fluid » depuis la berge).
+
+## 2026-12-23 — Eau et bateaux, tâche C4 : coffre du bateau, radeau, laisse
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
+- **Objectif de la session** — Ouvrir le coffre d'un bateau, y prendre et déposer, ne jamais casser un bateau dont le coffre n'est pas prouvé vide ; laisse selon la version (BAT-08, BAT-10).
+- **Réalisé** — `boat_chest.py`, `runtime/screen_boat_chest.py` ; garde dans `ScreenSailer.recover` ; raccordements dans `engine.py`, `screen_control.py`, `screen_goals.py`, `boat.py`. `travel_run.py` inchangé. Tests : `test_screen_boat_chest` ; `boat_sim` gagne le coffre, son menu et l'œil abaissé d'un joueur accroupi. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c4--coffre-radeau-laisse).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Un coffre posé et jamais ouvert n'est pas prouvé vide : un trajet en bateau à coffre le laisse et le signale. Laisse non offerte, tirer un bateau n'est pas écrit : aucune donnée du client connue du dépôt ne la permet.
+- **Non terminé / blocages** — Aucun but n'ouvre encore le coffre d'un bateau.
+- **Passation** — À mesurer d'abord en jeu : clic accroupi sur un bateau à coffre, puis place du curseur à l'ouverture du menu.
+=======
 ## 2026-12-23 — Eau et bateaux, tâche C1 : seaux, but `bucket`
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -29,6 +59,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Toutes les constantes sont à qualifier. Usage du seau dans les trajets : C2.
 - **Défaut relevé** — `sub_missions.goal_performer` ne transmet pas le champ `boat` au but (A6) : corrigé par B3, pas ici.
 - **Passation** — À mesurer d'abord en jeu : l'identifiant affiché pour une source et une eau qui coule, le délai de renouvellement, la portée réelle d'une lave versée.
+>>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 

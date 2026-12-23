@@ -29,6 +29,7 @@ from minecraftia.boat import (
     eye_of,
     seat_height,
 )
+from minecraftia.boat_chest import left_behind, strike_refusal
 from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, dock_point, dock_shore, gained, lane_refusal
 from minecraftia.screen_input import plan_smooth_look, resolve_binding
 from minecraftia.state import Uncertain
@@ -57,9 +58,10 @@ class ScreenSailer(ScreenBoater):
         self.pitch_gain, self.sail_limits = pitch_gain or self.gain, sail_limits
         self.why = self.last = self.health = self.swimmer = None
         self.level, self.seen_at, self.hits, self.strokes = None, -math.inf, 0, 0
+        self.left = None  # bateau laissé parce que son coffre n'est pas prouvé vide : objet et place
 
     def report(self):
-        return {**super().report(), "hits": self.hits, "strokes": self.strokes}
+        return {**super().report(), "hits": self.hits, "strokes": self.strokes, "left": self.left}
 
     def _press(self, codes, step, seconds, label):
         """Maintien surveillé ; un refus après un premier appui n'est jamais « sans entrée »."""
@@ -244,6 +246,8 @@ class ScreenSailer(ScreenBoater):
                 raise BoatRefused("still_aboard", "le joueur est dans le bateau.")
             self.boat = boat = replace(boat, aboard=False)
         self.in_boat = False
+        if not boat.broken:
+            self._chest_guard(boat)  # avant le regard, et de nouveau avant chaque coup (``_break``)
         self.in_water = locate(self.terrain, self.fluids, reading.position, None, self.entries)[0]
         try:
             if self.in_water is True:
@@ -303,9 +307,17 @@ class ScreenSailer(ScreenBoater):
                     return True
                 self.boat = boat = replace(boat, near=(point[0], point[2]))
                 continue
+            self._chest_guard(boat, (point[0], point[2]))
             self._hit(code)
         self._done("stopped", "not_broken")
         return False
+
+    def _chest_guard(self, boat, point=None):
+        """Un bateau dont le coffre n'est pas prouvé vide n'est jamais frappé (C4) : il est laissé et signalé."""
+        code = strike_refusal(boat, self.clock(), point)
+        if code is not None:
+            self.left = left_behind(boat)
+            raise BoatRefused(code, "le coffre du bateau n'est pas prouvé vide : aucun coup, bateau laissé.")
 
     def _hit(self, code):
         """Un seul clic court, juste après la lecture qui montre le bateau."""

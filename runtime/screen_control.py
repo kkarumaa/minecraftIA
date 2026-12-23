@@ -46,9 +46,14 @@ from uuid import uuid4
 from runtime.client_files import GAME_SUBDIRS, locate_options
 from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
+<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
+from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_proven, note_action, run_chest
+=======
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
+>>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
+from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
@@ -284,9 +289,15 @@ INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "cl
                                "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
+<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
+INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
+=======
 INTERNAL_QUALIFIED += BUCKET_CAPABILITIES  # seau (docs/eau-et-bateaux.md, C1) : simulation seulement ; interne
+>>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
+# Pêche (docs/eau-et-bateaux.md, C3) : simulation seulement ; change l'inventaire.
+INTERNAL_QUALIFIED += FISH_CAPABILITIES
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
 SCAN_CAPABILITIES = ("scan_area",)
@@ -331,6 +342,8 @@ SESSION_QUALIFICATION = {
                  "des objets de la barre en vue de jeu, tags des jars)",
     "eat": "simulation seulement (survie, lot B) : à qualifier en direct (key.use du profil maintenu EAT_SECONDS, "
            "faim lue en hausse et quantité tenue réduite de un, EAT_SETTLE)",
+    "fish_once": "simulation seulement (C3) : à qualifier en direct (cadence de la bande du bouchon, couleur et "
+                 "mouvement du bouchon, barre de durabilité, key.use)",
     "attack_entity": "simulation seulement (survie, lot B) : à qualifier en direct (ligne « Targeted Entity » de F3, "
                      "un clic court de key.attack, ATTACK_SETTLE, entité visée relue)",
     "fight_entity": "simulation seulement (survie, lot C) : à qualifier en direct (coups enchaînés vérifiés un à un, "
@@ -1223,6 +1236,7 @@ class ScreenControl:
         self.last_swim = self.swim_final = None
         # Bateau (A5) : bateau posé et prouvé par la session, dernière demande et son compte rendu.
         self.boat = self.boater = self.last_boat = None
+        self.boat_menu = None  # C4 : place du joueur à l'ouverture du coffre du bateau, tant que ce menu est le sien
         self.boat_limits, self.sail_limits = DEFAULT_BOAT_LIMITS, DEFAULT_SAIL_LIMITS
         # Feu et lave (B2) : dernier contact prouvé, compte rendu et position de preuve d'``escape_fire``, état des
         # cartes à la dernière réaction sans issue.
@@ -1278,6 +1292,7 @@ class ScreenControl:
         self.last_fight = None  # ``FightResult`` du dernier combat enchaîné (lot C)
         self.fight_interval = None  # s de recharge imposée ; ``None`` : ``combat.hit_interval`` selon l'arme tenue
         self._eat_before = None  # ``(objet, constantes, objet tenu)`` lus avant le dernier maintien de key.use
+        self.last_fish = None  # compte rendu du dernier lancer (C3)
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1342,13 +1357,18 @@ class ScreenControl:
         return tuple(name for name in INTERNAL_QUALIFIED if name in self.internal
                      and (self._hotbar_offered() if name in ("select_hotbar", "hold_item", "eat")
                           else self._attack_offered() if name in ("attack_entity", "fight_entity")
+                          else fish_offered(self) if name in FISH_CAPABILITIES
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
                           else self._swim_offered()
                           if name in WATER_CAPABILITIES + BOAT_CAPABILITIES + SAIL_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
+<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
+                          else self._swim_offered() if name == CHEST_CAPABILITIES[0]  # le transfert : menu lu
+=======
                           else self._swim_offered() if name in BUCKET_CAPABILITIES  # exigée à la demande (C1)
+>>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1369,7 +1389,7 @@ class ScreenControl:
 
     def boat_report(self):
         """Champ additif ``boat`` : compte rendu de la dernière demande de bateau, bateau de la session compris."""
-        return self.last_boat
+        return boat_report(self)
 
     def bucket_report(self):
         """Champ additif ``bucket`` : compte rendu de la dernière demande de seau."""
@@ -1565,6 +1585,11 @@ class ScreenControl:
         prouvé lève ``Uncertain`` (effet en attente, jamais de renvoi)."""
         if getattr(action, "label", None) not in INVENTORY_NEUTRAL:
             self.last_inventory = None  # l'inventaire peut changer : la référence d'une série de ramassages tombe
+        note_action(self, getattr(action, "label", None))
+        if getattr(action, "label", None) in CHEST_CAPABILITIES:
+            self._internal_request(action)
+            run_chest(self, action, before)
+            return
         if getattr(action, "label", None) == "walk_segment":
             self._walk(action, before)
             return
@@ -1585,6 +1610,9 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "eat":
             self._eat(action, before)
+            return
+        if getattr(action, "label", None) == "fish_once":
+            run_fish(self, action, before)
             return
         if getattr(action, "label", None) == "attack_entity":
             self._attack(action, before)
@@ -1911,7 +1939,7 @@ class ScreenControl:
             raise InputRefused("pending", "L'entretien est suspendu : aucune entrée.")
         if self.batch_pending is not None:
             raise InputRefused("pending", "Un lot reste sans preuve : réconcilier d'abord, aucune entrée.")
-        if name == "collect":
+        if name in ("collect", CHEST_CAPABILITIES[1]):
             return None, ()
         if name == "select_hotbar":
             self._hotbar_request(action)
@@ -1919,11 +1947,18 @@ class ScreenControl:
         if name == "hold_item":
             self._hold_request(action)
             return None, ()
+        if name in FISH_CAPABILITIES:
+            fish_request(self)
+            return None, ()
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
         if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
+<<<<<<< 414384b417fdc049bc2621c6d96f4eaf6603f392
+                    *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, CHEST_CAPABILITIES[0]):
+=======
                     *BOAT_CAPABILITIES, *SAIL_CAPABILITIES, *BUCKET_CAPABILITIES):
+>>>>>>> a3f832dc105ff8d0cefea1f0e382daef462ed6f0
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
         book = self._recipes()
@@ -2031,6 +2066,9 @@ class ScreenControl:
         if action.label == "eat":
             self._eat_proven(action, after)
             return
+        if action.label == "fish_once":
+            fish_proven(self)
+            return
         if action.label == "attack_entity":
             self._attack_proven(action)
             return
@@ -2059,6 +2097,9 @@ class ScreenControl:
             return
         if action.label in SAIL_CAPABILITIES:
             sail_proven(self, action, after)
+            return
+        if action.label in CHEST_CAPABILITIES:
+            chest_proven(self, action, after)
             return
         if action.label in FIRE_CAPABILITIES:
             fire_proven(self, after)
@@ -2764,6 +2805,10 @@ class ScreenControl:
     # -- survie : manger, frapper une entité (docs/monde-survie.md S7, S8, lot B) ------------------------------------
     # Capacités internes. Primitives du cassage réutilisées sans changement (lecture récente ``_break_read``, maintien
     # surveillé ``hold_during``, suiveur de F3) ; chaque entrée est suivie d'une lecture complète distincte.
+
+    def fish_report(self):
+        """Champ additif ``fish`` : compte rendu du dernier lancer, ou ``None``."""
+        return self.last_fish or None
 
     def eat_report(self):
         """Compte rendu additif ``eat`` du dernier repas, ou ``None``."""
