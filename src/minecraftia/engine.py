@@ -113,6 +113,7 @@ DEFAULT_NAMES = tuple(name for name in RULES if name not in OPT_IN)
 # ``optional`` : absents admis. ``craft`` compte des **fabrications** (``times``), pas des produits.
 MAX_SCAN_CELLS = 64  # cases au plus par balayage (``scan_area`` avec ``targets``)
 MAX_AFLOAT_SECONDS = 600  # s au plus par action de maintien à la surface, que l'appelant peut renouveler
+MAX_AFLOAT_CELLS = 16  # cases au plus par observation depuis la surface (``look_afloat``)
 INTERNAL_RULES = {
     "craft": ("Fabriquer ``times`` fois une recette dans l'établi ouvert par le moteur.", {
         "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"}, "times": integer(1, 2304),
@@ -149,7 +150,9 @@ INTERNAL_RULES = {
         "step": {**integer(15, 90), "optional": True},
         "band": {"type": "string", "enum": ["level", "ground", "all"], "optional": True},
         # Cases précises à regarder, au lieu du tour complet (récolte d'arbre) : chacune une fois, sauf déjà apprise.
-        "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_SCAN_CELLS, "optional": True}}),
+        "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_SCAN_CELLS, "optional": True},
+        # Avec ``targets`` : une lecture complète par regard, qui alimente aussi la carte des fluides (A4).
+        "water": {"type": "boolean", "optional": True}}),
     # Revérification d'une case (docs/monde-construire.md, B7) : regarder le centre de la case et la relire par la
     # lecture réduite de F3. Aucune modification du monde ; résultat dans le champ additif ``inspect``.
     "inspect_block": ("Regarder le centre d'une case et la relire (lecture réduite de F3) : bloc plein et son "
@@ -166,10 +169,16 @@ INTERNAL_RULES = {
         "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}),
     # ``seconds`` : temps que la session accorde encore (l'appelant le tire de son échéance). Après une sortie manquée,
     # ce qu'il en reste se passe tête hors de l'eau ; ``stay_afloat`` renouvelle ce maintien.
+    # ``to`` : colonne ``[x, z]`` de la berge à essayer d'abord ; les autres berges connues la suivent.
     "leave_water": ("Sortir de l'eau par une berge connue, trois essais par berge.", {
-        "seconds": {**integer(1, MAX_AFLOAT_SECONDS), "optional": True}}),
+        "seconds": {**integer(1, MAX_AFLOAT_SECONDS), "optional": True},
+        "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "optional": True}}),
     "stay_afloat": ("Tenir la tête hors de l'eau pendant la durée donnée ; renouvelable.", {
         "seconds": integer(1, MAX_AFLOAT_SECONDS)}),
+    # Observation depuis la surface (A4) : le regard tourne pendant que le saut tient la tête hors de l'eau.
+    # ``scan_area`` exige toujours un joueur immobile.
+    "look_afloat": ("Regarder des cases depuis la surface de l'eau, tête hors de l'eau, sans nager.", {
+        "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_AFLOAT_CELLS}}),
     # Plongée (A3) : aller et remontée dans ``water.max_dive_seconds``. ``to`` : case d'eau ``[x, y, z]``.
     "dive_to": ("Plonger jusqu'à une case d'eau vue, puis ressortir la tête, dans la durée admise.", {"to": BLOCK}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
@@ -190,12 +199,12 @@ INTERNAL_RULES = {
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
                       "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
-                      "leave_water", "stay_afloat", "dive_to")
+                      "leave_water", "stay_afloat", "look_afloat", "dive_to")
 # Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
 # ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
 # horizontaux au plus entre deux lectures d'une demande (à qualifier).
-SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water", "stay_afloat", "dive_to"})
-SWIM_SUCCESS = frozenset({"arrived", "entered", "landed", "afloat", "dived"})
+SWIM_ACTIONS = frozenset({"swim_segment", "enter_water", "leave_water", "stay_afloat", "look_afloat", "dive_to"})
+SWIM_SUCCESS = frozenset({"arrived", "entered", "landed", "afloat", "looked", "dived"})
 SWIM_SPAN = 24.0
 # Recul (lot C) : un coup reçu déplace le joueur. Combat : la stabilité de position n'est jamais exigée (vue de jeu,
 # même dimension, déplacement d'au plus ``RECOIL_MAX`` blocs, à qualifier). Autres actions restées en attente à cause
@@ -246,6 +255,10 @@ INTERNAL_EVIDENCE = {
     "stay_afloat": ("Vue de jeu, joueur dans une eau vue.",
                     "Lecture distincte à la fin du temps donné : tête hors de l'eau. Lecture perdue, zone, dégât ou "
                     "tête restée sous l'eau : fin anticipée, rendue failed avec son motif."),
+    "look_afloat": ("Vue de jeu, joueur dans une eau vue, cases à portée de F3 ; regard calibré.",
+                    "Lecture distincte après le relâchement du saut : tête hors de l'eau, au moins un regard lu. "
+                    "Santé, air, zone, lecture perdue ou tête restée sous l'eau : fin anticipée, rendue failed avec "
+                    "son motif."),
     "dive_to": ("Vue de jeu, joueur dans une eau vue, case d'eau vue dans la zone, colonne de remontée entièrement vue "
                 "et découverte, aller et remontée estimés dans water.max_dive_seconds.",
                 "Lecture dans la case visée, puis lecture distincte tête hors de l'eau, dans la durée. Durée, air à 10 "
@@ -641,7 +654,19 @@ def plan_swim(config, reading, name, to=None, seconds=None):
         raise Uncertain(f"Tronçon de nage de plus de {WALK_SEGMENT_MAX:g} blocs.")
     if not config.zone.contains(end, WALK_ZONE_MARGIN):
         raise Uncertain("L'arrivée de la nage sort de la zone autorisée (avec marge).")
-    return Action(name, target=end, seconds=0.0)
+    return Action(name, target=end, quantity=seconds, seconds=0.0)
+
+
+def plan_look_afloat(reading, targets):
+    """Préconditions de ``look_afloat`` visibles du moteur : vue de jeu, cases à portée de F3. L'immobilité n'est pas
+    exigée ; l'eau vue sous le joueur, la santé et l'air relèvent du backend."""
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Regarder depuis l'eau exige la vue de jeu avec position et angles lus.")
+    x, y, z = reading.position
+    cells = tuple(dict.fromkeys(tuple(cell) for cell in targets))
+    if any(math.dist((x, y + STANDING_EYE, z), block_center(cell)) > INSPECT_RANGE for cell in cells):
+        raise Uncertain(f"Une case à regarder est à plus de {INSPECT_RANGE:g} blocs de l'œil (portée de F3).")
+    return Action("look_afloat", target=cells, seconds=0.0)
 
 
 def plan_dive_to(config, reading, to):
@@ -707,7 +732,9 @@ def plan_scan_area(config, reading, args):
         cells = tuple(dict.fromkeys(tuple(cell) for cell in args["targets"]))
         if any(math.dist((x, y + STANDING_EYE, z), block_center(cell)) > INSPECT_RANGE for cell in cells):
             raise Uncertain(f"Une case à regarder est à plus de {INSPECT_RANGE:g} blocs de l'œil (portée de F3).")
-        return Action("scan_area", target=cells, kind="cells", seconds=0.0)
+        return Action("scan_area", target=cells, kind="water" if args.get("water") is True else "cells", seconds=0.0)
+    if "water" in args:
+        raise Uncertain("Lire l'eau exige les cases à regarder (targets).")
     step, band = args.get("step", DEFAULT_YAW_STEP), args.get("band", "all")
     if len(scan_plan(reading.yaw, step, band)) > MAX_SCAN_LOOKS:
         raise Uncertain(f"Balayage de plus de {MAX_SCAN_LOOKS} regards : pas trop fin pour cette bande.")
@@ -814,8 +841,13 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
         return plan_dive_to(config, reading, args["to"])
+<<<<<<< 6ebebfb78c48c3e1dca2c66b73074542bc8c1af0
+    if name == "look_afloat":
+        return plan_look_afloat(reading, args["targets"])
+=======
     if name in RAPIDS_ACTIONS:
         return plan_rapids(config, reading, name, args.get("to"))
+>>>>>>> 85ff911f1f9f21ded3707116d7219dd6046cb607
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name == "walk_segment":

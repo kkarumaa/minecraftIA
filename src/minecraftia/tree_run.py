@@ -36,7 +36,6 @@ from .harvest import (
 from .harvest_run import AIM_TOLERANCE, HarvestRun, ray_crossed
 from .navigation import angle_difference
 from .relief import RISE, GroundLooks, close_by, standing_place
-from .route import next_move
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
 from .terrain import MIN_SEGMENT, PROBE_RANGE, traversed
@@ -618,8 +617,12 @@ class TreeRun(HarvestRun):
         try:
             if self.stand_moves >= MAX_STAND_MOVES:
                 raise Uncertain("place non atteinte")
-            name, to = next_move(self.env.terrain, feet, place, contains=close_by(feet, place, self._inside), reach=0.0,
-                                 steps=bool(callable(steps) and steps()), arrive=lambda point: in_column(point, place))
+            move = self.trip.next(feet, place, contains=close_by(feet, place, self._inside), reach=0.0,
+                                  steps=bool(callable(steps) and steps()), arrive=lambda point: in_column(point, place))
+            if move is None:  # regard ou entrée dans l'eau (bornés par ``Crossing``) : la marche repart de l'autre rive
+                self.stand_moves = 0
+                return
+            name, to = move
         except Uncertain as error:
             return self._look_down(feet, place) or self._give_up(place, str(error))
         self.stand_moves += 1

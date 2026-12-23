@@ -3457,7 +3457,10 @@ class ScreenControl:
             self.last_scan = survey(self, action.target, before)
             return
         number = self.scans
-        plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
+        if action.kind == "water":  # cases choisies, lecture complète à chaque regard : la ligne de fluide est lue
+            plan = tuple(aim_angles(before.reading.position, cell, before.reading.yaw) for cell in action.target)
+        else:
+            plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
         started = time.monotonic()
         state = {"scan": number, "status": "running", "step": action.quantity, "band": action.kind,
                  "planned": len(plan), "looks": 0, "reads": 0, "cells": 0, "blocks": {}, "fluids": [],
@@ -3493,6 +3496,11 @@ class ScreenControl:
                     continue  # une sonde illisible ou incohérente n'apprend rien
                 state["reads"] += 1
                 if not reading.usable:
+                    continue
+                if action.kind == "water" and reading.nothing_targeted:  # rien de visé : tout le rayon est vide
+                    x, y, z = reading.position.value
+                    self.terrain.clear_ray((x, y + STANDING_EYE, z), reading.yaw.value, reading.pitch.value,
+                                           time.time())
                     continue
                 try:
                     state["cells"] += len(self.terrain.record(reading, time.time(), eye_height=STANDING_EYE))

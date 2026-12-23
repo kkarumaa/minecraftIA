@@ -12,11 +12,14 @@ n'est jamais.
 """
 
 import math
+import time
+from functools import partial
 
 from runtime.screen_tracker import ScreenTracker
 
 from minecraftia.engine import Stopped
 from minecraftia.screen_input import InputRefused, plan_smooth_look, resolve_binding
+from minecraftia.screen_target import aim_angles
 from minecraftia.screen_vitals import read_vitals
 from minecraftia.screen_walk import heading
 from minecraftia.state import FocusLost, Uncertain
@@ -42,6 +45,7 @@ from minecraftia.swim import (
     column_of,
     compensate,
     entry_open,
+    exit_banks,
     flat,
     head_out,
     known_banks,
@@ -55,10 +59,14 @@ from minecraftia.terrain import SOLID, STANDING_EYE
 from minecraftia.water_map import SIDES, USABLE, FluidMap, near_lava, surface
 
 # ``dive_to`` (A3) suit le même circuit ; son exécution est dans ``runtime.screen_dive``.
-SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water", "stay_afloat", "dive_to")
+SWIM_CAPABILITIES = ("swim_segment", "enter_water", "leave_water", "stay_afloat", "look_afloat", "dive_to")
 JUMP, FORWARD, SWIM = frozenset({"jump"}), frozenset({"forward"}), frozenset({"jump", "forward"})
 # À la surface, seuls ces motifs abrègent le maintien : relâcher le saut n'aiderait ni l'air, ni la santé à remonter.
 AFLOAT_STOPS = SAFETY - {"low_air", "air_unknown", "low_health", "health_unknown"}
+# Interruptions qui ne viennent ni du joueur, ni de la fenêtre, ni des entrées : la remontée reste due. ``OWN_RISE`` :
+# maintiens dont l'appelant remonte lui-même (plongée), ou qui sont déjà cette remontée.
+RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
+OWN_RISE = ("swim_rise", "dive_to")
 WALK_PITCH = 35.0
 VITALS_BAND = 64  # px d'interface au bas de la fenêtre : santé, faim, air et marge de lecture
 ENTRY_KEPT = 4  # cases d'entrée retenues, la plus récente d'abord
@@ -77,7 +85,15 @@ class WaterReader:
         if not track.usable or track.captured_at is None:
             return SwimReading(self.clock())
         at, health, air = self._vitals(track.captured_at)
-        return SwimReading(at, tuple(track.position.value), track.yaw.value, health, air)
+        pitch = getattr(track, "pitch", None)
+        return SwimReading(at, tuple(track.position.value), track.yaw.value, health, air,
+                           pitch.value if pitch is not None and pitch.ok else None)
+
+    def probe(self):
+        """Lecture réduite neuve du regard courant, bloc visé et identifiant compris ; les lignes de F3 sont repérées
+        de nouveau, car le bloc visé a changé."""
+        self.tracker.layout = None
+        return self.tracker.read()
 
     def _vitals(self, at):
         profile, config = self.observer.profile, self.observer.config
@@ -97,7 +113,8 @@ class ScreenSwimmer:
     souris ; ``face(lacet)`` : regard prouvé à terre ; ``entries`` : cases d'entrée de la session."""
 
     def __init__(self, inputs, reader, profile, terrain, fluids, *, zone_ok, gain, look_limits, face=None, entries=(),
-                 min_health=DEFAULT_SURVIVAL.min_health, limits=DEFAULT_SWIM_LIMITS):
+                 min_health=DEFAULT_SURVIVAL.min_health, limits=DEFAULT_SWIM_LIMITS, pitch_gain=None):
+        self.pitch_gain, self.looks = pitch_gain or gain, 0  # degrés de tangage par count ; regards lus
         self.inputs, self.reader, self.profile = inputs, reader, profile
         self.terrain, self.fluids, self.zone_ok = terrain, fluids, zone_ok
         self.gain, self.look_limits, self.face, self.entries = gain, look_limits, face, tuple(entries)
@@ -111,7 +128,7 @@ class ScreenSwimmer:
         """Compte rendu additif ``swim``. ``in_water`` : ``None`` si une interruption empêche de le savoir."""
         return {"status": self.status, "reason": self.reason, "in_water": self.in_water, "head_out": self.head_out,
                 "legs": self.legs, "exit_tries": self.tries, "readings": self.readings,
-                "afloat_seconds": round(self.afloat, 1),
+                "afloat_seconds": round(self.afloat, 1), "looks": self.looks,
                 "drift": None if self.drift is None else [round(value, 3) for value in self.drift],
                 "bank": None if self.shore is None else list(self.shore.feet)}
 
@@ -215,14 +232,15 @@ class ScreenSwimmer:
         near = math.dist(flat(self.final.position), end) <= ENTER_REACH
         return self._done("entered" if near else "stopped", "entered" if near else "entered_elsewhere")
 
-    def leave(self, hint=None, seconds=None):
+    def leave(self, hint=None, seconds=None, first=None):
         """Sort par une berge connue : ``exit_tries`` essais, puis une autre berge, puis ``exit_failed``. ``seconds`` :
         temps que la session accorde encore ; ce qu'il en reste après les essais se passe tête hors de l'eau. Sans lui,
-        ``afloat_seconds`` : l'appelant renouvelle par ``stay``."""
+        ``afloat_seconds`` : l'appelant renouvelle par ``stay``. ``first`` : colonne de la berge à essayer d'abord
+        (``swim.exit_banks`` : une berge au seul doute des pieds est essayée, jamais supposée)."""
         began = self.clock()
         self._begin(hint)
         limits, reason = self.limits, "no_known_bank"
-        shores = known_banks(self.terrain, self.fluids, self.last.position, self.level, self.entries)
+        shores = exit_banks(self.terrain, self.fluids, self.last.position, self.level, self.entries, first)
         for shore in shores[:limits.max_banks]:
             for _ in range(limits.exit_tries):
                 if seconds is not None and self.clock() - began >= seconds:
@@ -249,6 +267,61 @@ class ScreenSwimmer:
         self._begin(hint)
         why = self._keep_afloat(seconds)
         return self._done("afloat" if why is None else "stopped", why or "afloat")
+
+    def look(self, cells, learn, hint=None):
+        """Regarde ``cells`` depuis la surface : saut tenu du début à la fin, regard tourné par pas, aucune touche de
+        déplacement. Mêmes gardes à chaque lecture que ``stay``, santé et air compris. ``learn()`` fait la lecture
+        complète du regard courant et alimente les cartes ; faux s'il n'a rien appris. ``looked`` : au moins un regard
+        lu, tête hors de l'eau ; les cases non atteintes dans ``look_seconds`` restent inconnues."""
+        self._begin(hint)
+        limits, todo, began = self.limits, list(cells), self.clock()
+        rise = RiseMonitor(began, self.level, limits)
+        state = {"out": False, "why": None, "turned": -math.inf, "turns": 0}
+
+        def step(reading, now):
+            if not state["out"]:
+                done = rise.step(reading, now)
+                if done == HEAD_OUT:
+                    self.safety.surfaced(self.level)
+                    state["out"] = True
+                    return JUMP
+                state["why"] = done
+                return JUMP if done is None else None
+            state["why"] = self.safety.step(reading, now)
+            if state["why"] is not None or not todo or now - began > limits.look_seconds:
+                return None
+            if not reading.usable or reading.pitch is None or reading.at < state["turned"] + limits.look_settle:
+                return JUMP
+            yaw, pitch = aim_angles(reading.position, todo[0], reading.yaw)
+            gaps = (yaw - reading.yaw + 180.0) % 360.0 - 180.0, pitch - reading.pitch
+            if max(map(abs, gaps)) <= limits.look_tolerance or state["turns"] >= limits.look_turns:
+                todo.pop(0)
+                state["turns"] = 0
+                self.looks += self._learn(learn)
+                return JUMP
+            state["turns"] += 1
+            counts = [round(max(-limits.max_turn, min(limits.max_turn, gap)) / gain())
+                      for gap, gain in zip(gaps, (self.gain, self.pitch_gain), strict=True)]
+            if any(counts):
+                move = plan_smooth_look(*counts, profile=self.profile, limits=self.look_limits)
+                self.inputs.move_held(move, until=now + 1.0)
+            state["turned"] = self.clock()
+            return JUMP
+
+        self._hold(("jump",), step, limits.look_seconds + limits.rise_seconds + 2.0, "look_afloat")
+        self.final = self.last
+        self.head_out = state["why"] is None and head_out(self.last.position, self.level)
+        done = state["why"] is None and self.looks > 0
+        return self._done("looked" if done else "stopped", "looked" if done else state["why"] or "unreadable")
+
+    def _learn(self, learn):
+        try:
+            return 1 if learn() else 0
+        except (Stopped, FocusLost) as error:
+            self.cut = "focus_lost" if isinstance(error, FocusLost) else "stopped"
+            raise
+        except Uncertain:
+            return 0  # regard illisible : rien n'est appris
 
     # -- étapes ------------------------------------------------------------------------------------------------------
 
@@ -540,8 +613,20 @@ class ScreenSwimmer:
                 error.emitted = True  # un maintien précédent a agi : jamais un refus « sans entrée »
             self.emitted = getattr(error, "emitted", False)
             self.status, self.reason, self.head_out = "interrupted", self.cut or error.code, None
+            if self.emitted and self.cut is None and error.code in RISE_AFTER and label not in OWN_RISE:
+                self._rise_after(error.code)
             raise
         self.emitted = True
+
+    def _rise_after(self, cause):
+        """Erreur imprévue, ni arrêt d'urgence ni focus : une remontée bornée, puis l'erreur est rendue comme avant."""
+        try:
+            self.float_up()
+        except InputRefused:
+            pass  # la remontée a été coupée à son tour : ``_hold`` a déjà tout relâché
+        self.status = "interrupted"
+        if self.reason not in ("stopped", "focus_lost"):
+            self.reason = cause
 
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
@@ -559,6 +644,40 @@ def feed_fluids(control, f3, at):
         control.fluids.record(f3, at, eye_height=STANDING_EYE)
     except Uncertain:
         pass
+
+
+def learn_afloat(control, reader):
+    """Un regard depuis la surface : lecture complète pour la ligne de fluide, puis lecture réduite pour le bloc visé.
+    Chacune est cohérente en elle-même (position, angles et cible de la même trame). La position d'un nageur ne prouve
+    aucun sol : ``TerrainMap.record`` ne sert pas ici. Faux si rien n'est appris."""
+    previous, learned = control.observer.last_read, False
+    try:
+        control.observer.observe()
+    except (Stopped, FocusLost):
+        raise
+    except Uncertain:
+        pass  # refusée au moteur, une lecture publiée garde ses champs validés
+    read = control.observer.last_read
+    f3 = None if read is previous else getattr(read, "f3", None)
+    if f3 is not None:
+        feed_fluids(control, f3, time.time())
+        learned = bool(getattr(getattr(f3, "target_fluid", None), "ok", False))
+    track = reader.probe()
+    if not track.usable:
+        return learned
+    x, y, z = track.position.value
+    eye, yaw, pitch = (x, y + STANDING_EYE, z), track.yaw.value, track.pitch.value
+    block, name = track.target_block, track.target_id
+    if track.nothing_targeted:
+        control.terrain.clear_ray(eye, yaw, pitch, time.time())
+        return True
+    if block.ok and block.value is not None and name.ok and name.value:
+        try:
+            control.terrain.probe(eye, yaw, pitch, tuple(block.value), name.value, time.time())
+            return True
+        except Uncertain:
+            pass  # rayon et bloc discordants : le terrain n'apprend rien
+    return learned
 
 
 def run_swim(control, action, before, *, make=ScreenSwimmer, request=None):
@@ -591,14 +710,18 @@ def run_swim(control, action, before, *, make=ScreenSwimmer, request=None):
     swimmer = make(
         control.inputs, reader, control.observer.profile, control.terrain, control.fluids,
         zone_ok=lambda position: control.zone.contains(position, limits.zone_margin),
-        gain=lambda: control.calibration().yaw.degrees_per_count, look_limits=control._look_limits(), face=face,
+        gain=lambda: control.calibration().yaw.degrees_per_count,
+        pitch_gain=lambda: control.calibration().pitch.degrees_per_count, look_limits=control._look_limits(), face=face,
         entries=control.entry_banks, limits=limits,
         min_health=(survival if isinstance(survival, SurvivalLimits) else DEFAULT_SURVIVAL).min_health)
     try:
         if request is not None:
             request(swimmer)
         elif action.label == "leave_water":
-            swimmer.leave(before.reading.position, action.quantity)
+            swimmer.leave(before.reading.position, action.quantity,
+                          None if action.target is None else column_of(action.target))
+        elif action.label == "look_afloat":
+            swimmer.look(action.target, partial(learn_afloat, control, reader), before.reading.position)
         elif action.label == "stay_afloat":
             swimmer.stay(action.quantity, before.reading.position)
         else:
