@@ -51,6 +51,7 @@ from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reop
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
+from runtime.screen_rapids import ICE_BREAKERS, RAPIDS_CAPABILITIES, rapids_proven, run_rapids
 from runtime.screen_source import DesktopApi
 from runtime.screen_survey import survey
 from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
@@ -259,6 +260,9 @@ INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment
                       "hold_item", "scan_area", "inspect_block", "eat", "attack_entity", "fight_entity",
                       "pillar_up", "pillar_down", *SWIM_CAPABILITIES,  # nage (A2) : simulation seulement
                       *BOAT_CAPABILITIES)  # bateau (A5) : simulation seulement
+# Eaux difficiles (docs/eau-et-bateaux.md, B1) : simulation seulement ; offertes et prouvées comme la nage.
+INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
+WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -273,10 +277,14 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
+<<<<<<< d579d2fa28c75799e140242598580fce47281534
+                               "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
+=======
                                "inspect_block", "pillar_up", "pillar_down", *SWIM_CAPABILITIES})
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INVENTORY_NEUTRAL |= frozenset(FIRE_CAPABILITIES)
+>>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
 WALK_CAPABILITIES = ("walk_segment", "step_segment")
 # Balayage du regard sur place (lot B du déplacement) : offert comme la marche (champs de la vue de jeu lus), borné en
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
@@ -1333,8 +1341,12 @@ class ScreenControl:
                           else "walk" in offered and self.placing is not None and self.breaking is not None
                           if name in PILLAR_CAPABILITIES
                           else "walk" in offered if name in WALK_CAPABILITIES + SCAN_CAPABILITIES
+<<<<<<< d579d2fa28c75799e140242598580fce47281534
+                          else self._swim_offered() if name in WATER_CAPABILITIES + BOAT_CAPABILITIES
+=======
                           else self._swim_offered() if name in SWIM_CAPABILITIES + BOAT_CAPABILITIES
                           else self._swim_offered() if name in FIRE_CAPABILITIES  # immobilité non exigée non plus
+>>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
                           else "look" in offered if name == "inspect_block" else "close" in offered))
 
     def _swim_offered(self):
@@ -1577,8 +1589,14 @@ class ScreenControl:
         if getattr(action, "label", None) == "scan_area":
             self._scan_area(action, before)
             return
+<<<<<<< d579d2fa28c75799e140242598580fce47281534
+        if getattr(action, "label", None) in RAPIDS_CAPABILITIES:
+            self._internal_request(action)
+            run_rapids(self, action, before)
+=======
         if getattr(action, "label", None) in FIRE_CAPABILITIES:
             run_fire(self, before)
+>>>>>>> d6e4d10f80d0510c95666a86e8645be2ca1c6028
             return
         if getattr(action, "label", None) in SWIM_CAPABILITIES:
             self._internal_request(action)
@@ -1892,7 +1910,7 @@ class ScreenControl:
         if name in ("eat", "attack_entity", "fight_entity"):
             self._survival_request(action)
             return None, ()
-        if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *SWIM_CAPABILITIES,
+        if name in (*WALK_CAPABILITIES, *SCAN_CAPABILITIES, *PILLAR_CAPABILITIES, *WATER_CAPABILITIES,
                     *BOAT_CAPABILITIES):
             self.calibration()  # réglages de souris inconnus : InputRefused, avant toute entrée
             return None, ()
@@ -2014,6 +2032,9 @@ class ScreenControl:
             return
         if action.label in PILLAR_CAPABILITIES:
             pillar_proven(self, action, after)
+            return
+        if action.label in RAPIDS_CAPABILITIES:
+            rapids_proven(self, action, after)
             return
         if action.label in SWIM_CAPABILITIES:
             swim_proven(self, action, after)

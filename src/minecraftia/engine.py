@@ -350,6 +350,41 @@ SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity"
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
 
+# Eaux difficiles (docs/eau-et-bateaux.md, B1) : internes, jamais au catalogue. Même circuit que la nage (vérification,
+# champ ``swim``, réconciliation) : leurs noms et leurs issues réussies s'ajoutent donc à ceux de la nage.
+RAPIDS_COLUMN = {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+RAPIDS_RULES = {
+    "cross_current": ("Traverser un courant, en biais au besoin, vers une rive dont la sortie est connue.",
+                      {"to": RAPIDS_COLUMN}),
+    "follow_fall": ("Remonter ou descendre une chute d'eau vue, de hauteur bornée, jusqu'à la case de surface donnée.",
+                    {"to": BLOCK}),
+    "leave_pull": ("Quitter une colonne de bulles connue pour aspirer, puis ressortir la tête.", {}),
+    "ride_bubbles": ("Remonter par la colonne de bulles où est le joueur, si sa poussée est prouvée.", {}),
+    "swim_under_ice": ("Passer sous la glace d'un trou à un autre trou connu.", {"to": RAPIDS_COLUMN}),
+    "leave_ice": ("Sortir de sous la glace par un trou connu, sinon en la cassant si la session le permet.", {}),
+}
+RAPIDS_SUCCESS = frozenset({"crossed", "climbed", "descended", "clear", "lifted", "emerged"})
+RAPIDS_BEFORE = "Vue de jeu, joueur dans une eau vue, passage entièrement vu, sortie connue ; sinon refus sans entrée."
+RAPIDS_AFTER = ("Lecture distincte, tête hors de l'eau à l'arrivée (champ « swim »). Autre issue connue : failed "
+                "avec son motif, après une remontée bornée.")
+RAPIDS_ACTIONS = frozenset(RAPIDS_RULES)
+INTERNAL_RULES.update(RAPIDS_RULES)
+INTERNAL_EVIDENCE.update(dict.fromkeys(RAPIDS_RULES, (RAPIDS_BEFORE, RAPIDS_AFTER)))
+GAME_VIEW_INTERNAL += tuple(RAPIDS_RULES)
+SWIM_ACTIONS |= RAPIDS_ACTIONS
+SWIM_SUCCESS |= RAPIDS_SUCCESS
+
+
+def plan_rapids(config, reading, name, to=None):
+    """Préconditions visibles du moteur : celles d'une nage vers la colonne, et la case visée dans la zone. L'eau
+    vue, la sortie, l'air et la permission de casser la glace relèvent du backend."""
+    if to is None or len(to) == 2:
+        return plan_swim(config, reading, name, to)
+    planned, end = plan_swim(config, reading, name, (to[0], to[2])), block_center(to)
+    if not config.zone.contains(end, WALK_ZONE_MARGIN):
+        raise Uncertain("La case à atteindre sort de la zone autorisée (avec marge).")
+    return replace(planned, target=end)
+
 
 def station_kind(config, block):
     """``chest``, ``crafting_table`` ou ``furnace`` si ``block`` est déclaré dans la configuration, sinon ``None``."""
@@ -898,6 +933,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_dive_to(config, reading, args["to"])
     if name == "look_afloat":
         return plan_look_afloat(reading, args["targets"])
+    if name in RAPIDS_ACTIONS:
+        return plan_rapids(config, reading, name, args.get("to"))
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_ACTIONS:
