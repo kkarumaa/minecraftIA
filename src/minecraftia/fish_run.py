@@ -22,12 +22,14 @@ MAX_FISH_ACTIONS = 100
 MAX_EMPTY_CASTS = 3  # lancers sans touche consécutifs avant l'arrêt, à qualifier
 MAX_NO_GAIN = 2  # ferrages consécutifs sans gain relu avant l'arrêt, à qualifier
 PICKUP_SECONDS = 1.5  # s entre le ferrage et la lecture de l'inventaire (vol de la prise), à qualifier
+MAX_AIMS = 3  # cases d'eau essayées pour un lancer avant l'arrêt, à qualifier
+SEARCH_SCAN = {"band": "ground"}  # un seul balayage par but quand aucune eau à portée n'est connue
 FISHES = frozenset({"minecraft:cod", "minecraft:salmon", "minecraft:tropical_fish", "minecraft:pufferfish"})
 REASONS = ("fishing_unavailable", "inventory_full", "rod_not_held", "rod_worn", "rod_wear_unreadable", "low_health",
            "health_unknown", "damage_taken", "water_not_targeted", "water_lost", "aim_unreadable",
            "line_already_out", "line_not_reeled", "bobber_unreadable", "bobber_ambiguous", "bobber_lost", "too_dark",
            "frames_too_sparse", "view_moved", "not_game_view", "observation_unavailable", "no_bite", "no_gain",
-           "budget_exhausted", "stopped", "focus_lost")
+           "budget_exhausted", "stopped", "focus_lost", "look_failed", "no_water_in_range")
 
 
 @dataclass(frozen=True)
@@ -73,13 +75,14 @@ def catch_gains(before, after):
 
 
 class FishRun(GoalRun):
-    """Phases : ``start``, ``hold``, ``inventory``, ``cast``, ``collect``."""
+    """Phases : ``start``, ``hold``, ``inventory``, ``aim``, ``cast``, ``collect``. Aucun déplacement."""
 
     def __init__(self, goal, env, *, max_actions=MAX_FISH_ACTIONS, max_seconds=1800.0, poll=1.0, **_ignored):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.slots = None
         self.caught, self.other = Counter(), Counter()
         self.casts = self.empty_casts = self.no_gain = 0
+        self.aimed, self.searched = [], False  # cases d'eau essayées pour ce lancer ; balayage déjà fait
         self.line_in_water = False
 
     def time_left(self):
@@ -119,7 +122,35 @@ class FishRun(GoalRun):
 
     def _inventory(self):
         self.slots = self._read_slots()
-        self.phase = "cast"
+        self.phase = "aim"
+
+    def _aim(self):
+        """Eau visée avant de lancer : sinon une case d'eau vue à portée (un balayage au plus pour en découvrir),
+        regardée par ``scan_area``, puis relue au tour suivant."""
+        self._require_room()
+        if self.read(self.env.fish_water_aimed):
+            self.aimed = []
+            self.phase = "cast"
+            return
+        cells = self.env.fish_water_cells()
+        if not cells and not self.searched:
+            self.searched = True
+            self._look(dict(SEARCH_SCAN))
+            return
+        left = [cell for cell in cells if cell not in self.aimed]
+        if not left or len(self.aimed) >= MAX_AIMS:
+            raise _Stop("blocked", "water_not_targeted" if self.aimed else "no_water_in_range")
+        self.aimed.append(left[0])
+        self._look({"targets": [list(left[0])], "water": True})
+
+    def _look(self, args):
+        try:
+            self.act("scan_area", args)
+        except _Stop as stop:
+            if stop.status == "blocked" and stop.reason not in ("stopped", "focus_lost"):
+                stop.evidence["engine_reason_code"] = stop.reason
+                stop.reason = "water_not_targeted"
+            raise
 
     def _cast(self):
         self._require_room()
@@ -149,6 +180,7 @@ class FishRun(GoalRun):
             self.empty_casts += 1
             if self.empty_casts >= MAX_EMPTY_CASTS:
                 raise _Stop("blocked", "no_bite")
+            self.phase = "aim"
         else:
             raise _Stop("blocked", report["reason"])
 
@@ -171,7 +203,7 @@ class FishRun(GoalRun):
         self.no_gain = 0 if gains else self.no_gain + 1
         if self.no_gain >= MAX_NO_GAIN:
             raise _Stop("blocked", "no_gain")
-        self.phase = "cast"
+        self.phase = "aim"
 
 
 __all__ = ["FishGoal", "FishRun", "REASONS", "announce_fish", "catch_gains", "parse_fish_goal"]

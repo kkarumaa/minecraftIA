@@ -23,7 +23,9 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).
 - **Vérifications** : tests simulés écrits (`test_fishing.py`, `test_fish_goal.py`), déroulés à la main par l'exécutant, non lancés par lui.
 - **Non qualifié** : rien dans Minecraft ; cadence de la bande du bouchon, couleur et mouvement du bouchon, barre de durabilité.
-- **Hors liste de la consigne** : `sub_missions.py` (aiguillage du but délégué).
+- **Hors liste de la consigne** : `sub_missions.py` (aiguillage du but délégué), accepté.
+- **Corrections avant audit** : visée de l'eau par le but, regard relevé après le lancer, issues non réussies rendues `failed`, `line_in_water` relu après interruption, tests du trajet complet (`test_fish_engine.py`).
+- **En jeu, à mesurer en premier** : cadence de la bande du bouchon et durée des relectures.
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 

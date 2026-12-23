@@ -11,7 +11,17 @@ from runtime.minecraft_control import ControlError
 from runtime.screen_tracker import ScreenTracker
 
 from minecraftia.engine import Stopped
-from minecraftia.fishing import DEFAULT_WAIT, REGION, FishRefused, Setup, fish_once, read_rod_wear
+from minecraftia.fishing import (
+    CROSSHAIR_RADIUS,
+    DEFAULT_WAIT,
+    FISH_SUCCESS,
+    REGION,
+    FishRefused,
+    Setup,
+    fish_once,
+    read_bobber,
+    read_rod_wear,
+)
 from minecraftia.screen_input import InputRefused, plan_keytap, resolve_binding
 from minecraftia.screen_layout import pixels_of
 from minecraftia.screen_reader import HudStyle
@@ -38,7 +48,6 @@ class ScreenFishPorts:
     def __init__(self, control, before):
         self.control, self.before = control, before
         self.observer = control.observer
-        self.tracker = None
 
     def now(self):
         return self.control.inputs.clock()
@@ -95,11 +104,18 @@ class ScreenFishPorts:
         rgb = pixels_of(captured.frame)[:, x0:x1]
         return rgb, captured.captured_at, (width / 2 - x0, height / 2 - y0), self._scale()
 
+    def tilt(self, dpitch):
+        """Un regard vertical (``look_by``, même circuit que ``scan_area``), prouvé par F3."""
+        result = self.control.look_by(dpitch=dpitch)
+        if self.control._tracker is not None:
+            self.control._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
+        return result.status == "aligned"
+
     def aim(self):
-        if self.tracker is None:
-            self.tracker = ScreenTracker(self.observer)
+        if self.control._tracker is None:
+            self.control._tracker = ScreenTracker(self.observer)
         try:
-            reading = self.tracker.read()
+            reading = self.control._tracker.read()
         except (FocusLost, Stopped):
             raise
         except Uncertain:
@@ -132,14 +148,51 @@ def run_fish(control, action, before, ports=None):
     except FishRefused as refusal:
         report["reason"] = refusal.code
         raise InputRefused(refusal.code, str(refusal)) from refusal
+    except InputRefused as error:  # avant ``Stopped`` : ``InputStopped`` est aussi un arrêt
+        report["reason"] = "stopped" if isinstance(error, Stopped) else error.code
+        emitted = getattr(error, "emitted", None)  # ``None`` : refus de plan, sinon ``InputAborted``
+        if not report.get("cast"):
+            report["line_in_water"] = None if emitted else False
+            raise
+        report["line_in_water"] = None
+        # Le lancer est parti : même si ce plan-ci n'a rien émis, l'action reste à réconcilier.
+        if emitted is None:
+            raise Uncertain(f"{error.code} : {error}") from error
+        raise type(error)(error.code, str(error), emitted=True, completed=error.completed, ended_at=error.ended_at,
+                          released=error.released, release_errors=error.release_errors) from error
     except (Stopped, FocusLost) as error:
         report["reason"] = "stopped" if isinstance(error, Stopped) else "focus_lost"
+        _forget_line(report)
         raise
     except Uncertain as error:
         if report.get("line_in_water") is False:  # aucune entrée : refus simple, rien en attente
             report["reason"] = "observation_unavailable"
             raise InputRefused("observation_unavailable", f"observation_unavailable : {error}") from error
+        report["reason"] = "observation_unavailable"
+        _forget_line(report)
         raise
     control._journal("verification", "fish_once", report["reason"],
                      f"{report['outcome']} ; ligne à l'eau : {report['line_in_water']} ; {report['samples']} images, "
                      f"écart maximal {report['max_gap']} s.")
+
+
+def _forget_line(report):
+    """Après une interruption, ce qui est à l'eau n'est plus su : une relecture seule le dira."""
+    if report.get("line_in_water") is not False:
+        report["line_in_water"] = None
+
+
+def fish_proven(control):
+    """Preuve pour le moteur : un compte rendu de lancer existe (``with_fish`` juge ensuite son issue). Ligne inconnue
+    après une interruption : le bouchon est relu, sans aucune entrée ; vu : à l'eau ; sinon toujours inconnu."""
+    report = control.last_fish
+    if not report or "outcome" not in report:
+        raise Uncertain("Aucun compte rendu du lancer : relire, aucun renvoi.")
+    if report["outcome"] in FISH_SUCCESS or report["line_in_water"] is not None:
+        return
+    try:
+        rgb, _, center, scale = ScreenFishPorts(control, None).view()
+    except Uncertain:
+        return
+    if read_bobber(rgb, center, CROSSHAIR_RADIUS * scale).status == "found":
+        report["line_in_water"] = True

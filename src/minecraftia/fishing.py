@@ -6,14 +6,22 @@ images rapprochées ; tout doute (bouchon absent, ambigu, image sombre ou trop e
 ferrer. Toutes les constantes sont « à qualifier » en jeu.
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from .state import Uncertain
-from .water_map import WATER, fluid_kind
+from .water_map import LAVA, WATER, fluid_kind
 
 FISHING_ROD = "minecraft:fishing_rod"
+FISH_SUCCESS = ("struck", "no_bite")  # seules issues d'un lancer qui se confirment
+
+# -- visée (à qualifier) ---------------------------------------------------------------------------------------------
+CAST_MIN, CAST_MAX = 3.0, 8.0  # blocs horizontaux entre le joueur et la case d'eau visée
+CAST_IDEAL = 5.0
+CAST_DEPTH = 5  # la case d'eau au plus ce nombre de blocs sous les pieds
+LOOK_UP_DEGREES = 10.0  # regard relevé après le lancer : le bouchon sort du carré masqué du viseur
 
 # -- lecture du bouchon (à qualifier) --------------------------------------------------------------------------------
 RED_MIN = 80  # rouge minimal d'un texel de la tête du bouchon
@@ -284,8 +292,16 @@ def fish_once(ports, report, *, wait_seconds, min_health):
     ports.check()
     report["line_in_water"] = None
     ports.press_use()
-    report["line_in_water"] = True
+    report.update(line_in_water=True, cast=True)
     watcher = BiteWatcher(ports.now(), wait_seconds)
+    # Le bouchon part dans l'axe du regard, sous le viseur masqué : regard relevé une fois, puis visée de référence.
+    if not ports.tilt(-LOOK_UP_DEGREES):
+        report["reason"] = "look_failed"
+        return report
+    aim = ports.aim()
+    if aim is None:
+        report["reason"] = "aim_unreadable"
+        return report
     next_check, blind = ports.now() + CHECK_SECONDS, 0
     while True:
         ports.check()
@@ -321,4 +337,23 @@ def fish_once(ports, report, *, wait_seconds, min_health):
         report["reason"], report["line_in_water"] = "line_not_reeled", None if after.status != "found" else True
         return report
     report.update(outcome="struck" if verdict == "bite" else "no_bite", reason=verdict, line_in_water=False)
+    ports.tilt(LOOK_UP_DEGREES)  # regard rendu à l'eau ; s'il échoue, le but revise avant le prochain lancer
     return report
+
+
+def cast_cells(fluids, position, contains=None):
+    """Cases d'eau vues à portée de lancer, de la mieux placée à la moins bonne (ordre déterministe) : surface non
+    couverte par un fluide connu, sous les pieds, entre ``CAST_MIN`` et ``CAST_MAX`` blocs."""
+    x, y, z = position
+    found = []
+    for cell in fluids.cells:
+        cx, cy, cz = cell
+        if fluids.state(cell) != WATER or fluids.state((cx, cy + 1, cz)) in (WATER, LAVA):
+            continue
+        distance = math.hypot(cx + 0.5 - x, cz + 0.5 - z)
+        if not CAST_MIN <= distance <= CAST_MAX or not 0 <= y - cy <= CAST_DEPTH:
+            continue
+        if contains is not None and not contains((cx + 0.5, cy + 1.0, cz + 0.5)):
+            continue
+        found.append((abs(distance - CAST_IDEAL), cell))
+    return tuple(cell for _, cell in sorted(found))

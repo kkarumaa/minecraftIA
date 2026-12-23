@@ -16,12 +16,14 @@ from runtime.screen_inventory import read_player
 
 from minecraftia.boat import boat_kind
 from minecraftia.crafting_actions import player_slots
-from minecraftia.engine import Stopped, UnidentifiedStack, inventory_view
+from minecraftia.engine import WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
+from minecraftia.fishing import cast_cells
 from minecraftia.goals import Inventory, Outcome
 from minecraftia.pillar import item_refusal
 from minecraftia.screen_input import InputRefused
 from minecraftia.smelting import job_restore
 from minecraftia.state import Uncertain
+from minecraftia.water_map import WATER, fluid_kind
 
 WAIT_SLICE = 0.25  # s entre deux gardes pendant une attente
 
@@ -296,11 +298,29 @@ class ScreenGoalEnv:
     # -- pêche (docs/eau-et-bateaux.md, C3) ------------------------------------------------------------------
 
     def fish_offered(self):
+        self.observe()  # l'offre se juge sur une lecture : sans elle, rien n'est offert
         return self.engine.permits("fish_once", internal=True)
 
     def fish_report(self):
         """Compte rendu du dernier lancer (``ScreenControl.last_fish``), ou ``None``."""
         return getattr(self.control, "last_fish", None)
+
+    def fish_water_aimed(self):
+        """Une lecture neuve montre-t-elle de l'eau sur la ligne de fluide visé ? Aucune entrée."""
+        self._forget_recent()
+        self.engine.observe()
+        read = getattr(self.control.observer, "last_read", None)
+        fluid = getattr(getattr(read, "f3", None), "target_fluid", None)
+        return bool(fluid is not None and fluid.ok and fluid.value and fluid_kind(fluid.value[1]) == WATER)
+
+    def fish_water_cells(self):
+        """Cases d'eau vues à portée de lancer, dans la zone de la session (``fishing.cast_cells``)."""
+        position = self.observe().reading.position
+        if position is None:
+            raise Uncertain("Position illisible : aucune case d'eau choisie.")
+        zone = getattr(self.config, "zone", None)
+        contains = None if zone is None else (lambda point: zone.contains(point, WALK_ZONE_MARGIN))
+        return cast_cells(self.control.fluids, position, contains)
 
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""

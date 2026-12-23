@@ -38,8 +38,12 @@ class SimPorts:
         self.aim_of = aim or (lambda _ports: ((0.5, 64.0, 0.5), 0.0, 30.0))
         self.before, self.dark_at, self.slow_at, self.stuck = before, dark_at, slow_at, stuck
         self.raise_at, self.error = raise_at, error
-        self.presses = []
+        self.presses, self.tilts, self.tilt_ok = [], [], True
         self.index = 0
+
+    def tilt(self, dpitch):
+        self.tilts.append(dpitch)
+        return self.tilt_ok
 
     def now(self):
         return self.t

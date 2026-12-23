@@ -732,7 +732,15 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 
 **Simulation seulement : rien n'a été essayé dans Minecraft.** But `{"kind": "fish", "quantity": n, "item"?: id, "seconds"?: s}` (PEC-01) : `quantity` 1 à 64, `seconds` 60 à 600 (300 par défaut). Sans `item`, seuls `cod`, `salmon`, `tropical_fish` et `pufferfish` comptent ; les autres gains sont rendus dans `other`.
 
-Le joueur doit **déjà viser l'eau** : le but ne tourne pas le regard et ne se déplace pas. Il tient la canne (`hold_item`), lit l'inventaire, puis enchaîne la capacité interne `fish_once` (`fishing.py`, `runtime/screen_fishing.py`) : une impulsion de `key.use`, suivi du bouchon, une seconde impulsion, puis relecture de l'inventaire. Un succès n'est compté que sur un gain relu après un ferrage.
+**À mesurer en premier en jeu : la cadence de capture de la bande du bouchon, et la durée des relectures de santé et de visée.** Si elles dépassent 0,35 s, chaque lancer s'arrête en `frames_too_sparse`, sans ferrer.
+
+La manageuse demande seulement `fish`. Le but tient la canne (`hold_item`), lit l'inventaire, **vise l'eau**, puis enchaîne la capacité interne `fish_once` (`fishing.py`, `runtime/screen_fishing.py`) : une impulsion de `key.use`, suivi du bouchon, une seconde impulsion, puis relecture de l'inventaire. Un succès n'est compté que sur un gain relu après un ferrage.
+
+**Visée.** Si F3 ne montre pas déjà de l'eau, le but choisit une case d'eau vue (`control.fluids`) entre 3 et 8 blocs, au plus 5 blocs sous les pieds, dans la zone, la plus proche de 5 blocs d'abord. Sans case connue, un seul `scan_area` sur la bande du sol. Il regarde la case (`scan_area` avec `targets`) et relit F3 ; au plus 3 cases. Sinon `no_water_in_range` ou `water_not_targeted`, sans lancer. **Aucun déplacement** : le joueur doit être placé près de l'eau.
+
+**Regard relevé.** Le bouchon part dans l'axe du regard, donc près du viseur, qui n'est pas lu. Après le lancer, le regard est relevé de 10° (`look_by`) pour que le bouchon apparaisse dessous, puis rendu après la traction. Après un arrêt motivé, il reste relevé. Le décalage réel à l'écran est à qualifier (il dépend du champ de vision et de la distance) ; si le bouchon reste sous le viseur : `bobber_unreadable` ou `bobber_ambiguous`.
+
+**Issues.** Seuls un ferrage et un retrait sans prise sont confirmés ; toute autre issue connue est rendue `failed` avec son motif (champ `fish`). Après une interruption, `line_in_water` vaut `true` seulement si la réconciliation relit le bouchon, sinon inconnu ; aucune entrée.
 
 **Touche.** La tête rouge du bouchon est cherchée devant le joueur, hors du carré du viseur (les axes de F3 y dessinent un trait rouge). Après 2,5 s et 6 images stables, une touche est une descente sur 2 images consécutives. Au-delà de 0,35 s entre deux images, aucune conclusion.
 
@@ -759,11 +767,19 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 | Inventaire plein | `inventory_full` | `test_fish_goal.py` : `test_full_inventory_never_casts` |
 | Gain relu, objet demandé | `no_gain`, `quantity_reached` | `test_fish_goal.py` : `RunTests`, `CatchTests` |
 | Durée, lancers sans touche | `budget_exhausted`, `no_bite` | `test_duration_reached_stops_casting`, `test_no_bite_and_duration` |
+| Eau visée choisie, aucune eau à portée | `no_water_in_range`, `water_not_targeted` | `test_fish_goal.py` : `AimTests` ; `test_fishing.py` : `test_cast_cells_are_deterministic_and_in_range` ; `test_fish_engine.py` : `test_water_known_but_not_aimed_is_aimed_first` |
+| Regard relevé, sinon arrêt | `look_failed` | `test_view_raised_after_the_cast_and_given_back` |
+| Relectures de santé ou de visée trop lentes | `frames_too_sparse` | `test_slow_checks_stop_without_striking` |
+| Capacité offerte seulement si tout est lisible | `fishing_unavailable` | `test_fish_engine.py` : `OfferedTests` |
+| Lecture de l'écran : zone, viseur, échelle, usure, santé | | `test_fish_engine.py` : `PortsTests` |
+| F8 et perte de focus, pendant l'attente et avant le ferrage, puis réconciliation | `failed`, aucune entrée | `test_fish_engine.py` : `JourneyTests` |
 
 ### À qualifier et limites
 
 - Constantes en tête de `fishing.py` et `fish_run.py` : couleur et taille du bouchon, descente d'une touche, délais, zone lue, barre de durabilité.
 - Un bouchon qui plonge entièrement sous l'eau, ou qui tombe dans le carré du viseur, n'est pas ferré : arrêt `bobber_lost`, `bobber_unreadable` ou `bobber_ambiguous`.
+- Pas de déplacement vers l'eau (`travel*.py` non modifiés).
+- Une ligne déjà à l'eau dont le bouchon est sous le viseur n'est pas vue avant le lancer : l'impulsion la ramène, puis arrêt `bobber_unreadable` avec `line_in_water` annoncé vrai à tort.
 - La nuit, sous la pluie ou avec un décor rouge, la lecture peut être refusée.
 - Une canne rangée dont l'icône n'est pas identifiée donne `rod_not_held`.
 - La santé et la visée sont relues chaque seconde, pas à chaque image.

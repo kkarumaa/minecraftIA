@@ -34,6 +34,12 @@ class FakeEnv:
     def fish_report(self):
         return self.report
 
+    def fish_water_aimed(self):
+        return True
+
+    def fish_water_cells(self):
+        return ()
+
     def propose(self, name, args):
         self.proposed.append(name)
         if name != "fish_once":
@@ -129,6 +135,57 @@ class RunTests(unittest.TestCase):
         env = FakeEnv([slots()], offered=False)
         self.assertEqual(fish(env).reason, "fishing_unavailable")
         self.assertEqual(env.proposed, [])
+
+
+class AimEnv(FakeEnv):
+    """Eau non visée : ``found`` paraît après le balayage, ``good`` est la case dont le regard montre l'eau."""
+
+    def __init__(self, known=(), found=(), good=None):
+        super().__init__([slots(), slots(("minecraft:cod", 1))])
+        self.cells, self.found, self.good = tuple(known), tuple(found), good
+        self.aimed, self.scans = False, []
+
+    def fish_water_aimed(self):
+        return self.aimed
+
+    def fish_water_cells(self):
+        return self.cells
+
+    def propose(self, name, args):
+        if name != "scan_area":
+            return super().propose(name, args)
+        self.proposed.append(name)
+        self.scans.append(args)
+        if "targets" in args:
+            self.aimed = tuple(args["targets"][0]) == self.good
+        else:
+            self.cells = self.found
+        return Outcome("confirmed")
+
+
+class AimTests(unittest.TestCase):
+    def test_known_water_is_looked_at_before_casting(self):
+        env = AimEnv(known=[(5, 63, 0), (6, 63, 0)], good=(6, 63, 0))
+        self.assertEqual(fish(env).status, "succeeded")
+        self.assertEqual(env.scans, [{"targets": [[5, 63, 0]], "water": True},
+                                     {"targets": [[6, 63, 0]], "water": True}])
+        self.assertEqual(env.proposed, ["hold_item", "scan_area", "scan_area", "fish_once"])
+
+    def test_one_scan_discovers_water(self):
+        env = AimEnv(found=[(5, 63, 0)], good=(5, 63, 0))
+        self.assertEqual(fish(env).status, "succeeded")
+        self.assertEqual(env.scans[0], {"band": "ground"})
+
+    def test_no_water_in_range_never_casts(self):
+        env = AimEnv()
+        report = fish(env)
+        self.assertEqual((report.status, report.reason), ("blocked", "no_water_in_range"))
+        self.assertEqual(env.proposed, ["hold_item", "scan_area"])
+
+    def test_aims_are_bounded(self):
+        env = AimEnv(known=[(x, 63, 0) for x in range(3, 9)])
+        self.assertEqual(fish(env).reason, "water_not_targeted")
+        self.assertEqual(env.proposed, ["hold_item", "scan_area", "scan_area", "scan_area"])
 
 
 if __name__ == "__main__":

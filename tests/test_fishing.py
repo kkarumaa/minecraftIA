@@ -13,12 +13,14 @@ from minecraftia.fishing import (
     FISHING_ROD,
     FishRefused,
     Setup,
+    cast_cells,
     fish_once,
     read_bobber,
     read_rod_wear,
 )
 from minecraftia.screen_input import InputRefused
 from minecraftia.state import FocusLost
+from minecraftia.water_map import FluidMap
 
 
 def run(ports, wait=10):
@@ -133,6 +135,42 @@ class CastTests(unittest.TestCase):
                 self.assertEqual(len(ports.presses), 1)
                 self.assertTrue(report["line_in_water"])
 
+    def test_view_raised_after_the_cast_and_given_back(self):
+        ports = SimPorts(dipping(range(60, 80)))
+        run(ports)
+        self.assertEqual(ports.tilts, [-10.0, 10.0])
+        blocked = SimPorts()
+        blocked.tilt_ok = False
+        self.assertEqual(run(blocked)["reason"], "look_failed")
+        self.assertEqual(len(blocked.presses), 1)
+
+    def test_slow_checks_stop_without_striking(self):
+        """Santé ou visée relues pendant l'attente plus lentes que ``MAX_GAP`` : arrêt, pas de seconde impulsion."""
+        def slow(value):
+            def check(ports):
+                if ports.presses:  # la visée d'avant le lancer reste rapide
+                    ports.pause(0.5)
+                return value
+            return check
+
+        for name, options in (("health", {"health": slow(20)}),
+                              ("aim", {"aim": slow(((0.5, 64.0, 0.5), 0.0, 30.0))})):
+            with self.subTest(name):
+                ports = SimPorts(dipping(range(60, 80)), **options)
+                self.assertEqual(run(ports)["reason"], "frames_too_sparse")
+                self.assertEqual(len(ports.presses), 1)
+
+    def test_cast_cells_are_deterministic_and_in_range(self):
+        fluids = FluidMap()
+        for cell in ((5, 63, 0), (0, 63, 4), (2, 63, 0), (12, 63, 0), (0, 63, -6), (6, 70, 0)):
+            fluids.observe(cell, "minecraft:water", 1.0)
+        fluids.observe((-5, 63, 0), "minecraft:water", 1.0)
+        fluids.observe((-5, 64, 0), "minecraft:water", 1.0)  # (-5, 63, 0) n'est pas la surface
+        fluids.observe((4, 63, 3), "minecraft:lava", 1.0)
+        found = cast_cells(fluids, (0.5, 65.0, 0.5))
+        self.assertEqual(found, ((-5, 64, 0), (5, 63, 0), (0, 63, -6), (0, 63, 4)))
+        self.assertEqual(cast_cells(fluids, (0.5, 65.0, 0.5), lambda point: point[0] > 1), ((5, 63, 0),))
+
     def test_line_not_reeled(self):
         report = run(SimPorts(dipping(range(60, 80)), stuck=True))
         self.assertEqual((report["outcome"], report["reason"], report["line_in_water"]),
@@ -185,7 +223,8 @@ class ScreenRunTests(unittest.TestCase):
         control = self.control()
         with self.assertRaises(Stopped):
             self.run_fish(control, SimPorts(raise_at=3.0, error=Stopped("F8")))
-        self.assertEqual((control.last_fish["reason"], control.last_fish["line_in_water"]), ("stopped", True))
+        # Attendu changé (correction demandée) : après une interruption, la ligne est inconnue jusqu'à sa relecture.
+        self.assertEqual((control.last_fish["reason"], control.last_fish["line_in_water"]), ("stopped", None))
 
 
 if __name__ == "__main__":

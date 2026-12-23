@@ -372,6 +372,8 @@ INTERNAL_EVIDENCE["fish_once"] = (
     "bouchon déjà visible.",
     "Une impulsion de key.use, touche lue sur le bouchon, une seconde impulsion, bouchon disparu. Le gain se relit "
     "en inventaire ; motif et ligne restée à l'eau dans le compte rendu du backend.")
+RECOIL_RECONCILE |= {"fish_once"}  # coup reçu pendant l'attente : réconciliation avec recul toléré
+FISH_SUCCESS = frozenset({"struck", "no_bite"})  # mêmes issues que ``fishing.FISH_SUCCESS`` (sans cycle d'import)
 SURVIVAL_REPORTS = (("eat", "eat"), ("attack_entity", "attack"), ("fight_entity", "fight"))
 STATION_MENU = {"chest": "chest", "crafting_table": "crafting", "furnace": "furnace"}
 INTERNAL_MENU = {"craft": "crafting", "smelt": "furnace", "collect": "furnace", "smelt_status": "furnace"}
@@ -657,6 +659,21 @@ def with_fire(result, backend):
     if result.get("status") == "confirmed" and found.get("status") not in FIRE_SUCCESS:
         result = {**result, "status": "failed", "code": "action_failed",
                   "reason": f"{found.get('status')} : {found.get('reason')} (joueur non prouvé éteint)."}
+    return result
+
+
+def with_fish(result, backend):
+    """Ajoute le champ additif ``fish`` (compte rendu de ``fish_once``). Une issue connue autre que la touche ferrée ou
+    le retrait sans prise devient ``failed``, code ``action_failed`` : jamais une réussite."""
+    report = getattr(backend, "fish_report", None)
+    found = report() if callable(report) else None
+    if not found:
+        return result
+    result = {**result, "fish": dict(found)}
+    if result.get("status") == "confirmed" and found.get("outcome") not in FISH_SUCCESS:
+        wet = {True: "oui", False: "non"}.get(found.get("line_in_water"), "inconnu")
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('reason')} (ligne à l'eau : {wet})."}
     return result
 
 
@@ -1236,10 +1253,9 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         if new.screen != "jeu":
             raise Uncertain("La vue de jeu n'est plus prouvée après le choix de la case.")
     elif action.label == "fish_once":
-        # Ni déplacement ni rotation ; la touche et la ligne ramenée sont jugées par le backend (``effect_proven``).
-        verify_motion(config, old, new, action)
-        if new.screen != "jeu":
-            raise Uncertain("La vue de jeu n'est plus prouvée après le lancer.")
+        # Aucun déplacement ; le regard peut rester relevé après un arrêt. L'issue est jugée par ``effect_proven``.
+        if new.screen != "jeu" or new.position is None or math.dist(old.position, new.position) > POSITION_ERROR:
+            raise Uncertain("La vue de jeu ou la position a changé pendant le lancer.")
     elif action.label == "eat":
         # Le repas ne déplace pas le joueur : vue de jeu, position et caméra stables ; l'effet est jugé par le backend
         # (``effect_proven``). Un recul (coup reçu) rend la preuve incertaine (sauf réconciliation après dégât).
@@ -1707,6 +1723,8 @@ class Engine:
                 result = with_boat(result, self.backend)
             if ran and ran[0].label in FIRE_ACTIONS:
                 result = with_fire(result, self.backend)
+            if ran and ran[0].label == "fish_once":
+                result = with_fish(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1799,6 +1817,8 @@ class Engine:
             result = with_boat(result, self.backend)
         if action.label in FIRE_ACTIONS:
             result = with_fire(result, self.backend)
+        if action.label == "fish_once":
+            result = with_fish(result, self.backend)
         self._restore_held()
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)

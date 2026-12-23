@@ -48,7 +48,7 @@ from runtime.minecraft_control import STOP_FILE, ControlError, Windows
 from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run_boat
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
-from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_request, run_fish
+from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
@@ -2030,8 +2030,7 @@ class ScreenControl:
             self._eat_proven(action, after)
             return
         if action.label == "fish_once":
-            if not self.last_fish:  # lancer jamais mené par cette session
-                raise Uncertain("Aucun compte rendu du lancer : relire, aucun renvoi.")
+            fish_proven(self)
             return
         if action.label == "attack_entity":
             self._attack_proven(action)
@@ -2763,6 +2762,10 @@ class ScreenControl:
     # -- survie : manger, frapper une entité (docs/monde-survie.md S7, S8, lot B) ------------------------------------
     # Capacités internes. Primitives du cassage réutilisées sans changement (lecture récente ``_break_read``, maintien
     # surveillé ``hold_during``, suiveur de F3) ; chaque entrée est suivie d'une lecture complète distincte.
+
+    def fish_report(self):
+        """Champ additif ``fish`` : compte rendu du dernier lancer, ou ``None``."""
+        return self.last_fish or None
 
     def eat_report(self):
         """Compte rendu additif ``eat`` du dernier repas, ou ``None``."""
