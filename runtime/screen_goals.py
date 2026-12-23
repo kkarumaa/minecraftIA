@@ -15,6 +15,7 @@ from runtime.screen_batch import Batch
 from runtime.screen_inventory import read_player
 
 from minecraftia.boat import boat_kind
+from minecraftia.boat_chest import item_may_hold
 from minecraftia.crafting_actions import player_slots
 from minecraftia.engine import WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
 from minecraftia.fishing import cast_cells
@@ -293,7 +294,8 @@ class ScreenGoalEnv:
         items = [slot.item.value for slot in getattr(hotbar, "slots", ()) if slot.item.ok]
         known = self.known_inventory()
         items += [cell[0] for cell in getattr(known, "slots", ()) if cell]
-        return next((item for item in items if boat_kind(item) is not None), None)
+        # Sans coffre d'abord : un trajet laisse sur place un bateau dont le coffre n'est pas prouvé vide (C4).
+        return min((item for item in items if boat_kind(item) is not None), key=item_may_hold, default=None)
 
     # -- pêche (docs/eau-et-bateaux.md, C3) ------------------------------------------------------------------
 
