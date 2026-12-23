@@ -326,6 +326,15 @@ def load_fighting(path):
     return None if data is None else parse_fighting(data)
 
 
+def load_water(path):
+    """Lit uniquement la clé facultative ``water`` (réglages de l'eau, docs/eau-et-bateaux.md BUT-06) :
+    ``WaterSettings`` (valeurs par défaut si le fichier ou la clé manque). Rien n'entre dans ``Config``."""
+    from .water_config import DEFAULT_WATER, parse_water
+
+    data = _read_config_data(path)
+    return DEFAULT_WATER if data is None else parse_water(data)
+
+
 def _block_list(data, key):
     """Liste facultative de blocs ``[x, y, z]`` d'une clé de configuration (absente : vide)."""
     supplied = data.get(key, [])
@@ -415,6 +424,11 @@ class Config:
 
         parse_survival(data)
         parse_fighting(data)
+        # Et ``water`` (docs/eau-et-bateaux.md BUT-06) : validée ici, lue à part par ``load_water`` (import tardif :
+        # ``water_config`` importe ce module).
+        from .water_config import parse_water
+
+        parse_water(data)
         # Et ``start_anywhere`` (DP7) : validée ici, portée hors des champs (``asdict(config)`` inchangé, dette E8.1).
         anywhere = parse_start_anywhere(data)
         config = cls(zone, dimension, bed, chests, window, parse_require_day(data), crafting_tables, furnaces)

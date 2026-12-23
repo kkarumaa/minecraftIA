@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A1 : carte de l'eau, berges et réglage
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `73819e9`.
+- **Objectif de la session** — Conception de la livraison A et module pur de carte des fluides et des berges.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md), `water_map.py`, `water_config.py`, clé facultative `water` (`state.py`), tests `test_water_map.py` et `test_water_config.py`. Aucun trajet modifié, aucune entrée nouvelle.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun essai en jeu.
+- **Décisions** — Une berge de retour n'est admise que sans aucun doute ; une déduction du rayon n'efface jamais un fluide lu.
+- **Non terminé / blocages** — A2 à A7. L'affichage de `minecraft:empty` et la ligne de fluide sous les étiquettes de l'herbe restent à mesurer en jeu.
+- **Passation** — A2 : alimenter la carte depuis `_scan_fluid`, sans changer `fluid_hits`.
+
 ## 2026-12-20 — Moins de déplacements autour des arbres à branches
 
 - **Agent / modèle** — Claude Code (Opus 5.5), sur `main` (`ac71d2a`), accord du joueur (« Réduire les déplacements »).
