@@ -274,10 +274,8 @@ class ScreenGoalEnv:
         if result.get("status") != "uncertain" and getattr(self.engine, "pending", None) is not None:
             result = self.engine.reconcile()  # effet mis de côté pendant une fuite (B2) : relu à son tour
         return Outcome(result.get("status", "uncertain"), str(result.get("reason", "")), str(result.get("code", "")),
-<<<<<<< 653dc0d9d499634ad53f5b5f61ec180ee8307db3
-                       {key: result[key] for key in ("swim", "boat", "bucket") if isinstance(result.get(key), dict)})
-=======
-                       {key: result[key] for key in ("swim", "boat", "fire") if isinstance(result.get(key), dict)})
+                       {key: result[key] for key in ("swim", "boat", "fire", "bucket")
+                        if isinstance(result.get(key), dict)})
 
     # -- lave et eaux difficiles (docs/eau-et-bateaux.md, B3) -----------------------------------------------------
 
@@ -330,7 +328,6 @@ class ScreenGoalEnv:
     def rapids_offered(self, name):
         """Capacité d'eau difficile (B1) offerte par le moteur."""
         return self.engine.permits(name, internal=True)
->>>>>>> 8c9f401c44e446d3c3f799a9a352793d449e0de1
 
     # -- bateau (docs/eau-et-bateaux.md, A6) ------------------------------------------------------------------
 
@@ -422,13 +419,10 @@ class ScreenGoalEnv:
             data["swim"] = result["swim"]
         if isinstance(result.get("boat"), dict):  # compte rendu du bateau, ``in_boat`` compris
             data["boat"] = result["boat"]
-<<<<<<< 653dc0d9d499634ad53f5b5f61ec180ee8307db3
         if isinstance(result.get("bucket"), dict):
             data["bucket"] = result["bucket"]
-=======
         if isinstance(result.get("fire"), dict):  # compte rendu de la réaction au feu
             data["fire"] = result["fire"]
->>>>>>> 8c9f401c44e446d3c3f799a9a352793d449e0de1
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 

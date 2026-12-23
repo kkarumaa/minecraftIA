@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 653dc0d9d499634ad53f5b5f61ec180ee8307db3
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 
 - **Livré** : but `fish {quantity, item?, seconds?}`, capacité interne `fish_once` (`fishing.py`, `fish_run.py`, `runtime/screen_fishing.py`), raccordements. Détail : [eau et bateaux, C3](../eau-et-bateaux.md#c3--pêche).
@@ -59,7 +58,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Non terminé / blocages** — Toutes les constantes sont à qualifier. Usage du seau dans les trajets : C2.
 - **Défaut relevé** — `sub_missions.goal_performer` ne transmet pas le champ `boat` au but (A6) : corrigé par B3, pas ici.
 - **Passation** — À mesurer d'abord en jeu : l'identifiant affiché pour une source et une eau qui coule, le délai de renouvellement, la portée réelle d'une lave versée.
-=======
+
 ## 2026-12-23 — Lave et eaux difficiles, tâche B3 : raccordement aux trajets, passage de blocs
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `4d46979`.
@@ -72,7 +71,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — À bord, `fire_first` ne retient jamais `sail_segment` ni `leave_boat` ; `escape_fire` y est refusée ; `recover_boat` attend la réaction. L'eau sous la coque n'éteint rien. Le passage de blocs est la seule exception à la marge, et seulement sans détour connu.
 - **Non terminé / blocages** — Aucun regard n'est dirigé vers les cases qu'un passage exige lues. Aucun trajet sous la glace.
 - **Passation** — À mesurer d'abord en jeu : débord d'un joueur accroupi au bord, visée de la face d'appui depuis ce bord, distance d'arrêt sur la glace.
->>>>>>> 8c9f401c44e446d3c3f799a9a352793d449e0de1
 
 ## 2026-12-23 — Eau et bateaux, tâche A6 : navigation, reprise du bateau, choix nage ou bateau
 

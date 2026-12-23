@@ -225,8 +225,12 @@ class Crossing:
             raise Uncertain(f"{error} Passage sur la lave refusé : {found}.") from error
         block, options = self.request
         options = {key: value for key, value in options.items() if key != "search"}
+        item, count, refusal = found
+
+        def allows(cell):  # la case que le but demande (lave à puiser, pose) n'est jamais couverte par un passage
+            return "goal_cell" if cell == tuple(block) else refusal(cell)
         try:
-            name, to = plan_bridge(env.terrain, env.fluids, position, block, Bridge(*found), **options)
+            name, to = plan_bridge(env.terrain, env.fluids, position, block, Bridge(item, count, allows), **options)
         except Uncertain as other:
             raise Uncertain(f"{error} Passage sur la lave refusé : no_proven_passage.") from other
         if name != "lava_passage":

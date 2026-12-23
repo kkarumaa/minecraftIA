@@ -4,6 +4,7 @@ réaction d'urgence à pied et à bord. Monde et durées de ``travel_sim`` ; auc
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -15,7 +16,7 @@ from minecraftia.lava_bridge import GAP, Bridge, column_kind, edge_refusal, item
 from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.sail import lane_refusal
 from minecraftia.swim import line_refusal
-from minecraftia.travel import walker_view
+from minecraftia.travel import plan_bridge, walker_view
 from minecraftia.travel_run import MAX_ESCAPES
 from minecraftia.water_map import EMPTY_FLUID, LAVA
 from test_move_to_goal import CONFIG
@@ -197,6 +198,19 @@ class PassageTests(unittest.TestCase):
         env.passage_blocks = lambda: (COBBLE, 16, lambda cell: "target_not_permitted")
         self.assertEqual(goal(env).run().reason, "hazard")
         self.assertNotIn("place_block", env.names())
+
+    def test_the_cell_asked_by_the_goal_is_never_covered(self):
+        """Lave à puiser (but ``bucket``) : le passage ne pose jamais de bloc sur la case demandée."""
+        seen = []
+
+        def spy(terrain, fluids, position, block, bridge, **options):
+            seen.append((bridge.allows(tuple(block)), bridge.allows((105, 64, 100))))
+            return plan_bridge(terrain, fluids, position, block, bridge, **options)
+
+        with mock.patch("minecraftia.travel_run.plan_bridge", spy):
+            found = goal(LavaEnv(self.LAVA)).run()
+        self.assertEqual(found.status, "succeeded", found.evidence)
+        self.assertEqual(set(seen), {("goal_cell", None)})
 
     def test_too_little_time_left_starts_no_passage(self):
         env = LavaEnv(self.LAVA)
