@@ -195,6 +195,30 @@ class BlockedTests(MoveCase):
                 self.ends(move(env), "blocked", reason)
                 self.assertEqual(env.names()[-3:], ["leave_water", "stay_afloat", "leave_water"])
 
+    def test_ashore_on_unproven_ground_is_settled_and_on_dangerous_ground_ends(self):
+        """A8 : sorti sur une colonne voisine. Sol non prouvé : la mise au sec continue ; danger, déjà au sec : rien ne
+        suit."""
+        env = RiverEnv(RIVER)
+        env.script = {"leave_water": [failed("stopped", "bank_unproven", in_water=None)]}
+        self.ends(move(env), "blocked", "observation_unavailable")
+        self.assertEqual(env.names().count("leave_water"), 2)
+        for reason in ("lava_near", "bank_hazard"):
+            with self.subTest(reason):
+                env = RiverEnv(RIVER)
+                env.script = {"leave_water": [failed("stopped", reason, in_water=False)]}
+                found = move(env)  # ``in_water`` final non jugé : ce simulateur n'a pas déplacé le joueur
+                self.assertEqual((found.status, found.reason), ("blocked", "hazard"), found.evidence)
+                self.assertEqual((env.names()[-1], env.names().count("leave_water")), ("leave_water", 1))
+
+    def test_an_exit_on_another_bank_bars_the_one_that_was_aimed_at(self):
+        env = RiverEnv(RIVER)
+        env.script = {"leave_water": [Outcome("confirmed", data={
+            "swim": report("landed", "landed", False, bank=[109, 65, 101])})]}
+        run = MoveRun(parse_move_goal({"kind": "move_to", "at": list(AT)}, CONFIG), env)
+        while "leave_water" not in env.names():
+            self.assertIsNone(run.step())
+        self.assertEqual((run.trip.barred, run.trip.failures), ({(109, 65, 100)}, 1))
+
     def test_hazard_when_only_lava_closes_the_way(self):
         env = RiverEnv(RIVER, lava=True)
         self.ends(move(env), "blocked", "hazard")

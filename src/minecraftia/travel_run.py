@@ -41,7 +41,9 @@ EMERGENCY = ("stopped", "focus_lost")
 SAFETY_REASONS = {"low_air": "low_air", "air_unknown": "low_air", "head_under": "low_air", "not_surfaced": "low_air",
                   "low_health": "low_health", "health_unknown": "low_health", "damage": "hazard",
                   "out_of_zone": "no_route", "unreadable": "observation_unavailable",
-                  "stale": "observation_unavailable"}
+                  "stale": "observation_unavailable",
+                  # Sorti de l'eau ailleurs que sur la berge visée : sol dangereux, ou jamais prouvé sec.
+                  "lava_near": "hazard", "bank_hazard": "hazard", "bank_unproven": "observation_unavailable"}
 
 
 def _stop(status, reason, **evidence):

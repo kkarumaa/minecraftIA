@@ -181,6 +181,11 @@ INTERNAL_RULES = {
         "targets": {"type": "array", "items": {"type": "array"}, "maxItems": MAX_AFLOAT_CELLS}}),
     # Plongée (A3) : aller et remontée dans ``water.max_dive_seconds``. ``to`` : case d'eau ``[x, y, z]``.
     "dive_to": ("Plonger jusqu'à une case d'eau vue, puis ressortir la tête, dans la durée admise.", {"to": BLOCK}),
+    # Bateau (A5) : ``at`` : case d'eau de surface ``[x, y, z]`` ; ``seconds`` : comme ``leave_water``.
+    "place_boat": ("Poser le bateau tenu au centre d'une case d'eau vue.", {"at": BLOCK}),
+    "board_boat": ("Monter dans le bateau posé par la session.", {}),
+    "leave_boat": ("Descendre du bateau vers une berge connue.", {
+        "seconds": {**integer(1, MAX_AFLOAT_SECONDS), "optional": True}}),
     # Survie (docs/monde-survie.md S7, S8) : manger l'aliment tenu ; frapper une fois l'entité visée autorisée par la
     # permission ``fighting`` de la session. Internes : hors catalogue tant qu'elles ne sont pas qualifiées.
     "eat": ("Manger l'aliment tenu en main principale (maintien borné de « utiliser »).", {
@@ -199,7 +204,11 @@ INTERNAL_RULES = {
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
                       "attack_entity", "fight_entity", "pillar_up", "pillar_down", "swim_segment", "enter_water",
-                      "leave_water", "stay_afloat", "look_afloat", "dive_to")
+                      "leave_water", "stay_afloat", "look_afloat", "dive_to", "place_boat", "board_boat",
+                      "leave_boat")
+# Bateau (A5) : mêmes règles d'issue que la nage, champ ``boat``. Un joueur assis dérive avec son bateau.
+BOAT_ACTIONS = frozenset({"place_boat", "board_boat", "leave_boat"})
+BOAT_SUCCESS = frozenset({"placed", "boarded", "landed"})
 # Nage (A2) : un nageur monte, descend et dérive ; son immobilité n'est jamais exigée. ``enter_water`` part de la terre
 # ferme. Issues réussies ; toute autre issue connue est rendue ``failed`` avec le champ ``swim``. ``SWIM_SPAN`` : blocs
 # horizontaux au plus entre deux lectures d'une demande (à qualifier).
@@ -263,6 +272,17 @@ INTERNAL_EVIDENCE = {
                 "et découverte, aller et remontée estimés dans water.max_dive_seconds.",
                 "Lecture dans la case visée, puis lecture distincte tête hors de l'eau, dans la durée. Durée, air à 10 "
                 "ou moins ou inconnu, dégât, avance insuffisante : remontée, rendue failed avec son motif."),
+    "place_boat": ("Vue de jeu, joueur immobile, bateau tenu lu ; case et ses huit voisines : eau de surface vue ; à "
+                   "portée, relue par F3 ; aucune entité visée.",
+                   "Une impulsion de key.use, puis lecture distincte : bateau visé et quantité tenue réduite de un "
+                   "(champ « boat »). Aucun des deux : failed. Un seul : incertain, rien de retenu, aucun renvoi."),
+    "board_boat": ("Vue de jeu, joueur immobile à terre, bateau posé et prouvé par la session, visé et à portée.",
+                   "Une impulsion de key.use, puis deux lectures concordantes espacées : déplacé depuis la lecture de "
+                   "référence, près du point visé, à la hauteur assise. Resté à sa place : failed."),
+    "leave_boat": ("Vue de jeu, joueur assis dans le bateau de la session, berge connue au ras de l'eau où la descente "
+                   "mène, S'accroupir maintenu et non basculé.",
+                   "Lectures distinctes après le relâchement de key.sneak : posé à la hauteur de la berge, au besoin "
+                   "après leave_water. Encore assis ou debout sur le bateau : failed."),
     "select_hotbar": ("Vue de jeu prouvée (aucun menu : la touche numérique y transférerait la pile survolée), lecture "
                       "récente, case choisie lue, raccourci key.hotbar.N résolu dans le profil.",
                       "Lecture distincte postérieure : repère de sélection sur la case demandée (case déjà choisie : "
@@ -566,6 +586,21 @@ def with_swim(result, backend):
     return result
 
 
+def with_boat(result, backend):
+    """Ajoute le champ additif ``boat`` ; une issue connue qui n'est pas celle demandée devient ``failed``, comme
+    ``with_swim``."""
+    report = getattr(backend, "boat_report", None)
+    found = report() if callable(report) else None
+    if found is None:
+        return result
+    result = {**result, "boat": found}
+    if result.get("status") == "confirmed" and found.get("status") not in BOAT_SUCCESS:
+        aboard = {True: "oui", False: "non"}.get(found.get("in_boat"), "inconnu")
+        result = {**result, "status": "failed", "code": "action_failed",
+                  "reason": f"{found.get('status')} : {found.get('reason')} (à bord : {aboard})."}
+    return result
+
+
 def with_break(result, found):
     """Ajoute le champ additif ``break`` à une réponse de ``break_block``. Un bloc **intact prouvé**
     (``not_broken``) est un échec : statut ``failed`` (additif v1, 2026-12-18), code ``action_failed``, rendu d'abord à
@@ -676,6 +711,15 @@ def plan_dive_to(config, reading, to):
     if not config.zone.contains(end, WALK_ZONE_MARGIN):
         raise Uncertain("La case à atteindre en plongée sort de la zone autorisée (avec marge).")
     return replace(planned, target=end)
+
+
+def plan_boat(config, reading, name, at=None, seconds=None):
+    """Préconditions du bateau visibles du moteur ; ``target`` : case d'eau de la pose. Le reste relève du backend."""
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None or reading.pitch is None:
+        raise Uncertain("Le bateau exige la vue de jeu avec position et angles lus.")
+    if at is not None and not config.zone.contains(block_center(at), WALK_ZONE_MARGIN):
+        raise Uncertain("La case d'eau du bateau sort de la zone autorisée (avec marge).")
+    return Action(name, target=None if at is None else tuple(at), quantity=seconds, seconds=0.0)
 
 
 def plan_pillar(config, reading, name, item=None):
@@ -836,7 +880,7 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     ``breaking`` : ``BreakPermissions`` de la session et ``block_tags`` : ``(bloc, tag) -> bool | None``, pour
     ``break_block`` ; ``breaking`` rend aussi visable (``target``) un bloc cassable à au plus ``reach`` de l'œil."""
     reading = state.reading
-    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} else reading)
+    check_state(config, afloat(reading) if name in SWIM_ACTIONS - {"enter_water"} or name == "leave_boat" else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
     if name == "dive_to":
@@ -847,6 +891,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_rapids(config, reading, name, args.get("to"))
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
+    if name in BOAT_ACTIONS:
+        return plan_boat(config, reading, name, args.get("at"), args.get("seconds"))
     if name == "walk_segment":
         return plan_walk_segment(config, reading, args["to"])
     if name == "step_segment":
@@ -1022,6 +1068,11 @@ def verify_observed(config, before, after, action, *, recoil=False, turned=False
         span = 0.0 if action.target is None else math.dist(old.position[::2], new.position[::2])
         if new.screen != "jeu" or span > SWIM_SPAN:  # sans cible (sortie, maintien) : la dérive n'a que la zone
             raise Uncertain("La vue de jeu ou la position lue ne correspond pas à la nage demandée.")
+        return
+    if action.label in BOAT_ACTIONS:  # de même : preuve du backend (``effect_proven``)
+        check_state(config, afloat(new))
+        if new.screen != "jeu" or math.dist(old.position[::2], new.position[::2]) > SWIM_SPAN:
+            raise Uncertain("La vue de jeu ou la position lue ne correspond pas à l'action du bateau.")
         return
     check_state(config, new)
     if action.label in RECOIL_ACTIONS or recoil and action.label in RECOIL_RECONCILE:
@@ -1211,7 +1262,7 @@ class Engine:
                     "name": name, "description": description, "preconditions": INTERNAL_EVIDENCE[name][0],
                     "evidence": INTERNAL_EVIDENCE[name][1],
                     "reconcile": ("Relire la position ; jamais de renvoi." if name in (
-                        "walk_segment", "step_segment", "pillar_up", "pillar_down", *SWIM_ACTIONS)
+                        "walk_segment", "step_segment", "pillar_up", "pillar_down", *SWIM_ACTIONS, *BOAT_ACTIONS)
                                   else "Relire la position ; le balayage ne modifie rien, jamais de renvoi."
                                   if name == "scan_area"
                                   else "Relire la case choisie ; jamais de renvoi." if name == "select_hotbar"
@@ -1504,6 +1555,8 @@ class Engine:
                 result = {**result, "inspect": found}  # champ additif : issue de la revérification (B7)
             if ran and ran[0].label in SWIM_ACTIONS:
                 result = with_swim(result, self.backend)
+            if ran and ran[0].label in BOAT_ACTIONS:
+                result = with_boat(result, self.backend)
             for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
                 survived = getattr(self.backend, f"{key}_report", None)
                 if ran and ran[0].label == label and survived is not None and (found := survived()) is not None:
@@ -1546,6 +1599,8 @@ class Engine:
             if isinstance(detail, str) and detail and refused["code"] == "precondition":
                 # Ajout v1 (2026-12-18) : motif précis du refus (``no_support``, ``out_of_reach``…), ``code`` inchangé.
                 refused["detail_code"] = detail
+            if ran[0].label in BOAT_ACTIONS:
+                return with_boat(refused, self.backend)
             return with_swim(refused, self.backend) if ran[0].label in SWIM_ACTIONS else refused
         result = {"status": outcome.status, "reason": str(outcome.error),
                   "code": "stopped" if isinstance(outcome.error, Stopped) else
@@ -1586,6 +1641,8 @@ class Engine:
             result = with_break(result, found)  # champ additif : résultat du cassage réconcilié par relecture
         if action.label in SWIM_ACTIONS:
             result = with_swim(result, self.backend)
+        if action.label in BOAT_ACTIONS:
+            result = with_boat(result, self.backend)
         for label, key in SURVIVAL_REPORTS:  # comptes rendus additifs (survie)
             survived = getattr(self.backend, f"{key}_report", None)
             if action.label == label and survived is not None and (found := survived()) is not None:
