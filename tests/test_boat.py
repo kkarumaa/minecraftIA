@@ -168,6 +168,9 @@ class LeaveTests(unittest.TestCase):
         for positions in ([self.SEAT] * 8, drifting):
             self.assertEqual(self.watch(positions), (None, SEATED))
 
+    def test_a_player_sinking_through_the_seat_height_is_not_seated(self):
+        self.assertEqual(self.watch([(101.7, 64.2 - 0.02 * i, 101.6) for i in range(8)]), (None, None))
+
     def test_a_player_passing_by_or_at_another_height_has_not_landed(self):
         self.assertIsNone(self.watch([(100.9 - 0.1 * i, 65.0, 100.5) for i in range(8)])[0])
         self.assertIsNone(self.watch([(100.43, 65.5, 100.5)] * 8)[0])

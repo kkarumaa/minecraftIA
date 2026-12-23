@@ -5,12 +5,14 @@ décisions sont dans ``minecraftia.boat``.
   reste en attente ; la réconciliation reprend la même preuve par des lectures seules, jamais l'appui.
 - ``key.sneak`` : maintien surveillé, relâché dès que le joueur a quitté sa place. L'issue se juge ensuite, touches
   relâchées. Tombé à l'eau, le joueur en sort par ``leave_water`` (``ScreenSwimmer``, inchangé).
-- Arrêt d'urgence, focus perdu, exception : tout est relâché, **aucune** entrée ne suit.
+- Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit. Une autre erreur aussi,
+  sauf après ``key.sneak`` : la remontée bornée reste due au joueur qui n'est prouvé ni assis ni posé (EAU-07).
 """
 
 import math
 from dataclasses import replace
 
+from runtime.screen_dive import RISE_AFTER, ScreenDiver
 from runtime.screen_swim import ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker
 
@@ -18,6 +20,7 @@ from minecraftia.block_place import angles_to, held_from_hotbar, interactive_sup
 from minecraftia.boat import (
     ABSENT,
     DEFAULT_BOAT_LIMITS,
+    IN_WATER,
     LANDED,
     ON_BOAT,
     PLACED,
@@ -49,6 +52,28 @@ from minecraftia.water_map import WATER, fluid_kind
 BOAT_CAPABILITIES = ("place_boat", "board_boat", "leave_boat")
 STATION_TYPES = frozenset({"chest", "bed", "crafting_table", "furnace"})  # types que F3 rend pour un bloc visé
 OPEN = frozenset({"interrupted", "uncertain"})  # issues que seule une relecture peut clore
+# Interruptions du débarquement suivies d'une remontée : ni le joueur, ni la fenêtre, ni les entrées n'en sont la cause ;
+# ou bien ``key.sneak``, à peine relâchée, se lit encore tenue.
+RISE_CAUSES = RISE_AFTER | {"modifiers_held"}
+
+
+class BoatRiser(ScreenDiver):
+    """Remontée seule, par ``ScreenDiver._surface`` (essais bornés et gardés si la touche de descente se lit encore
+    tenue). ``sighted`` : positions lues pendant le saut."""
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.sighted = []
+
+    def _read(self):
+        reading = super()._read()
+        if reading.usable:
+            self.sighted.append(reading.position)
+        return reading
+
+    def rise(self, level):
+        self.level, self.safety = level, self._watch()
+        return self._surface()
 
 
 class ScreenBoater:
@@ -66,14 +91,15 @@ class ScreenBoater:
         self.status, self.reason, self.cut, self.swim = "refused", "", None, None
         self.pressed = self.passive = False  # touche d'effet pressée ; relecture seule (réconciliation)
         self.in_boat = boat is not None and boat.aboard
-        self.in_water = self.shore = self.proof = self.counts = None
+        self.in_water = self.head_out = self.shore = self.proof = self.rise = self.counts = None
+        self.risen = False  # remontée déjà tentée : une seule par demande
         self.since, self.readings = -math.inf, 0
 
     def report(self):
         """Compte rendu additif ``boat``. ``in_boat`` et ``in_water`` : ``None`` si on ne le sait pas. ``session`` :
         bateau posé et prouvé que la session retient ; ``leave_water`` : compte rendu de la sortie de l'eau."""
         return {"status": self.status, "reason": self.reason, "pressed": self.pressed, "in_boat": self.in_boat,
-                "in_water": self.in_water, "readings": self.readings, "count": self.counts,
+                "in_water": self.in_water, "head_out": self.head_out, "readings": self.readings, "count": self.counts,
                 "bank": None if self.shore is None else list(self.shore.feet), "leave_water": self.swim,
                 "session": None if self.boat is None else self.boat.public()}
 
@@ -209,7 +235,10 @@ class ScreenBoater:
     # -- débarquement ------------------------------------------------------------------------------------------------
 
     def leave(self, seconds=None):
-        """Descend vers une berge connue au ras de l'eau. ``seconds`` : temps accordé à ``leave_water`` si besoin."""
+        """Descend vers une berge connue au ras de l'eau. ``seconds`` : temps accordé à toute la demande ; ce qu'il en
+        reste va à ``leave_water`` si le joueur tombe à l'eau. Après l'appui, un arrêt qui ne le prouve ni assis ni posé
+        est suivi d'une remontée bornée, sauf arrêt d'urgence, focus perdu ou envoi en échec."""
+        ends = None if seconds is None else self.clock() + seconds
         boat = self.boat
         if boat is None or not boat.aboard:
             raise BoatRefused("not_aboard", "le joueur n'est pas dans le bateau de la session.")
@@ -233,9 +262,36 @@ class ScreenBoater:
         seat = self._seated(boat)
         if dock((shore,), seat, level, self.limits) is None:
             raise BoatRefused("drift", "le bateau s'est éloigné de la berge pendant le regard.")
-        self.proof = lambda: self._prove_leave(boat, seat, level, shores, seconds)
-        self._sneak(code, seat)
-        self.proof()
+
+        def wet(column):
+            return swimmable(self.terrain, self.fluids, column, level)
+
+        def watching():
+            return LeaveWatch(seat, level, boat.kind, shores, wet, self.since, self.limits)
+
+        self.proof = lambda: self._prove_leave(boat, seat, shores, watching(), ends)
+        self.rise = lambda: self._rise(boat, seat, level, watching().where)
+        try:
+            self._sneak(code, seat)
+            self.proof()
+        except Exception as error:
+            cause = error.code if isinstance(error, InputRefused) else "error"
+            if self.pressed and self.cut is None and not self.risen and cause in RISE_CAUSES:
+                self.rise()  # interrompue à son tour, son propre motif l'emporte
+            raise
+
+    def _rise(self, boat, seat, level, where):
+        """Remontée bornée (EAU-07) d'un joueur qui n'est prouvé ni assis, ni posé, ni debout sur le bateau. Le saut
+        fausse la hauteur : ces lectures ne prouvent jamais qu'il est assis ou posé, seulement qu'il est dans l'eau."""
+        self.risen = True
+        riser = self._swimmer(BoatRiser)
+        try:
+            riser.rise(level)
+        finally:
+            self.cut, self.head_out = self.cut or riser.cut, riser.head_out
+            if any(where(position) == IN_WATER for position in riser.sighted):
+                self.in_boat, self.in_water = False, True
+                self.boat = replace(boat, aboard=False, near=flat(seat))
 
     def _seated(self, boat):
         """Position lue du joueur, à la hauteur assise au-dessus d'une eau vue."""
@@ -287,25 +343,25 @@ class ScreenBoater:
         self._emit(lambda: self.inputs.hold_during((code,), step, max_seconds=limits.leave_hold + 1.0,
                                                    label="leave_boat"))
 
-    def _prove_leave(self, boat, seat, level, shores, seconds):
+    def _prove_leave(self, boat, seat, shores, watch, ends):
+        """``ends`` : heure de fin du temps accordé, ou ``None``. Debout sur le bateau n'est pas une fin : le joueur peut
+        en tomber, les lectures continuent jusqu'au bout du délai."""
         limits = self.limits
-
-        def wet(column):
-            return swimmable(self.terrain, self.fluids, column, level)
-
-        watch = LeaveWatch(seat, level, boat.kind, shores, wet, self.since, limits)
         state, last, until = None, None, self.clock() + limits.leave_seconds
-        self.in_boat = None
-        while state is None and self.clock() < until:
+        self.in_boat = self.in_water = self.head_out = None
+        while state not in (LANDED, IN_WATER) and self.clock() < until:
             self._wait(limits.poll)
             last = self._read()
             state = watch.step(last)
-        state = state or watch.last()
+        if state is None and watch.run and self.clock() - watch.run[-1][0] <= limits.blind_max:
+            state = watch.last()  # lectures perdues depuis : le joueur a pu tomber, rien n'est prouvé
         if state == SEATED:
             self.in_boat = True
             return self._done("stopped", "still_seated")
         if state is None:
-            return self._done("uncertain", "leave_unproven")
+            if not self.passive:
+                self.rise()
+            return self._done("stopped" if self.in_water else "uncertain", "leave_unproven")
         self.in_boat, self.in_water = False, False
         self.boat = replace(boat, aboard=False, near=flat(seat))
         if state == LANDED:
@@ -317,16 +373,21 @@ class ScreenBoater:
         self.in_water = True
         if self.passive:
             return self._done("stopped", "in_water")
-        return self._leave_water(last.position, seconds)
+        return self._leave_water(last.position, None if ends is None else max(0.0, ends - self.clock()))
+
+    def _swimmer(self, make):
+        return make(self.inputs, self.reader, self.profile, self.terrain, self.fluids, zone_ok=self.zone_ok,
+                    gain=self.gain, look_limits=self.look_limits, entries=self.entries, min_health=self.min_health,
+                    limits=self.swim_limits)
 
     def _leave_water(self, position, seconds):
-        swimmer = ScreenSwimmer(self.inputs, self.reader, self.profile, self.terrain, self.fluids,
-                                zone_ok=self.zone_ok, gain=self.gain, look_limits=self.look_limits,
-                                entries=self.entries, min_health=self.min_health, limits=self.swim_limits)
+        """Sans ``seconds``, ``leave_water`` mène tous ses essais, puis tient la tête hors de l'eau pendant
+        ``SwimLimits.afloat_seconds`` (20 s)."""
+        swimmer = self._swimmer(ScreenSwimmer)
         try:
             swimmer.leave(position, seconds)
         finally:
-            self.cut = self.cut or swimmer.cut
+            self.cut, self.head_out = self.cut or swimmer.cut, swimmer.head_out
             self.swim, self.in_water = swimmer.report(), swimmer.in_water
         self.shore = swimmer.shore
         if swimmer.status in ("landed", "uncertain"):

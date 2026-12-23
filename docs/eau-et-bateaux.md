@@ -160,25 +160,95 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`,
 
 **Embarquement.** F3 ne dit pas « à bord ». La preuve compare une lecture de référence, prise juste avant l’appui, à deux lectures postérieures espacées de 0,4 s : joueur déplacé d’au moins 0,5 bloc, à 1,25 bloc au plus du point visé, à la hauteur assise. Un joueur resté à terre donne `not_boarded` ; tout autre cas est incertain. Si le bateau n’est plus à sa place, quatre visées à un bloc le cherchent, puis `boat_not_found`.
 
-**Débarquement.** Le jeu dépose le joueur à environ 1,27 bloc, **dans le sens du regard**. Le regard est donc tourné vers la berge d’abord, et la descente est refusée si elle n’y mène pas (`bank_too_far`). `key.sneak` est relâchée dès que le joueur a quitté sa place, 0,8 s au plus. Les lectures suivantes distinguent : posé, dans l’eau (suivi de `leave_water`), debout sur le bateau (`on_boat`), encore assis (`still_seated`). Seul le premier cas réussit.
+**Débarquement.** Le jeu dépose le joueur à environ 1,27 bloc, **dans le sens du regard**. Le regard est donc tourné vers la berge d’abord, et la descente est refusée si elle n’y mène pas (`bank_too_far`). `key.sneak` est relâchée dès que le joueur a quitté sa place, 0,8 s au plus. Les lectures suivantes distinguent : posé, dans l’eau (suivi de `leave_water`), debout sur le bateau (`on_boat`), encore assis (`still_seated`). Seul un joueur posé est un succès. Debout sur le bateau, il peut en tomber : les lectures continuent jusqu’au bout des 2 s.
 
-**Interruption.** Arrêt d’urgence, focus perdu, exception : tout est relâché, rien ne suit. La réconciliation reprend la même preuve par des lectures seules ; un joueur retrouvé dans l’eau est signalé (`in_water`), sans entrée.
+**Remontée (EAU-07).** Après l’appui sur `key.sneak`, un joueur prouvé ni assis, ni posé, ni debout sur le bateau est remonté **une fois**, par la remontée bornée de la nage (4 s), que l’eau soit vue ou que son état reste inconnu. Il en va de même après une erreur imprévue, y compris pendant `leave_water`. Rien ne suit un arrêt d’urgence, un focus perdu ou un envoi en échec. L’issue n’est jamais un succès : `leave_unproven`, rendu `failed` si le joueur est lu dans l’eau, incertain sinon. Les lectures faites pendant le saut ne servent jamais à dire « assis » ou « posé ». La remontée finie, le saut est relâché : l’appelant doit enchaîner `leave_water` ou `stay_afloat`, ou réconcilier d’abord si l’issue est incertaine. Une chute survenue après la réponse n’est plus surveillée.
 
-**Compte rendu.** Le champ additif `boat` porte `status`, `reason`, `pressed`, `in_boat` et `in_water` (`null` : inconnu), `count`, `bank`, `leave_water` et `session` (bateau retenu).
+**Temps accordé à la sortie de l’eau.** `seconds` couvre toute la demande ; `leave_water` reçoit ce qu’il en reste. Sans `seconds`, `leave_water` n’a pas d’échéance pour ses essais (trois par berge, trois berges au plus), puis tient la tête hors de l’eau **20 s** (`SwimLimits.afloat_seconds`), le temps pour l’appelant de renouveler.
+
+**Interruption.** Arrêt d’urgence, focus perdu : tout est relâché, rien ne suit. Exception : tout est relâché, et seule la remontée ci-dessus peut suivre. La réconciliation reprend la même preuve par des lectures seules ; un joueur retrouvé dans l’eau est signalé (`in_water`), sans entrée.
+
+**Compte rendu.** Le champ additif `boat` porte `status`, `reason`, `pressed`, `in_boat`, `in_water` et `head_out` (`null` : inconnu), `count`, `bank`, `leave_water` et `session` (bateau retenu).
 
 ### Gardes et tests d’A5
 
-| Garde | Où | Test |
+Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/screen_boat.py`. Tests : **B** = `tests/test_boat.py`, **E** = `tests/test_screen_boat.py`. Chaque test cité est écrit pour échouer si sa garde disparaît ; aucun essai par retrait effectif des gardes n’a été exécuté.
+
+**Pose**
+
+| Garde | Fichier et fonction | Test |
 | --- | --- | --- |
-| Objets et entités | `boat.boat_kind`, `boat_entities` | `test_boat` : `ItemTests` |
-| Eau vue, place, portée, lave, joueur dans la place | `boat.place_refusal` | `test_boat` : `PlaceTests` ; `test_screen_boat` : `PlaceTests` |
-| Entité **et** quantité ; absence prouvée | `boat.place_effect` | `PlaceTests` des deux fichiers |
-| Changement, rayon, hauteur, espacement, lecture postérieure | `boat.SeatWatch` | `SeatTests` ; `BoardTests` |
-| Bateau de la session, dérive, autre entité | `ScreenBoater.board`, `_find` | `BoardTests` |
-| Encore assis, debout sur le bateau, dans l’eau, posé | `boat.LeaveWatch` | `test_boat` : `LeaveTests` ; `test_screen_boat` : `LeaveTests` |
-| La descente mène sur la berge ; regard borné par le cap | `boat.dock`, `ScreenBoater._turn` | `LeaveTests` ; `EngineTests` |
-| Touches relâchées, rien ne suit | `ScreenBoater.perform`, `_emit` | `InterruptionTests` |
-| Interne, échec connu, attente, réconciliation sans entrée | `engine.py`, `boat_proven` | `EngineTests` |
+| Objets voisins refusés ; entité propre à l’objet | `boat.py`, `boat_kind`, `boat_entities` | B `ItemTests.test_neighbours_are_not_boats`, `test_an_item_places_the_common_entity_or_its_own` |
+| Eau vue, dessus libre, lave, huit voisines, portée | `boat.py`, `place_refusal` | E `PlaceTests.test_refusals_press_nothing` (`unseen_water`, `not_surface`, `hazard_near`, `no_room`, `out_of_reach`) |
+| Joueur hors de la place du bateau | `boat.py`, `place_refusal` | B `PlaceTests.test_the_player_must_not_stand_where_the_boat_goes` |
+| Zone, objet tenu lu et inchangé, aucune entité visée, bloc non interactif, eau relue, joueur immobile, pas déjà à bord | `screen_boat.py`, `ScreenBoater.place`, `_sight` | E `PlaceTests.test_refusals_press_nothing` (un cas par motif) |
+| Entité **et** quantité | `boat.py`, `place_effect` | B `PlaceTests.test_only_the_boat_and_the_quantity_together_prove_a_placement`, `test_a_stack_loses_exactly_one` ; E `PlaceTests.test_a_single_proof_is_uncertain_and_nothing_is_remembered` |
+| Lecture postérieure à l’appui | `screen_boat.py`, `_prove_place` | E `GuardTests.test_a_reading_older_than_the_press_proves_no_placement` |
+| Un seul appui ; absence prouvée distincte du doute | `screen_boat.py`, `_prove_place` | E `PlaceTests.test_a_press_without_any_effect_is_a_known_failure_never_repeated` |
+
+**Embarquement**
+
+| Garde | Fichier et fonction | Test |
+| --- | --- | --- |
+| Deux lectures espacées | `boat.py`, `SeatWatch.step` | B `SeatTests.test_a_single_reading_or_readings_too_close_do_not` |
+| Hauteur assise | `boat.py`, `seat_height` | B `SeatTests.test_a_player_on_the_bank_is_not_aboard` |
+| Changement depuis la référence | `boat.py`, `SeatWatch.step` | B `SeatTests.test_a_player_already_at_that_place_and_height_proves_nothing` |
+| Rayon autour du point visé | `boat.py`, `SeatWatch.step` | B `SeatTests.test_the_seat_must_be_where_the_boat_was_aimed` |
+| Hauteur stable : nageur à côté | `boat.py`, `SeatWatch.step` | B `SeatTests.test_a_swimmer_next_to_the_boat_is_not_aboard` |
+| Lecture postérieure à l’appui ; lecture perdue | `boat.py`, `SeatWatch.step` | B `SeatTests.test_readings_before_the_end_of_the_press_or_lost_do_not_count` |
+| Lecture de référence présente et inchangée | `screen_boat.py`, `board` | E `GuardTests.test_the_reference_reading_must_be_there_and_unmoved` |
+| Bateau de la session, dimension, zone, portée, autre entité | `screen_boat.py`, `board`, `_find` | E `BoardTests.test_refusals_press_nothing` (un cas par motif) |
+| Bateau qui a dérivé cherché à un bloc | `screen_boat.py`, `_find` | E `BoardTests.test_a_boat_that_drifted_nearby_is_found_again` |
+| « Resté à sa place » exige de n’avoir jamais bougé | `boat.py`, `SeatWatch.unmoved` | E `BoardTests.test_a_player_pushed_elsewhere_is_uncertain` |
+
+**Débarquement**
+
+| Garde | Fichier et fonction | Test |
+| --- | --- | --- |
+| Assis, `S’accroupir` maintenu, berge connue, zone | `screen_boat.py`, `leave`, `_seated` | E `LeaveTests.test_refusals_never_press_sneak` (un cas par motif) |
+| La descente mène sur une berge au ras de l’eau | `boat.py`, `dock` | B `LeaveTests.test_the_way_out_must_lead_onto_a_bank_level_with_the_water` |
+| Berge revérifiée après le regard | `screen_boat.py`, `leave` | E `LeaveTests.test_a_boat_that_drifts_away_while_turning_is_refused` |
+| Demi-tour par le côté libre | `screen_boat.py`, `_turn` | E `EngineTests.test_place_board_and_leave_are_confirmed_by_the_engine` |
+| Encore assis, même en dérive | `boat.py`, `LeaveWatch.where` | B `LeaveTests.test_a_player_still_seated_is_never_out_even_when_the_boat_drifts` ; E `LeaveTests.test_a_player_still_seated_has_not_left` |
+| Hauteur assise stable : un joueur qui coule n’est pas assis | `boat.py`, `LeaveWatch.step` | B `LeaveTests.test_a_player_sinking_through_the_seat_height_is_not_seated` |
+| Posé : immobile, bonne colonne, bonne hauteur | `boat.py`, `LeaveWatch.where`, `step` | B `LeaveTests.test_a_player_passing_by_or_at_another_height_has_not_landed` |
+| Deux lectures espacées, après le relâchement | `boat.py`, `LeaveWatch.step`, `last` | B `LeaveTests.test_each_place_is_told_apart` |
+| Debout sur le bateau n’est pas un succès | `screen_boat.py`, `_prove_leave` | E `LeaveTests.test_a_player_standing_on_the_boat_is_neither_ashore_nor_in_the_water` |
+| Chute depuis le bateau suivie jusqu’au bout du délai | `screen_boat.py`, `_prove_leave` | E `RiseTests.test_a_player_who_falls_off_the_boat_is_taken_out_of_the_water` |
+| « Assis » ou « debout » : lectures récentes à la fin du délai | `screen_boat.py`, `_prove_leave` | E `RiseTests.test_a_fall_hidden_by_lost_readings_is_not_a_player_standing_on_the_boat` |
+| Dans l’eau : `leave_water` | `screen_boat.py`, `_leave_water` | E `LeaveTests.test_a_player_in_the_water_then_leaves_it` |
+| Temps accordé compté depuis le début de la demande | `screen_boat.py`, `leave`, `_prove_leave` | E `RiseTests.test_the_time_given_covers_the_whole_request` |
+
+**Remontée (EAU-07)**
+
+| Garde | Fichier et fonction | Test |
+| --- | --- | --- |
+| Issue non prouvée : remontée, jamais un succès | `screen_boat.py`, `_prove_leave`, `_rise` | E `RiseTests.test_a_player_in_the_water_whose_exit_is_unproven_is_brought_up` |
+| État inconnu : remontée bornée ; relecture sans entrée | `screen_boat.py`, `_rise`, `reconcile` | E `RiseTests.test_readings_lost_for_good_still_bring_a_bounded_rise` |
+| Le saut ne prouve ni « assis », ni « dans l’eau » pour un joueur assis | `screen_boat.py`, `_rise` | E `RiseTests.test_the_jump_never_proves_nor_denies_that_the_player_is_seated` |
+| Erreur imprévue : remontée | `screen_boat.py`, `leave` | E `RiseTests.test_an_unexpected_error_after_the_press_is_followed_by_a_rise` |
+| Une seule remontée par demande | `screen_boat.py`, `leave` | E `RiseTests.test_an_error_that_lasts_releases_everything_after_one_try` |
+| Touche encore lue tenue : essais bornés | `screen_boat.py`, `BoatRiser.rise` | E `RiseTests.test_sneak_still_read_as_held_only_delays_the_rise` |
+| Un refus après l’appui n’est jamais « sans entrée » | `screen_boat.py`, `perform` | E `RiseTests.test_a_sneak_key_that_never_lets_go_is_never_a_refusal_without_input` |
+| Urgence ou focus pendant la remontée : rien ne suit | `screen_boat.py`, `leave` | E `RiseTests.test_an_emergency_stop_or_a_lost_focus_during_the_rise_sends_nothing_more` |
+
+**Interruptions et moteur, pour chacune des trois capacités**
+
+| Garde | Fichier et fonction | Test |
+| --- | --- | --- |
+| Arrêt d’urgence : tout relâché, rien ne suit | `screen_boat.py`, `_wait`, `_emit` | E `InterruptionTests.test_an_emergency_stop` |
+| Focus perdu, vu par la garde ou par le lecteur | `screen_boat.py`, `_guarded` | E `InterruptionTests.test_a_lost_focus`, `test_a_focus_lost_seen_by_the_reader_or_an_unexpected_error` |
+| Exception | `screen_boat.py`, `perform` | E `InterruptionTests.test_a_focus_lost_seen_by_the_reader_or_an_unexpected_error` (pose, embarquement) ; `RiseTests` (débarquement) |
+| Raccourci inconnu : refus avant le regard | `screen_boat.py`, `_use_plan`, `leave` | E `GuardTests.test_an_unknown_binding_is_refused_before_the_gaze_moves` |
+| Hors catalogue | `engine.py`, `Engine.permits` | E `EngineTests.test_internal_only` |
+| Échec connu : `failed`, rien en attente | `engine.py`, `with_boat` | E `EngineTests.test_known_failures_leave_nothing_pending`, `test_an_unproven_exit_into_the_water_is_a_failure_with_the_head_out` |
+| Preuve partielle : en attente, aucun renvoi | `screen_boat.py`, `_follow` | E `EngineTests.test_a_partial_proof_stays_pending_and_is_never_pressed_again` |
+| Urgence, puis réconciliation sans entrée | `screen_boat.py`, `boat_proven`, `reconcile` | E `EngineTests.test_an_interrupted_press_is_settled_by_readings_alone`, `test_a_player_found_in_the_water_is_reported_without_any_input` |
+| Focus ou exception, puis réconciliation sans entrée | `screen_boat.py`, `boat_proven`, `reconcile` | E `EngineTests.test_a_lost_focus_or_an_error_is_settled_by_readings_alone` |
+| Lecture du moteur contraire à la preuve | `screen_boat.py`, `boat_proven` | E `EngineTests.test_a_reading_that_contradicts_the_proof_is_not_confirmed`, `test_a_landing_is_confirmed_only_by_a_still_player_at_the_bank_height` |
+| Pose prouvée jamais rouverte | `screen_boat.py`, `reopen_boat` | E `EngineTests.test_a_proven_placement_stays_proven_and_another_issue_is_read_again` |
+| Zone connue, dimension de l’eau, regard aligné | `screen_boat.py`, `run_boat` | E `EngineTests.test_the_context_of_the_session_is_checked_without_any_input` |
+| Champ de F3 non lu : jamais deviné | `screen_boat.py`, `boat_sight` | E `EngineTests.test_a_full_reading_is_never_completed_by_a_guess` |
 
 `tests/boat_sim.py` ajoute au simulateur d’eau un bateau qui flotte, garde son élan, dérive et a son propre cap.
 

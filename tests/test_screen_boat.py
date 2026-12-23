@@ -4,6 +4,7 @@
 import sys
 import unittest
 import unittest.mock
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from runtime.screen_boat import BOAT_CAPABILITIES, ScreenBoater
+from runtime.screen_boat import BOAT_CAPABILITIES, ScreenBoater, boat_sight, run_boat
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
 
 import screen_fixtures as fx
@@ -21,6 +22,7 @@ from minecraftia.boat import DEFAULT_BOAT_LIMITS, SessionBoat
 from minecraftia.engine import RULES, Engine
 from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
 from minecraftia.state import FocusLost, Uncertain
+from minecraftia.swim import DEFAULT_SWIM_LIMITS, SwimReading
 from test_screen_swim import ASHORE, CONFIG, LAVA, LEVEL, POND, SwimCase, WaterObserver
 from test_water_map import field
 from water_sim import DIMENSION, STONE, WATER_ID
@@ -90,6 +92,37 @@ class BoatCase(SwimCase):
 
     def leave(self):
         return self.current.perform(ScreenBoater.leave)
+
+    OVERBOARD = staticmethod(lambda world: world.riding is None)  # le joueur a quitté le siège
+
+    def lose_sight(self, seconds, when=None):
+        """Lectures perdues pendant ``seconds`` dès la première où ``when(monde)`` est vrai (joueur descendu)."""
+        began, when = [], when or self.OVERBOARD
+
+        def blind(now):
+            if not began and not when(self.world):
+                return False
+            began.append(now)
+            return now - began[0] < seconds
+        self.world.blind = blind
+
+    def break_reader(self, when, *, once=True):
+        """Erreur imprévue à la première lecture où ``when(monde)`` est vrai, ou à chacune."""
+        done = []
+
+        def blind(now):
+            if when(self.world) and not (once and done):
+                done.append(now)
+                raise RuntimeError("panne")
+            return False
+        self.world.blind = blind
+
+    def keep_sneak(self, seconds):
+        """``key.sneak`` se lit encore tenue ``seconds`` après son relâchement."""
+        def held():
+            up = [at for at, key, down in self.keys if key == "sneak" and not down]
+            return ["Maj"] if up and self.clock() - up[-1] < seconds else []
+        self.desktop.held_modifiers = held
 
     def ended(self, status, reason, *, in_boat):
         report = self.current.report()
@@ -323,7 +356,8 @@ class InterruptionTests(BoatCase):
 
     def test_a_focus_lost_seen_by_the_reader_or_an_unexpected_error(self):
         for error, code in ((FocusLost("focus"), "focus_lost"), (RuntimeError("panne"), "error")):
-            for name in self.REQUESTS:
+            # Débarquement et erreur imprévue : une remontée, et elle seule, est due (``RiseTests``).
+            for name in ("place", "board") if code == "error" else self.REQUESTS:
                 with self.subTest(name=name, code=code):
                     def broken(now, error=error):
                         raise error
@@ -336,6 +370,192 @@ class InterruptionTests(BoatCase):
             raise FocusLost("focus")
         self.world.blind = broken
         self.refused("focus_lost", self.place)
+
+
+class GuardTests(BoatCase):
+    """Gardes de l'exécution que les autres cas ne mettent pas seules en cause."""
+
+    def test_an_unknown_binding_is_refused_before_the_gaze_moves(self):
+        text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8") + HELD
+        for binding, prepare, request in (("use", self.build, self.place), ("use", self.moored, self.board),
+                                          ("sneak", self.docked, self.leave)):
+            with self.subTest(request=request.__name__):
+                prepare()
+                kept = [line for line in text.splitlines() if not line.startswith(f"key_key.{binding}:")]
+                self.current.profile = fx.options_profile(None, text="\n".join(kept) + "\n")
+                self.refused("unknown_binding", request)
+                self.assertEqual((self.world.yaw, self.world.pitch), (0.0, 0.0))
+
+    def test_a_reading_older_than_the_press_proves_no_placement(self):
+        self.build()
+        self.current.scan = lambda since: replace(self.world.scan(since), at=0.0)
+        self.place()
+        self.ended("uncertain", "place_unproven", in_boat=False)
+        self.assertIsNone(self.current.boat)
+
+    def test_the_reference_reading_must_be_there_and_unmoved(self):
+        for code, reading in (("unreadable", SwimReading(0.0)), ("moved", SwimReading(0.0, (100.5, 65.0, 100.7), 0.0))):
+            with self.subTest(code):
+                self.moored()
+                self.current.reader = SimpleNamespace(read=lambda reading=reading: reading)
+                self.refused(code, self.board)
+
+
+class RiseTests(BoatCase):
+    """EAU-07 : après ``key.sneak``, un joueur prouvé ni assis ni posé est remonté, une fois, jamais en succès."""
+
+    def rose(self, jumps=1):
+        """``jumps`` appuis sur le saut, tous après le relâchement de ``key.sneak``."""
+        up = [at for at, key, down in self.keys if key == "sneak" and not down][-1]
+        self.assertEqual(len(self.pressed("jump")), jumps)
+        self.assertGreaterEqual(self.pressed("jump")[0], up)
+        return up - self.pressed("sneak")[0]
+
+    def reread(self, status, reason, *, in_boat):
+        """Réconciliation : lectures seules."""
+        count = len(self.keys)
+        self.current.perform(ScreenBoater.reconcile)
+        self.ended(status, reason, in_boat=in_boat)
+        self.assertEqual(len(self.keys), count)
+
+    def test_a_player_in_the_water_whose_exit_is_unproven_is_brought_up(self):
+        self.docked(dismount="water")
+        self.lose_sight(2.6)  # au-delà du délai de preuve : la vue revient pendant la remontée
+        self.leave()
+        report = self.ended("stopped", "leave_unproven", in_boat=False)
+        self.assertEqual((report["in_water"], report["head_out"]), (True, True))
+        self.assertFalse(self.world.head_under)
+        self.assertFalse(self.current.boat.aboard)
+        self.assertLess(self.rose(), 0.6)  # lectures perdues : ``key.sneak`` relâchée avant son maintien maximal
+
+    def test_readings_lost_for_good_still_bring_a_bounded_rise(self):
+        self.docked(dismount="water")
+        self.lose_sight(float("inf"))
+        began = self.clock()
+        self.leave()
+        report = self.ended("uncertain", "leave_unproven", in_boat=None)
+        self.assertEqual((report["in_water"], report["head_out"]), (None, False))
+        self.assertFalse(self.world.head_under)
+        self.assertLess(self.clock() - began, 9.0)
+        self.rose()
+        self.reread("uncertain", "leave_unproven", in_boat=None)
+
+    def test_the_jump_never_proves_nor_denies_that_the_player_is_seated(self):
+        self.docked(dismount="none")
+        self.lose_sight(2.8, lambda world: "sneak" in world.keys)
+        self.leave()
+        report = self.ended("uncertain", "leave_unproven", in_boat=None)
+        self.assertEqual((report["in_water"], report["head_out"]), (None, True))
+        self.assertTrue(self.current.boat.aboard)
+        self.rose()
+        self.reread("stopped", "still_seated", in_boat=True)
+
+    def fall_later(self):
+        """Joueur debout sur le bateau 0,8 s, assez pour deux lectures concordantes, puis tombé à l'eau."""
+        self.docked(hidden={(100, LEVEL + 1, 100)})
+        stood = []
+
+        def on_tick(world):
+            if world.stood is not None:
+                stood.append(True)
+                if len(stood) == 16:
+                    world.stood, world.position = None, [DOCKED, 63.9, 101.6]
+        self.world.on_tick = on_tick
+        return lambda world: len(stood) == 16
+
+    def test_a_player_who_falls_off_the_boat_is_taken_out_of_the_water(self):
+        self.fall_later()
+        self.leave()
+        report = self.ended("landed", "landed", in_boat=False)
+        self.assertEqual(report["leave_water"]["status"], "landed")
+
+    def test_a_fall_hidden_by_lost_readings_is_not_a_player_standing_on_the_boat(self):
+        self.lose_sight(1.4, self.fall_later())
+        self.leave()
+        report = self.ended("stopped", "leave_unproven", in_boat=False)
+        self.assertEqual((report["in_water"], report["head_out"]), (True, True))
+        self.rose()
+
+    def test_an_unexpected_error_after_the_press_is_followed_by_a_rise(self):
+        out = self.OVERBOARD
+        for phase, when, jumps in (
+                ("maintien", lambda world: out(world) and "sneak" in world.keys, 1),
+                ("preuve", lambda world: out(world) and "sneak" not in world.keys, 1),
+                ("leave_water", lambda world: "jump" in world.keys, 2)):
+            with self.subTest(phase):
+                self.docked(dismount="water")
+                self.break_reader(when)
+                with self.assertRaises((InputAborted, RuntimeError)):
+                    self.leave()
+                report = self.ended("interrupted", "error", in_boat=False)
+                self.assertEqual((report["in_water"], report["head_out"]), (True, True))
+                self.rose(jumps)
+
+    def test_an_error_that_lasts_releases_everything_after_one_try(self):
+        self.docked(dismount="water")
+        self.break_reader(self.OVERBOARD, once=False)
+        with self.assertRaises(InputAborted):
+            self.leave()
+        self.ended("interrupted", "error", in_boat=None)
+        self.rose()
+
+    def test_sneak_still_read_as_held_only_delays_the_rise(self):
+        self.docked(dismount="water")
+        self.break_reader(lambda world: self.OVERBOARD(world) and "sneak" in world.keys)
+        self.keep_sneak(0.5)
+        with self.assertRaises(InputAborted):
+            self.leave()
+        self.assertTrue(self.current.report()["head_out"])
+        self.rose()
+        self.assertGreaterEqual(self.pressed("jump")[0] - self.pressed("sneak")[0], 0.5)
+
+    def test_a_sneak_key_that_never_lets_go_is_never_a_refusal_without_input(self):
+        self.docked(dismount="water")
+        self.keep_sneak(float("inf"))
+        with self.assertRaises(InputRefused) as caught:
+            self.leave()
+        self.assertTrue(caught.exception.emitted)
+        report = self.ended("interrupted", "modifiers_held", in_boat=False)
+        self.assertEqual((report["in_water"], report["head_out"]), (True, None))
+        self.assertEqual(self.pressed("jump"), [])
+
+    def test_an_emergency_stop_or_a_lost_focus_during_the_rise_sends_nothing_more(self):
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(code):
+                self.docked(dismount="water")
+                self.lose_sight(float("inf"))
+                cut = []
+
+                def change(world, attribute=attribute, cut=cut):
+                    cut.append(self.clock())
+                    setattr(self.desktop, attribute, self.clock())
+                self.when(lambda world: "jump" in world.keys, change)
+                with self.assertRaises(InputAborted):
+                    self.leave()
+                self.ended("interrupted", code, in_boat=None)
+                self.rose()
+                self.assertLess(self.clock() - cut[0], 0.1)
+
+    def dead_end(self):
+        """Joueur à l'eau, dont la seule berge connue est bouchée par un mur que la carte ignore."""
+        self.docked(dismount="water", hidden={(100, LEVEL + 1, 100), (100, LEVEL + 2, 100)})
+        self.only_banks((100, 100))
+
+    def test_the_time_given_covers_the_whole_request(self):
+        self.dead_end()
+        began = self.clock()
+        self.current.perform(lambda boater: boater.leave(120))
+        self.assertTrue(self.ended("stopped", "exit_missed", in_boat=False)["head_out"])
+        self.assertGreaterEqual(self.clock() - began, 119.9)
+        self.assertLess(self.clock() - began, 121.2)
+
+    def test_without_a_given_time_the_head_is_kept_out_for_twenty_seconds(self):
+        self.dead_end()
+        self.leave()
+        report = self.ended("stopped", "exit_missed", in_boat=False)
+        self.assertEqual(report["leave_water"]["exit_tries"], DEFAULT_SWIM_LIMITS.exit_tries)
+        self.assertAlmostEqual(report["leave_water"]["afloat_seconds"], 20.0, delta=0.1)
+        self.assertFalse(self.world.head_under)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -479,6 +699,110 @@ class EngineTests(BoatCase):
         result = self.cut(lambda case: case.docked(dismount="water"), "leave_boat")
         self.assertEqual((result["status"], result["boat"]["reason"]), ("failed", "in_water"), result)
         self.assertEqual((result["boat"]["in_boat"], result["boat"]["in_water"]), (False, True))
+
+    def test_a_lost_focus_or_an_error_is_settled_by_readings_alone(self):
+        def cut_focus(world):
+            self.desktop.lost_focus_at = self.clock()
+
+        def broken(now):
+            self.world.blind = lambda now: False
+            raise RuntimeError("panne")
+
+        def cut_reader(world):
+            world.blind = broken
+        for reason, effect in (("focus_lost", cut_focus), ("error", cut_reader)):
+            for prepare, name, args, status in (
+                    (lambda case: case.build(), "place_boat", {"at": list(AT)}, "placed"),
+                    (lambda case: case.moored(), "board_boat", {}, "boarded"),
+                    (lambda case: case.docked(), "leave_boat", {}, "landed")):
+                with self.subTest(name=name, reason=reason):
+                    self.start(prepare)
+                    self.when(lambda world: world.keys & {"use", "sneak"}, effect)
+                    result = self.propose(name, **args)
+                    self.assertEqual((result["status"], result["code"]), ("uncertain", "effect_unverified"), result)
+                    self.assertEqual((result["boat"]["status"], result["boat"]["reason"]), ("interrupted", reason))
+                    self.assertIsNotNone(self.engine.pending)
+                    self.released()
+                    rise = 1 if (name, reason) == ("leave_boat", "error") else 0  # EAU-07
+                    self.assertEqual(self.presses(), 1 + rise)
+                    self.settle(1.0)
+                    self.desktop.lost_focus_at, count = None, len(self.keys)
+                    result = self.engine.reconcile()
+                    self.assertEqual((result["status"], result["boat"]["status"]), ("confirmed", status), result)
+                    self.assertEqual(len(self.keys), count)
+                    self.assertIsNone(self.engine.pending)
+
+    def test_an_unproven_exit_into_the_water_is_a_failure_with_the_head_out(self):
+        self.start(lambda case: case.docked(dismount="water"))
+        self.lose_sight(2.6)
+        result = self.propose("leave_boat")
+        self.assertEqual((result["status"], result["code"]), ("failed", "action_failed"), result)
+        self.assertEqual((result["boat"]["reason"], result["boat"]["in_water"], result["boat"]["head_out"]),
+                         ("leave_unproven", True, True))
+        self.assertIsNone(self.engine.pending)
+        self.assertFalse(self.control.boat.aboard)
+
+    def test_an_unknown_exit_is_settled_later_without_any_input(self):
+        self.start(lambda case: case.docked(dismount="none"))
+        self.lose_sight(2.8, lambda world: "sneak" in world.keys)
+        self.assertEqual(self.propose("leave_boat")["status"], "uncertain")
+        self.assertIsNotNone(self.engine.pending)
+        count = len(self.keys)
+        result = self.engine.reconcile()
+        self.assertEqual((result["status"], result["boat"]["reason"]), ("failed", "still_seated"), result)
+        self.assertEqual((len(self.keys), self.engine.pending), (count, None))
+
+    def test_the_context_of_the_session_is_checked_without_any_input(self):
+        self.start()
+        self.control.look_by = lambda **_: SimpleNamespace(status="unaligned", reason="borne", impulses=1)
+        self.assertEqual(self.propose("place_boat", at=list(AT))["detail_code"], "look_unaligned")
+        self.fluids.dimension = "minecraft:the_nether"
+        self.assertEqual(self.propose("place_boat", at=list(AT))["detail_code"], "other_dimension")
+        self.control.zone = None
+        with self.assertRaises(InputRefused) as caught:
+            run_boat(self.control, SimpleNamespace(label="place_boat"), None)
+        self.assertEqual((caught.exception.code, self.keys), ("zone_unknown", []))
+
+    def test_a_full_reading_is_never_completed_by_a_guess(self):
+        fields = {"position": known(ASHORE), "target_entity": known(None), "target_fluid": known((AT, WATER_ID)),
+                  "target_type": known(STONE)}
+
+        def sight(world=True, **changes):
+            read = SimpleNamespace(observation=SimpleNamespace(captured_at=1.0), hotbar=None,
+                                   f3=SimpleNamespace(**{**fields, **changes}))
+            return boat_sight(SimpleNamespace(_game_view=lambda _: world), read)
+        seen, unread = sight(), field(None)
+        self.assertEqual((seen.usable, seen.entity_known, seen.water, seen.interactive, seen.held),
+                         (True, True, AT, False, None))
+        self.assertFalse(sight(world=False).usable)
+        self.assertFalse(sight(position=unread).usable)
+        self.assertFalse(sight(target_entity=unread).entity_known)
+        self.assertIsNone(sight(target_fluid=unread).water)
+        self.assertIsNone(sight(target_fluid=known((AT, LAVA))).water)
+        for block in (unread, known("chest"), known("minecraft:barrel")):
+            self.assertTrue(sight(target_type=block).interactive)
+
+    def test_a_proven_placement_stays_proven_and_another_issue_is_read_again(self):
+        self.start()
+        self.propose("place_boat", at=list(AT))
+        self.control.before_reconcile()
+        self.assertEqual(self.control.boater.status, "placed")
+        self.propose("board_boat")
+        self.control.before_reconcile()
+        self.assertEqual(self.control.boater.status, "interrupted")
+
+    def test_a_landing_is_confirmed_only_by_a_still_player_at_the_bank_height(self):
+        self.start(lambda case: case.docked())
+        action, seen = SimpleNamespace(label="leave_boat"), self.engine.observe().reading
+        with self.assertRaises(Uncertain):  # aucune demande menée
+            self.control.effect_proven(action, None, SimpleNamespace(reading=seen))
+        self.propose("leave_boat")
+        seen = self.engine.observe().reading
+        self.control.effect_proven(action, None, SimpleNamespace(reading=seen))
+        for changes in ({"stationary": False}, {"position": (100.4, 65.5, 100.5)}):
+            with self.subTest(changes), self.assertRaises(Uncertain):
+                self.control.effect_proven(action, None, SimpleNamespace(
+                    reading=SimpleNamespace(**{**vars(seen), **changes})))
 
     def test_a_reading_that_contradicts_the_proof_is_not_confirmed(self):
         self.start(lambda case: case.moored())

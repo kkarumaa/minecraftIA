@@ -290,6 +290,9 @@ class LeaveWatch:
             self.run = []
         if state == LANDED:  # posé : immobile, pas seulement de passage à cette hauteur
             self.run = [entry for entry in self.run if math.dist(entry[2], reading.position) <= 0.02]
+        elif state == SEATED:  # assis : hauteur stable, un joueur qui coule ne fait que la traverser
+            self.run = [entry for entry in self.run
+                        if abs(entry[2][1] - reading.position[1]) <= self.limits.steady_height]
         self.run.append((reading.at, state, reading.position))
         return None if state == SEATED else self.last()
 
