@@ -6,7 +6,9 @@ nage, de la plongée et des eaux difficiles la mise à la surface, les refus et 
 
 - L'immersion se compte depuis la dernière preuve d'air. À **chaque** lecture, le temps du retour entier doit encore
   tenir avant l'échéance ; sinon, et pour tout motif d'arrêt, demi-tour immédiat vers cet air.
-- Une poche ne devient le nouvel air de départ que prouvée sur place (``AirProof``), air relu plein.
+- Une poche ne devient le nouvel air de départ que prouvée sur place (``AirProof``), air relu plein. Sous respiration
+  aquatique, l'air lu ne prouve rien et la lecture réduite ne donne pas le fluide : aucune poche n'est prouvée.
+- Du départ au retour, chaque lecture est réduite à des bandes (``BandTracker``) : ni trame entière, ni étalonnage.
 - Le retour n'a d'autre garde que la fenêtre, l'arrêt d'urgence et ses propres bornes : aucune autre issue n'existe.
 - Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit, ``in_water`` le signale.
 """
@@ -17,7 +19,7 @@ from functools import partial
 
 from runtime.screen_effects import breath_of
 from runtime.screen_rapids import UNDER_DRIFT, ScreenRapids
-from runtime.screen_swim import JUMP, learn_afloat, run_swim
+from runtime.screen_swim import JUMP, run_swim
 
 from minecraftia.air_watch import FULL_AIR, AirWatch
 from minecraftia.cave import (
@@ -33,37 +35,31 @@ from minecraftia.cave import (
     way_refusal,
 )
 from minecraftia.screen_input import plan_smooth_look
-from minecraftia.screen_target import aim_angles
 from minecraftia.screen_walk import heading
 from minecraftia.swim import HEAD_OUT, center, column_of, flat, head_out
-from minecraftia.water_map import DRY, WATER
 
 CAVE_CAPABILITIES = ("swim_to_pocket",)
 LABEL = "swim_to_pocket"
 HOLD_SECONDS = 55.0  # s : borne d'un maintien ; ``Guide.deadline`` finit bien avant
-SIGHT_TOLERANCE, SIGHT_TURNS = 6.0, 6  # degrés et mouvements du regard vers l'eau de la poche (à qualifier)
-SIGHT_OVERRUN = "sight_overrun"  # lecture complète plus longue que ``CaveLimits.sight_seconds``
 
 
 class ScreenCaver(ScreenRapids):
-    """Une demande de passage. ``learn()`` : lecture complète du regard courant, qui alimente la carte des fluides ;
-    elle ne sert que sous respiration aquatique, quand l'air lu ne prouve rien."""
+    """Une demande de passage. ``band`` : ``BandTracker`` du lecteur, s'il en a un ; aucune trame entière n'est lue
+    entre le départ d'un air prouvé et le retour à un air prouvé."""
 
-    def __init__(self, *args, cave_limits=DEFAULT_CAVE_LIMITS, learn=None, **options):
+    def __init__(self, *args, cave_limits=DEFAULT_CAVE_LIMITS, **options):
         super().__init__(*args, **options)
-        self.cave_limits, self.learn = cave_limits, learn
+        self.cave_limits, self.band = cave_limits, None
         self.home = self.leg = self.turned_back = self.air = self.exit = None
         self.passed, self.barred, self.breathed = [], set(), False
         self.proof = self.below = self.found = None  # poche visée : examen, dernier air lu avant, verdict
-        self.sight_seconds = None  # durée réelle de la plus longue lecture complète
 
     def report(self):
         """Compte rendu de la nage, plus : poches prouvées, dernier air prouvé (``None`` si le retour a dû finir à une
         autre surface, ``exit``), motif du demi-tour."""
         return {**super().report(), "pockets": [list(water) for water in self.passed],
                 "air": None if self.home is None else list(self.home), "turned_back": self.turned_back,
-                "exit": None if self.exit is None else list(self.exit),
-                "sight_seconds": None if self.sight_seconds is None else round(self.sight_seconds, 2)}
+                "exit": None if self.exit is None else list(self.exit)}
 
     def _rise_after(self, cause):
         """Pendant un passage, la sortie de secours est le chemin de retour, jamais un saut sous le plafond."""
@@ -118,6 +114,8 @@ class ScreenCaver(ScreenRapids):
             why = None if why == PROVEN else why
         if why is None and not admitted(leg, self.water.max_dive_seconds, self._breath_left()):
             why = "dive_too_long"  # effet perdu ou trop entamé depuis le plan
+        if why is None and self.band is not None and not self.band.pin():
+            why = "unreadable"  # sans bande repérée, une lecture immergée demanderait un étalonnage
         if why is not None:
             return why
         began = self.last.at
@@ -133,6 +131,9 @@ class ScreenCaver(ScreenRapids):
         finally:
             seconds = self.clock() - began
             self.dive_seconds = seconds if self.dive_seconds is None else max(self.dive_seconds, seconds)
+            if self.band is not None and (why == PROVEN or self.breathed
+                                          or self.head_out is True and self.home is not None):
+                self.band.release()
         if why == PROVEN:
             self.home, self.level = leg.goal, leg.goal[1]
         return why
@@ -169,9 +170,9 @@ class ScreenCaver(ScreenRapids):
             self.air.step(reading.at, True)
         return replace(reading, air=self.air.judge(reading.air, now, breathing=breathing))
 
-    def _late(self, guide, position, now, extra=0.0):
+    def _late(self, guide, position, now):
         """L'air restant ne couvre-t-il plus que le retour et sa marge ?"""
-        return now + extra + guide.back(position) > self.air.out_at + self.water.max_dive_seconds
+        return now + guide.back(position) > self.air.out_at + self.water.max_dive_seconds
 
     def _check(self, guide, safety, reading, now):
         """Gardes de l'aller : ``None``, ou le motif du demi-tour. Sous un plafond, aucune lecture douteuse n'est
@@ -233,7 +234,7 @@ class ScreenCaver(ScreenRapids):
                 state["why"] = guide.done
                 return None
             if guide.turn is not None:
-                self._turn_by(guide.turn, 0.0)
+                self._turn_by(guide.turn)
                 guide.turned = self.clock()
             state["next"] = keys
             if keys <= state["held"]:
@@ -247,11 +248,11 @@ class ScreenCaver(ScreenRapids):
             self._released(partial(self._hold, names, step, HOLD_SECONDS, LABEL))
         return state["why"]
 
-    def _turn_by(self, yaw, pitch):
+    def _turn_by(self, yaw):
         """Un mouvement du regard, pendant un maintien."""
-        counts = round(yaw / self.gain()), round(pitch / (self.pitch_gain or self.gain)())
-        if any(counts):
-            move = plan_smooth_look(*counts, profile=self.profile, limits=self.look_limits)
+        counts = round(yaw / self.gain())
+        if counts:
+            move = plan_smooth_look(counts, 0, profile=self.profile, limits=self.look_limits)
             self.inputs.move_held(move, until=self.clock() + 1.0)
 
     def _prove_air(self, water, guide=None):
@@ -259,8 +260,7 @@ class ScreenCaver(ScreenRapids):
         ``guide`` : trajet de l'aller, dont le retour reste gardé tant que le joueur n'est pas prouvé respirer."""
         limits, began = self.cave_limits, self.clock()
         safety, own = self._under_watch(self.last), AirProof(began) if guide is None else None
-        state = {"why": None, "turns": 0, "turned": -math.inf, "under": None, "verdict": None,
-                 "sight": self._breathing() is not None}
+        state = {"why": None, "under": None}
         self.breathed = False
 
         def judge(reading, now):
@@ -277,23 +277,14 @@ class ScreenCaver(ScreenRapids):
                     return "head_under"
             else:
                 state["under"] = None
-            sight = self._breathing() is not None
-            if sight and not state["sight"]:
-                return "pocket_unproven"
-            if not sight:
-                if state["sight"]:  # effet perdu pendant l'examen : l'air plein lu avant ne prouve rien
-                    return "air_unknown"
-                found = self.found if own is None else own.step(reading)
-                if found is not None:
-                    return found
-            if state["verdict"] is not None:  # lecture complète finie : effet et air viennent d'être relus
-                full = reading.air is not None and reading.air >= FULL_AIR
-                return "pocket_unproven" if state["verdict"] == PROVEN and not full else state["verdict"]
+            if guide is not None and self._breathing() is not None:
+                return "pocket_unproven"  # sous l'effet, l'air lu ne prouve rien : demi-tour
+            found = self.found if own is None else own.step(reading)
+            if found is not None:
+                return found
             if guide is not None and not breathes and self._late(guide, reading.position, now):
                 return "pocket_unproven"
-            if now - began > limits.fill_seconds:
-                return "air_not_full"
-            return self._sight(water, reading, now, guide, state) if sight else None
+            return "air_not_full" if now - began > limits.fill_seconds else None
 
         def step(reading, now):
             state["why"] = judge(reading, now)
@@ -305,48 +296,27 @@ class ScreenCaver(ScreenRapids):
             self.final, self.head_out = self.last, True
         return state["why"]
 
-    def _sight(self, water, reading, now, guide, state):
-        """Respiration aquatique : l'air lu ne prouve rien. Le regard est baissé vers l'eau de la poche, puis une
-        lecture complète doit **de nouveau** montrer cette eau et, au-dessus d'elle, la case des yeux sans fluide."""
-        if self.learn is None or reading.pitch is None:
-            return "pocket_unproven"
-        if reading.air is None or reading.air < FULL_AIR:
-            return None  # l'air se relit plein d'abord
-        if reading.at < state["turned"] + self.limits.look_settle:
-            return None
-        yaw, pitch = aim_angles(reading.position, water, reading.yaw)
-        gaps = (yaw - reading.yaw + 180.0) % 360.0 - 180.0, pitch - reading.pitch
-        if abs(gaps[1]) > SIGHT_TOLERANCE:  # presque à la verticale, le lacet ne compte plus
-            if state["turns"] >= SIGHT_TURNS:
-                return "pocket_unproven"
-            state["turns"] += 1
-            self._turn_by(*(max(-self.limits.max_turn, min(self.limits.max_turn, gap)) for gap in gaps))
-            state["turned"] = self.clock()
-            return None
-        if self._sight_refused(guide, reading.position, now):
-            return "pocket_unproven"
-        above = water[0], water[1] + 1, water[2]
-        before = self.fluids.get(above), self.fluids.get(water)
-        began = self.clock()
-        try:
-            self._learn(self.learn)
-        finally:
-            spent = self.clock() - began
-            self.sight_seconds = max(spent, self.sight_seconds or 0.0)
-        after = self.fluids.get(above), self.fluids.get(water)
-        fresh = after[0] is not before[0] and after[1] is not before[1]
-        dry = self.fluids.state(above) == DRY and self.fluids.state(water) == WATER
-        state["verdict"] = (SIGHT_OVERRUN if spent > self.cave_limits.sight_seconds else FALSE_POCKET if not dry
-                            else PROVEN if fresh else "pocket_unproven")
-        return None  # jugé par ``judge`` sur la lecture suivante : effet et air relus d'abord
 
-    def _sight_refused(self, guide, position, now):
-        """La lecture complète ne s'interrompt pas. Elle ne part que si l'effet prouvé (déjà réduit de sa marge) couvre
-        la réserve de lecture **et** le retour, et si ce total tient aussi sans l'effet, perdu dès le départ."""
-        end, reserve = self._breathing(), self.cave_limits.sight_seconds
-        back = 0.0 if guide is None else guide.back(position)
-        return (end is None or now + reserve + back > end
-                or guide is not None and self._late(guide, position, now, reserve))
+class BandTracker:
+    """Suiveur de F3 d'un passage immergé : lectures **réduites** seulement. ``ScreenTracker`` oublie sa bande après une
+    lecture inutilisable et s'étalonne de nouveau sur une trame entière. ``pin`` garde la bande repérée au départ : la
+    lecture suivante la reprend, sans étalonnage. ``release`` : tête de nouveau à un air prouvé."""
+
+    def __init__(self, tracker):
+        self.tracker, self.pinned = tracker, None
+
+    def pin(self):
+        """Faux si aucune bande n'est repérée : il ne faut pas partir."""
+        self.pinned = self.tracker.layout
+        return self.pinned is not None
+
+    def release(self):
+        self.pinned = None
+
+    def read(self):
+        if self.pinned is not None:
+            self.tracker.layout = self.pinned
+        return self.tracker.read()
 
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
@@ -356,7 +326,9 @@ def run_cave(control, action, before):
     to = tuple(math.floor(value) for value in action.target)
 
     def request(caver):
-        caver.learn = partial(learn_afloat, control, getattr(caver.reader, "inner", caver.reader))
+        reader = getattr(caver.reader, "inner", caver.reader)  # sous la relecture de l'effet (D1)
+        if getattr(reader, "tracker", None) is not None:
+            caver.band = reader.tracker = BandTracker(reader.tracker)
         caver.explore(to, before.reading.position)
 
     run_swim(control, action, before,
@@ -364,4 +336,4 @@ def run_cave(control, action, before):
              request=request)
 
 
-__all__ = ["CAVE_CAPABILITIES", "ScreenCaver", "run_cave"]
+__all__ = ["CAVE_CAPABILITIES", "BandTracker", "ScreenCaver", "run_cave"]

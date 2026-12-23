@@ -3,7 +3,6 @@ pierre. Mêmes constantes que ``water_sim`` et ``dive_sim``, écrites **de mémo
 éprouve les règles, il ne mesure rien."""
 
 import math
-from dataclasses import replace
 
 from dive_sim import DiveWorld
 from minecraftia.terrain import TerrainMap
@@ -16,7 +15,7 @@ class CaveWorld(DiveWorld):
     ``hidden`` : blocs réels absents des cartes ; ``blocks`` : blocs ajoutés en route."""
 
     def __init__(self, clock, wet, air, position, *, lies=None, **options):
-        self.wet, self.air_cells, self.lies, self.pitch = set(wet), set(air), dict(lies or {}), 0.0
+        self.wet, self.air_cells, self.lies = set(wet), set(air), dict(lies or {})
         super().__init__(clock, {(x, z) for x, _, z in wet}, position, **options)
 
     def solid(self, x, y, z):
@@ -50,26 +49,6 @@ class CaveWorld(DiveWorld):
 
     def _free(self, x, y, z):
         return not any(self.solid(*cell) or cell in self.wet for cell in self._cells(x, y, z))
-
-    def on_input(self, event):
-        super().on_input(event)
-        if event[0] == "move":
-            self.pitch = max(-90.0, min(90.0, self.pitch + event[2] * self.gain))
-
-    def read(self):
-        reading = super().read()
-        return replace(reading, pitch=self.pitch) if reading.usable else reading
-
-    def look_down(self, fluids):
-        """Lecture complète du regard baissé : l'eau de la colonne est vue par le dessus, ou les yeux sont dedans."""
-        x, _, z = self._feet()
-        y = math.floor(self.position[1] + EYE)
-        if not self.head_under:
-            while (x, y, z) not in self.wet or self.position[1] + EYE < y + 1:
-                fluids.crossed((x, y, z), self.clock())
-                y -= 1
-        fluids.observe((x, y, z), WATER_ID, self.clock())
-        return True
 
     def maps(self, *, margin=1):
         terrain, fluids = TerrainMap(), FluidMap(DIMENSION)

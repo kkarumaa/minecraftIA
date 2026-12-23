@@ -12,18 +12,19 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from runtime.screen_cave import CAVE_CAPABILITIES, ScreenCaver
+from runtime.screen_cave import CAVE_CAPABILITIES, BandTracker, ScreenCaver
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
 from runtime.screen_effects import Breath
+from runtime.screen_tracker import ScreenTracker
 
 import screen_fixtures as fx
 from cave_sim import CaveWorld
 from minecraftia.air_watch import AirWatch
 from minecraftia.cave import Guide
 from minecraftia.effects import WATER_BREATHING, EffectBook
-from minecraftia.engine import RULES, Engine, Stopped
+from minecraftia.engine import RULES, Engine
 from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
-from minecraftia.state import FocusLost
+from minecraftia.state import Uncertain
 from minecraftia.swim import SwimRefused
 from minecraftia.water_config import DEFAULT_WATER
 from minecraftia.water_map import EMPTY_FLUID
@@ -63,10 +64,10 @@ class CaveScreenCase(SwimCase):
             book.note_panel({WATER_BREATHING: breath}, self.clock(), "eau")
             breath = Breath(book, lambda: (frozenset(self.icons), self.clock()))
             self.world.shown_air = lambda air: 20
+        self.breath = breath
         self.current = ScreenCaver(
             self.inputs, self.world, self.profile, self.terrain, self.fluids, zone_ok=zone_ok,
-            gain=lambda: self.world.gain, pitch_gain=lambda: self.world.gain, look_limits=DEFAULT_LIMITS,
-            breath=breath, learn=lambda: self.world.look_down(self.fluids))
+            gain=lambda: self.world.gain, look_limits=DEFAULT_LIMITS, breath=breath)
         return self.current
 
     def explore(self, x):
@@ -249,121 +250,88 @@ class ReturnTests(CaveScreenCase):
 
 
 class BreathTests(CaveScreenCase):
-    """Respiration aquatique (D1) : l'air lu reste plein, la poche se prouve par une nouvelle lecture de l'eau."""
+    """Respiration aquatique (D1) : elle couvre l'immersion ; l'air lu reste plein et ne prouve aucune poche."""
 
-    def test_a_longer_passage_and_a_pocket_read_again(self):
+    def test_no_pocket_is_proven_under_the_effect_and_the_player_comes_back(self):
+        for flooded in ((), (106,)):
+            with self.subTest(flooded=flooded):
+                self.build(106, false=flooded, breath=90.0)
+                reached = []
+                self.when(lambda world, reached=reached: world.column() == (106, 100),
+                          lambda world, reached=reached: reached.append(True))
+                self.explore(106)
+                report = self.surfaced("stopped", "pocket_unproven", 100)
+                self.assertEqual((report["pockets"], report["air"], reached), ([], [100, LEVEL, 100], [True]))
+
+    def test_an_effect_lost_at_any_reading_leaves_the_time_to_come_back(self):
+        cases = [(f"aller, x = {x}", lambda world, x=x: world.position[0] > x)
+                 for x in (100.6, 101.3, 102.5, 103.5, 104.5, 105.5, 106.0)]
+        cases.append(("retour", lambda world: world.yaw > 0 and "forward" in world.keys))
+        for name, condition in cases:
+            with self.subTest(name):
+                self.build(106, breath=90.0)
+
+                def lose(world):
+                    self.changed = self.clock()
+                    self.icons.clear()
+                self.when(condition, lose)
+                self.explore(106)
+                reason = self.current.report()["reason"]
+                self.assertIn(reason, ("air_unknown", "pocket_unproven", "dive_timeout"))
+                self.surfaced("stopped", reason, 100)
+                self.assertLessEqual(self.clock() - self.changed, DEFAULT_WATER.max_dive_seconds)
+
+    def test_an_effect_over_before_the_pocket_lets_the_rise_of_the_air_prove_it(self):
         self.build(104, breath=90.0)
+
+        def end(world):
+            self.icons.clear()
+            world.air_ticks, world.shown_air = 300, lambda air: air
+        self.past(102.0, end)
         self.explore(104)
-        self.assertEqual(self.surfaced("pocket", "proven", 104)["pockets"], [[104, LEVEL, 100]])
+        self.surfaced("pocket", "proven", 104)
 
     def test_the_same_passage_is_refused_without_the_effect(self):
         with self.assertRaises(SwimRefused) as caught:
             self.build(104).explore((104, LEVEL, 100))
         self.assertEqual((caught.exception.code, self.keys), ("dive_too_long", []))
 
-    def test_a_flooded_pocket_is_told_by_the_reading(self):
-        self.build(104, false=(104,), breath=90.0)
-        self.explore(104)
-        self.surfaced("stopped", "false_pocket", 100)
 
-    def test_without_a_new_reading_nothing_is_proven(self):
-        self.build(104, breath=90.0)
-        look, looks = self.current.learn, []
+class FrameTracker:
+    """Doublure de ``ScreenTracker`` : sans bande connue, un étalonnage lit une trame entière ; une lecture inutilisable
+    fait oublier la bande. ``scans`` : colonne et tête sous l'eau à chaque étalonnage."""
 
-        def learn():
-            looks.append(True)
-            return look() if len(looks) == 1 else False  # l'air de départ est relu, pas la poche
-        self.current.learn = learn
-        self.explore(104)
-        self.surfaced("stopped", "pocket_unproven", 100)
+    def __init__(self, world):
+        self.world, self.layout, self.scans = world, None, []
 
-    def test_an_effect_lost_on_the_way_never_proves_the_pocket(self):
-        self.build(104, breath=90.0)
-        self.past(102.5, lambda world: self.icons.clear())
-        self.explore(104)
-        self.assertIn(self.current.report()["reason"], ("air_unknown", "pocket_unproven", "dive_timeout"))
-        self.surfaced("stopped", self.current.report()["reason"], 100)
+    def read(self):
+        if self.layout is None:
+            self.scans.append((self.world.column(), self.world.head_under))
+            self.layout = "bande"
+        reading = self.world.read()
+        if not reading.usable:
+            self.layout = None
+        return reading
 
 
-class SightTests(CaveScreenCase):
-    """Lecture complète d'une poche sous respiration aquatique : aucune garde ne joue pendant qu'elle dure."""
-
-    def at_pocket(self, effect, pocket=104, **options):
-        """``effect()`` pendant la lecture de la poche ; la première lecture est celle de l'air de départ."""
-        self.build(pocket, **{"breath": 90.0, **options})
-        look, self.looks = self.current.learn, []
-
-        def learn():
-            self.looks.append(self.clock())
-            if len(self.looks) == 2:
-                effect()
-            return look()
-        self.current.learn = learn
-
-    def test_a_reading_longer_than_its_reserve_ends_in_a_return_without_another_try(self):
-        self.at_pocket(lambda: self.clock.advance(2.0))
-        self.explore(104)
-        report = self.surfaced("stopped", "sight_overrun", 100)
-        self.assertEqual((len(self.looks), report["pockets"]), (2, []))
-        self.assertGreaterEqual(report["sight_seconds"], 2.0)
-
-    def test_a_long_reading_within_its_reserve_still_proves_the_pocket(self):
-        self.at_pocket(lambda: self.clock.advance(1.4))
-        self.explore(104)
-        self.surfaced("pocket", "proven", 104)
-
-    def test_an_effect_lost_during_the_reading_never_proves_the_pocket(self):
-        for seconds, flooded in ((1.0, ()), (1.0, (104,)), (2.0, ())):
-            with self.subTest(seconds=seconds, flooded=flooded):
-                def lose(seconds=seconds):
-                    self.icons.clear()
-                    self.clock.advance(seconds)
-                self.at_pocket(lose, false=flooded)
-                self.explore(104)
-                self.surfaced("stopped", "air_unknown", 100)
-                # De la dernière preuve de l'effet à la tête sortie, lecture comprise.
-                self.assertLessEqual(self.clock() - self.looks[1], DEFAULT_WATER.max_dive_seconds)
-
-    def test_the_time_of_the_reading_counts_when_the_effect_is_gone(self):
-        self.build(103)
-        caver = self.current
-        caver.air = AirWatch(0.0)
-        guide = Guide(line(100, 103), (103, LEVEL, 100), self.terrain, 0.0)
-        position = (103.5, 64.2, 100.5)
-        reserve, back = caver.cave_limits.sight_seconds, guide.back(position)
-        now = DEFAULT_WATER.max_dive_seconds - reserve - back
-        ends = {"at": 100.0}
-        caver.breath = SimpleNamespace(deadline=lambda at: ends["at"])
-        self.assertFalse(caver._sight_refused(guide, position, now - 0.01))
-        self.assertTrue(caver._sight_refused(guide, position, now + 0.01))
-        ends["at"] = 1.0 + reserve + back
-        self.assertFalse(caver._sight_refused(guide, position, 0.99))
-        self.assertTrue(caver._sight_refused(guide, position, 1.01))
-
-    def test_an_effect_too_short_for_the_reading_and_the_return_forbids_the_reading(self):
-        self.at_pocket(lambda: None, pocket=102, breath=17.5)  # 7,5 s une fois la marge retirée
-        self.explore(102)
-        self.surfaced("stopped", "pocket_unproven", 100)
-        self.assertEqual(len(self.looks), 1)
-
-    def test_a_stop_or_a_lost_focus_during_the_reading_sends_nothing_more(self):
-        for attribute, code, error in (("stop_at", "stopped", None), ("lost_focus_at", "focus_lost", None),
-                                       ("stop_at", "stopped", Stopped("arrêt")),
-                                       ("lost_focus_at", "focus_lost", FocusLost("focus"))):
-            with self.subTest(code=code, raised=error is not None):
-                def cut(attribute=attribute, error=error):
-                    self.clock.advance(1.0)
-                    self.changed = self.clock()
-                    setattr(self.desktop, attribute, self.changed)
-                    if error is not None:
-                        raise error
-                self.at_pocket(cut)
-                with self.assertRaises(InputAborted) as caught:
-                    self.explore(104)
-                self.assertTrue(caught.exception.emitted)
-                self.assertIsNone(self.ends("interrupted", code)["head_out"])
-                self.assertEqual([entry for entry in self.keys if entry[0] >= self.changed and entry[2]], [])
-                self.assertEqual((len(self.looks), self.current.report()["pockets"]), (2, []))
+class ShortReadingTests(unittest.TestCase):
+    def test_a_pinned_band_is_read_again_without_any_whole_frame(self):
+        def grab():
+            raise Uncertain("trame entière demandée")
+        band = SimpleNamespace(frame=fx.FakeFrame(8, 10, bytes(240)), captured_at=1.0, seq=1)  # inutilisable
+        tracker = ScreenTracker(SimpleNamespace(
+            profile=SimpleNamespace(gui_scale=SimpleNamespace(ok=True)),
+            config=SimpleNamespace(font=None, f3_style=None, f3_format=None, f3_checks=None),
+            source=SimpleNamespace(grab=grab, grab_band=lambda top, height: band)))
+        short = BandTracker(tracker)
+        self.assertFalse(short.pin())
+        tracker.layout = SimpleNamespace(band=(0, 10), size=(100, 50))
+        self.assertTrue(short.pin())
+        for _ in range(3):
+            self.assertFalse(short.read().usable)
+        short.release()
+        with self.assertRaises(Uncertain):
+            short.read()
 
 
 class RefusalTests(CaveScreenCase):
@@ -433,8 +401,39 @@ class InterruptionTests(CaveScreenCase):
 
 
 class EngineTests(CaveScreenCase):
-    def start(self):
-        self.build(102)
+    def test_no_whole_frame_is_read_while_immersed(self):
+        """Ni lecture complète, ni étalonnage du suiveur, de la surface de départ au retour : après une lecture perdue,
+        sous respiration aquatique jusqu'à la poche, et pour un passage réussi."""
+        def blind(world):
+            until = self.clock() + 0.3
+            world.blind = lambda now: now < until
+        for reason, breath, effect in (("unreadable", None, blind), ("pocket_unproven", 90.0, None),
+                                       ("proven", None, None)):
+            with self.subTest(reason):
+                self.start(breath)
+                tracker, whole = FrameTracker(self.world), []
+                reader = SimpleNamespace(tracker=tracker)
+                reader.read = lambda reader=reader: reader.tracker.read()
+                self.control.swim_reader = reader
+                observe = self.control.observer.observe
+
+                def observed(observe=observe, whole=whole):
+                    whole.append((self.clock(), self.world.head_under))
+                    return observe()
+                self.control.observer.observe = observed
+                if effect is not None:
+                    self.past(101.3, effect)
+                with unittest.mock.patch("runtime.screen_cave.breath_of", lambda control, session: self.breath):
+                    result = self.propose()
+                self.assertEqual(result["swim"]["reason"], reason, result)
+                self.assertEqual(tracker.scans, [((100, 100), False)])  # une fois, avant le départ
+                left, back = self.pressed("sneak")[0], max(at for at, _, down in self.keys if not down)
+                self.assertTrue(whole)
+                self.assertEqual([entry for entry in whole if left <= entry[0] < back or entry[1]], [])
+                self.assertIsInstance(reader.tracker, BandTracker)
+
+    def start(self, breath=None):
+        self.build(102, breath=breath)
         self.control = control = ScreenControl(WaterObserver(self.world, self.profile, self.clock), self.inputs)
         control.internal, control.swim_reader = frozenset(CAVE_CAPABILITIES), self.world
         control.terrain, control.fluids = self.terrain, self.fluids

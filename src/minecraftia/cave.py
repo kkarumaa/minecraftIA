@@ -65,7 +65,6 @@ class CaveLimits:
     block_window: float = 0.8  # s d'avance jugée
     block_min: float = 0.3  # blocs gagnés au moins pendant cette fenêtre
     fill_seconds: float = 10.0  # s au plus pour relire l'air plein
-    sight_seconds: float = 1.5  # s d'une lecture complète de la poche, sous respiration aquatique
     max_passages: int = 4  # passages au plus par demande
     max_bases: int = 40  # poches examinées au plus par plan
     max_nodes: int = 6000  # états examinés au plus par recherche
@@ -326,7 +325,7 @@ class AirProof:
     """Air prouvé par l'air **lu**, tête sortie d'après la position. Sous l'eau et sans effet, l'air baisse : il ne
     remonte jamais et ne reste pas plein. ``step`` rend ``proven`` (air plein), ``false_pocket`` ou ``None``.
     ``breathed`` : une hausse a été lue, le joueur respire. Sous respiration aquatique, l'air ne prouve rien :
-    l'appelant relit alors l'eau de la poche.
+    l'appelant n'y prouve aucune poche.
 
     ``before`` : dernier air lu tête encore sous l'eau. La hausse se juge depuis lui : après une courte immersion, l'air
     peut être déjà plein quand l'examen commence, et la hausse aurait été manquée. Un saut de plus de ``STEP`` points
