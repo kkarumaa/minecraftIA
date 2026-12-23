@@ -15,7 +15,7 @@ from dataclasses import replace
 
 from runtime.screen_boat import ScreenBoater, run_boat
 
-from minecraftia.boat import BoatRefused, boat_entities, eye_of, in_reach, one_used
+from minecraftia.boat import BoatRefused, SeatWatch, boat_entities, eye_of, in_reach, one_used, seat_height
 from minecraftia.boat_chest import may_hold
 from minecraftia.boat_rider import (
     ABOARD,
@@ -36,6 +36,7 @@ from minecraftia.boat_rider import (
     hull_top,
     unverified,
 )
+from minecraftia.swim import flat, locate
 
 RIDER_CAPABILITIES = (RIDER_LOAD, RIDER_CHECK, RIDER_UNLOAD)
 
@@ -104,18 +105,24 @@ class ScreenRider(ScreenBoater):
         if sight.held != held:
             raise BoatRefused("held_changed", "l'objet tenu a changé pendant le regard.")
         self.boat = unverified(self.boat)  # dès l'appui, sa présence est à relire
-        self._press_use(RIDER_UNLOAD, lambda: self._prove_unload(show, eye, entity, held))
+        self._press_use(RIDER_UNLOAD, lambda: self._prove_unload(show, start, center, entity, held))
         return self
 
-    def _prove_unload(self, show, eye, entity, held):
-        """Laisse consommée **et** place relue libre. Réconciliation : le regard ne peut plus bouger, donc la place ne
-        peut pas être relue ; l'issue est close sans réussite et le passager reste ``unverified``."""
+    def _prove_unload(self, show, start, center, entity, held):
+        """Joueur relu à terre, laisse consommée **et** place relue libre. Réconciliation : le regard ne peut plus
+        bouger, donc la place du passager ne peut pas être relue ; l'issue est close sans réussite et il reste
+        ``unverified``."""
+        self.in_boat = self.in_water = None  # l'appui est parti : la place du joueur est à relire (BAT-07)
         self._wait(self.limits.settle)
-        sight = self._read_sight()
+        self._whereabouts(start, center)
+        if self.in_boat is None:
+            return self._done("uncertain", "place_unproven")
+        if self.in_boat or self.in_water:
+            return self._done("stopped", "boarded_instead" if self.in_boat else "in_water")
+        eye, sight = eye_of(start), self._read_sight()
         used = one_used(held, sight.held) if sight.usable and sight.at > self.since else None
         self.counts = [held.count, None if sight.held is None else sight.held.count]
         if self.passive:
-            self.in_boat = False if sight.usable else None
             return self._done("stopped", "unload_unproven")
         state = HIDDEN
         for _ in range(PROOF_ROUNDS):
@@ -133,6 +140,30 @@ class ScreenRider(ScreenBoater):
         return self._told(state, center)
 
     # -- lectures ----------------------------------------------------------------------------------------------------
+
+    def _whereabouts(self, start, center):
+        """Où est le joueur depuis l'appui, par des lectures seules et postérieures : assis (preuve de ``board_boat``),
+        ou immobile, resté à ``start`` ou situé par ``locate``. Sinon ``in_boat`` reste ``None``."""
+        limits, boat, kept = self.limits, self.boat, None
+        watch = SeatWatch(start, center, boat.at[1], boat.kind, self.since, limits)
+        until = self.clock() + limits.board_seconds
+        while self.clock() < until:
+            reading = self._read()
+            if watch.step(reading):
+                self.in_boat, self.in_water = True, False
+                self.boat = replace(boat, aboard=True, near=flat(reading.position))
+                return
+            if not reading.usable or reading.at <= self.since:
+                kept = None
+            elif kept is None or math.dist(kept.position, reading.position) > limits.still_error:
+                kept = reading
+            elif (reading.at - kept.at >= limits.spacing
+                  and not seat_height(reading.position[1], boat.at[1], boat.kind, limits)):
+                wet = locate(self.terrain, self.fluids, reading.position, True, self.entries)[0]
+                if wet is not None or math.dist(reading.position, start) <= limits.still_error:
+                    self.in_boat, self.in_water = False, wet
+                    return
+            self._wait(limits.poll)
 
     def _ready(self, rider=False):
         """Bateau de la session, posé, vide de joueur, dans la zone ; avec un passager connu si ``rider``."""

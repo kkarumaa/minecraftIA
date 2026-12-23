@@ -1033,7 +1033,16 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 
 ## C5 : passagers
 
-**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (BAT-09). Décisions pures dans `src/minecraftia/boat_rider.py`, exécution dans `runtime/screen_boat_rider.py`, gardes dans `ScreenSailer.recover` et `ScreenBoater.board`. Trois capacités **internes** ; aucun but de la manageuse ne les appelle encore, sauf `check_rider`, demandée par les trajets.
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (BAT-09).
+
+**Ce que C5 ne fait pas :**
+
+- **Attirer l’animal** : la session attend qu’il touche le bateau, elle ne le mène pas jusque-là.
+- **Voir le passager pendant la navigation** : l’écran ne le montre pas. Une perte n’est constatée qu’à terre.
+- **Le faire descendre sans laisse** : refus `lead_not_held`.
+- **Répondre à un but** : aucun but ne demande de transporter un animal. Seule `check_rider` est appelée, par les trajets, quand le bateau de la session a déjà un passager.
+
+Décisions pures dans `src/minecraftia/boat_rider.py`, exécution dans `runtime/screen_boat_rider.py`, gardes dans `ScreenSailer.recover` et `ScreenBoater.board`. Les trois capacités sont **internes**.
 
 | Capacité | Départ | Issue réussie |
 | --- | --- | --- |
@@ -1065,6 +1074,8 @@ Un bateau occupé par une créature inattendue n’est pas non plus utilisé : `
 
 **Interruption.** Arrêt d’urgence, focus perdu : tout est relâché, aucune entrée ne suit. La réconciliation ne tourne pas le regard, donc ne peut pas relire la place : elle clôt en `failed` (`unload_unproven`), passager `unverified`. `check_rider` tranche ensuite.
 
+**Place du joueur après l’appui d’`unload_rider`.** L’appui a pu le faire monter. `in_boat` et `in_water` valent donc `null` dès qu’il part, jusqu’à des lectures postérieures concordantes : joueur assis, `boarded_instead` ; immobile à terre, `in_boat` à `false` ; dans l’eau, `in_water`. Rien d’établi : issue incertaine, `place_unproven`, que la réconciliation relit sans aucune entrée. `load_rider` et `check_rider` n’appuient sur aucune touche : elles ne déplacent pas le joueur.
+
 ### Gardes et tests de C5
 
 Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
@@ -1085,6 +1096,7 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 | Refus sans appui, un cas par motif | `screen_boat_rider.py`, `_ready`, `load`, `unload` | `LoadTests.test_refusals_press_nothing`, `UnloadTests.test_refusals_press_nothing` |
 | Animal relu juste avant l’appui | `screen_boat_rider.py`, `unload` | `UnloadTests.test_the_animal_must_be_read_just_before_the_press` |
 | Laisse consommée et place libre, ensemble | `screen_boat_rider.py`, `_prove_unload` | `UnloadTests.test_an_animal_still_aboard_is_never_said_down`, `test_an_empty_boat_without_the_lead_used_is_a_lost_rider`, `test_a_lead_without_effect_is_a_known_failure`, `test_an_animal_that_hides_the_boat_proves_nothing` |
+| Place du joueur inconnue dès l’appui, puis relue ; joueur monté à bord reconnu | `screen_boat_rider.py`, `_prove_unload`, `_whereabouts` | `UnloadTests.test_a_cut_press_sends_nothing_more_and_the_rider_stays_unverified`, `test_a_player_seated_instead_is_reported_aboard`, `test_a_player_seated_during_a_cut_is_found_aboard_by_readings_alone`, `test_the_place_of_the_player_comes_from_readings_made_after_the_press` |
 | Présence inconnue dès que le joueur est assis | `screen_boat.py`, `_prove_board` | `EngineTests.test_an_animal_is_loaded_carried_and_unloaded_then_the_boat_is_taken_back` |
 | Passager perdu : signalé, dernière place | `screen_boat_rider.py`, `_told` | `CheckTests.test_a_rider_lost_on_the_way_is_told_with_its_last_place`, `EngineTests.test_a_rider_lost_on_the_way_is_a_failure_then_the_boat_is_free_again` |
 | Trajet : bateau occupé laissé ; perte signalée, trajet revu | `travel_run.py`, `Crossing._recover`, `_rider_gone` | `TripTests.test_a_trip_leaves_the_boat_with_its_rider`, `test_a_rider_lost_on_the_way_is_told_and_the_trip_goes_on` |

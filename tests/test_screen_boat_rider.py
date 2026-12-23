@@ -433,6 +433,45 @@ class UnloadTests(RiderCase):
                 self.assertEqual((len(self.keys), self.state()), (count, UNVERIFIED))
                 self.assertEqual((self.world.yaw, self.world.pitch), gaze)
 
+    def seated_instead(self):
+        """La laisse n'agit pas et l'appui fait monter le joueur."""
+        self.led()
+        self.world.leads = False
+        self.when(lambda world: world.uses, lambda world: setattr(world, "riding", world.boats[0]))
+
+    def test_a_player_seated_instead_is_reported_aboard(self):
+        self.seated_instead()
+        self.unload()
+        report = self.ended("stopped", "boarded_instead", in_boat=True)
+        self.assertEqual((report["session"]["aboard"], self.state(), self.world.uses), (True, UNVERIFIED, 1))
+
+    def test_a_player_seated_during_a_cut_is_found_aboard_by_readings_alone(self):
+        self.seated_instead()
+        effect = self.world.on_tick
+
+        def cut(world):
+            effect(world)
+            self.desktop.stop_file = self.desktop.stop_file or bool(world.uses)
+        self.world.on_tick = cut
+        with self.assertRaises(InputAborted):
+            self.unload()
+        self.ended("interrupted", "stopped", in_boat=None)
+        self.world.on_tick = effect
+        self.desktop.stop_file, count, gaze = False, len(self.keys), (self.world.yaw, self.world.pitch)
+        self.current.perform(ScreenRider.reconcile)
+        self.ended("stopped", "boarded_instead", in_boat=True)
+        self.assertEqual((len(self.keys), (self.world.yaw, self.world.pitch)), (count, gaze))
+
+    def test_the_place_of_the_player_comes_from_readings_made_after_the_press(self):
+        self.led()
+        self.when(lambda world: world.uses, lambda world: setattr(world, "blind", lambda now: True))
+        self.unload()
+        self.ended("uncertain", "place_unproven", in_boat=None)
+        self.world.blind = lambda now: False
+        self.current.perform(ScreenRider.reconcile)
+        self.ended("stopped", "unload_unproven", in_boat=False)
+        self.assertEqual((self.state(), self.world.uses), (UNVERIFIED, 1))
+
     def now(self):
         return self.clock()
 
