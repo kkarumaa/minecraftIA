@@ -144,10 +144,19 @@ def head_out(position, level, margin=0.0):
 
 def surface_level(terrain, fluids, position):
     """Hauteur ``y`` de la case d'eau de surface **vue** dans la colonne du joueur (il a pu couler de quelques blocs),
-    ou ``None``."""
+    ou ``None``. Plusieurs surfaces superposées (D3, poche d'air sous un lac) : la plus haute qu'aucun bloc connu ni
+    aucune case sans eau ne sépare du joueur ; à défaut, la plus haute."""
     x, z = column_of(position)
     feet = math.floor(position[1])
-    return next((y for y in range(feet + 5, feet - 3, -1) if surface(terrain, fluids, (x, y, z))[0] == USABLE), None)
+    levels = [y for y in range(feet + 5, feet - 3, -1) if surface(terrain, fluids, (x, y, z))[0] == USABLE]
+
+    def parted(level):
+        cells = [(x, y, z) for y in range(feet, level + 1)]
+        known = [terrain.get(cell) for cell in cells]
+        return (any(fluids.state(cell) == DRY for cell in cells)
+                or any(cell is not None and cell.state == SOLID and is_ground(cell.block) for cell in known))
+
+    return next((y for y in levels if not parted(y)), levels[0] if levels else None)
 
 
 def swimmable(terrain, fluids, column, level):

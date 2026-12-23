@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D3 : grottes noyées
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `f55497b`.
+- **Objectif de la session** — Progresser sous l'eau d'une poche d'air à la suivante en gardant le chemin de retour et l'air qu'il demande (SUB-04).
+- **Réalisé** — `cave.py` (décisions pures), `runtime/screen_cave.py` (`swim_to_pocket`, interne) ; raccordements dans `engine.py` et `screen_control.py` ; `swim.surface_level` distingue deux surfaces superposées. Tests : `test_cave.py`, `test_screen_cave.py`, simulateur `cave_sim.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d3--grottes-noyées).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Une poche se prouve par l'air lu, pas par la position. Sous respiration aquatique, le retour doit tenir dans la durée ordinaire. `swim_under_ice` et `leave_ice` ne conviennent pas et restent sans appelant.
+- **Non terminé / blocages** — Aucun but n'appelle encore `swim_to_pocket`. Toutes les bornes sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : la vitesse sous l'eau, le délai de remontée des bulles dans une poche, la tenue de hauteur dans une galerie de deux blocs.
+
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.

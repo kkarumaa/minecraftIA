@@ -466,6 +466,18 @@ INTERNAL_EVIDENCE.update(dict.fromkeys(RAPIDS_RULES, (RAPIDS_BEFORE, RAPIDS_AFTE
 GAME_VIEW_INTERNAL += tuple(RAPIDS_RULES)
 SWIM_ACTIONS |= RAPIDS_ACTIONS
 SWIM_SUCCESS |= RAPIDS_SUCCESS
+# Grottes noyées (docs/eau-et-bateaux.md, D3) : interne, même circuit et mêmes préconditions visibles que B1.
+CAVE_ACTIONS = frozenset({"swim_to_pocket"})
+INTERNAL_RULES["swim_to_pocket"] = (
+    "Nager sous un plafond jusqu'à une poche d'air vue, en gardant l'air du retour.", {"to": BLOCK})
+INTERNAL_EVIDENCE["swim_to_pocket"] = (
+    "Vue de jeu, joueur à une surface d'eau vue ; poche vue, chemin d'eau entièrement vu ; aller, examen de la poche et "
+    "retour dans water.max_dive_seconds ; air lu plein avant de partir.",
+    "Lecture distincte dans la poche : tête hors de l'eau, air relu plein (champ « swim »). Tout autre arrêt : retour au "
+    "dernier air prouvé, rendu failed avec son motif.")
+GAME_VIEW_INTERNAL += tuple(CAVE_ACTIONS)
+SWIM_ACTIONS |= CAVE_ACTIONS
+SWIM_SUCCESS |= {"pocket"}
 
 
 def plan_rapids(config, reading, name, to=None):
@@ -1123,7 +1135,7 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_dive_to(config, reading, args["to"])
     if name == "look_afloat":
         return plan_look_afloat(reading, args["targets"])
-    if name in RAPIDS_ACTIONS:
+    if name in RAPIDS_ACTIONS or name in CAVE_ACTIONS:
         return plan_rapids(config, reading, name, args.get("to"))
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))

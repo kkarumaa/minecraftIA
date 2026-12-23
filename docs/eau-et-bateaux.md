@@ -1266,3 +1266,70 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 - Une vraie perte d’effet sous l’eau laisse le temps de remonter de six blocs ; aucune plongée plus profonde n’est ouverte.
 
 **À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.
+
+## D3 : grottes noyées
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-04). Décisions pures dans `src/minecraftia/cave.py`, exécution dans `runtime/screen_cave.py` (`ScreenCaver`, sous-classe de `ScreenRapids`). Une capacité **interne**, `swim_to_pocket {to: [x, y, z]}` : `to` est la case d’eau de surface d’une poche. Aucun but ne l’appelle encore. Issue réussie : `pocket`, tête sortie dans la poche et air relu plein.
+
+**Sous un plafond, remonter ne sauve pas.** Le salut est le chemin de retour vers le dernier air prouvé. La remontée bornée d’A3 ne sert donc qu’à ses deux bouts.
+
+**Plan, avant toute entrée.** Le joueur nage debout : chaque case du chemin et celle du dessus doivent être de l’eau **vue**, sans bloc, hors de la marge de la lave et des colonnes de bulles connues. Aller, examen de la poche et retour entier tiennent ensemble dans `water.max_dive_seconds`. Si la poche est trop loin, le trajet passe par d’autres poches connues, quatre passages au plus. En ligne droite, un passage fait **3 blocs avec 8 s, 4 blocs avec 10 s**. Refus : `no_air_here`, `pocket_unknown`, `no_pocket`, `no_known_way`, `dive_too_long`, `out_of_zone`, `already_there`, danger de la case, et ceux d’A3 sur la touche de descente.
+
+**Départ.** Air prouvé et lu plein à la surface de départ, y compris après chaque poche ; sinon `air_not_full` et le joueur ne part pas.
+
+**À chaque lecture de l’aller.** L’immersion se compte depuis la dernière preuve d’air. Le retour restant (`back_time`, calcul commun au plan) doit encore tenir avant l’échéance. Demi-tour immédiat sinon, et pour tout autre motif :
+
+| Motif | Cause |
+| --- | --- |
+| `dive_timeout` | L’air ne couvre plus que le retour et sa marge |
+| `air_unknown`, `low_air` | Air non lu, lu plein après 2 s d’immersion, ou à 10 et moins |
+| `unreadable`, `stale` | Une seule lecture perdue ou vieille |
+| `damage`, `low_health`, `health_unknown`, `out_of_zone` | Gardes de la nage |
+| `path_blocked`, `off_path` | Avance manquée ; courant qui écarte de la ligne |
+| `path_closed`, `unseen_on_path`, `unseen_cell`, `hazard_on_path`, `pull_on_path` | Case devant devenue fermée, douteuse ou dangereuse ; corps qui déborde sur une case inconnue |
+| `return_closed` | Chemin de retour connu fermé |
+| `false_pocket`, `pocket_unproven`, `not_surfaced` | Poche démentie ou non prouvée |
+
+**Poche prouvée par lecture.** La position ne suffit pas : dans une poche noyée, le joueur monte aussi haut. L’air lu doit y **remonter** jusqu’à 20, ou rester à 20 pendant 2,2 s. Une baisse dément la poche. Dès qu’une hausse est lue, le joueur respire : si l’air ne redevient pas plein en 10 s, il reste là (`air_not_full`) au lieu de repartir l’air entamé.
+
+**Retour.** Le chemin de l’aller à l’envers. S’il est fermé, ou si l’avance y manque : un autre chemin connu vers le même air, puis la poche visée ou un autre air connu. Quatre essais au plus. Fini ailleurs qu’au départ : `exit` donne la surface atteinte et `air` vaut `null`, car cet air n’est pas prouvé. Aucune autre garde que la fenêtre, l’arrêt d’urgence et ces bornes ne l’interrompt.
+
+**Respiration aquatique (D1).** L’air du joueur reste entier tant que l’effet est prouvé : le compte de l’immersion repart à chaque lecture qui le montre. L’aller peut donc être plus long, mais **le retour seul tient toujours dans la durée ordinaire**, l’effet pouvant se perdre à tout moment. L’air lu ne prouve plus rien : le regard se baisse, et une lecture complète doit montrer de nouveau l’eau de la poche et, au-dessus, la case des yeux sans fluide.
+
+**Interruption.** Arrêt d’urgence, focus perdu : tout est relâché, rien ne suit, `in_water` vaut `true` et `head_out` `null` ; une relecture sans entrée réconcilie. Erreur imprévue : retour par le chemin connu, issue `interrupted`.
+
+**Compte rendu.** `swim` ajoute `pockets` (poches prouvées), `air` (dernier air prouvé), `turned_back` (motif du demi-tour) et `exit`.
+
+**Pourquoi pas `swim_under_ice` ni `leave_ice`.** La première glisse droit sous une surface plate, d’un trou à un autre **au même niveau**, saut tenu contre la glace : elle ne suit ni coude ni dénivelé, et croit l’air du trou sur la seule position. La seconde casse de la glace. Elles restent sans appelant. D3 réutilise leurs étapes : mise à la surface, refus de la touche de descente, attente de son relâchement, sortie de secours unique.
+
+**Surfaces superposées.** `swim.surface_level` rendait la plus haute surface à cinq blocs : un lac au-dessus d’une poche. Il préfère maintenant celle qu’aucun bloc connu ni aucune case sans eau ne sépare du joueur. Sans deuxième surface, sa réponse est inchangée. `leave_water` et `stay_afloat` valent ainsi dans une poche.
+
+### Gardes et tests de D3
+
+**C** = `tests/test_cave.py`, **S** = `tests/test_screen_cave.py`, simulateur `tests/cave_sim.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Case vue, ouverte, sûre ; zone | `cave.py`, `cell_refusal`, `plan_cave` | C `PlanTests` ; S `RefusalTests` |
+| Aller, examen et retour dans la durée | `cave.py`, `admitted`, `back_time` | C `PlanTests.test_out_check_and_back_fit_in_the_time_admitted`, `WayTests` |
+| Demi-tour quand il ne reste que le retour et sa marge | `screen_cave.py`, `_late`, `_check` | S `ReturnTests.test_a_slow_way_out_turns_back_while_the_return_still_fits`, `test_the_turn_happens_exactly_when_only_the_return_is_left` |
+| Air inconnu ou bas, dégât, lecture perdue | `screen_cave.py`, `_check` | S `ReturnTests` |
+| Avance bloquée, courant, case fermée ou douteuse | `cave.py`, `Guide`, `way_refusal`, `body_refusal` | S `ReturnTests` ; C `WayTests` |
+| Retour fermé : autre issue, jamais dite prouvée | `cave.py`, `way_back` ; `screen_cave.py`, `_return` | S `ReturnTests.test_a_return_that_closes_leads_to_the_other_air_and_says_it_is_not_proven` ; C `WayTests` |
+| Poche fausse | `cave.py`, `AirProof` | C `AirProofTests` ; S `PocketTests` |
+| Air relu plein avant de repartir | `screen_cave.py`, `_passage`, `_prove_air` | S `PocketTests` |
+| Effet : poche relue, retour toujours ordinaire | `screen_cave.py`, `_sight` ; `cave.py`, `admitted` | S `BreathTests` ; C `PlanTests` |
+| Urgence, focus : rien ne suit ; erreur : retour | `screen_swim.py`, `_hold` ; `screen_cave.py`, `_rise_after` | S `InterruptionTests`, `EngineTests` |
+| Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_it_is_internal_only` |
+
+### Limites de D3
+
+- Galeries d’au moins deux blocs de haut : la nage allongée n’est pas offerte.
+- La carte n’apprend rien pendant un passage : une fermeture non vue ne se découvre que par l’avance qui manque. Un retour fermé sans autre issue connue finit par une remontée bornée, `in_water` à `true` et `head_out` à `false`.
+- Le retour n’est prouvé à temps que si les vitesses réelles ne sont pas pires que celles supposées.
+- Un effet de respiration présent mais non lu par la session fait croire à une poche noyée. L’air y reste plein tant que l’effet dure.
+- « Maj » encore lue tenue plus de 4 s après une descente arrête tout sous l’eau (`modifiers_held`), comme en A3.
+- Pendant la lecture complète d’une poche, sous respiration aquatique, aucune garde ne joue.
+- L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
+
+**À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof`, `SIGHT_TOLERANCE`, et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.

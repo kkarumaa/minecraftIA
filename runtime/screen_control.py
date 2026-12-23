@@ -49,6 +49,7 @@ from runtime.screen_boat import BOAT_CAPABILITIES, boat_proven, reopen_boat, run
 from runtime.screen_boat_chest import CHEST_CAPABILITIES, boat_report, chest_proven, note_action, run_chest
 from runtime.screen_boat_rider import RIDER_CAPABILITIES, run_rider
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
+from runtime.screen_cave import CAVE_CAPABILITIES, run_cave
 from runtime.screen_dive import run_dive
 from runtime.screen_fire import FIRE_CAPABILITIES, fire_alert, fire_proven, reopen_fire, run_fire
 from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
@@ -276,7 +277,8 @@ INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment
                       *BOAT_CAPABILITIES, *SAIL_CAPABILITIES)  # bateau (A5, A6) : simulation seulement
 # Eaux difficiles (docs/eau-et-bateaux.md, B1) : simulation seulement ; offertes et prouvées comme la nage.
 INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
-WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES
+INTERNAL_QUALIFIED += CAVE_CAPABILITIES  # grottes noyées (D3) : simulation seulement ; de même
+WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -1648,6 +1650,10 @@ class ScreenControl:
             self._internal_request(action)
             run_rapids(self, action, before)
             return
+        if getattr(action, "label", None) in CAVE_CAPABILITIES:
+            self._internal_request(action)
+            run_cave(self, action, before)
+            return
         if getattr(action, "label", None) in FIRE_CAPABILITIES:
             run_fire(self, before)
             return
@@ -2134,7 +2140,7 @@ class ScreenControl:
         if action.label in RAPIDS_CAPABILITIES:
             rapids_proven(self, action, after)
             return
-        if action.label in SWIM_CAPABILITIES:
+        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES:
             swim_proven(self, action, after)
             return
         if action.label in BOAT_CAPABILITIES + RIDER_CAPABILITIES:
