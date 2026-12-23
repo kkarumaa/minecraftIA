@@ -156,12 +156,8 @@ class Crossing:
         return {"in_water": False if self.aboard else self.wet, "in_boat": None if unknown else self.aboard,
                 "modes": list(self.modes), "boat_left": self.boat_left or self._moored(),
                 **({"lava_passages": [dict(entry) for entry in self.passages]} if self.passages else {}),
-<<<<<<< 601c79dd04bcb3a4535fa2556fb281364484d666
                 **({"fire_escapes": self.escapes} if self.escapes else {}),
-                **({"rider": dict(self.rider)} if self.rider else {})}
-=======
-                **({"fire_escapes": self.escapes} if self.escapes else {}), **self.bucket.report()}
->>>>>>> ec685aedeb231ca70225b9f589628f998e03c771
+                **({"rider": dict(self.rider)} if self.rider else {}), **self.bucket.report()}
 
     @property
     def used(self):
