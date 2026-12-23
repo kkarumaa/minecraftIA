@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`) A2 (nage, entrée, sortie, courant) et A3 (plongée, air) écrites ; A4 à A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Aucun trajet existant ne change : aucun but n’appelle encore la nage.
+**Statut : partiel, simulation seulement. A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air) et A5 (bateau : pose, embarquement, débarquement) écrites ; A4, A6 et A7 à faire.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Aucun trajet existant ne change : aucun but n’appelle encore la nage.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Elle reste la règle tant qu’une case n’est pas **reconnue** comme eau.
 
@@ -140,6 +140,57 @@ Profondeur admise : **5 blocs** sous la surface avec 8 s (7,2 s prévues), **6 b
 
 `tests/dive_sim.py` ajoute la descente au simulateur d’eau, avec une poussée elle aussi écrite de mémoire. La lecture de la clé `water` par `scripts/mc.py` n’a pas de test propre.
 
+## A5 : ce qui est livré
+
+Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`, exécution dans `runtime/screen_boat.py`. Les trois capacités sont **internes**, sans raccordement à un but ni à un trajet (A6).
+
+| Capacité | Départ | Issue réussie |
+| --- | --- | --- |
+| `place_boat {at: [x, y, z]}` | À terre, immobile, bateau tenu (`hold_item`) ; `at` et ses huit voisines : eau de surface vue | `placed` : bateau visé **et** quantité tenue réduite de un, sur la même lecture |
+| `board_boat` | À terre, immobile ; bateau posé et prouvé par la session, visé, à portée | `boarded` : deux lectures concordantes, joueur assis |
+| `leave_boat {seconds?}` | Assis dans ce bateau, contre une berge connue au ras de l’eau | `landed` : posé à la hauteur de la berge, au besoin après `leave_water` |
+
+**Objets.** `*_boat` et `*_raft`, avec ou sans coffre, tout espace de noms. L’entité attendue est `boat` ou `chest_boat` (jusqu’à 1.21.1), ou celle de l’objet (ensuite).
+
+**Pose.** Une seule impulsion de `key.use`. Juste avant, une lecture complète montre l’eau de la case visée, aucune entité, aucun bloc qu’un clic ouvrirait, et l’objet tenu inchangé. Après trois lectures au plus :
+
+- les deux preuves : bateau retenu pour la session ;
+- aucune des deux, regard toujours sur l’eau de la case : `place_absent`, échec connu, rien en attente ;
+- une seule, ou une lecture manquante : incertain, rien de retenu, jamais de second appui.
+
+**Embarquement.** F3 ne dit pas « à bord ». La preuve compare une lecture de référence, prise juste avant l’appui, à deux lectures postérieures espacées de 0,4 s : joueur déplacé d’au moins 0,5 bloc, à 1,25 bloc au plus du point visé, à la hauteur assise. Un joueur resté à terre donne `not_boarded` ; tout autre cas est incertain. Si le bateau n’est plus à sa place, quatre visées à un bloc le cherchent, puis `boat_not_found`.
+
+**Débarquement.** Le jeu dépose le joueur à environ 1,27 bloc, **dans le sens du regard**. Le regard est donc tourné vers la berge d’abord, et la descente est refusée si elle n’y mène pas (`bank_too_far`). `key.sneak` est relâchée dès que le joueur a quitté sa place, 0,8 s au plus. Les lectures suivantes distinguent : posé, dans l’eau (suivi de `leave_water`), debout sur le bateau (`on_boat`), encore assis (`still_seated`). Seul le premier cas réussit.
+
+**Interruption.** Arrêt d’urgence, focus perdu, exception : tout est relâché, rien ne suit. La réconciliation reprend la même preuve par des lectures seules ; un joueur retrouvé dans l’eau est signalé (`in_water`), sans entrée.
+
+**Compte rendu.** Le champ additif `boat` porte `status`, `reason`, `pressed`, `in_boat` et `in_water` (`null` : inconnu), `count`, `bank`, `leave_water` et `session` (bateau retenu).
+
+### Gardes et tests d’A5
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Objets et entités | `boat.boat_kind`, `boat_entities` | `test_boat` : `ItemTests` |
+| Eau vue, place, portée, lave, joueur dans la place | `boat.place_refusal` | `test_boat` : `PlaceTests` ; `test_screen_boat` : `PlaceTests` |
+| Entité **et** quantité ; absence prouvée | `boat.place_effect` | `PlaceTests` des deux fichiers |
+| Changement, rayon, hauteur, espacement, lecture postérieure | `boat.SeatWatch` | `SeatTests` ; `BoardTests` |
+| Bateau de la session, dérive, autre entité | `ScreenBoater.board`, `_find` | `BoardTests` |
+| Encore assis, debout sur le bateau, dans l’eau, posé | `boat.LeaveWatch` | `test_boat` : `LeaveTests` ; `test_screen_boat` : `LeaveTests` |
+| La descente mène sur la berge ; regard borné par le cap | `boat.dock`, `ScreenBoater._turn` | `LeaveTests` ; `EngineTests` |
+| Touches relâchées, rien ne suit | `ScreenBoater.perform`, `_emit` | `InterruptionTests` |
+| Interne, échec connu, attente, réconciliation sans entrée | `engine.py`, `boat_proven` | `EngineTests` |
+
+`tests/boat_sim.py` ajoute au simulateur d’eau un bateau qui flotte, garde son élan, dérive et a son propre cap.
+
+### Limites d’A5
+
+- **Un bateau posé ne permet pas de redescendre aussitôt** : au centre de l’eau libre la plus proche, il est à 1,5 bloc de la berge. `leave_boat` attend l’accostage d’A6.
+- Un autre bateau de la même entité, venu exactement à la place du bateau de la session, ne s’en distingue pas.
+- Embarquer depuis l’eau n’est pas offert : la visée exige un joueur immobile.
+- En créatif, la quantité ne baisse pas : la pose reste incertaine.
+- La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
+- La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
+
 ## Conception des tâches suivantes
 
 Les noms de modules d’A3 à A6 sont des propositions ; les noms de capacités, de motifs et les bornes citées viennent du cahier.
@@ -206,11 +257,14 @@ Aucune n’a été mesurée en jeu. Les constantes d’A1 sont regroupées en t�
 | `toggleCrouch` | nom de l’option | Présence et sens dans le fichier du client | A3 |
 | `SwimLimits` : vitesse 1,9 bloc/s, écart 0,6 bloc, remontée 4 s, maintien 20 s, tolérances | supposées, `swim.py` | Chacune en eau calme, puis avec courant | A2 |
 | Hauteur de surface d’une source | 8/9 de la case | Position lue en flottant | A2 |
+| Hauteurs assises : bateau 0,111, radeau 0,423 ; flottaison 0,523 | supposées, `boat.py` | Position lue par F3 une fois assis | A5 |
+| `dismount` | 1,272 bloc, `boat.py` | Place de descente selon le regard et la berge | A5 |
+| `BoatLimits` : portée, rayon, délais, espacements, tolérances | supposées, `boat.py` | Chacune en eau calme, puis avec courant et sur serveur | A5 |
 | Vitesse de bateau, glissades, comparaison des durées | non fixées | Mesures avant tout choix par durée | A2, A6 |
 
 ## Exigences, modules, tâches et tests
 
-Les tests d’A1, d’A2 et d’A3 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
+Les tests d’A1, d’A2, d’A3 et d’A5 existent. Ceux des autres tâches sont **prévus** (noms de fichiers indicatifs).
 
 | Exigence | Module | Tâche | Tests |
 | --- | --- | --- | --- |
@@ -229,10 +283,10 @@ Les tests d’A1, d’A2 et d’A3 existent. Ceux des autres tâches sont **pré
 | BUT-04 calcul commun | `travel.py` | A4 | `test_travel_goals.py` : les six buts cités |
 | BUT-05 comptes rendus | `travel.py`, `goals.py` | A4 | `test_move_to_goal.py` : chaque motif et champ ajouté |
 | BUT-07 compatibilité | `travel.py`, `engine.py` | A4 | `test_travel_goals.py` : catalogue et formats inchangés, backend sans fluides identique |
-| BAT-01 objets | `boat.py` | A5 | `test_boat.py` : bateaux, radeaux, objets voisins refusés |
-| BAT-02 pose | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : un seul appui, preuve partielle incertaine |
-| BAT-03 embarquement | `boat.py` | A5 | `test_boat.py` : deux lectures concordantes exigées |
-| BAT-05 descente | `boat.py` | A5 | `test_boat.py` : touche relâchée, position prouvée |
+| BAT-01 objets | `boat.py` | A5 | `test_boat.py` : `ItemTests` |
+| BAT-02 pose | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : `PlaceTests` ; `test_screen_boat.py` : `PlaceTests`, `InterruptionTests`, `EngineTests` |
+| BAT-03 embarquement | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : `SeatTests` ; `test_screen_boat.py` : `BoardTests`, `InterruptionTests`, `EngineTests` |
+| BAT-05 descente | `boat.py`, `runtime/screen_boat.py` | A5 | `test_boat.py` : `LeaveTests` ; `test_screen_boat.py` : `LeaveTests`, `InterruptionTests`, `EngineTests` |
 | BAT-04 navigation | `sail.py` | A6 | `test_sail.py` : cap déduit, échouage |
 | BAT-06 reprise du bateau | `sail.py` | A6 | `test_sail.py` : bateau d’un autre refusé |
 | BAT-07 interruption | `sail.py` | A6 | `test_sail.py` : état relu avant toute reprise |

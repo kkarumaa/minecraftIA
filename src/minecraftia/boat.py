@@ -1,0 +1,306 @@
+"""Bateau : décisions pures (BAT-01, BAT-02, BAT-03, BAT-05 ; docs/eau-et-bateaux.md, tâche A5).
+
+Aucune capture, aucune entrée : ``runtime.screen_boat`` fournit les lectures et presse les touches. Le module dit :
+
+- quels objets sont des bateaux et quelles entités leur correspondent (``boat_kind``, ``boat_entities``) ;
+- si une case d'eau peut recevoir un bateau (``place_refusal``) et ce que prouve une lecture après la pose
+  (``place_effect``) ;
+- si le joueur s'est assis (``SeatWatch``) ou a quitté le siège (``LeaveWatch``) ;
+- où le jeu dépose un joueur qui descend (``landing``, ``dock``).
+
+F3 ne dit jamais « à bord ». Une position seule ne le prouve pas non plus : un joueur sur la berge ou qui nage à côté
+est proche du bateau. Il faut un changement depuis une lecture de référence, le bon endroit, la hauteur assise, et deux
+lectures concordantes espacées.
+"""
+
+import math
+import re
+from dataclasses import dataclass
+
+from .block_place import Held
+from .screen_walk import heading
+from .state import Uncertain
+from .swim import SURFACE, column_of, flat, swimmable
+from .terrain import PLAYER_HALF_WIDTH, STANDING_EYE
+from .water_map import REFUSED, USABLE, near_lava
+from .water_map import surface as water_surface
+
+BOAT, RAFT = "boat", "raft"
+PLACED, ABSENT, PARTIAL = "placed", "absent", "partial"
+SEATED, LANDED, ON_BOAT, IN_WATER = "seated", "landed", "on_boat", "in_water"
+_ITEM = re.compile(r"(?P<space>[a-z0-9_.-]+):(?P<stem>[a-z0-9_./-]*[a-z0-9])_(?P<kind>boat|raft)")
+
+
+@dataclass(frozen=True)
+class BoatLimits:
+    """Bornes et dimensions du bateau, écrites **de mémoire** d'après le jeu vanilla : toutes **à qualifier**. Hauteurs
+    en blocs au-dessus du bas de la case d'eau de surface."""
+
+    reach: float = 4.5  # portée de « utiliser »
+    reach_margin: float = 0.25
+    width: float = 1.375  # côté de l'entité
+    height: float = 0.5625
+    float_height: float = 0.523  # bas du bateau qui flotte
+    seat_boat: float = 0.111  # pieds lus par F3, joueur assis dans un bateau
+    seat_raft: float = 0.423  # id., sur un radeau
+    seat_tolerance: float = 0.1  # exclut des pieds posés au fond d'une eau d'un bloc (hauteur 0)
+    top_tolerance: float = 0.06  # debout sur le bateau ; exclut des pieds posés sur une berge (hauteur 1)
+    board_radius: float = 1.25  # entre le point visé et le joueur assis
+    min_shift: float = 0.5  # déplacement minimal qui distingue assis d'avant, et descendu d'assis
+    still_error: float = 0.05  # position dite inchangée
+    spacing: float = 0.4  # s entre les deux lectures concordantes
+    steady_height: float = 0.06  # écart de hauteur admis entre elles, bateau qui balance
+    steady_flat: float = 0.6  # écart horizontal admis entre elles, bateau qui dérive
+    settle: float = 0.3  # s entre l'appui et la première lecture
+    read_interval: float = 0.2  # s entre deux lectures de la pose
+    poll: float = 0.05  # s entre deux lectures de position
+    place_reads: int = 3
+    board_seconds: float = 2.0
+    leave_hold: float = 0.8  # s, maintien maximal de ``key.sneak``
+    leave_seconds: float = 2.0
+    blind_max: float = 0.4  # s sans lecture utilisable pendant ce maintien
+    dismount: float = 1.272  # distance du centre du bateau à la place de descente, dans le sens du regard
+    search: float = 1.0  # écart des visées qui cherchent un bateau qui a dérivé
+    aim_tolerance: float = 2.0  # degrés, regard vers la berge
+    max_turns: int = 8
+    max_turn: float = 60.0  # degrés par mouvement
+
+    def __post_init__(self):
+        if not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in vars(self).values()):
+            raise Uncertain("Bornes du bateau invalides.")
+
+
+DEFAULT_BOAT_LIMITS = BoatLimits()
+
+
+class BoatRefused(Uncertain):
+    """Précondition non remplie ; ``code`` : motif stable."""
+
+    def __init__(self, code, message):
+        super().__init__(f"{code} : {message}")
+        self.code = code
+
+
+@dataclass(frozen=True)
+class BoatSight:
+    """Une lecture complète : ``entity_known`` faux : ligne de l'entité visée illisible, jamais prise pour « rien ».
+    ``water`` : case d'eau que désigne la ligne de fluide de cette même lecture. ``interactive`` : bloc visé qu'un clic
+    ouvrirait, ou non lu. ``held`` : objet tenu (``None`` : non lu)."""
+
+    at: float
+    world: bool = False
+    position: tuple | None = None
+    entity_known: bool = False
+    entity: str | None = None
+    water: tuple | None = None
+    interactive: bool = True
+    held: Held | None = None
+
+    @property
+    def usable(self):
+        return self.world and self.position is not None
+
+
+@dataclass(frozen=True)
+class SessionBoat:
+    """Bateau posé **et prouvé** par la session. ``at`` : case d'eau de la pose ; ``near`` : dernière place connue."""
+
+    item: str
+    entity: str
+    at: tuple
+    near: tuple
+    dimension: str | None = None
+    aboard: bool = False
+
+    @property
+    def kind(self):
+        return boat_kind(self.item)
+
+    def public(self):
+        return {"item": self.item, "entity": self.entity, "at": list(self.at), "aboard": self.aboard}
+
+
+# -- objets (BAT-01) --------------------------------------------------------------------------------------------------
+
+def boat_kind(item):
+    """``boat``, ``raft`` ou ``None`` : objets ``*_boat`` et ``*_raft``, avec ou sans coffre, tout espace de noms."""
+    found = _ITEM.fullmatch(item) if isinstance(item, str) else None
+    return None if found is None else found["kind"]
+
+
+def boat_entities(item):
+    """Entités que ``item`` peut poser : la commune à toutes les essences (jusqu'à 1.21.1) ou la sienne (ensuite)."""
+    found = _ITEM.fullmatch(item) if isinstance(item, str) else None
+    if found is None:
+        return frozenset()
+    chest = "chest_" if found["stem"] == "chest" or found["stem"].endswith("_chest") else ""
+    space = found["space"]
+    return frozenset({item, f"minecraft:{chest}boat", f"{space}:{chest}boat", f"{space}:{chest}{found['kind']}"})
+
+
+# -- pose (BAT-02) ----------------------------------------------------------------------------------------------------
+
+def place_point(at):
+    return at[0] + 0.5, at[1] + SURFACE, at[2] + 0.5
+
+
+def eye_of(position):
+    return position[0], position[1] + STANDING_EYE, position[2]
+
+
+def in_reach(position, point, limits=DEFAULT_BOAT_LIMITS):
+    return math.dist(eye_of(position), point) <= limits.reach - limits.reach_margin
+
+
+def place_refusal(terrain, fluids, position, at, limits=DEFAULT_BOAT_LIMITS):
+    """Motif qui interdit de poser un bateau au centre de ``at``, ou ``None``. Le bateau déborde sur les huit colonnes
+    voisines : toutes doivent être de l'eau de surface vue."""
+    state, _ = water_surface(terrain, fluids, at)
+    if state != USABLE:
+        return "not_surface" if state == REFUSED else "unseen_water"
+    around = [(at[0] + dx, at[2] + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
+    if any(near_lava(fluids, (x, at[1], z)) for x, z in around):
+        return "hazard_near"
+    if not all(swimmable(terrain, fluids, column, at[1]) for column in around):
+        return "no_room"
+    point, apart = place_point(at), limits.width / 2 + PLAYER_HALF_WIDTH
+    if (abs(position[0] - point[0]) < apart and abs(position[2] - point[2]) < apart
+            and position[1] < point[1] + limits.height):
+        return "player_in_the_way"
+    return None if in_reach(position, point, limits) else "out_of_reach"
+
+
+def _one_used(before, after):
+    """Quantité réduite de un (vrai), inchangée (faux), ou non établie (``None``)."""
+    if after is None or after.count is None or after.slot != before.slot:
+        return None
+    if after.item is None:
+        return True if before.count == 1 else None
+    if after.item != before.item:
+        return None
+    return {before.count - 1: True, before.count: False}.get(after.count)
+
+
+def place_effect(before, sight, at):
+    """Ce que prouve une lecture après l'appui. ``placed`` : bateau visé **et** quantité réduite de un. ``absent`` :
+    aucune entité, quantité inchangée, regard encore sur l'eau de ``at``. Toute preuve seule est ``partial``."""
+    if not sight.usable:
+        return PARTIAL
+    used = _one_used(before, sight.held)
+    if used is True and sight.entity_known and sight.entity in boat_entities(before.item):
+        return PLACED
+    if used is False and sight.entity_known and sight.entity is None and sight.water == tuple(at):
+        return ABSENT
+    return PARTIAL
+
+
+# -- embarquement (BAT-03) --------------------------------------------------------------------------------------------
+
+def seat_height(y, level, kind, limits=DEFAULT_BOAT_LIMITS):
+    seat = limits.seat_raft if kind == RAFT else limits.seat_boat
+    return abs(y - level - seat) <= limits.seat_tolerance
+
+
+class SeatWatch:
+    """Le joueur s'est-il assis ? ``reference`` : position lue avant l'appui ; ``aimed`` : point visé ``(x, z)`` ;
+    ``since`` : fin de l'appui, une lecture antérieure ne prouve rien."""
+
+    def __init__(self, reference, aimed, level, kind, since, limits=DEFAULT_BOAT_LIMITS):
+        self.reference, self.aimed, self.level, self.kind = reference, aimed, level, kind
+        self.since, self.limits = since, limits
+        self.kept, self.still, self.moved = [], [], False
+
+    def step(self, reading):
+        """Vrai une fois l'embarquement prouvé."""
+        limits = self.limits
+        if not reading.usable:
+            self.kept = []
+            return False
+        if reading.at <= self.since:
+            return False
+        position = reading.position
+        if math.dist(position, self.reference) <= limits.still_error:
+            self.still.append(reading.at)
+        else:
+            self.moved = True
+        if not (seat_height(position[1], self.level, self.kind, limits)
+                and math.dist(flat(position), self.aimed) <= limits.board_radius
+                and math.dist(position, self.reference) >= limits.min_shift):
+            self.kept = []
+            return False
+        self.kept = [(at, seen) for at, seen in self.kept if abs(seen[1] - position[1]) <= limits.steady_height
+                     and math.dist(flat(seen), flat(position)) <= limits.steady_flat]
+        self.kept.append((reading.at, position))
+        return reading.at - self.kept[0][0] >= limits.spacing
+
+    @property
+    def unmoved(self):
+        """Prouvé resté à sa place : aucune lecture ne le montre ailleurs, deux lectures espacées l'y montrent."""
+        return not self.moved and len(self.still) > 1 and self.still[-1] - self.still[0] >= self.limits.spacing
+
+
+# -- débarquement (BAT-05) --------------------------------------------------------------------------------------------
+
+def landing(position, side, limits=DEFAULT_BOAT_LIMITS):
+    """Place ``(x, z)`` où le jeu dépose un joueur assis qui regarde vers ``side``."""
+    return position[0] + side[0] * limits.dismount, position[2] + side[1] * limits.dismount
+
+
+def dock(shores, position, level, limits=DEFAULT_BOAT_LIMITS):
+    """``(berge, lacet)`` de la première berge au ras de l'eau où une descente mène, ou ``None``. Plus haute, le jeu n'y
+    dépose pas le joueur ; plus loin, il le laisse debout sur le bateau."""
+    for shore in shores:
+        side = shore.column[0] - shore.water[0], shore.column[1] - shore.water[2]
+        if shore.feet[1] == level + 1 and column_of(landing(position, side, limits)) == shore.column:
+            return shore, heading((0.0, 0.0), side)
+    return None
+
+
+class LeaveWatch:
+    """Où est le joueur après ``key.sneak`` ? ``seat`` : position assise lue avant l'appui ; ``shores`` : berges
+    connues ; ``wet(colonne)`` : eau de surface vue ; ``since`` : relâchement de la touche. ``seated`` n'est pas une
+    issue tant que le temps accordé court : ``last`` la rend à la fin."""
+
+    def __init__(self, seat, level, kind, shores, wet, since, limits=DEFAULT_BOAT_LIMITS):
+        self.seat, self.level, self.kind, self.wet = seat, level, kind, wet
+        self.feet = {shore.column: shore.feet[1] for shore in shores}
+        self.since, self.limits, self.run = since, limits, []
+
+    def where(self, position):
+        limits, column, y = self.limits, column_of(position), position[1]
+        if seat_height(y, self.level, self.kind, limits) or abs(y - self.seat[1]) <= limits.seat_tolerance:
+            return SEATED  # même déplacé : un bateau dérive avec son passager
+        if math.dist(position, self.seat) < limits.min_shift:
+            return None
+        if column in self.feet and abs(y - self.feet[column]) <= limits.still_error:
+            return LANDED
+        if self.wet(column):
+            if abs(y - self.level - limits.float_height - limits.height) <= limits.top_tolerance:
+                return ON_BOAT
+            if y < self.level + SURFACE:
+                return IN_WATER
+        return None
+
+    def step(self, reading):
+        """``landed``, ``on_boat`` ou ``in_water`` après deux lectures concordantes espacées, sinon ``None``."""
+        if not reading.usable or reading.at <= self.since:
+            return None
+        state = self.where(reading.position)
+        if self.run and self.run[-1][1] != state:
+            self.run = []
+        if state == LANDED:  # posé : immobile, pas seulement de passage à cette hauteur
+            self.run = [entry for entry in self.run if math.dist(entry[2], reading.position) <= 0.02]
+        self.run.append((reading.at, state, reading.position))
+        return None if state == SEATED else self.last()
+
+    def last(self):
+        """État des dernières lectures si elles concordent assez longtemps, sinon ``None``."""
+        if not self.run or self.run[-1][0] - self.run[0][0] < self.limits.spacing:
+            return None
+        return self.run[-1][1]
+
+
+__all__ = ["ABSENT", "BOAT", "DEFAULT_BOAT_LIMITS", "IN_WATER", "LANDED", "ON_BOAT", "PARTIAL", "PLACED", "RAFT",
+           "SEATED", "BoatLimits", "BoatRefused", "BoatSight", "LeaveWatch", "SeatWatch", "SessionBoat",
+           "boat_entities", "boat_kind", "dock", "eye_of", "in_reach", "landing", "place_effect", "place_point",
+           "place_refusal", "seat_height"]

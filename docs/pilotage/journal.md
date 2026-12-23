@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-23 — Eau et bateaux, tâche A5 : bateau, pose, embarquement, débarquement
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `efede68`.
+- **Objectif de la session** — Capacités internes `place_boat`, `board_boat`, `leave_boat` (BAT-01, BAT-02, BAT-03, BAT-05), en corrigeant les défauts d'audit du premier lot.
+- **Réalisé** — `boat.py` (décisions pures), `runtime/screen_boat.py` (exécution), ajouts courts dans `engine.py` et `screen_control.py` ; simulateur `tests/boat_sim.py`, tests `test_boat.py` et `test_screen_boat.py`. Le premier lot était absent de l'espace de travail : tout est réécrit d'après les défauts décrits, sans l'avoir lu. Gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md#a5--ce-qui-est-livré).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Embarquement réservé au bateau posé et prouvé par la session. Pose sans aucune des deux preuves : échec connu ; une seule : incertain. Débarquement refusé si la descente ne mène pas sur la berge. Encore assis ou debout sur le bateau : jamais un succès.
+- **Non terminé / blocages** — Navigation, accostage et récupération : A6. Toutes les constantes sont à qualifier.
+- **Passation** — À mesurer d'abord en jeu : hauteur lue une fois assis (bateau et radeau), entité affichée par F3, place de descente selon le regard.
+
 ## 2026-12-23 — Eau et bateaux, tâche A3 : plongée et air sous l'eau
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `9e6e3ff`.
