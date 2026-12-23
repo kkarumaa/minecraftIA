@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 601c79dd04bcb3a4535fa2556fb281364484d666
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -48,7 +47,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — La présence à bord n'est pas prouvable pendant la navigation : elle est dite `unverified` et relue à terre. La descente exige une laisse ; sans elle, refus motivé. `recover_boat` vise maintenant le dessus de la coque et examine la place du passager avant le premier coup.
 - **Non terminé / blocages** — Aucun but ne fait encore monter un animal, ni ne l'attire vers le bateau.
 - **Passation** — À mesurer d'abord en jeu : ce que F3 désigne en visant un animal assis dans un bateau, puis l'effet de la laisse sur lui.
-=======
+
 ## 2026-12-23 — Eau et bateaux, tâche D1 : effets, potions, équipement aquatique
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1e50b6b`.
@@ -60,7 +59,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Une capacité `read_effects` s'ajoute à `drink_potion`, pour les effets que le joueur a déjà. L'effet ne réduit jamais la durée ordinaire de plongée. Profondeur inchangée : six blocs.
 - **Non terminé / blocages** — Aucun but n'appelle encore ces capacités. Toutes les constantes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : couleur de la durée dans l'inventaire et lisibilité des icônes sous F3.
->>>>>>> 48a21196072abcb600252a7a6075bcdaab873ff6
 
 ## 2026-12-23 — Tâche C3 : pêche, sous-mission `fish` (simulation)
 

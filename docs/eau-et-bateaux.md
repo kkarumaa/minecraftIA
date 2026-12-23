@@ -1058,7 +1058,6 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
 
-<<<<<<< 601c79dd04bcb3a4535fa2556fb281364484d666
 ## D2 : combat dans l'eau
 
 **Partiel : simulation seulement, rien n'a été essayé dans Minecraft.** `fight_entity` accepte un joueur lu dans une eau **vue** (SUB-03), avec la permission `fighting` existante et elle seule. Décisions pures dans `src/minecraftia/water_combat.py`, exécution dans `runtime/screen_water_combat.py` (`ScreenWaterFighter`, sous-classe de `ScreenSwimmer`). Le combat à terre garde son propre code ; seul ajout avant lui, le refus `breathe_first` ci-dessous. Aucun but n'appelle encore ce combat.
@@ -1205,7 +1204,7 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 - Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` n’en tient pas compte.
 
 **À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
-=======
+
 ## D1 : effets et potions
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/effects.py` et `src/minecraftia/potions.py`, exécution dans `runtime/screen_effects.py` et `runtime/screen_potion.py`. Deux capacités **internes** : `read_effects {}` et `drink_potion {effect, seconds}`. Aucun but ne les appelle encore. Aucune potion n’est préparée.
@@ -1267,4 +1266,3 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 - Une vraie perte d’effet sous l’eau laisse le temps de remonter de six blocs ; aucune plongée plus profonde n’est ouverte.
 
 **À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.
->>>>>>> 48a21196072abcb600252a7a6075bcdaab873ff6
