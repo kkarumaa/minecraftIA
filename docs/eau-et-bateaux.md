@@ -260,6 +260,7 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - En créatif, la quantité ne baisse pas : la pose reste incertaine.
 - La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
+- **Défaut de `leave_water` (A2), non corrigé ici.** Un essai de sortie gêné par un obstacle non vu laisse le nageur glisser le long de la berge. S’il monte sur la colonne voisine, `ExitMonitor.push` ne le reconnaît pas : l’avance reste tenue jusqu’à la fin des 3 s, à terre, puis le compte rendu garde `in_water` à `true` et saute jusqu’à la fin du temps accordé. `leave_boat` rend alors ce compte rendu tel quel : un échec, jamais un succès, mais `in_water` peut être faux.
 
 ## Conception des tâches suivantes
 

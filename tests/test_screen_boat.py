@@ -537,25 +537,33 @@ class RiseTests(BoatCase):
                 self.assertLess(self.clock() - cut[0], 0.1)
 
     def dead_end(self):
-        """Joueur à l'eau, dont la seule berge connue est bouchée par un mur que la carte ignore."""
-        self.docked(dismount="water", hidden={(100, LEVEL + 1, 100), (100, LEVEL + 2, 100)})
+        """Joueur à l'eau, une seule berge connue, bassin **entièrement** ceint d'un mur que la carte ignore. Un mur
+        d'une seule case ne suffit pas : le nageur, parti de côté, glisse le long de la berge et monte juste après."""
+        ring = {(x, z) for x in range(100, 111) for z in range(98, 103)} - POND
+        self.docked(dismount="water", hidden={(x, y, z) for x, z in ring for y in (LEVEL + 1, LEVEL + 2)})
         self.only_banks((100, 100))
+
+    def missed(self):
+        """Trois essais manqués à la seule berge, joueur encore dans le bassin, tête hors de l'eau."""
+        report = self.ended("stopped", "exit_missed", in_boat=False)
+        self.assertEqual(report["leave_water"]["exit_tries"], DEFAULT_SWIM_LIMITS.exit_tries)
+        self.assertEqual((report["in_water"], report["head_out"]), (True, True))
+        self.assertIn(self.world.column(), POND)
+        self.assertFalse(self.world.head_under)
+        return report
 
     def test_the_time_given_covers_the_whole_request(self):
         self.dead_end()
         began = self.clock()
         self.current.perform(lambda boater: boater.leave(120))
-        self.assertTrue(self.ended("stopped", "exit_missed", in_boat=False)["head_out"])
+        self.missed()
         self.assertGreaterEqual(self.clock() - began, 119.9)
         self.assertLess(self.clock() - began, 121.2)
 
     def test_without_a_given_time_the_head_is_kept_out_for_twenty_seconds(self):
         self.dead_end()
         self.leave()
-        report = self.ended("stopped", "exit_missed", in_boat=False)
-        self.assertEqual(report["leave_water"]["exit_tries"], DEFAULT_SWIM_LIMITS.exit_tries)
-        self.assertAlmostEqual(report["leave_water"]["afloat_seconds"], 20.0, delta=0.1)
-        self.assertFalse(self.world.head_under)
+        self.assertAlmostEqual(self.missed()["leave_water"]["afloat_seconds"], 20.0, delta=0.1)
 
 
 # ---------------------------------------------------------------------------------------------------
