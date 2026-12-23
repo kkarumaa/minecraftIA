@@ -231,17 +231,19 @@ class StopTests(FireCase):
         def watch(event):
             on_input(event)
             if event[0] == "key" and self.keys[-1][1:] == ("jump", True):
-                jumps.append((self.clock(), self.current.extinguished))
+                jumps.append((len(self.keys) - 1, self.current.extinguished, self.world.in_water))
         self.desktop.on_input = watch
         self.current.escape()
         self.assertTrue(self.ends("extinguished", "in_known_water")["head_out"])
         self.assertFalse(self.world.head_under)
         self.assertEqual(len(entered), 1)  # l'entrée dans l'eau a bien eu lieu
-        at, proven = jumps[-1]
+        index, proven, in_water = jumps[-1]
         self.assertFalse(proven, "le saut a attendu la preuve d'extinction")
-        self.assertGreaterEqual(at, entered[0])
-        self.assertLess(at - entered[0], DEFAULT_FIRE_LIMITS.wet_seconds)
-        after = [(name, down) for when, name, down in self.keys if when >= at and name == "jump"]
+        # Ordre lu dans le monde au moment de l'appui, pas déduit des heures : l'appui peut tomber à l'instant même de
+        # l'entrée, et les deux heures viennent d'additions différentes, à un arrondi près.
+        self.assertTrue(in_water, "le saut a précédé l'entrée dans l'eau")
+        self.assertLess(self.keys[index][0] - entered[0], DEFAULT_FIRE_LIMITS.wet_seconds)
+        after = [(name, down) for _, name, down in self.keys[index:] if name == "jump"]
         self.assertEqual(after, [("jump", True), ("jump", False)])  # tenu sans interruption jusqu'à la tête sortie
 
     def test_a_head_that_never_comes_out_is_not_a_success(self):
