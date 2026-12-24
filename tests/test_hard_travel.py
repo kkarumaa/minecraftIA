@@ -70,7 +70,7 @@ class IceWalkTests(unittest.TestCase):
         try:
             result = walks.rig(world).walk((0.5, 6.5), SNEAKING)
             self.assertNotEqual(result.status, "proven")
-        except InputAborted as error:  # arrêt jamais constaté dans la borne ordinaire : l'issue n'est pas prouvée non plus
+        except InputAborted as error:  # arrêt jamais constaté dans la borne ordinaire : issue non prouvée non plus
             self.assertIn("not_stopped", str(error))
         self.assertGreater(world.position[2], 6.5)
 
@@ -179,7 +179,7 @@ class BubbleTripTests(unittest.TestCase):
         self.assertFalse(in_lava_margin(terrain, fluids, [(second[0], y, second[1]) for y in range(60, 66)]))
 
     def test_no_rise_by_the_bubbles_in_the_margin_of_lava(self):
-        """``ride_bubbles`` refuse sa colonne par ``ascent_refusal`` : une voisine jamais vue, contre la lave, suffit."""
+        """``ride_bubbles`` refuse sa colonne par ``ascent_refusal`` : une voisine non vue, contre la lave, suffit."""
         terrain, fluids = self.maps(floors={self.COLUMN: SOUL})
         self.assertIsNone(ascent_refusal(terrain, fluids, {self.COLUMN}, 60, 64))
         fluids.observe((107, 62, 100), LAVA_ID, 2.0)

@@ -509,8 +509,8 @@ def sight(position, cell, height):
         scale = depth / (eye[1] - height)
         far = eye[0] + (point[0] - eye[0]) * scale, eye[2] + (point[2] - eye[2]) * scale
         x, z = math.floor(far[0]), math.floor(far[1])
-        options = sorted(((math.dist((x + dx + 0.5, z + dz + 0.5), far), (x + dx, level, z + dz))
-                          for dx in (-1, 0, 1) for dz in (-1, 0, 1)))
+        options = sorted((math.dist((x + dx + 0.5, z + dz + 0.5), far), (x + dx, level, z + dz))
+                         for dx in (-1, 0, 1) for dz in (-1, 0, 1))
         for _, target in options:
             end = target[0] + 0.5, target[2] + 0.5
             if (math.dist(eye, (end[0], level + 0.5, end[1])) >= 19.5

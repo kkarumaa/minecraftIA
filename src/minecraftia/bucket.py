@@ -537,7 +537,7 @@ def effect(request, before, slots, sight, water=STILL):
 
 __all__ = ["ABSENT", "ACTIONS", "BUCKET", "CAPABILITY", "DEFAULT_BUCKET_LIMITS", "DONE", "DOUBTFUL", "EVAPORATES",
            "FILL", "FILLED", "FLUIDS", "FLUID_ONLY", "HELD_ONLY", "MESSAGES", "PARTIAL", "POUR", "PROOFS", "RENEWED",
-           "RENEWING", "SOURCES", "STILL", "SUCCESS", "BucketLimits", "BucketRefused", "BucketRequest", "BucketSight", "aims",
-           "doubtful_sides", "effect", "flammable", "fluid_present", "held_effect", "held_refusal", "interactive",
-           "judge", "plain", "pour_zone", "renewal", "retreat", "sight_refusal", "site_refusal", "source_absent",
-           "springs_beside", "stand_refusal", "unknown_cells"]
+           "RENEWING", "SOURCES", "STILL", "SUCCESS", "BucketLimits", "BucketRefused", "BucketRequest", "BucketSight",
+           "aims", "doubtful_sides", "effect", "flammable", "fluid_present", "held_effect", "held_refusal",
+           "interactive", "judge", "plain", "pour_zone", "renewal", "retreat", "sight_refusal", "site_refusal",
+           "source_absent", "springs_beside", "stand_refusal", "unknown_cells"]

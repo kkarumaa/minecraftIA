@@ -102,8 +102,8 @@ def under_time(length, limits=DEFAULT_ICE_LIMITS):
 
 
 def underwater_break_time(learned):
-    """Durée estimée pour casser sous l'eau, sans appui au sol, ce qui a pris ``learned`` s à terre avec l'outil en main ;
-    ``None`` si rien n'est appris : jamais de délai par défaut, il ferait compter sur une sortie inconnue."""
+    """Durée estimée pour casser sous l'eau, sans appui au sol, ce qui a pris ``learned`` s à terre avec l'outil en
+    main ; ``None`` si rien n'est appris : jamais de délai par défaut, il ferait compter sur une sortie inconnue."""
     if type(learned) not in (int, float) or not math.isfinite(learned) or learned <= 0:
         return None
     return learned * UNDERWATER_SLOWDOWN
@@ -111,7 +111,7 @@ def underwater_break_time(learned):
 
 def plan_under(terrain, fluids, position, column, level, max_seconds, limits=DEFAULT_ICE_LIMITS, *,
                may_break=lambda cell, block: "breaking_not_permitted", break_time=lambda block: None):
-    """Case de glace à casser à l'arrivée, ou ``None`` si un trou y est connu ; ``SwimRefused`` avant toute entrée sinon.
+    """Glace à casser à l'arrivée, ou ``None`` si un trou y est connu ; ``SwimRefused`` avant toute entrée sinon.
 
     Sortie par cassage : seulement avec la permission de la session et une durée **connue** (``break_time(bloc)``, outil
     en main). Elle s'ajoute alors à l'aller, au retour au trou de départ, à la visée et à la marge de remontée : le tout
@@ -137,8 +137,8 @@ def plan_under(terrain, fluids, position, column, level, max_seconds, limits=DEF
         raise SwimRefused(code, "le passage sous la glace n'est pas libre et entièrement vu.")
     seconds = under_time(length, limits) + extra
     if seconds > max_seconds:
-        raise SwimRefused("dive_too_long", f"passage estimé à {seconds:.1f} s, retour et cassage éventuel compris, pour "
-                                           f"{max_seconds:g} s admises (water.max_dive_seconds).")
+        raise SwimRefused("dive_too_long", f"passage estimé à {seconds:.1f} s, retour et cassage éventuel compris, "
+                                           f"pour {max_seconds:g} s admises (water.max_dive_seconds).")
     return cell
 
 

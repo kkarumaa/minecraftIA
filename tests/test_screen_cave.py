@@ -248,7 +248,7 @@ class ReturnTests(CaveScreenCase):
 
 
 class BreathTests(CaveScreenCase):
-    """Respiration aquatique : l'air lu reste plein et ne prouve aucune poche, donc pas de départ. L'icône seule suffit :
+    """Respiration aquatique : l'air lu reste plein et ne prouve aucune poche, donc pas de départ. L'icône suffit :
     aucune durée n'est connue ici."""
 
     def begin(self, world):

@@ -101,7 +101,7 @@ class RapidsCase(SwimCase):
 
     @contextlib.contextmanager
     def merged(self):
-        """La nage d'A4 : après une erreur imprévue, ``ScreenSwimmer._hold`` commande lui-même une remontée. Doublure tant
+        """La nage d'A4 : après une erreur imprévue, ``ScreenSwimmer._hold`` commande une remontée. Doublure tant
         que cette base ne l'a pas, sinon la vraie. Rend les étapes où cette remontée a réellement eu lieu."""
         rises, hold = [], ScreenSwimmer._hold
         real = getattr(ScreenSwimmer, "_rise_after", None)

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
-from fishing_sim import CENTER, REST, SimPorts, dipping, image
 from runtime import screen_fishing
 
+from fishing_sim import CENTER, REST, SimPorts, dipping, image
 from minecraftia.engine import Stopped
 from minecraftia.fishing import (
     FISHING_ROD,

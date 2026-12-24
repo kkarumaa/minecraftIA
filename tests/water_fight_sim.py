@@ -1,5 +1,5 @@
 """Créatures dans l'eau simulée (tâche D2) : ``WaterWorld`` plus un regard à deux axes, des coups et la barre rapide.
-Une créature est placée par sa direction depuis le joueur et par sa portée : F3 ne montre qu'une entité à portée de coup.
+Une créature est placée par sa direction depuis le joueur et sa portée : F3 ne montre qu'une entité à portée de coup.
 Ce simulateur éprouve les règles et les gardes ; il ne mesure rien et ne vaut jamais un essai dans Minecraft."""
 
 from dataclasses import dataclass, replace

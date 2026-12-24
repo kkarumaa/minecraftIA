@@ -38,17 +38,17 @@ Installation et configuration : [README](../../README.md#installation-et-observa
 & .\.venv\Scripts\python.exe -m pip check
 ```
 
-Résultats du 2026-12-24, sur `9d1a46f`, Python 3.12.3, sans jeu :
+Résultats du 2026-12-24, sur `0a06e6d` plus la correction des constats de ruff, Python 3.12.3, sans jeu :
 
 | Commande | Résultat |
 | --- | --- |
-| `ruff check` | **Échec : 39 constats**, absents de `main` ([détail](#défauts-du-code-consignés-non-corrigés)) |
+| `ruff check` | Réussi (39 constats corrigés le 2026-12-24, sans changement de comportement) |
 | `compileall` | Réussi |
 | `pip check` | Réussi (`No broken requirements found.`) |
 | `pytest tests/test_screen_gauges.py tests/test_screen_vitals.py` | 53 tests et 98 sous-tests réussis, aucun ignoré |
-| `pytest`, suite complète (5080 tests collectés) | 0 échec, 2 ignorés (liens symboliques indisponibles ; fenêtre témoin, qui demande `MINECRAFTIA_WINDOW_TESTS=1`), 4 min 31 s |
+| `pytest`, suite complète (5080 tests collectés) | 0 échec, 2 ignorés (liens symboliques indisponibles ; fenêtre témoin, qui demande `MINECRAFTIA_WINDOW_TESTS=1`) |
 
-**Piège rencontré.** Le premier lancement de pytest a échoué avant tout test : `PermissionError` sur `%TEMP%\pytest-of-<utilisateur>`, dossier ancien illisible par la session. Les deux résultats pytest ci-dessus ont été obtenus en plaçant les fichiers temporaires dans un dossier existant et accessible :
+**Piège rencontré.** Le premier lancement de pytest a échoué avant tout test : `PermissionError` sur `%TEMP%\pytest-of-<utilisateur>`, dossier ancien illisible par la session. Les résultats pytest ci-dessus ont été obtenus en plaçant les fichiers temporaires dans un dossier existant et accessible :
 
 ```powershell
 $env:PYTEST_DEBUG_TEMPROOT = (New-Item -ItemType Directory -Force "$env:TEMP\minecraftia-pytest").FullName
@@ -119,10 +119,9 @@ Détail, gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md). Les valeur
 
 ## Prochaines étapes
 
-1. Corriger les 39 constats de ruff, sans changer le comportement.
-2. Avec l’accord du joueur, commencer les essais de l’eau **sans plonger**. Départ proposé : [10.105](../execution-ecran.md#10105-lecture-seule--la-ligne--targeted-fluid-), [10.148](../execution-ecran.md#10148-lecture-seule--lignes--targeted-fluid--et--targeted-block--ensemble), [10.149](../execution-ecran.md#10149-eau-déduite-comparée-à-la-réalité). Conditions et arrêts : [premiers essais](../execution-ecran.md#premiers-essais-proposés-sans-plonger).
-3. Reporter les mesures dans les constantes et dans les simulateurs `tests/*_sim.py`, puis seulement passer aux essais où le joueur entre dans l’eau.
-4. Hors de l’eau : procédures 10.101 (terrain naturel) et survie, toujours à jouer.
+1. Avec l’accord du joueur, commencer les essais de l’eau **sans plonger**. Départ proposé : [10.105](../execution-ecran.md#10105-lecture-seule--la-ligne--targeted-fluid-), [10.148](../execution-ecran.md#10148-lecture-seule--lignes--targeted-fluid--et--targeted-block--ensemble), [10.149](../execution-ecran.md#10149-eau-déduite-comparée-à-la-réalité). Conditions et arrêts : [premiers essais](../execution-ecran.md#premiers-essais-proposés-sans-plonger).
+2. Reporter les mesures dans les constantes et dans les simulateurs `tests/*_sim.py`, puis seulement passer aux essais où le joueur entre dans l’eau.
+3. Hors de l’eau : procédures 10.101 (terrain naturel) et survie, toujours à jouer.
 
 ## Questions ouvertes, non décidées
 
@@ -143,6 +142,5 @@ Le cahier des charges « Eau et bateaux » (version 2, 23 décembre 2026) n’es
 
 ## Défauts du code consignés, non corrigés
 
-- **Ruff, 39 constats** : 33 lignes trop longues (E501) ; 2 variables inutilisées (F841, `runtime/screen_boat.py:596`, `runtime/screen_sail.py:418`) ; 2 captures de variable de boucle (B023, `tests/test_lava_engine.py:246` et `247`) ; 1 parenthèse superflue (UP034, `src/minecraftia/travel.py:512`) ; 1 ordre d’imports (I001, `tests/test_fishing.py:3`).
-- **Messages inexacts** : `breath_trip.py:11` et `68`, `cave.py:289`, `engine.py:479` et `493` parlent d’un chemin « entièrement vu », alors que l’eau déduite y est acceptée.
+- **Messages inexacts** : `breath_trip.py:11` et `68`, `cave.py:289`, `engine.py:480` et `494` parlent d’un chemin « entièrement vu », alors que l’eau déduite y est acceptée.
 - **SUB-02 et BAT-10** : voir « Manquant dans le code ».

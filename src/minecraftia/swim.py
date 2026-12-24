@@ -320,7 +320,7 @@ def _reachable(terrain, fluids, position, level, shores, avoid):
 
 
 def locate(terrain, fluids, position, still, entries=()):
-    """``(in_water, berge)`` d'un joueur relu sans autre preuve que sa position. ``in_water`` : ``True`` si l'eau est vue
+    """``(in_water, berge)`` d'un joueur dont seule la position est relue. ``in_water`` : ``True`` si l'eau est vue
     là où il est ; ``False`` seulement sur une terre ferme prouvée (joueur immobile, posé sur une berge confirmée, une
     case d'entrée encore ouverte, ou un bloc plein connu dont le dessus est prouvé sec) ; ``None`` sinon : une eau non
     vue n'est pas une absence d'eau. ``berge`` : ``Shore`` dont il occupe la colonne à la hauteur des pieds."""

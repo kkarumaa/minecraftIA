@@ -59,8 +59,8 @@ CLICK_REFUSALS = {"target_unread": "bloc visé ou son identifiant non lus : le c
                   "interactive_target": "le bloc visé s'ouvrirait ou réagirait au clic.",
                   "target_doubtful": "l'effet d'un clic sur le bloc visé n'est pas connu."}
 OPEN = frozenset({"interrupted", "uncertain"})  # issues que seule une relecture peut clore
-# Interruptions du débarquement suivies d'une remontée : ni le joueur, ni la fenêtre, ni les entrées n'en sont la cause ;
-# ou bien ``key.sneak``, à peine relâchée, se lit encore tenue.
+# Interruptions du débarquement suivies d'une remontée : ni le joueur, ni la fenêtre, ni les entrées n'en sont la
+# cause ; ou bien ``key.sneak``, à peine relâchée, se lit encore tenue.
 RISE_CAUSES = RISE_AFTER | {"modifiers_held"}
 
 
@@ -370,8 +370,8 @@ class ScreenBoater:
                                                    label="leave_boat"))
 
     def _prove_leave(self, boat, seat, shores, watch, ends):
-        """``ends`` : heure de fin du temps accordé, ou ``None``. Debout sur le bateau n'est pas une fin : le joueur peut
-        en tomber, les lectures continuent jusqu'au bout du délai."""
+        """``ends`` : heure de fin du temps accordé, ou ``None``. Debout sur le bateau n'est pas une fin : le joueur
+        peut en tomber, les lectures continuent jusqu'au bout du délai."""
         limits = self.limits
         state, last, until = None, None, self.clock() + limits.leave_seconds
         self.in_boat = self.in_water = self.head_out = None
@@ -593,7 +593,7 @@ def run_boat(control, action, before, *, make=ScreenBoater, request=None, **opti
         return boat_sight(control, control.observer.observe_report(not_before=max(0.0, since)), aimed)
 
     survival = control.__dict__.get("survival_limits")
-    boater = control.boater = make(
+    control.boater = make(
         control.inputs, reader, scan, look, control.observer.profile, control.terrain, control.fluids,
         zone_ok=lambda position: control.zone.contains(position, control.swim_limits.zone_margin),
         gain=lambda: control.calibration().yaw.degrees_per_count, look_limits=control._look_limits(),

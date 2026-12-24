@@ -119,7 +119,7 @@ class MoveRun(GoalRun):
                               "seconds_budget": self.goal.seconds, **crossing.report()})
         return super()._finish(stop)
 
-    # -- phases ----------------------------------------------------------------------------------------------------------
+    # -- phases --------------------------------------------------------------------------------------------------------
 
     def _reading(self):
         observation = self.read(self.env.observe)

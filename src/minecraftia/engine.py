@@ -264,13 +264,14 @@ INTERNAL_EVIDENCE = {
     "pillar_down": ("Vue de jeu, bloc sous les pieds posé et prouvé par le pilier de cette session, bloc plein en "
                     "dessous.",
                     "Lecture distincte : pieds un bloc plus bas dans la même colonne."),
-    "swim_segment": ("Vue de jeu, joueur dans une eau vue, arrivée dans la zone à au plus WALK_SEGMENT_MAX blocs, ligne "
-                     "droite de cases d'eau de surface vues, sans bloc ni lave connus.",
-                     "Lecture distincte après l'arrêt des touches de déplacement : tête hors de l'eau, près du centre "
-                     "visé (champ « swim ») ; ni hauteur entière ni immobilité exigées. Autre issue connue : failed."),
-    "enter_water": ("Vue de jeu, pieds posés à une hauteur entière, case d'eau de surface vue contre un côté, à au plus "
-                    "un bloc sous les pieds ; santé et air lus au-dessus des seuils ; case du joueur utilisable comme "
-                    "berge de retour.",
+    "swim_segment": ("Vue de jeu, joueur dans une eau vue, arrivée dans la zone à au plus WALK_SEGMENT_MAX blocs, "
+                     "ligne droite de cases d'eau de surface vues, sans bloc ni lave connus.",
+                     "Lecture distincte après l'arrêt des touches de déplacement : tête hors de l'eau, près du "
+                     "centre visé (champ « swim ») ; ni hauteur entière ni immobilité exigées. "
+                     "Autre issue connue : failed."),
+    "enter_water": ("Vue de jeu, pieds posés à une hauteur entière, case d'eau de surface vue contre un côté, à au "
+                    "plus un bloc sous les pieds ; santé et air lus au-dessus des seuils ; case du joueur utilisable "
+                    "comme berge de retour.",
                     "Lecture distincte : joueur dans la case d'eau visée, tête hors de l'eau."),
     "leave_water": ("Vue de jeu, joueur dans une eau vue ; berge sans aucun doute ou case d'entrée encore ouverte.",
                     "Lecture distincte, touches relâchées : joueur posé à la hauteur de la berge. Sinon failed, motif "
@@ -348,11 +349,11 @@ INTERNAL_EVIDENCE = {
                      "Champ « fight » : status gone (plus visée ni retrouvée par la recherche bornée du regard), "
                      "lost_target (recherche non concluante : rendre la main), max_hits, max_seconds, low_health, "
                      "view_lost ou uncertain ; coups, coups non tirés faute de cible, arme, santé avant et après. "
-                     "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique. Joueur dans "
-                     "une eau vue : créatures hostiles seulement, respiration d'abord, fuite vers la surface ou une "
-                     "berge connue si l'air ou la santé baisse (in_water, head_out, escape). Avec immersed : le joueur "
-                     "reste tête sous l'eau dans sa limite d'air, un repli étant garanti à chaque lecture, puis se "
-                     "replie toujours."),
+                     "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique. Joueur "
+                     "dans une eau vue : créatures hostiles seulement, respiration d'abord, fuite vers la surface ou "
+                     "une berge connue si l'air ou la santé baisse (in_water, head_out, escape). Avec immersed : le "
+                     "joueur reste tête sous l'eau dans sa limite d'air, un repli étant garanti à chaque lecture, puis "
+                     "se replie toujours."),
 }
 # Feu et lave (docs/eau-et-bateaux.md, B2) : interne, prioritaire sur toute autre action (``fire_first``). Seule issue
 # réussie : ``extinguished`` ; toute autre issue connue est rendue ``failed`` avec le champ ``fire``. ``FIRE_SPAN`` :
@@ -476,10 +477,10 @@ CAVE_ACTIONS = frozenset({"swim_to_pocket"})
 INTERNAL_RULES["swim_to_pocket"] = (
     "Nager sous un plafond jusqu'à une poche d'air vue, en gardant l'air du retour.", {"to": BLOCK})
 INTERNAL_EVIDENCE["swim_to_pocket"] = (
-    "Vue de jeu, joueur à une surface d'eau vue ; poche vue, chemin d'eau entièrement vu ; aller, examen de la poche et "
-    "retour dans water.max_dive_seconds ; air lu plein avant de partir.",
-    "Lecture distincte dans la poche : tête hors de l'eau, air relu plein (champ « swim »). Tout autre arrêt : retour au "
-    "dernier air prouvé, rendu failed avec son motif.")
+    "Vue de jeu, joueur à une surface d'eau vue ; poche vue, chemin d'eau entièrement vu ; aller, examen de la poche "
+    "et retour dans water.max_dive_seconds ; air lu plein avant de partir.",
+    "Lecture distincte dans la poche : tête hors de l'eau, air relu plein (champ « swim »). Tout autre arrêt : retour "
+    "au dernier air prouvé, rendu failed avec son motif.")
 GAME_VIEW_INTERNAL += tuple(CAVE_ACTIONS)
 SWIM_ACTIONS |= CAVE_ACTIONS
 SWIM_SUCCESS |= {"pocket"}
@@ -489,9 +490,9 @@ INTERNAL_RULES["swim_breathing"] = (
     "Aller sous l'eau à une case vue, y rester la durée donnée et revenir, sous respiration aquatique prouvée.", {
         "to": BLOCK, "seconds": {**integer(1, 100), "optional": True}})
 INTERNAL_EVIDENCE["swim_breathing"] = (
-    "Vue de jeu, joueur à une surface d'eau vue ; respiration aquatique vue, durée lue dans l'inventaire ; chemin d'eau "
-    "entièrement vu ; aller, séjour, retour et marge dans la durée restante moins 10 s ; air lu plein avant de partir. "
-    "Effet perdu d'un coup au loin : l'air ordinaire peut ne pas suffire au retour (airless_over_ordinary).",
+    "Vue de jeu, joueur à une surface d'eau vue ; respiration aquatique vue, durée lue dans l'inventaire ; chemin "
+    "d'eau entièrement vu ; aller, séjour, retour et marge dans la durée restante moins 10 s ; air lu plein avant de "
+    "partir. Effet perdu d'un coup au loin : l'air ordinaire peut ne pas suffire au retour (airless_over_ordinary).",
     "Case atteinte et séjour tenu, puis lecture distincte tête hors de l'eau au départ (champ « swim »). Tout autre "
     "arrêt : retour immédiat, rendu failed avec son motif.")
 GAME_VIEW_INTERNAL += tuple(BREATH_ACTIONS)

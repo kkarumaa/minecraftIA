@@ -1,5 +1,5 @@
-"""Trajets confiés par la manageuse (``delegate``) **en simulation** (B3) : vrais serveurs, vraie session, vrai moteur et
-vrai ``ScreenGoalEnv`` ; monde et durées de ``travel_sim``. Les comptes rendus ``boat`` et ``fire`` du moteur doivent
+"""Trajets confiés par la manageuse (``delegate``) **en simulation** (B3) : vrais serveurs, vraie session, vrai moteur
+et vrai ``ScreenGoalEnv`` ; monde et durées de ``travel_sim``. Les comptes rendus ``boat`` et ``fire`` du moteur doivent
 traverser la requête durable de chaque pas jusqu'au but (``SubMissionMixin.goal_performer``)."""
 
 import dataclasses

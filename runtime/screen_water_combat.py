@@ -4,8 +4,8 @@ docs/eau-et-bateaux.md). Les décisions sont dans ``minecraftia.combat`` et ``mi
 ``ScreenWaterFighter`` reprend de la nage les maintiens gardés, la remontée bornée et la sortie par une berge. Le saut
 est tenu pendant tout le combat : le joueur remonte, puis garde la tête hors de l'eau. Il n'avance jamais vers la cible.
 
-- Un coup est un maintien ``key.jump`` + ``key.attack``, commencé seulement si la lecture complète qui le précède, encore
-  récente, montre la cible. ``key.attack`` est relâchée aussitôt, le saut reste tenu pendant la recharge.
+- Un coup est un maintien ``key.jump`` + ``key.attack``, commencé seulement si la lecture complète qui le précède,
+  encore récente, montre la cible. ``key.attack`` est relâchée aussitôt, le saut reste tenu pendant la recharge.
 - Toute fin ordinaire ressort la tête ; santé basse ou coup reçu d'une cible non montrée : fuite vers une berge connue.
 - Arrêt d'urgence, focus perdu : tout est relâché, **aucune** entrée ne suit, ``in_water`` le signale. Erreur imprévue :
   remontée bornée, comme pour la nage.

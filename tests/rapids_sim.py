@@ -1,4 +1,4 @@
-"""Eaux difficiles simulées (tâche B1) : ``DiveWorld`` plus courants par colonne, chutes, bulles et glace. Les constantes
+"""Eaux difficiles simulées (tâche B1) : ``DiveWorld`` et courants par colonne, chutes, bulles et glace. Les constantes
 suivent le code vanilla **de mémoire**, toutes **À QUALIFIER** : ce simulateur éprouve les règles, il ne mesure rien."""
 
 import math

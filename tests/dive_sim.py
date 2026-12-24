@@ -1,6 +1,6 @@
 """Plongée dans l'eau simulée (tâche A3) : ``WaterWorld`` plus la descente par ``sneak`` et des cartes vues jusqu'au
-fond. ``SINK`` suit le code vanilla **de mémoire** (symétrique de la poussée du saut) : **À QUALIFIER**, comme toutes les
-constantes de ``water_sim``."""
+fond. ``SINK`` suit le code vanilla **de mémoire** (symétrique de la poussée du saut) : **À QUALIFIER**, comme toutes
+les constantes de ``water_sim``."""
 
 from minecraftia.water_map import EMPTY_FLUID
 from water_sim import STONE, WATER_ID, WaterWorld

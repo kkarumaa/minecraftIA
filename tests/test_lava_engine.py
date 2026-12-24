@@ -242,9 +242,9 @@ class EdgePlaceTests(holds.HoldCase):
                 def arm(name=attribute, moment=moment):
                     react = self.desktop.on_input
 
-                    def cut(event):
-                        react(event)
-                        if event == moment:
+                    def cut(sent):
+                        react(sent)
+                        if sent == moment:
                             setattr(self.desktop, name, self.clock())
                     self.desktop.on_input = cut
                 with self.subTest(moment=moment, attribute=attribute):

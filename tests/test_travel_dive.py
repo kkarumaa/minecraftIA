@@ -1,6 +1,6 @@
 """Mise au sec et recherche de berge **de bout en bout, en simulation** : ``MoveRun`` -> ``ScreenGoalEnv`` -> vrai
-``Engine`` -> vrai ``ScreenControl`` -> ``ScreenSwimmer`` sur ``DiveWorld``. L'eau, la tête, l'air et le sol se vérifient
-dans le monde simulé, jamais dans le compte rendu. Bureau, horloge et lectures d'écran simulés."""
+``Engine`` -> vrai ``ScreenControl`` -> ``ScreenSwimmer`` sur ``DiveWorld``. L'eau, la tête, l'air et le sol se
+vérifient dans le monde simulé, jamais dans le compte rendu. Bureau, horloge et lectures d'écran simulés."""
 
 import dataclasses
 import sys

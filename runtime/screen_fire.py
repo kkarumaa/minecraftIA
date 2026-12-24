@@ -208,7 +208,7 @@ class ScreenFire(ScreenSwimmer):
         return state["why"]
 
     def _steer(self, reading, target, state):
-        """Dans la lave : cap corrigé touches tenues, un mouvement à la fois, chacun jugé par une lecture postérieure."""
+        """Dans la lave : cap corrigé touches tenues, un mouvement à la fois, jugé par une lecture postérieure."""
         if (reading.at < state["turned"] + self.limits.look_settle
                 or math.dist(flat(reading.position), target) < self.fire.steer_until):
             return
@@ -255,8 +255,8 @@ class ScreenFire(ScreenSwimmer):
                 return None
 
     def _douse(self):
-        """Dans l'eau vue : la remontée part **aussitôt**, respirer passe avant l'extinction, que ``_read`` prouve pendant
-        ce temps. ``None``, ``not_wet`` ou le motif d'une remontée manquée."""
+        """Dans l'eau vue : la remontée part **aussitôt**, respirer passe avant l'extinction, que ``_read`` prouve
+        pendant ce temps. ``None``, ``not_wet`` ou le motif d'une remontée manquée."""
         self.level = top_cell(self.fluids, touching(self.fluids, self.last.position, WATER), WATER)
         surfaced = self.float_up(self.limits.settle)
         self.in_water = True
@@ -287,7 +287,7 @@ class ScreenFire(ScreenSwimmer):
         return reading
 
     def _submerged(self):
-        """Des bulles sont lues alors qu'aucune eau vue ne touche le joueur : il est sous une eau non vue, ou en sort."""
+        """Des bulles sont lues alors qu'aucune eau vue ne touche le joueur : il est sous une eau non vue ou en sort."""
         return (self.contact is None and not self.been_wet and self.last.air is not None
                 and self.last.air < self.fire.full_air)
 

@@ -415,7 +415,7 @@ class ScreenSailer(ScreenBoater):
 
     def _aimed(self, point, tolerance=None):
         """Regard prouvé vers ``point`` (un nageur ne s'immobilise pas), puis lecture complète neuve."""
-        limits, tolerance = self.sail_limits, tolerance or self.sail_limits.aim_tolerance
+        tolerance = tolerance or self.sail_limits.aim_tolerance
         for _ in range(self.limits.max_turns + 1):
             reading = self._read()
             if not reading.usable or reading.pitch is None:

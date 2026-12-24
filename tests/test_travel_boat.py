@@ -1,5 +1,5 @@
-"""Choix nage ou bateau et trajets en bateau (BUT-02, BUT-03, BUT-05, BAT-06, BAT-07) **en simulation** : monde et durées
-de ``travel_sim``, issues du bateau au niveau du moteur. La physique est éprouvée par ``test_screen_sail``."""
+"""Choix nage ou bateau et trajets en bateau (BUT-02, BUT-03, BUT-05, BAT-06, BAT-07) **en simulation** : monde et
+durées de ``travel_sim``, issues du bateau au niveau du moteur. La physique est éprouvée par ``test_screen_sail``."""
 
 import math
 import sys
@@ -145,7 +145,7 @@ class ChoiceTests(unittest.TestCase):
         self.assertGreater(boat.seconds, 22.0 + 20 * 0.4375)
 
     def test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering(self):
-        """C5 examine neuf points de la coque à l'embarquement, puis à la reprise ; le seuil nage ou bateau en dépend."""
+        """C5 examine neuf points de la coque à l'embarquement, puis à la reprise ; le seuil nage/bateau en dépend."""
         env = FerryEnv(LAKE, position=WEST)
         counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
             Pace(), Pace(survey=0.0)))

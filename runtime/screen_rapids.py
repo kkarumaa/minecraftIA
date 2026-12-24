@@ -2,7 +2,7 @@
 ``follow_fall``, ``leave_pull``, ``ride_bubbles``, ``swim_under_ice``, ``leave_ice``. Les décisions sont dans
 ``minecraftia.rapids``, ``minecraftia.bubbles`` et ``minecraftia.ice``.
 
-``ScreenRapids`` réutilise la nage (A2) et la plongée (A3) sans en changer les gardes. Chaque refus de plan précède toute
+``ScreenRapids`` réutilise la nage (A2) et la plongée (A3) sans changer leurs gardes. Chaque refus de plan précède toute
 entrée. Tout arrêt ordinaire finit par une remontée bornée, ou par la sortie connue la plus sûre (côté ouvert d'une
 chute, trou dans la glace). Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit.
 

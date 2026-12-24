@@ -53,8 +53,9 @@ class ParseTests(unittest.TestCase):
         parsed = parse_goal({"kind": "move_to", "at": list(AT)}, CONFIG)
         self.assertEqual((parsed.at, parsed.seconds), (AT, 180))
         self.assertEqual(parse_goal({"kind": "move_to", "at": list(AT), "seconds": 90}, CONFIG).seconds, 90)
-        for bad in ({}, {"at": [1, 2]}, {"at": [112.0, 65, 100]}, {"at": [300, 65, 100]}, {"at": list(AT), "seconds": 5},
-                    {"at": list(AT), "seconds": True}, {"at": list(AT), "mode": "swim"}, {"at": list(AT), "boat": True}):
+        for bad in ({}, {"at": [1, 2]}, {"at": [112.0, 65, 100]}, {"at": [300, 65, 100]},
+                    {"at": list(AT), "seconds": 5}, {"at": list(AT), "seconds": True}, {"at": list(AT), "mode": "swim"},
+                    {"at": list(AT), "boat": True}):
             with self.subTest(bad), self.assertRaises(Uncertain):
                 parse_goal({"kind": "move_to", **bad}, CONFIG)
 

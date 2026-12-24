@@ -9,7 +9,7 @@ la lecture complète (``BoatSight``) faite ensuite. Le module dit :
 - si le bateau peut être frappé (``rider_refusal``, ``clear_refusal``).
 
 **Ce que prouve F3.** La ligne « Targeted Entity » nomme la première entité sur le rayon du regard. Le rayon vise le
-dessus de la coque : un passager, qui en dépasse, est touché avant elle. Une créature lue là n'est dite **à bord** que si
+dessus de la coque : un passager, qui dépasse, est touché avant elle. Une créature lue là n'est dite **à bord** que si
 un point de la coque plus proche du joueur, dans le même plan vertical, est lu lui aussi : aucune créature ne se tient
 alors devant le bateau. Assis dans le bateau, le joueur ne peut pas viser son passager (de mémoire, le jeu ignore les
 entités du même véhicule) : pendant la navigation, la présence est ``unverified``, jamais supposée.
