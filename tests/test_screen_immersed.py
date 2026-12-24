@@ -280,7 +280,7 @@ class InterruptionTests(ImmersedCase):
         world = self.world
 
         def cut():
-            self.cut = self.clock()
+            self.cut = len(self.keys)
             effect()
         if phase == "strike":
             world.on_strike = lambda _: cut()
@@ -292,8 +292,10 @@ class InterruptionTests(ImmersedCase):
             self.once(lambda: "jump" in world.keys, cut)
 
     def after_cut(self):
+        """Appuis émis après la coupure, par leur **rang** : l'horloge simulée n'avance pas entre une panne et l'appui
+        du repli, et comparer les heures cacherait un appui du même instant."""
         self.assertEqual((self.desktop.down, self.world.keys), (set(), set()))
-        return [key for at, key, down in self.keys if down and at > self.cut]
+        return [key for _, key, down in self.keys[self.cut:] if down]
 
     def test_nothing_is_pressed_after_a_stop_or_a_lost_focus(self):
         for phase in ("strike", "search", "retreat"):
@@ -315,17 +317,66 @@ class InterruptionTests(ImmersedCase):
         self.once(lambda: self.clock() > self.out_at + 0.1, lambda: setattr(self.desktop, "stop_at", self.clock()))
         self.refused(self.immersed())
 
-    def test_an_unexpected_error_is_followed_by_the_retreat_only(self):
-        self.begin()
+    def broken(self):
+        self.cut = len(self.keys)
+        raise RuntimeError("panne")
 
-        def broken():
-            self.cut = self.clock()
-            raise RuntimeError("panne")
-        self.world.on_strike = lambda world: setattr(self.sight, "hook", broken)
+    def retreats(self, reason, strikes):
+        """Interruption incertaine, tête ressortie par le seul saut."""
         result = self.immersed()
-        self.assertEqual((result["status"], result["fight"]["reason"]), ("uncertain", "error"), result)
+        self.assertEqual((result["status"], result["fight"]["reason"]), ("uncertain", reason), result)
         self.assertEqual(self.after_cut(), ["jump"])
         self.assertIs(result["fight"]["head_out"], True)
+        self.assertFalse(self.world.head_under)
+        self.assertEqual((len(self.world.strikes), result["fight"]["hits"]), (strikes, strikes))
+
+    def test_an_unexpected_error_is_followed_by_the_retreat_only(self):
+        self.begin()
+        self.world.on_strike = lambda world: setattr(self.sight, "hook", self.broken)
+        self.retreats("error", 1)
+
+    def test_an_error_once_admitted_leads_to_the_retreat_even_before_any_input(self):
+        self.begin()
+        self.sight.hook = self.broken  # la cible ne se lit qu'une fois le combat admis
+        self.retreats("error", 0)
+        self.assertEqual(self.cut, 0)
+
+    def test_an_error_before_the_admission_is_a_refusal_without_input(self):
+        self.begin()
+        self.once(lambda: self.clock() > self.out_at + 0.1, self.broken)
+        self.refused(self.immersed(), "error")
+        self.assertEqual(self.cut, 0)
+
+    def test_a_stop_or_a_lost_focus_once_admitted_presses_nothing(self):
+        for attribute, reason in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            with self.subTest(reason):
+                self.begin()
+                self.sight.hook = lambda attribute=attribute: setattr(self.desktop, attribute, self.clock())
+                result = self.immersed()
+                self.assertEqual((result["status"], result["fight"]["reason"], result["fight"]["in_water"]),
+                                 ("uncertain", reason, True), result)
+                self.assertEqual((self.keys, self.desktop.down), ([], set()))
+                self.desktop.stop_at = self.desktop.lost_focus_at = None
+                self.desktop.stop_file = False
+                self.assertEqual((self.engine.reconcile()["status"], self.keys), ("confirmed", []))
+
+    def test_a_modifier_held_by_the_player_delays_the_retreat_without_cancelling_it(self):
+        self.begin()
+        self.world.on_strike = lambda world: setattr(world, "health", 10)
+        self.desktop.held_modifiers = lambda: (
+            ["shift"] if self.world.strikes and self.clock() < self.world.strikes[0].at + 0.5 else [])
+        self.stops("low_health")
+        self.assertGreaterEqual(self.pressed("jump")[0], self.world.strikes[0].at + 0.5)
+
+    def test_a_blow_refused_by_a_modifier_leads_to_the_retreat(self):
+        self.begin()
+        until = []
+
+        def held():
+            until[:] = until or [self.clock() + 0.5]
+            return ["shift"] if self.clock() < until[0] else []
+        self.desktop.held_modifiers, self.cut = held, 0
+        self.retreats("modifiers_held", 0)
 
 
 class WayTests(ImmersedCase):

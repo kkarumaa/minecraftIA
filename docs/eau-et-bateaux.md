@@ -1716,7 +1716,10 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 
 **Coup.** Une lecture montre la cible, une seconde est jugée sans motif d’arrêt, puis un appui court. Aucune touche n’est tenue entre deux coups : le joueur peut couler, et le temps du repli est recalculé.
 
-**Interruption.** Arrêt d’urgence et focus perdu : tout est relâché, rien ne suit. Erreur imprévue : repli, issue incertaine.
+**Interruption.** Avant l’admission (air, dérive et repli prouvés), toute erreur est un refus sans entrée. Dès l’admission, même si aucune touche n’est encore partie, l’issue n’est plus un refus mais `uncertain` :
+
+- arrêt d’urgence, focus perdu, envoi en échec : tout est relâché, rien ne suit ;
+- toute autre erreur : repli. « Maj » ou une autre touche de modification lue tenue refuse la remontée ; les essais gardés continuent 4 s, comme en A3.
 
 ### Fatigue de minage
 
@@ -1753,7 +1756,10 @@ Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appu
 | Air annoncé par l’appelant jamais cru | `screen_immersed.py`, `_breathes` | I `RetreatTests.test_a_retreat_that_claims_the_air_is_not_believed` |
 | Aucune lecture complète ni nouvel étalonnage | `screen_immersed.py`, `BandPort`, `BandTracker` | I `ImmersedCase.begin`, `EntityBandTests` |
 | Absence d’entité prouvée ou inconnue | `entity_band.py`, `read_entity` | I `EntityBandTests` |
-| Urgence, focus : rien ne suit ; erreur : repli | `screen_immersed.py`, `_cut_off` | I `InterruptionTests` |
+| Urgence, focus : rien ne suit, même admis sans aucune touche | `screen_immersed.py`, `_cut_off`, `NO_ENTRY` | I `InterruptionTests.test_nothing_is_pressed_after_a_stop_or_a_lost_focus`, `test_a_stop_or_a_lost_focus_once_admitted_presses_nothing` |
+| Erreur après l’admission : repli, jamais un refus | `screen_immersed.py`, `_enter`, `_cut_off`, `_rise_after` | I `InterruptionTests.test_an_unexpected_error_is_followed_by_the_retreat_only`, `test_an_error_once_admitted_leads_to_the_retreat_even_before_any_input` |
+| Erreur avant l’admission : refus sans entrée | `screen_immersed.py`, `fight` | I `InterruptionTests.test_an_error_before_the_admission_is_a_refusal_without_input` |
+| Touche de modification tenue : repli retardé, pas annulé | `screen_immersed.py`, `_rise` | I `InterruptionTests.test_a_modifier_held_by_the_player_delays_the_retreat_without_cancelling_it`, `test_a_blow_refused_by_a_modifier_leads_to_the_retreat` |
 | Icône douteuse : inconnue | `effects.py`, `read_fatigue` | B `IconTests` |
 | Durée recalculée, refus et arrêt | `slow_break.py` ; `screen_control.py`, `_slowed` | B `DurationTests`, `BreakTests` |
 | Borne jamais prolongée | `screen_control.py`, `_break` | B `BreakTests` |

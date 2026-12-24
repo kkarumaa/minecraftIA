@@ -18,10 +18,10 @@ from types import SimpleNamespace
 
 from runtime.screen_cave import BandTracker
 from runtime.screen_effects import breath_of
-from runtime.screen_swim import RISE_AFTER
 from runtime.screen_water_combat import ATTACK, LABEL, FightPort, ScreenWaterFighter, run_water_fight
 
 from minecraftia.combat import AXE_INTERVAL, FightMachine, Sight
+from minecraftia.dive import DEFAULT_DIVE_LIMITS
 from minecraftia.engine import Stopped
 from minecraftia.entity_band import entity_band, read_entity
 from minecraftia.immersed_combat import (
@@ -43,6 +43,9 @@ from minecraftia.water_config import DEFAULT_WATER
 from minecraftia.water_map import WATER
 
 PRESS_BOUND = 1.0  # s : échéance du maintien d'un coup, dont l'appui dure ``ATTACK_PRESS_SECONDS``
+# Joueur, fenêtre ou envoi des entrées en cause : aucune entrée ne suit. Toute autre erreur mène au repli.
+NO_ENTRY = frozenset({"stopped", "focus_lost", "focus_failed", "send_failed", "release_failed", "monitor_down",
+                      "busy"})
 
 
 class EntityReader:
@@ -129,7 +132,9 @@ class ImmersedFighter(ScreenWaterFighter):
                 self._cycle()
         except Exception as error:
             self._cut_off(error)
-            raise
+            if self.emitted or isinstance(error, (InputRefused, SwimRefused, Stopped, FocusLost)):
+                raise
+            raise SwimRefused("error", f"erreur avant l'admission du combat ({error}).") from error
         self._withdraw(self.machine.status)
         self.status, self.reason = "uncertain" if self.final is None else "fought", self.machine.status
         return self
@@ -170,6 +175,9 @@ class ImmersedFighter(ScreenWaterFighter):
                 raise SwimRefused(verdict, "combat immergé refusé avant toute entrée.")
             if self.clock() - now > self.immersed.admit_seconds:
                 raise SwimRefused("drift_unknown", "dérive non mesurée : la remontée n'est pas garantie.")
+        # Admis : l'air compte et un repli est dû. ``emitted`` dit au moteur et à la nage que l'issue n'est plus un
+        # refus « sans entrée », même si aucune touche n'est encore partie.
+        self.emitted = True
 
     def _way(self, position, drift, now):
         """Repli garanti à cette lecture : remontée prouvée libre, sinon retraite de l'appelant, sinon ``None``."""
@@ -246,21 +254,37 @@ class ImmersedFighter(ScreenWaterFighter):
         """Mène un repli ; rend ``head_out`` ou le motif de son échec. Une interruption remonte, rien ne la suit."""
         try:
             if kind == CALLER:
-                self.emitted = True  # la retraite presse ses propres touches : jamais plus un refus « sans entrée »
                 outcome = self.offer.retreat.run(self)
                 return self._breathes() if outcome == HEAD_OUT else str(outcome or "retreat_failed")
             level = surface_level(self.terrain, self.fluids, self.last.position)
             self.level = self.level if level is None else level
-            return "no_surface" if self.level is None else self.float_up(self.limits.settle)
+            return "no_surface" if self.level is None else self._rise()
         except Exception as error:
-            code = self.cut or getattr(error, "code", None) or "error"
-            code = "stopped" if isinstance(error, Stopped) else "focus_lost" if isinstance(error, FocusLost) else code
-            if code not in ("stopped", "focus_lost") and (not isinstance(error, InputRefused) or code in RISE_AFTER):
-                return "error"  # panne d'une issue : l'autre reste due
-            if isinstance(error, InputRefused) and self.emitted:
+            code = self._code(error)
+            if code not in NO_ENTRY:
+                return code  # panne d'une issue : l'autre reste due
+            if isinstance(error, InputRefused):
                 error.emitted = True
             self.status, self.reason, self.head_out = "interrupted", code, None
             raise
+
+    def _rise(self):
+        """Remontée bornée. Maj, Ctrl, Alt ou Windows lue tenue la refuse : essais gardés pendant ``rise_seconds``,
+        comme après une plongée (A3)."""
+        until = self.clock() + self.limits.rise_seconds
+        while True:
+            try:
+                return self.float_up(self.limits.settle)
+            except InputRefused as error:
+                if error.code != "modifiers_held" or self.clock() >= until:
+                    raise
+            self.inputs.wait_guarded(DEFAULT_DIVE_LIMITS.release_wait, emitted=True)
+
+    def _code(self, error):
+        """Motif d'une erreur, arrêt d'urgence et focus perdu d'abord."""
+        if isinstance(error, (Stopped, FocusLost)):
+            return "stopped" if isinstance(error, Stopped) else "focus_lost"
+        return self.cut or getattr(error, "code", None) or "error"
 
     def _breathes(self):
         """La retraite de l'appelant se prouve comme la remontée : tête lue au-dessus d'une surface vue."""
@@ -286,18 +310,19 @@ class ImmersedFighter(ScreenWaterFighter):
             self.reason = cause
 
     def _cut_off(self, error):
-        """Classe une interruption. Rien d'émis : rien ne suit, c'est un refus. ``_hold`` a déjà mené le repli dû."""
-        if isinstance(error, (Stopped, FocusLost)):
-            self.cut = "stopped" if isinstance(error, Stopped) else "focus_lost"
+        """Classe une interruption. Avant l'admission : un refus, rien ne suit. Ensuite, tout ce qui n'est pas dans
+        ``NO_ENTRY`` mène au repli, une seule fois : ``_hold`` a pu déjà le faire (``left``)."""
+        code = self._code(error)
+        if code in ("stopped", "focus_lost"):
+            self.cut = code
         if not self.emitted:
             return
         if isinstance(error, InputRefused):
             error.emitted = True
         if self.left and self.cut is None:
             return
-        code = self.cut or getattr(error, "code", None) or "error"
         self.status, self.reason, self.head_out = "interrupted", code, None
-        if self.cut is None and (not isinstance(error, InputRefused) or code in RISE_AFTER):
+        if code not in NO_ENTRY:
             self._rise_after(code)
 
 
