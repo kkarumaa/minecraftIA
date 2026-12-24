@@ -189,6 +189,14 @@ class AirProofTests(unittest.TestCase):
                 self.assertEqual(proof.breathed, breathed)
                 self.assertEqual(proof.step(SwimReading(0.3, (0, 0, 0), 0.0, 20, 20)), PROVEN if breathed else None)
 
+    def test_a_rise_without_a_drop_read_under_water_proves_nothing(self):
+        for dropped in (True, False):
+            with self.subTest(dropped=dropped):
+                proof = AirProof(0.0, 18, dropped=dropped)
+                seen = [proof.step(SwimReading(at, (0, 0, 0), 0.0, 20, air)) for at, air in ((0.1, 19), (0.3, 20),
+                                                                                             (0.5, 20))]
+                self.assertEqual((seen[-1], proof.breathed), (PROVEN if dropped else None, dropped))
+
     def test_the_bubbles_gone_at_zero_air_are_not_a_rise(self):
         proof, seen = self.feed((0.1, 1), (0.8, 20), (1.0, 20))
         self.assertEqual((seen, proof.breathed), ([None] * 3, False))

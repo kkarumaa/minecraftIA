@@ -1289,6 +1289,7 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 | `path_closed`, `unseen_on_path`, `unseen_cell`, `hazard_on_path`, `pull_on_path` | Case devant devenue fermée, douteuse ou dangereuse ; corps qui déborde sur une case inconnue |
 | `return_closed` | Chemin de retour connu fermé |
 | `breathing_active` | Effet de respiration aquatique apparu en route |
+| `breathing_unknown` | Icônes d’effet devenues illisibles en route |
 | `false_pocket`, `pocket_unproven`, `not_surfaced` | Poche démentie ou non prouvée |
 
 **Poche prouvée par lecture.** La position ne suffit pas : dans une poche noyée, le joueur monte aussi haut. L’air lu doit y **remonter** jusqu’à 20. La hausse se juge depuis le dernier air lu sous l’eau, car après une courte immersion l’air peut être plein dès les premières lectures. Un saut de plus de 2 points entre deux lectures n’est pas une hausse. Dès la hausse lue, tête sortie à la poche, le compte de l’immersion repart. Sans hausse, un air lu plein après 2 s d’immersion reste inconnu : demi-tour. À la surface de départ, sans immersion à comparer, l’air doit rester à 20 pendant 2,2 s. Une baisse dément la poche. Dès qu’une hausse est lue, le joueur respire : si l’air ne redevient pas plein en 10 s, il reste là (`air_not_full`) au lieu de repartir l’air entamé.
@@ -1303,7 +1304,9 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 
 C’est l’**icône** de la vue de jeu qui compte, relue à chaque lecture, que sa durée soit connue ou non : respiration aquatique, ou force de conduit, qui a le même effet sur l’air (de mémoire). `breathing` dit ce que montre la dernière lecture : `true`, `false`, ou `null` si les icônes ne sont pas lisibles.
 
-**Icône non lisible** (cachée par F3, pack d’une autre taille, clignotement des dix dernières secondes) : le passage n’est pas refusé. Une poche fausse n’est pas crue pour autant : seule une **hausse** de l’air la prouverait, et de mémoire l’air ne remonte pas sous l’eau avec cet effet. Un air qui reste plein devient inconnu après 2 s d’immersion, et le joueur revient dans la durée ordinaire. Un vrai effet ne raccourcit jamais l’air.
+**Effet inconnu = effet actif** (`breathing_unknown`). Bande illisible, icônes d’effet absentes du pack ou d’une autre taille, session sans lecteur d’icônes : aucun départ, ni au début ni après une poche. En route : demi-tour, comme pour une lecture perdue. Une hausse déjà lue garde le joueur sur place.
+
+**Icône présente mais non reconnue** (clignotement des dix dernières secondes, icône cachée par F3) : `breathing` vaut `false` alors que l’effet agit. Un invariant protège : le départ se fait à l’air lu plein, et sous l’effet l’air ne baisse pas. Une poche n’est donc prouvée que si une **baisse** de l’air a été lue sous l’eau pendant ce passage, **puis** une hausse à la poche. Un air resté plein ne prouve jamais rien : il devient inconnu après 2 s d’immersion et le joueur revient. Une vraie poche est alors refusée aussi.
 
 **Aucune lecture longue entre le départ et le retour.** Chaque lecture du nageur ne capture que des bandes : lignes utiles de F3, santé et air, icônes d’effet. `ScreenTracker` s’étalonne de nouveau sur une trame entière après une lecture inutilisable : `BandTracker` l’en empêche en gardant la bande repérée au départ. La bande est libérée à un air prouvé. Les lectures longues héritées (`look`, `_learn`, `WaterReader.probe`, `identify` et `look_by`) ne sont appelées par aucune étape d’un passage.
 
@@ -1334,7 +1337,10 @@ C’est l’**icône** de la vue de jeu qui compte, relue à chaque lecture, que
 | Effet montré : refus avant toute entrée | `screen_cave.py`, `explore`, `IconReader` | S `BreathTests.test_the_departure_is_refused_without_any_input`, `EngineTests.test_a_refusal_under_the_effect_is_explained_and_presses_nothing` |
 | Effet montré à une poche prouvée : pas de passage suivant | `screen_cave.py`, `_prove_air` | S `BreathTests.test_the_next_passage_is_refused_at_the_proven_pocket` |
 | Effet apparu en route : demi-tour | `screen_cave.py`, `_check` | S `BreathTests.test_an_effect_that_appears_on_the_way_turns_the_player_back` |
-| Icônes non lues : l’air plein ne prouve rien | `air_watch.py`, `AirWatch.judge` ; `cave.py`, `AirProof` | S `BreathTests.test_unread_icons_never_let_full_air_prove_a_flooded_pocket` |
+| Icônes non lues ou sans lecteur : aucun départ, demi-tour en route | `screen_cave.py`, `_effect`, `look_breathing` | S `BreathTests.test_unread_icons_or_no_reader_of_icons_forbid_the_departure`, `test_icons_unread_at_a_proven_pocket_forbid_the_next_passage`, `test_icons_unread_on_the_way_turn_the_player_back`, `EngineTests.test_a_session_without_effect_icons_refuses_every_departure` |
+| Hausse déjà lue : le joueur reste | `screen_cave.py`, `_passage`, `breathed` | S `BreathTests.test_a_rise_already_read_keeps_the_player_in_the_pocket` |
+| Air resté plein : aucune preuve | `air_watch.py`, `AirWatch.judge` ; `cave.py`, `AirProof` | S `BreathTests.test_air_that_stays_full_proves_no_pocket_when_the_icon_is_not_recognised` |
+| Baisse lue sous l’eau exigée avant la hausse | `screen_cave.py`, `_immersion` ; `cave.py`, `AirProof` | S `BreathTests.test_a_rise_without_a_drop_read_under_water_proves_no_pocket` ; C `AirProofTests.test_a_rise_without_a_drop_read_under_water_proves_nothing` |
 | Urgence, focus vus par la lecture des icônes | `screen_cave.py`, `IconReader` | S `BreathTests.test_a_stop_or_a_lost_focus_seen_by_the_icons_sends_nothing_more` |
 | Aucune trame entière du départ au retour | `screen_cave.py`, `BandTracker`, `_passage` | S `EngineTests.test_no_whole_frame_is_read_while_immersed`, `ShortReadingTests` |
 | Urgence, focus : rien ne suit ; erreur : retour | `screen_swim.py`, `_hold` ; `screen_cave.py`, `_rise_after` | S `InterruptionTests`, `EngineTests` |
@@ -1347,7 +1353,9 @@ C’est l’**icône** de la vue de jeu qui compte, relue à chaque lecture, que
 - Le retour n’est prouvé à temps que si les vitesses réelles ne sont pas pires que celles supposées.
 - « Maj » encore lue tenue plus de 4 s après une descente arrête tout sous l’eau (`modifiers_held`), comme en A3.
 - Sous respiration aquatique, `swim_to_pocket` n’est pas utilisable : attendre la fin de l’effet.
-- Sous un effet présent mais non lu, le joueur part et revient sans rien prouver, et une surface de départ devenue noyée ne se verrait pas. De mémoire, l’air ne remonte pas sous l’eau avec cet effet : à qualifier, car une hausse y serait crue.
+- Sans icônes d’effet lisibles, `swim_to_pocket` n’est jamais utilisable dans la session.
+- Un effet déjà actif au départ mais non reconnu fait partir puis revenir le joueur sans rien prouver ; une surface de départ devenue noyée ne se verrait pas.
+- Seul cas où une poche noyée serait encore crue, trois conditions réunies : l’effet **commence** en route après une baisse lue, son icône n’est reconnue à aucune lecture, et l’air **remonte** sous l’eau. De mémoire, le jeu ne fait pas remonter l’air sous l’eau : à qualifier.
 - Les lignes de F3 qui changent de place pendant un passage ne sont pas repérées de nouveau : la position reste perdue, le retour est coupé par ses bornes, `head_out` à `false`.
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 

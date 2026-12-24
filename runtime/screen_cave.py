@@ -18,11 +18,11 @@ import math
 from dataclasses import replace
 from functools import partial
 
-from runtime.screen_effects import look_icons
+from runtime.screen_effects import effect_sprites, look_icons
 from runtime.screen_rapids import UNDER_DRIFT, ScreenRapids
 from runtime.screen_swim import JUMP, run_swim
 
-from minecraftia.air_watch import AirWatch
+from minecraftia.air_watch import FULL_AIR, AirWatch
 from minecraftia.cave import (
     DEFAULT_CAVE_LIMITS,
     FALSE_POCKET,
@@ -45,18 +45,23 @@ CAVE_CAPABILITIES = ("swim_to_pocket",)
 LABEL = "swim_to_pocket"
 HOLD_SECONDS = 55.0  # s : borne d'un maintien ; ``Guide.deadline`` finit bien avant
 BREATHES = frozenset({WATER_BREATHING, CONDUIT_POWER})  # effets sous lesquels l'air ne baisse pas
-BREATHING = "breathing_active"
-BREATHING_DETAIL = "respiration aquatique active : l'air reste plein, une poche d'air ne peut pas être prouvée."
+BREATHING, UNREAD = "breathing_active", "breathing_unknown"
+DETAILS = {
+    BREATHING: "respiration aquatique active : l'air reste plein, une poche d'air ne peut pas être prouvée.",
+    UNREAD: "icônes d'effet non lisibles : une respiration aquatique est peut-être active, et une poche d'air ne "
+            "pourrait alors pas être prouvée."}
 
 
 class IconReader:
     """Lecteur du nageur, suivi à chaque lecture des icônes d'effet de la vue de jeu (une bande). ``seen`` : l'un des
-    effets ``BREATHES`` est montré, sa durée connue ou non ; ``None`` : icônes non lisibles, rien n'est su."""
+    effets ``BREATHES`` est montré, sa durée connue ou non ; ``None`` : icônes non lisibles ou sans lecteur (``look`` à
+    ``None``), rien n'est su et l'effet est traité comme actif."""
 
     def __init__(self, inner, look):
         self.inner, self.look, self.seen = inner, look, None
 
     def read(self):
+        self.seen = None
         reading = self.inner.read()
         if self.look is not None:
             try:
@@ -78,15 +83,24 @@ class ScreenCaver(ScreenRapids):
         self.reader = self.icons = IconReader(self.reader, look)
         self.cave_limits, self.band = cave_limits, None
         self.home = self.leg = self.turned_back = self.air = self.exit = None
-        self.passed, self.barred, self.breathed = [], set(), False
+        self.passed, self.barred = [], set()
         self.proof = self.below = self.found = None  # poche visée : examen, dernier air lu avant, verdict
+        self.dropped = False  # baisse de l'air lue sous l'eau pendant ce passage
+
+    @property
+    def breathed(self):
+        """Une hausse de l'air a été lue à la poche visée : le joueur y respire."""
+        return self.proof is not None and self.proof.breathed
+
+    def _effect(self):
+        """Motif qui interdit de partir ou de continuer d'après les icônes, ou ``None`` : effet montré, ou inconnu."""
+        return BREATHING if self.icons.seen else UNREAD if self.icons.seen is None else None
 
     def report(self):
         """Compte rendu de la nage, plus : poches prouvées, dernier air prouvé (``None`` si le retour a dû finir à une
-        autre surface, ``exit``), motif du demi-tour, effet vu à la dernière lecture (``breathing``) et explication du
-        motif ``breathing_active`` (``detail``)."""
-        return {**super().report(), "breathing": self.icons.seen,
-                "detail": BREATHING_DETAIL if self.reason == BREATHING else None,
+        autre surface, ``exit``), motif du demi-tour, effet vu à la dernière lecture (``breathing``) et explication
+        d'un motif de ``DETAILS`` (``detail``)."""
+        return {**super().report(), "breathing": self.icons.seen, "detail": DETAILS.get(self.reason),
                 "pockets": [list(water) for water in self.passed],
                 "air": None if self.home is None else list(self.home), "turned_back": self.turned_back,
                 "exit": None if self.exit is None else list(self.exit)}
@@ -104,8 +118,9 @@ class ScreenCaver(ScreenRapids):
         self._begin(hint)
         x, z = column_of(self.last.position)
         self.home = x, self.level, z
-        if self.icons.seen:
-            raise SwimRefused(BREATHING, BREATHING_DETAIL)
+        code = self._effect()
+        if code is not None:
+            raise SwimRefused(code, DETAILS[code])
         route = plan_cave(self.terrain, self.fluids, self.home, to, self.water.max_dive_seconds, self.cave_limits,
                           self.limits, allowed=self._allowed)
         self._sneak_ready()
@@ -142,10 +157,11 @@ class ScreenCaver(ScreenRapids):
         began = self.last.at
         self.air, self.barred = AirWatch(began), set()
         self.proof = self.below = self.found = None
+        self.dropped = False
         try:
             why = self._submerged(partial(self._cross, leg), self._return)
-            if why != PROVEN and self.breathed:
-                self.home = leg.goal  # le joueur y respire : repartir l'air entamé serait pire que d'y rester
+            if why != PROVEN and self.breathed:  # repartir l'air entamé serait pire que de rester là où il respire
+                self.home, self.level = leg.goal, leg.goal[1]
             elif why != PROVEN:
                 self.turned_back = why
                 self._submerged(self._return, self._return)
@@ -176,14 +192,15 @@ class ScreenCaver(ScreenRapids):
         self.found, goal = None, self.leg.goal
         if column_of(reading.position) == goal[::2] and head_out(reading.position, goal[1]):
             if self.proof is None:
-                self.proof = AirProof(reading.at, self.below)
+                self.proof = AirProof(reading.at, self.below, dropped=self.dropped)
             self.found = self.proof.step(reading)
             if self.proof.breathed:
                 self.air.step(reading.at, True)
-        elif self.proof is None:
+        elif self.leg.home[::2] == column_of(reading.position) and head_out(reading.position, self.leg.home[1]):
+            self.air.step(reading.at, True)
+        elif self.proof is None and reading.air is not None:  # sous l'eau ; le départ s'est fait à l'air lu plein
+            self.dropped = self.dropped or reading.air < (FULL_AIR if self.below is None else self.below)
             self.below = reading.air
-        if self.leg.home[::2] == column_of(reading.position):
-            self.air.step(reading.at, head_out(reading.position, self.leg.home[1]))
         return replace(reading, air=self.air.judge(reading.air, now))
 
     def _late(self, guide, position, now):
@@ -195,8 +212,9 @@ class ScreenCaver(ScreenRapids):
         tolérée."""
         if not reading.usable:
             return "unreadable"
-        if self.icons.seen:
-            return BREATHING
+        why = self._effect()
+        if why is not None:
+            return why
         judged = self._immersion(reading, now)
         why = safety.step(judged, now)
         if why is None and judged.air is None:
@@ -279,13 +297,13 @@ class ScreenCaver(ScreenRapids):
         limits, began = self.cave_limits, self.clock()
         safety, own = self._under_watch(self.last), AirProof(began) if guide is None else None
         state = {"why": None, "under": None}
-        self.breathed = False
 
         def judge(reading, now):
             if not reading.usable:
                 return "unreadable"
-            if self.icons.seen:  # avant l'air : sous cet effet, il ne prouve rien
-                return BREATHING
+            effect = self._effect()
+            if effect is not None:  # avant l'air : sous cet effet, il ne prouve rien
+                return effect
             seen = reading if guide is None else self._immersion(reading, now)
             breathes = guide is not None and self.proof is not None and self.proof.breathed
             why = safety.step(seen, now)
@@ -309,7 +327,6 @@ class ScreenCaver(ScreenRapids):
             return JUMP if state["why"] is None else None
 
         self._released(partial(self._hold, ("jump",), step, limits.fill_seconds + 2.0, LABEL))
-        self.breathed = guide is not None and self.proof is not None and self.proof.breathed
         if state["why"] == PROVEN:
             self.final, self.head_out = self.last, True
         return state["why"]
@@ -339,6 +356,15 @@ class BandTracker:
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
 
+def look_breathing(control):
+    """``look_icons``, ``Uncertain`` si l'une des icônes de ``BREATHES`` manque aux ressources : ne pas la voir ne
+    dirait alors rien."""
+    seen = look_icons(control)
+    if not BREATHES <= effect_sprites(control).icons.keys():
+        raise Uncertain("Icône d'un effet de respiration absente des ressources.")
+    return seen
+
+
 def run_cave(control, action, before):
     """Exécute ``swim_to_pocket`` par le circuit de la nage : refus, compte rendu et preuve communs."""
     to = tuple(math.floor(value) for value in action.target)
@@ -350,7 +376,7 @@ def run_cave(control, action, before):
         caver.explore(to, before.reading.position)
 
     run_swim(control, action, before,
-             make=partial(ScreenCaver, water=control.water_settings, look=partial(look_icons, control)),
+             make=partial(ScreenCaver, water=control.water_settings, look=partial(look_breathing, control)),
              request=request)
 
 

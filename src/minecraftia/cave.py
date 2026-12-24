@@ -331,7 +331,10 @@ class AirProof:
     STEADY = DOUBT_SECONDS + 0.2  # s d'air plein qui excluent une immersion
     AGREE = 0.1  # s d'air plein concordant après une hausse
 
-    def __init__(self, started_at, before=None):
+    def __init__(self, started_at, before=None, *, dropped=True):
+        """``dropped`` : une baisse de l'air a été lue sous l'eau pendant ce passage. Sans elle, l'air du joueur ne
+        s'use peut-être pas (respiration aquatique non reconnue) : aucune hausse ne prouve alors rien."""
+        self.dropped = dropped
         self.started_at, self.last, self.full_since, self.breathed = started_at, before, None, False
 
     def step(self, reading):
@@ -345,7 +348,7 @@ class AirProof:
             if reading.at - self.started_at > self.LAG:
                 self.breathed = False
                 return FALSE_POCKET
-        if before is not None and before >= self.FLOOR and before < air <= before + self.STEP:
+        if self.dropped and before is not None and before >= self.FLOOR and before < air <= before + self.STEP:
             self.breathed = True
         if air < FULL_AIR:
             self.full_since = None

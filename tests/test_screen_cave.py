@@ -289,15 +289,80 @@ class BreathTests(CaveScreenCase):
                 self.explore(103)
                 self.assertIs(self.comes_back("breathing_active")["breathing"], True)
 
-    def test_unread_icons_never_let_full_air_prove_a_flooded_pocket(self):
-        self.build(102, false=(102,))
-        self.unread, self.world.shown_air = Uncertain("bande illisible"), lambda air: 20  # effet réel, non lu
-        self.explore(102)
-        self.assertIsNone(self.comes_back("air_unknown")["breathing"])
-        self.build(102)
-        self.unread = Uncertain("bande illisible")
-        self.explore(102)
-        self.surfaced("pocket", "proven", 102)
+    def lose_icons(self, world):
+        """Les icônes deviennent illisibles."""
+        self.appeared, self.unread = self.clock(), Uncertain("bande illisible")
+
+    def test_unread_icons_or_no_reader_of_icons_forbid_the_departure(self):
+        def unread():
+            self.unread = Uncertain("bande illisible")
+
+        def no_reader():
+            self.current.icons.look = None
+        for change in (unread, no_reader):
+            with self.subTest(change.__name__):
+                self.build(102)
+                change()
+                with self.assertRaises(SwimRefused) as caught:
+                    self.explore(102)
+                self.assertEqual((caught.exception.code, self.keys, self.current.emitted),
+                                 ("breathing_unknown", [], False))
+
+    def test_icons_unread_at_a_proven_pocket_forbid_the_next_passage(self):
+        self.build(102, 104)
+        self.when(lambda world: bool(self.current.passed), self.lose_icons)
+        self.explore(104)
+        report = self.surfaced("stopped", "breathing_unknown", 102)
+        self.assertEqual((report["pockets"], report["air"], report["breathing"]),
+                         ([[102, LEVEL, 100]], [102, LEVEL, 100], None))
+        self.assertEqual([at for at in self.pressed("sneak") if at >= self.appeared], [])
+        self.assertIn("non lisibles", report["detail"])
+
+    def test_icons_unread_on_the_way_turn_the_player_back(self):
+        for x in (101.3, 102.5):
+            with self.subTest(x=x):
+                self.build(103)
+                self.past(x, self.lose_icons)
+                self.explore(103)
+                self.comes_back("breathing_unknown")
+
+    def test_a_rise_already_read_keeps_the_player_in_the_pocket(self):
+        for change, reason in ((self.lose_icons, "breathing_unknown"), (self.begin, "breathing_active")):
+            with self.subTest(reason):
+                self.build(102)
+                self.when(lambda world: self.current.breathed, change)
+                self.explore(102)
+                report = self.surfaced("stopped", reason, 102)
+                self.assertEqual((report["pockets"], report["turned_back"]), ([], None))
+
+    def test_air_that_stays_full_proves_no_pocket_when_the_icon_is_not_recognised(self):
+        """``breathing`` à faux alors que l'effet agit : icône qui clignote."""
+        for flooded in ((102,), ()):
+            with self.subTest(flooded=flooded):
+                self.build(102, false=flooded)
+                self.world.shown_air = lambda air: 20
+                self.explore(102)
+                self.assertIs(self.comes_back("air_unknown")["breathing"], False)
+
+    def test_a_rise_without_a_drop_read_under_water_proves_no_pocket(self):
+        """Air lu plein sous l'eau, puis 19 et 20 à la hauteur où la tête serait sortie. ``at_home`` : 19 lu aussi à la
+        surface de départ, qui n'est pas une baisse sous l'eau."""
+        for at_home in (False, True):
+            with self.subTest(at_home=at_home):
+                self.build(102, false=(102,))
+                out = []
+
+                def shown(air, at_home=at_home, out=out):
+                    x, y, _ = self.world.position
+                    if x > 102 and y > 63.3:
+                        out.append(self.clock())
+                    low = out and self.clock() < out[0] + 0.2 or at_home and x < 101 and "sneak" in self.world.keys \
+                        and not self.world.head_under
+                    return 19 if low else 20
+                self.world.shown_air = shown
+                self.explore(102)
+                self.comes_back("air_unknown")
+                self.assertTrue(out)
 
     def test_a_stop_or_a_lost_focus_seen_by_the_icons_sends_nothing_more(self):
         for error, code in ((Stopped("arrêt"), "stopped"), (FocusLost("focus"), "focus_lost")):
@@ -463,11 +528,30 @@ class EngineTests(CaveScreenCase):
         self.assertIn("ne peut pas être prouvée", result["swim"]["detail"])
         self.assertIsNone(self.engine.pending)
 
-    def start(self):
+    def test_a_session_without_effect_icons_refuses_every_departure(self):
+        for partial in (False, True):  # aucune icône (``look_icons`` réel), ou celle de la respiration absente du pack
+            with self.subTest(partial=partial):
+                self.start(icons=partial)
+                if partial:
+                    self.control.effect_icons = SimpleNamespace(icons={CONDUIT_POWER: None})
+                result = self.propose()
+                self.assertEqual((result["status"], result["detail_code"], self.keys),
+                                 ("refused", "breathing_unknown", []), result)
+                self.assertIn("non lisibles", result["swim"]["detail"])
+                self.assertIsNone(self.engine.pending)
+
+    def start(self, icons=True):
+        """``icons`` : la session sait lire les icônes d'effet ; sans elles, tout départ est refusé."""
         self.build(102)
+        if icons:
+            look = unittest.mock.patch("runtime.screen_cave.look_icons", lambda control: self.look())
+            look.start()
+            self.addCleanup(look.stop)
         self.control = control = ScreenControl(WaterObserver(self.world, self.profile, self.clock), self.inputs)
         control.internal, control.swim_reader = frozenset(CAVE_CAPABILITIES), self.world
         control.terrain, control.fluids = self.terrain, self.fluids
+        if icons:
+            control.effect_icons = SimpleNamespace(icons=dict.fromkeys((WATER_BREATHING, CONDUIT_POWER)))
         gain = SimpleNamespace(degrees_per_count=self.world.gain)
         control.calibration = lambda: SimpleNamespace(yaw=gain, pitch=gain)
         patch = unittest.mock.patch("minecraftia.engine.time",
