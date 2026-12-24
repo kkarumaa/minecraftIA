@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D5 : monuments sous-marins
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e10b0de`.
+- **Objectif de la session** — Approcher un monument, combattre les gardiens, casser les blocs demandés et ressortir, en assemblant D1, D7, D8 et D9 (SUB-06, SUB-02).
+- **Réalisé** — `monument.py` (décisions), `monument_run.py` (but), `runtime/screen_monument.py` (`raid_monument`, interne), nouveaux. Raccords : `engine.py`, `screen_goals.py`, `screen_control.py`, dont `press_bound`, borne d'appui propre à une étape immergée. `goals.py`, `sub_missions.py`, `breath_trip.py`, `screen_breath_trip.py` et `immersed_combat.py` inchangés. Règles et format proposé : [eau-et-bateaux.md](../eau-et-bateaux.md#d5--monuments-sous-marins).
+- **Tests** — `test_monument.py`, `test_screen_monument.py` et le simulateur `monument_sim.py`, nouveaux. Aucun attendu existant changé.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu ; les menus y sont remplacés par leur effet.
+- **Décisions** — Un combat met toujours fin au trajet ; le but en refait un, 6 au plus. Une direction illisible autour de la place interdit de casser. Un seul objet tenu, outil et arme.
+- **Non terminé / blocages** — Le but reste hors du catalogue : **l'opérateur doit accepter son format**. Aucune capacité n'apprend une eau profonde : le chemin doit déjà être dans la carte.
+- **Passation** — Avant d'offrir le but, décider comment la carte apprend l'eau d'un monument. En jeu, mesurer d'abord l'immobilité d'un joueur posé sous l'eau, dont dépend tout cassage.
+
 ## 2026-12-24 — Eau et bateaux, tâche D9 : distance sous potion, durée restante moins 10 s
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1d203b3`.

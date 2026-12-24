@@ -1,0 +1,290 @@
+"""Monument sous-marin au backend écran : ``raid_monument`` (SUB-06, docs/eau-et-bateaux.md, tâche D5). Les décisions
+sont dans ``minecraftia.monument``.
+
+Un trajet de D7 (``run_breath_trip``) vers une place posée, dont les étapes réemploient D8 :
+
+- **gardiens** : tour du regard, puis ``fight_entity`` immergé contre le premier gardien montré. Le repli est
+  ``KnownReturn``, le retour connu de D7. Le combat se replie toujours : le trajet finit là (``retreated``), l'appelant
+  en refait un autre s'il le veut ;
+- **cassage** : regard, joueur immobile, puis ``break_block`` avec toutes ses gardes et une borne d'appui propre.
+
+Chaque étape annonce sa durée maximale ; D7 relit ensuite l'effet, l'air et la santé, et ramène le joueur au premier
+doute. Un appui sans preuve n'est jamais renvoyé. Arrêt d'urgence, focus perdu : tout est relâché, rien ne suit.
+"""
+
+import math
+from functools import partial
+
+from runtime.screen_breath_trip import run_breath_trip
+from runtime.screen_effects import breath_of
+from runtime.screen_immersed import BandPort, EntityReader, ImmersedFighter
+from runtime.screen_water_combat import run_water_fight
+
+from minecraftia.breath_trip import strayed
+from minecraftia.cave import way_refusal
+from minecraftia.engine import WATER_FIGHT, Stopped
+from minecraftia.immersed_combat import ImmersedOffer, caller_way
+from minecraftia.monument import (
+    AIM_SECONDS,
+    FIGHT_HITS,
+    FIGHT_SECONDS,
+    GATHER_SECONDS,
+    GUARD_UNKNOWN,
+    GUARDIANS,
+    MESSAGES,
+    PRESS_SECONDS,
+    RETREATED,
+    SWEEP_SECONDS,
+    UNPROVEN,
+    break_stay,
+    floor_refusal,
+    guard_stay,
+    ordered,
+    sweep,
+)
+from minecraftia.navigation import Action
+from minecraftia.screen_input import InputRefused, plan_smooth_look
+from minecraftia.screen_target import reachable_angles
+from minecraftia.state import FocusLost, Uncertain
+from minecraftia.swim import rests
+
+MONUMENT_CAPABILITIES = ("raid_monument",)
+PAUSE = 0.01  # s entre deux lectures, sans touche tenue
+MAX_TURNS = 6  # mouvements du regard par direction
+UNALIGNED = "look_unaligned"
+# Refus d'un combat sans entrée parce que le gardien n'est plus sous le regard : le tour continue.
+MOVED = frozenset({"entity_not_targeted", "entity_mismatch"})
+
+
+class KnownReturn:
+    """Retraite donnée au combat immergé (D8) : le retour connu du trajet (D7)."""
+
+    def __init__(self, trip):
+        self.trip = trip
+
+    def seconds(self, position, now):
+        """Durée au pire : celle que le plan de D7 garde pour revenir de la place (``far_back``, jamais plus courte que
+        celle de sa surveillance), plus sa marge. ``None`` dès que le joueur a quitté sa place ou qu'une case du retour
+        n'est plus connue et libre."""
+        trip = self.trip
+        if (strayed(trip.plan.to, position, trip.trip_limits)
+                or way_refusal(trip.terrain, trip.fluids, trip.plan.cells) is not None):
+            return None
+        return trip.plan.back + trip.trip_limits.margin_seconds
+
+    def run(self, fighter):
+        """Mène le retour de D7 depuis la dernière place lue par le combattant."""
+        if fighter.last is not None and fighter.last.usable:
+            self.trip.last = fighter.last
+        return self.trip._return()
+
+
+class ReturnFighter(ImmersedFighter):
+    """Combat immergé dont le seul repli **garanti** est la retraite du trajet : une remontée droite au-dessus du
+    monument laisserait le joueur loin de son départ. Elle reste essayée si cette retraite échoue."""
+
+    def _way(self, position, drift, now):
+        return caller_way(self.offer.retreat, position, now, swim=self.limits)
+
+
+class Raid:
+    """Étapes d'un trajet et leur compte rendu (champ ``work`` de ``swim``)."""
+
+    def __init__(self, control, before, blocks, guarded):
+        self.control, self.before = control, before
+        self.targets, self.guarded = ordered(blocks), guarded
+        self.report = {"sweep": None, "fights": [], "blocks": []}
+
+    def steps(self):
+        found = [(guard_stay(), self.guard)] if self.guarded else []
+        return (*found, *((break_stay(), partial(self.dig, block)) for block in self.targets))
+
+    # -- regard et immobilité ------------------------------------------------------------------------------------------
+
+    def _reading(self, trip):
+        """Lecture gardée (fenêtre, arrêt d'urgence), aucune touche tenue : le joueur repose sur le sol."""
+        trip.inputs.wait_guarded(PAUSE, emitted=True)
+        reading = trip._read()
+        if reading.usable:
+            trip.last = reading
+        return reading
+
+    def _look(self, trip, judge, wanted, until):
+        """Tourne vers ``wanted(lecture)`` (lacet, tangage) ; ``None`` une fois aligné, sinon le motif."""
+        limits, turned, turns = trip.limits, -math.inf, 0
+        while True:
+            reading = self._reading(trip)
+            now = trip.clock()
+            why = judge(reading, now)
+            if why is not None:
+                return why
+            if now >= until:
+                return UNALIGNED
+            if reading.at < turned + limits.look_settle:
+                continue
+            if reading.pitch is None:
+                return "unreadable"
+            yaw, pitch = wanted(reading)
+            gaps = (yaw - reading.yaw + 180.0) % 360.0 - 180.0, pitch - reading.pitch
+            if max(map(abs, gaps)) <= limits.look_tolerance:
+                return None
+            if turns >= MAX_TURNS:
+                return UNALIGNED
+            turns += 1
+            counts = [round(max(-limits.max_turn, min(limits.max_turn, gap)) / gain())
+                      for gap, gain in zip(gaps, (trip.gain, trip.pitch_gain), strict=True)]
+            if any(counts):
+                plan = plan_smooth_look(*counts, profile=trip.profile, limits=trip.look_limits)
+                # « Maj » de la descente peut se lire encore tenue : mêmes essais bornés que le trajet.
+                trip._released(partial(trip.inputs.run, plan, capture=False))
+            turned = trip.clock()
+
+    def _still(self, trip, judge, until):
+        """Joueur lu immobile, sans aucune touche ; ``None``, ou le motif."""
+        seen = []
+        while True:
+            reading = self._reading(trip)
+            now = trip.clock()
+            why = judge(reading, now)
+            if why is not None:
+                return why
+            if rests(seen, reading, trip.limits):
+                return None
+            if now >= until:
+                return "not_still"
+
+    # -- gardiens ------------------------------------------------------------------------------------------------------
+
+    def guard(self, trip, judge):
+        """Tour du regard, un combat au plus. ``None`` seulement si chaque direction a été lue sans gardien : sinon le
+        trajet revient, car un cassage ne surveille pas la santé."""
+        source = self.control.sight_reader or EntityReader(self.control.observer)
+        until, known_all = trip.clock() + SWEEP_SECONDS, True
+        seen = self.report["sweep"] = {"looks": 0, "complete": False}
+        try:
+            prepare = getattr(source, "prepare", None)
+            if prepare is not None:
+                prepare()
+        except (Stopped, FocusLost):
+            raise
+        except Uncertain:
+            return GUARD_UNKNOWN
+        for direction in sweep(trip.last.yaw):
+            why = self._look(trip, judge, lambda reading, to=direction: to, until)
+            if why == UNALIGNED:
+                known_all = False
+                if trip.clock() >= until:
+                    break
+                continue
+            if why is not None:
+                return why
+            known, entity = self._entity(source)
+            seen["looks"] += 1
+            if entity in GUARDIANS:
+                if self._fight(trip, entity):
+                    return RETREATED
+                known = False  # il a bougé : il est encore là
+            known_all = known_all and known
+        seen["complete"] = known_all
+        return None if known_all else GUARD_UNKNOWN
+
+    @staticmethod
+    def _entity(source):
+        try:
+            known, entity, _ = source.read()
+        except (Stopped, FocusLost):
+            raise
+        except Uncertain:
+            return False, None
+        return known, entity if known else None
+
+    def _fight(self, trip, entity):
+        """Un combat de D8, objet tenu gardé. Vrai s'il a eu lieu, repli compris ; faux si le gardien n'était plus sous
+        le regard, sans aucune entrée. Tout autre refus remonte à D7, qui en rend le motif et revient."""
+        control, entry = self.control, {"entity": entity, "status": "refused", "reason": None}
+        action = Action("fight_entity", item=entity, quantity=FIGHT_HITS, seconds=float(FIGHT_SECONDS),
+                        kind=WATER_FIGHT["immersed"])
+        fighter = partial(ReturnFighter, offer=ImmersedOffer(None, KnownReturn(trip)),
+                          dive_seconds=control.water_settings.max_dive_seconds,
+                          breath=breath_of(control, self.before.session_id))
+        self.report["fights"].append(entry)
+        try:
+            run_water_fight(control, action, self.before, port_type=BandPort, fighter_type=fighter)
+        except InputRefused as error:
+            emitted = bool(getattr(error, "emitted", False))
+            entry.update(status="uncertain" if emitted else "refused", reason=error.code)
+            if emitted or error.code not in MOVED:
+                raise
+            return False
+        except Exception as error:
+            entry.update(status="uncertain", reason=getattr(error, "code", None) or type(error).__name__)
+            raise
+        found = control.last_fight.to_dict()
+        entry.update({key: found[key] for key in ("status", "reason", "hits", "damage_taken", "escape", "head_out")})
+        self._reading(trip)  # le trajet repart de la place où le repli a laissé le joueur
+        # Le repli a quitté la place : c'est la fin du trajet, pas un écart de route.
+        trip.caught = trip.caught or RETREATED
+        return True
+
+    # -- cassage -------------------------------------------------------------------------------------------------------
+
+    def dig(self, block, trip, judge):
+        """Un cassage. ``None`` seulement si ``break_block`` le prouve et si rien n'a changé pendant le ramassage."""
+        (at, name), control = block, self.control
+        entry = {"at": list(at), "block": name, "status": "not_tried", "reason": None}
+        self.report["blocks"].append(entry)
+        until = trip.clock() + AIM_SECONDS
+        why = (self._look(trip, judge, lambda reading: reachable_angles(reading.position, at, reading.yaw), until)
+               or self._still(trip, judge, until))
+        if why is not None:
+            entry["reason"] = why
+            return why
+        control.press_bound = PRESS_SECONDS
+        try:
+            control.execute(Action("break_block", target=at, item=name, seconds=0.0), self.before)
+        except InputRefused as error:
+            pressed = bool(getattr(error, "emitted", False))
+            entry.update(status="uncertain" if pressed else "refused", reason=error.code)
+            raise
+        except Exception as error:
+            entry.update(status="uncertain", reason=getattr(error, "code", None) or type(error).__name__)
+            raise
+        finally:
+            control.press_bound = None
+        result = control.last_break
+        if result.status == "broken":
+            entry.update(status="broken", reason=result.reason)
+            return self._gather(trip, judge)
+        if result.status == "not_broken":
+            entry.update(status="not_broken", reason=result.released)
+            return result.released
+        entry.update(status="uncertain", reason=result.reason)
+        return UNPROVEN
+
+    def _gather(self, trip, judge):
+        """Reste sur place le temps du ramassage, chaque lecture jugée. Le gain se prouve à terre, en inventaire."""
+        until = trip.clock() + GATHER_SECONDS
+        while trip.clock() < until:
+            why = judge(self._reading(trip), trip.clock())
+            if why is not None:
+                return why
+        return None
+
+
+def run_monument(control, action, before):
+    """Exécute ``raid_monument`` par le trajet de D7. ``control.last_swim`` gagne ``work``, même après une
+    interruption."""
+    to = tuple(math.floor(value) for value in action.target)
+    code = floor_refusal(control.terrain, to)
+    if code is not None:
+        control.last_swim = control.swim_final = None
+        raise InputRefused(code, f"{code} : {MESSAGES[code]}")
+    raid = Raid(control, before, action.prefer, action.kind == "guarded")
+    try:
+        run_breath_trip(control, action, before, raid.steps())
+    finally:
+        if control.last_swim is not None:
+            control.last_swim = {**control.last_swim, "work": raid.report}
+
+
+__all__ = ["MONUMENT_CAPABILITIES", "KnownReturn", "Raid", "ReturnFighter", "run_monument"]

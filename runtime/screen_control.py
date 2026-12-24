@@ -65,6 +65,7 @@ from runtime.screen_fire import (
 from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
 from runtime.screen_immersed import run_immersed_fight
 from runtime.screen_inspect import check_inspect, inspect_block
+from runtime.screen_monument import MONUMENT_CAPABILITIES, run_monument
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
 from runtime.screen_rapids import ICE_BREAKERS, RAPIDS_CAPABILITIES, rapids_proven, run_rapids
@@ -212,7 +213,7 @@ from minecraftia.screen_target import (
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_track import track_layout
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, check_rise, choose_mode, heading
-from minecraftia.slow_break import MESSAGES, Slowness, expected_seconds, slow_refusal
+from minecraftia.slow_break import MESSAGES, TOO_LONG, Slowness, expected_seconds, slow_refusal
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import FocusLost, IdentityConfig, Uncertain
 from minecraftia.survival import (
@@ -293,7 +294,9 @@ INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment
 INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
 INTERNAL_QUALIFIED += CAVE_CAPABILITIES  # grottes noyées (D3) : simulation seulement ; de même
 INTERNAL_QUALIFIED += BREATH_CAPABILITIES  # trajet sous respiration aquatique (D7) : simulation seulement ; de même
-WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES
+INTERNAL_QUALIFIED += MONUMENT_CAPABILITIES  # monument (D5) : simulation seulement ; change l'inventaire
+WATER_CAPABILITIES = (SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES
+                      + MONUMENT_CAPABILITIES)
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -308,7 +311,8 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-                               "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
+                               "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS \
+    - frozenset(MONUMENT_CAPABILITIES)
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
@@ -1324,6 +1328,7 @@ class ScreenControl:
         self.immersed_offer, self.sight_reader = ImmersedOffer(), None
         # Cassage ralenti (D8) : durées mesurées sous l'eau, pour la session seulement ; état du dernier cassage.
         self.wet_breaks, self._slow = BreakTimes(self.break_times.limits), Slowness()
+        self.press_bound = None  # s : borne d'appui d'une étape de trajet immergé (D5) ; ``None`` : aucune en plus
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1690,6 +1695,10 @@ class ScreenControl:
         if getattr(action, "label", None) in BREATH_CAPABILITIES:
             self._internal_request(action)
             run_breath_trip(self, action, before)
+            return
+        if getattr(action, "label", None) in MONUMENT_CAPABILITIES:
+            self._internal_request(action)
+            run_monument(self, action, before)
             return
         if getattr(action, "label", None) in FIRE_CAPABILITIES:
             run_fire(self, before)
@@ -2177,7 +2186,7 @@ class ScreenControl:
         if action.label in RAPIDS_CAPABILITIES:
             rapids_proven(self, action, after)
             return
-        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES:
+        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES + MONUMENT_CAPABILITIES:
             swim_proven(self, action, after)
             return
         if action.label in BOAT_CAPABILITIES + RIDER_CAPABILITIES:
@@ -2479,6 +2488,8 @@ class ScreenControl:
         times = self._slow_times()
         budget = times.hold_budget(version, block, held_id)
         code = self._slow_refusal(key, budget)
+        if code is None and self.press_bound is not None and budget > self.press_bound:
+            code = TOO_LONG  # étape d'un trajet immergé (D5) : l'appui n'y dépasse jamais la durée annoncée
         if code is not None:
             raise InputRefused(code, f"{code} : {MESSAGES[code]}")
         if times.known_unbreakable(key, budget):

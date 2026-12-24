@@ -1,0 +1,378 @@
+"""But ``monument`` (tâche D5, docs/eau-et-bateaux.md), du but aux touches, **en simulation** : ``MonumentRun``,
+``ScreenGoalEnv``, ``Engine``, ``ScreenControl`` et ``ScreenInputs`` réels ; bureau, eau, blocs, gardiens et horloge
+simulés. Les menus (lecture des effets, potion, objet tenu, inventaire) sont remplacés par leur seul effet : ils ont
+leurs propres tests. Aucune fenêtre, aucune entrée réelle."""
+
+import sys
+import unittest
+import unittest.mock
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from runtime.screen_control import INTERNAL_QUALIFIED, INVENTORY_NEUTRAL, ScreenControl
+from runtime.screen_goals import ScreenGoalEnv
+from runtime.screen_monument import MONUMENT_CAPABILITIES, KnownReturn
+from runtime.screen_swim import SWIM_CAPABILITIES
+
+import screen_fixtures as fx
+from minecraftia.block_break import parse_breaking
+from minecraftia.breath_trip import DEFAULT_TRIP_LIMITS
+from minecraftia.collect_drops import PLAYER_SLOTS, PlayerReading
+from minecraftia.effects import WATER_BREATHING
+from minecraftia.engine import RULES, Engine
+from minecraftia.monument_run import run_monument_goal
+from minecraftia.screen_input import InputRefused, resolve_binding
+from minecraftia.state import Uncertain
+from minecraftia.survival import parse_fighting
+from monument_sim import BRICKS, LOW, PICKAXE, PRISMARINE, STAND, TOP, MonumentWorld, SiteObserver, SiteTracker, chart
+from test_monument import MONUMENT
+from test_screen_dive import HELD
+from test_screen_immersed import Sight
+from test_screen_swim import CONFIG, SwimCase
+from water_fight_sim import Creature
+from water_sim import STONE
+
+GUARDIAN, ELDER = "minecraft:guardian", "minecraft:elder_guardian"
+FIGHTING = {"fighting": {"entities": [GUARDIAN]}}
+MENUS = ("read_effects", "drink_potion", "hold_item")
+QUIET = {**MONUMENT, "guardians": False}
+AWAY = -60.0  # lacet d'un gardien, à côté du regard à l'arrivée
+
+
+class RaidCase(SwimCase):
+    def start(self, *, seconds=250.0, potion=None, breaking=(PRISMARINE,), fighting=FIGHTING, **options):
+        """``seconds`` : effet déjà actif ; ``potion`` : durée que donne la potion possédée, ``None`` : aucune."""
+        self.clock = clock = fx.FakeClock()
+        text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
+        profile = fx.options_profile(None, text=text + HELD)
+        codes = {resolve_binding(profile, f"key.{name}"): name for name in ("jump", "forward", "sneak")}
+        attack = resolve_binding(profile, "key.attack")
+        names = {**codes, attack: "attack"}
+        self.world = world = MonumentWorld(clock, (99.5, 65.0, 100.5), codes=codes, attack=attack, **options)
+        self.terrain, self.fluids = chart(world)
+        self.desktop, self.keys, self.menus = fx.FakeDesktop(clock), [], []
+
+        def on_input(event):
+            if event[0] in ("key", "button"):
+                self.keys.append((clock(), names[event[1]], event[2]))
+            world.on_input(event)
+        self.desktop.on_input = on_input
+        inputs = fx.screen_inputs(self.desktop, fx.FakeFrameSource(clock), clock=clock)
+        self.observer = SiteObserver(world, profile, clock)
+        self.control = control = ScreenControl(
+            self.observer, inputs, drop_check=lambda block, held: True, fighting=parse_fighting(fighting),
+            breaking=parse_breaking({"breaking": {"blocks": list(breaking)}}, CONFIG.zone))
+        control.internal = frozenset({*SWIM_CAPABILITIES, *MONUMENT_CAPABILITIES, *MENUS, "fight_entity", "scan_area"})
+        control.swim_reader, control.sight_reader, control._tracker = world, Sight(world), SiteTracker(world)
+        control.terrain, control.fluids = self.terrain, self.fluids
+        gain = SimpleNamespace(degrees_per_count=world.gain)
+        control.calibration = lambda: SimpleNamespace(yaw=gain, pitch=gain)
+
+        def look_by(*, to, **_):
+            world.yaw, world.pitch = to
+            return SimpleNamespace(status="aligned", reason="", impulses=1)
+        control.look_by = look_by
+        self._menus(control, seconds, potion)
+        self.fatigue = lambda: False
+        for target, value in (("minecraftia.engine.time", SimpleNamespace(monotonic=clock, sleep=clock.advance)),
+                              ("runtime.screen_effects.look_icons", lambda control: self.look()),
+                              ("runtime.screen_control.look_fatigue", lambda control: self.fatigue()),
+                              ("runtime.screen_potion.run_potion", self.potions),
+                              ("runtime.screen_goals.read_player", self.read_player)):
+            patch = unittest.mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.engine = Engine(CONFIG, control)
+        self.engine.started = True  # l'origine de départ est vérifiée ailleurs
+        self.env = ScreenGoalEnv(self.engine, control)
+        clock.advance(0.2)
+        world.run()
+
+    # -- menus remplacés par leur effet --------------------------------------------------------------------------------
+
+    def _menus(self, control, seconds, potion):
+        self.until, self.given = self.clock() + seconds, potion
+        self.icons = {WATER_BREATHING} if seconds > 0 else set()
+
+        def hold(action, before):
+            self.menus.append(("hold_item", action.item or action.kind))
+        control._hold_request = control._hold_proven = lambda _: None
+        control._hold_item = hold
+
+    def potions(self, control, action, before):
+        self.assertFalse(self.world.in_water, "menu ouvert ou potion bue dans l'eau")
+        self.menus.append((action.label, action.quantity))
+        if action.label == "drink_potion":
+            if self.given is None:
+                raise InputRefused("not_a_potion", "not_a_potion : aucune potion à boire.")
+            self.until, self.icons = self.clock() + self.given, {WATER_BREATHING}
+        left = self.until - self.clock()
+        effects = {WATER_BREATHING: left} if self.icons and left > 0 else {}
+        control.effects.note_panel(effects, self.clock(), "eau")
+        control.last_potion = {"status": "drunk" if action.label == "drink_potion" else "read", "reason": "",
+                               "effects": effects, "pressed": action.label == "drink_potion"}
+
+    def look(self):
+        return frozenset(self.icons if self.clock() < self.until else ()), self.clock()
+
+    def read_player(self, control, source):
+        self.assertFalse(self.world.in_water, "inventaire ouvert dans l'eau")
+        cells = [(PICKAXE, 1), *sorted(self.world.gained.items())]
+        return PlayerReading("full", tuple(cells) + (None,) * (PLAYER_SLOTS - len(cells)), session_id="eau")
+
+    # -- issues --------------------------------------------------------------------------------------------------------
+
+    def lose(self, world):
+        self.icons.clear()
+        world.breathing = False
+
+    def ends_with(self, status, reason, goal=QUIET):
+        """Fin du but, tout relâché. Rend ``evidence``."""
+        self.report = found = run_monument_goal(self.env, goal)
+        self.assertEqual((found.status, found.reason), (status, reason), found.evidence)
+        self.assertEqual((self.desktop.down, self.world.keys), (set(), set()))
+        return found.evidence
+
+    def ashore(self):
+        self.assertEqual(self.world.column(), (99, 100))
+        self.assertFalse(self.world.in_water)
+        self.assertGreater(self.world.health, 0)
+
+    def dry(self):
+        """Refus à terre : ni touche, ni entrée dans l'eau."""
+        self.assertEqual(self.keys, [])
+        self.ashore()
+
+
+class SuccessTests(RaidCase):
+    def test_the_blocks_are_broken_proven_and_brought_ashore_before_the_effect_ends(self):
+        self.start()
+        found = self.ends_with("succeeded", "collected", MONUMENT)
+        self.assertEqual(self.report.produced, ({"item": PRISMARINE, "count": 2},))
+        self.assertEqual((found["broken"], found["left"], found["trips"], found["potions"]),
+                         ([list(LOW), list(TOP)], [], 1, 0))
+        self.assertEqual((len(self.pressed("attack")), found["fights"]), (2, []))
+        self.assertEqual(self.menus, [("read_effects", None), ("hold_item", PRISMARINE)])
+        self.assertLess(self.clock(), self.until - 10)
+        self.assertEqual(self.world.health, 20)
+        self.ashore()
+
+    def test_the_tool_asked_for_is_held_before_the_water(self):
+        self.start()
+        self.ends_with("succeeded", "collected", {**QUIET, "tool": PICKAXE})
+        self.assertEqual(self.menus[-1], ("hold_item", PICKAXE))
+
+    def test_an_owned_potion_is_drunk_ashore_when_the_effect_is_missing_or_too_short(self):
+        for seconds in (0.0, 40.0):
+            with self.subTest(seconds):
+                self.start(seconds=seconds, potion=200.0)
+                self.assertEqual(self.ends_with("succeeded", "collected")["potions"], 1)
+                self.assertEqual([name for name, _ in self.menus],
+                                 ["read_effects", "hold_item", "drink_potion", "hold_item"])
+                self.assertEqual(self.menus[1][1], "minecraft:potion")
+
+
+class RefusalTests(RaidCase):
+    """Refus motivés avant l'entrée : aucune touche."""
+
+    def test_without_enough_water_breathing(self):
+        for seconds, potion, code in ((0.0, None, "effect_absent"), (40.0, None, "effect_too_short"),
+                                      (0.0, 45.0, "effect_too_short")):
+            with self.subTest(seconds=seconds, potion=potion):
+                self.start(seconds=seconds, potion=potion)
+                self.assertGreater(self.ends_with("blocked", code)["needed"], 40)
+                self.dry()
+
+    def test_without_the_permissions_of_the_session(self):
+        self.start(fighting={})
+        self.ends_with("blocked", "fighting_not_permitted", MONUMENT)
+        self.dry()
+        self.start(breaking=(STONE,))
+        self.ends_with("blocked", "block_not_allowed")
+        self.dry()
+
+    def test_a_place_that_is_not_read_as_a_monument(self):
+        def plain():
+            for cell in ((103, 65, 100), (102, 65, 100)):
+                self.terrain.placed(cell, STONE, 2.0)
+        for code, change in (("monument_unrecognized", plain),
+                             ("block_mismatch", lambda: self.terrain.placed(LOW, BRICKS, 2.0)),
+                             ("no_floor", lambda: self.terrain.cleared((103, 62, 100), 2.0)),
+                             ("no_known_way", lambda: self.fluids.cells.pop((102, 64, 100)))):
+            with self.subTest(code):
+                self.start()
+                if code == "no_floor":  # un bloc de la famille en moins : la reconnaissance reste acquise
+                    self.terrain.placed((101, 65, 100), BRICKS, 2.0)
+                change()
+                self.ends_with("blocked", code)
+                self.assertEqual(self.menus, [])
+                self.dry()
+
+    def test_a_player_who_is_not_proven_ashore_opens_nothing(self):
+        self.start()
+        self.fluids.cells.pop((99, 65, 100))
+        self.control._scan_area = lambda action, before: setattr(self.control, "last_scan", {"status": "done"})
+        self.ends_with("blocked", "not_ashore")
+        self.assertEqual(self.menus, [])
+        self.dry()
+
+
+class GuardianTests(RaidCase):
+    def test_a_guardian_is_beaten_then_another_trip_breaks_the_blocks(self):
+        self.start(seconds=400.0, creatures=[Creature(GUARDIAN, yaw=AWAY)])
+        found = self.ends_with("succeeded", "collected", MONUMENT)
+        fight, = found["fights"]
+        self.assertEqual((fight["status"], fight["hits"], fight["head_out"]), ("gone", 2, True))
+        self.assertEqual(fight["escape"]["goal"], "caller")  # sous le plafond : le retour connu de D7
+        self.assertTrue(all(strike.head_under for strike in self.world.strikes))
+        self.assertEqual((found["trips"], len(self.world.strikes), len(self.pressed("attack"))), (2, 2, 4))
+        self.ashore()
+
+    def test_low_health_flees_by_the_known_return_and_ends_the_goal(self):
+        self.start(seconds=400.0, creatures=[Creature(GUARDIAN, yaw=AWAY, hp=50)])
+        self.world.on_strike = lambda world: setattr(world, "health", 10)
+        found = self.ends_with("blocked", "low_health", {**MONUMENT, "seconds": 240})
+        self.assertEqual((found["fights"][0]["status"], found["fights"][0]["escape"]["status"]),
+                         ("low_health", "head_out"))
+        self.assertEqual((len(self.world.strikes), len(self.pressed("attack")), found["trips"]), (1, 1, 1))
+        self.assertFalse(self.world.head_under)
+
+    def test_a_guardian_that_the_session_does_not_permit_ends_the_trip_without_a_blow(self):
+        self.start(creatures=[Creature(ELDER, yaw=AWAY)])
+        found = self.ends_with("blocked", "entity_forbidden", MONUMENT)
+        self.assertEqual((found["fights"][0]["status"], self.pressed("attack")), ("refused", []))
+        self.ashore()
+
+    def test_a_sweep_that_cannot_be_read_allows_no_break(self):
+        self.start(seconds=400.0)
+        self.control.sight_reader.known = False
+        found = self.ends_with("blocked", "too_many_trips", MONUMENT)
+        self.assertEqual((found["trip_end"], self.pressed("attack")), ("guardians_unknown", []))
+        self.ashore()
+
+    def test_the_retreat_is_never_more_optimistic_than_the_known_return(self):
+        self.start()
+        cells = tuple((x, 63, 100) for x in range(100, 104))
+        trip = SimpleNamespace(plan=SimpleNamespace(to=STAND, cells=cells, back=5.0), terrain=self.terrain,
+                               fluids=self.fluids, trip_limits=DEFAULT_TRIP_LIMITS)
+        retreat, here = KnownReturn(trip), (103.5, 63.0, 100.5)
+        self.assertEqual(retreat.seconds(here, 0.0), 5.0 + DEFAULT_TRIP_LIMITS.margin_seconds)
+        self.assertIsNone(retreat.seconds((102.5, 63.0, 100.5), 0.0))  # poussé hors de sa place
+        self.terrain.placed((101, 64, 100), STONE, 2.0)
+        self.assertIsNone(retreat.seconds(here, 0.0))  # retour fermé
+
+
+class BreakTests(RaidCase):
+    def test_a_fatigue_seen_or_unknown_refuses_the_break_and_leads_back(self):
+        for seen, code in ((True, "mining_fatigue"), (None, "fatigue_unknown")):
+            with self.subTest(code):
+                self.start()
+                self.fatigue = lambda seen=seen: seen
+                found = self.ends_with("blocked", code)
+                self.assertEqual((self.pressed("attack"), found["broken"], found["trips"]), ([], [], 1))
+                self.ashore()
+
+    def held(self):
+        """Durée du seul appui sur « Attaquer »."""
+        (down,), (up,) = ([at for at, name, state in self.keys if name == "attack" and state is wanted]
+                          for wanted in (True, False))
+        return up - down
+
+    def test_a_fatigue_that_appears_during_the_press_releases_it(self):
+        self.start(break_after=99.0)
+        self.fatigue = lambda: self.world.attacking
+        self.ends_with("blocked", "mining_fatigue")
+        self.assertLess(self.held(), 0.3)
+        self.ashore()
+
+    def test_a_block_that_does_not_break_is_released_at_the_bound_and_never_pressed_again(self):
+        self.start(break_after=99.0)
+        self.ends_with("blocked", "timeout")
+        self.assertLess(self.held(), 6.5)  # délai prudent de 6 s, jamais prolongé
+        self.ashore()
+
+    def test_a_press_longer_than_the_announced_stay_is_refused(self):
+        self.start()
+        key = self.control._client_version() or "unknown", PRISMARINE, PICKAXE
+        self.control.wet_breaks.record(key, 7.0)  # appui d'au plus 11 s : ``break_block`` seul l'admettrait
+        self.ends_with("blocked", "break_too_long")
+        self.assertEqual(self.pressed("attack"), [])
+        self.assertIsNone(self.control.press_bound)
+
+    def test_an_effect_lost_during_a_break_is_seen_right_after_it(self):
+        self.start()
+        self.world.on_press = self.lose
+        found = self.ends_with("blocked", "effect_absent")
+        self.assertEqual((found["broken"], len(self.pressed("attack"))), ([list(TOP)], 1))
+        self.assertEqual(self.report.produced, ({"item": PRISMARINE, "count": 1},))
+        self.assertEqual(self.world.health, 20)
+        self.ashore()
+
+    def test_health_lost_during_a_break_leads_back_before_the_next_one(self):
+        self.start()
+        self.world.on_press = lambda world: setattr(world, "health", 10)
+        found = self.ends_with("blocked", "low_health", {**QUIET, "seconds": 240})
+        self.assertEqual((found["broken"], len(self.pressed("attack"))), ([list(TOP)], 1))
+        self.assertFalse(self.world.head_under)
+
+    def test_a_break_without_a_proof_is_never_sent_again(self):
+        self.start()
+        self.world.on_press = lambda world: setattr(self.observer, "broken", Uncertain("lecture perdue"))
+        found = self.ends_with("uncertain", "break_unproven")
+        self.assertEqual((found["unproven"], found["broken"], len(self.pressed("attack"))), ([list(TOP)], [], 1))
+        self.ashore()
+
+    def test_broken_blocks_that_are_not_in_the_inventory_are_not_a_success(self):
+        self.start()
+        self.world.picked = False
+        self.ends_with("blocked", "gain_unproven")
+        self.assertEqual(self.report.missing, ({"item": PRISMARINE, "count": 2},))
+        self.ashore()
+
+
+class InterruptionTests(RaidCase):
+    def test_nothing_is_pressed_after_a_stop_or_a_lost_focus(self):
+        for attribute, code in (("stop_at", "stopped"), ("lost_focus_at", "focus_lost")):
+            for creatures, goal in (((), QUIET), ((Creature(GUARDIAN, yaw=AWAY),), MONUMENT)):
+                with self.subTest(code=code, fight=bool(creatures)):
+                    self.start(creatures=creatures)
+
+                    def cut(world, attribute=attribute):
+                        self.cut = len(self.keys)
+                        setattr(self.desktop, attribute, self.clock())
+                    self.world.on_press = self.world.on_strike = cut
+                    found = self.ends_with("uncertain", "effect_unverified", goal)
+                    self.assertEqual(found["code"], code)
+                    self.assertEqual([key for _, key, down in self.keys[self.cut:] if down], [])
+
+
+class EngineTests(RaidCase):
+    ARGS = {"to": list(STAND), "targets": [list(TOP)], "blocks": [PRISMARINE], "guardians": False}
+
+    def refused(self, internal=True, **changes):
+        self.start()
+        result = self.engine.propose("raid_monument", {**self.ARGS, **changes}, self.engine.observe(),
+                                     internal=internal)
+        self.assertEqual((result["status"], self.keys), ("refused", []), result)
+        return result["reason"]
+
+    def test_it_is_internal_and_changes_the_inventory(self):
+        self.assertNotIn("raid_monument", RULES)
+        self.assertIn("raid_monument", INTERNAL_QUALIFIED)
+        self.assertNotIn("raid_monument", INVENTORY_NEUTRAL)
+        self.refused(internal=False)
+
+    def test_the_engine_keeps_the_zone_and_the_permission_of_each_block(self):
+        self.assertIn("block_not_allowed", self.refused(blocks=[STONE]))
+        self.assertIn("identifiant", self.refused(blocks=[PRISMARINE] * 2))
+        self.assertIn("zone", self.refused(to=[200, 63, 100]))
+        self.refused(targets=[])
+
+
+if __name__ == "__main__":
+    unittest.main()
