@@ -1288,19 +1288,26 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 | `path_blocked`, `off_path` | Avance manquée ; courant qui écarte de la ligne |
 | `path_closed`, `unseen_on_path`, `unseen_cell`, `hazard_on_path`, `pull_on_path` | Case devant devenue fermée, douteuse ou dangereuse ; corps qui déborde sur une case inconnue |
 | `return_closed` | Chemin de retour connu fermé |
+| `breathing_active` | Effet de respiration aquatique apparu en route |
 | `false_pocket`, `pocket_unproven`, `not_surfaced` | Poche démentie ou non prouvée |
 
 **Poche prouvée par lecture.** La position ne suffit pas : dans une poche noyée, le joueur monte aussi haut. L’air lu doit y **remonter** jusqu’à 20. La hausse se juge depuis le dernier air lu sous l’eau, car après une courte immersion l’air peut être plein dès les premières lectures. Un saut de plus de 2 points entre deux lectures n’est pas une hausse. Dès la hausse lue, tête sortie à la poche, le compte de l’immersion repart. Sans hausse, un air lu plein après 2 s d’immersion reste inconnu : demi-tour. À la surface de départ, sans immersion à comparer, l’air doit rester à 20 pendant 2,2 s. Une baisse dément la poche. Dès qu’une hausse est lue, le joueur respire : si l’air ne redevient pas plein en 10 s, il reste là (`air_not_full`) au lieu de repartir l’air entamé.
 
 **Retour.** Le chemin de l’aller à l’envers. S’il est fermé, ou si l’avance y manque : un autre chemin connu vers le même air, puis la poche visée ou un autre air connu. Quatre essais au plus. Fini ailleurs qu’au départ : `exit` donne la surface atteinte et `air` vaut `null`, car cet air n’est pas prouvé. Aucune autre garde que la fenêtre, l’arrêt d’urgence et ces bornes ne l’interrompt.
 
-**Respiration aquatique (D1).** L’air du joueur reste entier tant que l’effet est prouvé : le compte de l’immersion repart à chaque lecture qui le montre. L’aller peut donc être plus long, mais **le retour seul tient toujours dans la durée ordinaire**, l’effet pouvant se perdre à tout moment.
+**Respiration aquatique : pas de départ** (`breathing_active`). Sous cet effet, l’air reste plein : une poche ne peut pas être prouvée. La lecture réduite de F3 ne donne pas non plus la ligne de fluide (`screen_track.TRACK_FIELDS`), et une lecture complète bloquerait les gardes sous un plafond. La durée admise est donc toujours l’ordinaire.
 
-**Tant que l’effet est actif, aucune poche n’est prouvée** : `pocket_unproven` et demi-tour, même si la poche est vraie. L’air lu reste plein partout, et la lecture réduite de F3 ne donne pas la ligne de fluide (`screen_track.TRACK_FIELDS` : position, angles, bloc visé et son identifiant). Seule une lecture complète la donnerait ; elle bloquerait les gardes sous un plafond, donc elle n’est jamais faite. L’effet ne sert qu’à couvrir l’immersion, et le dernier air reste celui du départ. S’il finit avant la poche, l’air baisse puis y remonte : elle se prouve alors comme d’ordinaire.
+- **Avant toute entrée** : refus. Le champ `detail` l’explique.
+- **Avant chaque passage suivant** : le joueur reste à la poche prouvée, `air` la donne.
+- **Effet apparu en route** : demi-tour immédiat, même motif. Une hausse d’air déjà lue dans la poche garde le joueur sur place.
+
+C’est l’**icône** de la vue de jeu qui compte, relue à chaque lecture, que sa durée soit connue ou non : respiration aquatique, ou force de conduit, qui a le même effet sur l’air (de mémoire). `breathing` dit ce que montre la dernière lecture : `true`, `false`, ou `null` si les icônes ne sont pas lisibles.
+
+**Icône non lisible** (cachée par F3, pack d’une autre taille, clignotement des dix dernières secondes) : le passage n’est pas refusé. Une poche fausse n’est pas crue pour autant : seule une **hausse** de l’air la prouverait, et de mémoire l’air ne remonte pas sous l’eau avec cet effet. Un air qui reste plein devient inconnu après 2 s d’immersion, et le joueur revient dans la durée ordinaire. Un vrai effet ne raccourcit jamais l’air.
 
 **Aucune lecture longue entre le départ et le retour.** Chaque lecture du nageur ne capture que des bandes : lignes utiles de F3, santé et air, icônes d’effet. `ScreenTracker` s’étalonne de nouveau sur une trame entière après une lecture inutilisable : `BandTracker` l’en empêche en gardant la bande repérée au départ. La bande est libérée à un air prouvé. Les lectures longues héritées (`look`, `_learn`, `WaterReader.probe`, `identify` et `look_by`) ne sont appelées par aucune étape d’un passage.
 
-**Pire temps sans air.** Effet perdu juste après sa dernière preuve : la tête est ressortie au plus tard à `max_dive_seconds`, soit **8 s** (10 s au réglage maximal), si les vitesses supposées tiennent.
+**Pire temps sans air.** La tête est ressortie au plus tard à `max_dive_seconds`, soit **8 s** (10 s au réglage maximal), si les vitesses supposées tiennent.
 
 **Interruption.** Arrêt d’urgence, focus perdu : tout est relâché, rien ne suit, `in_water` vaut `true` et `head_out` `null` ; une relecture sans entrée réconcilie. Erreur imprévue : retour par le chemin connu, issue `interrupted`.
 
@@ -1317,15 +1324,18 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 | Garde | Où | Test |
 | --- | --- | --- |
 | Case vue, ouverte, sûre ; zone | `cave.py`, `cell_refusal`, `plan_cave` | C `PlanTests` ; S `RefusalTests` |
-| Aller, examen et retour dans la durée | `cave.py`, `admitted`, `back_time` | C `PlanTests.test_out_check_and_back_fit_in_the_time_admitted`, `WayTests` |
+| Aller, examen et retour dans la durée | `cave.py`, `plan_cave`, `back_time` | C `PlanTests.test_out_check_and_back_fit_in_the_time_admitted`, `WayTests` |
 | Demi-tour quand il ne reste que le retour et sa marge | `screen_cave.py`, `_late`, `_check` | S `ReturnTests.test_a_slow_way_out_turns_back_while_the_return_still_fits`, `test_the_turn_happens_exactly_when_only_the_return_is_left` |
 | Air inconnu ou bas, dégât, lecture perdue | `screen_cave.py`, `_check` | S `ReturnTests` |
 | Avance bloquée, courant, case fermée ou douteuse | `cave.py`, `Guide`, `way_refusal`, `body_refusal` | S `ReturnTests` ; C `WayTests` |
 | Retour fermé : autre issue, jamais dite prouvée | `cave.py`, `way_back` ; `screen_cave.py`, `_return` | S `ReturnTests.test_a_return_that_closes_leads_to_the_other_air_and_says_it_is_not_proven` ; C `WayTests` |
 | Poche fausse | `cave.py`, `AirProof` | C `AirProofTests` ; S `PocketTests` |
 | Air relu plein avant de repartir | `screen_cave.py`, `_passage`, `_prove_air` | S `PocketTests` |
-| Effet actif : aucune poche prouvée, retour | `screen_cave.py`, `_prove_air` | S `BreathTests.test_no_pocket_is_proven_under_the_effect_and_the_player_comes_back` |
-| Effet perdu à toute lecture : retour dans la durée ordinaire | `cave.py`, `admitted` ; `screen_cave.py`, `_immersion`, `_late` | S `BreathTests.test_an_effect_lost_at_any_reading_leaves_the_time_to_come_back` ; C `PlanTests` |
+| Effet montré : refus avant toute entrée | `screen_cave.py`, `explore`, `IconReader` | S `BreathTests.test_the_departure_is_refused_without_any_input`, `EngineTests.test_a_refusal_under_the_effect_is_explained_and_presses_nothing` |
+| Effet montré à une poche prouvée : pas de passage suivant | `screen_cave.py`, `_prove_air` | S `BreathTests.test_the_next_passage_is_refused_at_the_proven_pocket` |
+| Effet apparu en route : demi-tour | `screen_cave.py`, `_check` | S `BreathTests.test_an_effect_that_appears_on_the_way_turns_the_player_back` |
+| Icônes non lues : l’air plein ne prouve rien | `air_watch.py`, `AirWatch.judge` ; `cave.py`, `AirProof` | S `BreathTests.test_unread_icons_never_let_full_air_prove_a_flooded_pocket` |
+| Urgence, focus vus par la lecture des icônes | `screen_cave.py`, `IconReader` | S `BreathTests.test_a_stop_or_a_lost_focus_seen_by_the_icons_sends_nothing_more` |
 | Aucune trame entière du départ au retour | `screen_cave.py`, `BandTracker`, `_passage` | S `EngineTests.test_no_whole_frame_is_read_while_immersed`, `ShortReadingTests` |
 | Urgence, focus : rien ne suit ; erreur : retour | `screen_swim.py`, `_hold` ; `screen_cave.py`, `_rise_after` | S `InterruptionTests`, `EngineTests` |
 | Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_it_is_internal_only` |
@@ -1335,10 +1345,9 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 - Galeries d’au moins deux blocs de haut : la nage allongée n’est pas offerte.
 - La carte n’apprend rien pendant un passage : une fermeture non vue ne se découvre que par l’avance qui manque. Un retour fermé sans autre issue connue finit par une remontée bornée, `in_water` à `true` et `head_out` à `false`.
 - Le retour n’est prouvé à temps que si les vitesses réelles ne sont pas pires que celles supposées.
-- Un effet de respiration présent mais non lu par la session fait croire à une poche noyée. L’air y reste plein tant que l’effet dure.
 - « Maj » encore lue tenue plus de 4 s après une descente arrête tout sous l’eau (`modifiers_held`), comme en A3.
-- Sous respiration aquatique, aucune poche n’est prouvée : un passage finit toujours par un retour, sauf si l’effet finit en route.
-- L’air du départ, sous le même effet, repose sur la surface vue, la position et l’air lu plein, comme en D1 : une surface devenue noyée ne s’y verrait pas.
+- Sous respiration aquatique, `swim_to_pocket` n’est pas utilisable : attendre la fin de l’effet.
+- Sous un effet présent mais non lu, le joueur part et revient sans rien prouver, et une surface de départ devenue noyée ne se verrait pas. De mémoire, l’air ne remonte pas sous l’eau avec cet effet : à qualifier, car une hausse y serait crue.
 - Les lignes de F3 qui changent de place pendant un passage ne sont pas repérées de nouveau : la position reste perdue, le retour est coupé par ses bornes, `head_out` à `false`.
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 

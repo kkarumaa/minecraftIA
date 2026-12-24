@@ -16,7 +16,6 @@ from minecraftia.cave import (
     AirProof,
     CaveLimits,
     Guide,
-    admitted,
     back_time,
     body_refusal,
     make_passage,
@@ -78,13 +77,9 @@ class PlanTests(CaveCase):
                 else:
                     self.refused("dive_too_long", pocket, seconds)
 
-    def test_a_proven_effect_lengthens_the_passage_but_the_way_back_stays_ordinary(self):
-        self.maps(106)
-        self.assertEqual(len(self.plan(106, breath_left=50.0)), 1)
-        self.maps(110)
-        self.refused("dive_too_long", 110, breath_left=50.0)
-        passage = make_passage(HOME, (110, LEVEL, 100), line(100, 110))
-        self.assertFalse(admitted(passage, 8, 50.0))
+    def test_every_term_counts_in_the_time_of_a_passage(self):
+        passage = make_passage(HOME, (103, LEVEL, 100), line(100, 103))
+        self.assertAlmostEqual(passage.seconds, passage.out + back_time(line(103, 100)))
 
     def test_every_cell_must_be_seen_open_and_safe(self):
         cases = (("no_known_way", lambda: self.fluids.cells.pop((101, LEVEL, 100))),

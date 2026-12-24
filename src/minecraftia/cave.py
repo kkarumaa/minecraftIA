@@ -186,12 +186,6 @@ def make_passage(home, goal, cells, limits=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWI
     return Passage(home, goal, tuple(cells), out, back_time(cells[::-1], limits, swim))
 
 
-def admitted(passage, max_seconds, breath_left=0.0):
-    """Aller, examen de la poche et retour tiennent dans la durée ordinaire, ou dans la respiration aquatique prouvée
-    (D1). Le retour seul tient **toujours** dans la durée ordinaire : l'effet peut se perdre à tout moment."""
-    return passage.back <= max_seconds and passage.seconds <= max(max_seconds, breath_left)
-
-
 # -- recherche --------------------------------------------------------------------------------------------------------
 
 def search(terrain, fluids, start, max_seconds, limits=DEFAULT_CAVE_LIMITS, *, barred=(),
@@ -245,7 +239,7 @@ def pockets_near(terrain, fluids, paths):
 
 
 def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWIM_LIMITS, *,
-              breath_left=0.0, allowed=lambda cell: True):
+              allowed=lambda cell: True):
     """Passages de l'air ``home`` à la poche ``to``, au besoin par d'autres poches connues, le moins possible ;
     ``SwimRefused`` avant toute entrée sinon."""
     home, to = tuple(home), tuple(to)
@@ -271,7 +265,7 @@ def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS
                 if water in routes:
                     continue
                 passage = make_passage(base, water, cells, limits, swim)
-                if not admitted(passage, max_seconds, breath_left):
+                if passage.seconds > max_seconds:
                     continue
                 route = (*routes[base], passage)
                 if water not in following or _cost(route) < _cost(following[water]):
@@ -550,6 +544,6 @@ class Guide:
                      for i in range(steps + 1))
 
 
-__all__ = ["DEFAULT_CAVE_LIMITS", "FALSE_POCKET", "PROVEN", "AirProof", "CaveLimits", "Guide", "Passage", "admitted",
+__all__ = ["DEFAULT_CAVE_LIMITS", "FALSE_POCKET", "PROVEN", "AirProof", "CaveLimits", "Guide", "Passage",
            "back_time", "body_refusal", "cell_refusal", "make_passage", "plan_cave", "pocket_refusal", "runs",
            "search", "travel_time", "under", "way_back", "way_refusal"]
