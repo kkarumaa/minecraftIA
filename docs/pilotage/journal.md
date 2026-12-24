@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D9 : distance sous potion, durée restante moins 10 s
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1d203b3`.
+- **Objectif de la session** — Appliquer PR2 au trajet de D7 : sous respiration aquatique prouvée, seule la durée restante moins 10 s borne le trajet.
+- **Réalisé** — `breath_trip.py` : `time_refusal` sans l'air ordinaire, motifs `too_far` et `stay_too_blind` retirés, recherche dirigée et bornée (`find_way`, motif `search_bounded`). `screen_breath_trip.py` : champ `airless_over_ordinary`, maintiens renouvelés sur une longue ligne droite, second détour plus long si le retour connu se ferme. Texte de preuve de `swim_breathing` dans `engine.py`. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d7--trajet-immergé-sous-respiration-aquatique-prouvée).
+- **Attendus de tests changés** — Quatre tests de D7, [listés avec leur motif](../eau-et-bateaux.md#attendus-de-d7-changés-par-d9). Aucune tolérance élargie.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — De l'opérateur : l'air ordinaire ne borne plus la distance ni une étape sans relecture. **Risque accepté : effet perdu d'un coup au loin = noyade possible.**
+- **Non terminé / blocages** — Durée réelle de la recherche et des lectures sur un long chemin non mesurée. Marge du retour fixe, quelle que soit la distance.
+- **Passation** — D4 et D5 : une étape menu ouvert est admise si l'effet la couvre ; lire `airless_over_ordinary`. En jeu, mesurer d'abord la vitesse sous l'eau, dont dépend tout le retour.
+
 ## 2026-12-24 — Eau et bateaux, tâche D7 : trajet immergé sous respiration aquatique prouvée
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `031ef6b`.

@@ -1,29 +1,32 @@
 """Trajet immergé sous respiration aquatique prouvée : décisions pures (SUB-01, SUB-04, docs/eau-et-bateaux.md, tâche
-D7). Aucune capture, aucune entrée : ``runtime.screen_breath_trip`` lit et tient les touches.
+D7 et D9). Aucune capture, aucune entrée : ``runtime.screen_breath_trip`` lit et tient les touches.
 
-Le temps se compte sur **l'effet** : durée lue dans l'inventaire, moins 10 s (``EffectBook.deadline``). L'air du joueur
-n'est que le secours : si l'effet se perd au point le plus loin, il doit suffire à revenir.
+Le temps se compte sur **l'effet** seul : durée lue dans l'inventaire, moins 10 s (``EffectBook.deadline``). L'air
+ordinaire ne borne rien (décision de l'opérateur, D9). **Risque accepté** : un effet perdu d'un coup au loin peut
+noyer le joueur avant la fin du retour ; ``TripPlan.airless`` dit ce pire temps.
 
 - ``judge_effect`` : effet prouvé à cet instant, ou le motif précis de son absence ;
 - ``time_refusal`` : **seule** règle de temps, commune au plan, au départ, à chaque lecture et à chaque étape ;
+- ``find_way`` : chemin le plus rapide vers une case, borné par la durée, la zone et le nombre d'états ;
 - ``plan_trip`` : chemin d'eau entièrement vu, aller, étapes, retour et marge admis ensemble, sinon refus ;
 - ``Stay`` : étape sur place, avec sa durée maximale et sa plus longue durée sans relecture de l'effet ;
 - ``PlaceGuide`` et ``Hover`` : conduite jusqu'à la case visée, puis maintien sur place.
 
-La recherche du chemin, le calcul du retour et la conduite sont ceux de ``minecraftia.cave``.
+Les règles d'une case, les durées et la conduite sont celles de ``minecraftia.cave``.
 """
 
+import heapq
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from .cave import (
     DEFAULT_CAVE_LIMITS,
+    MOVES,
     SHAFT,
     Guide,
     back_time,
     cell_refusal,
     pocket_refusal,
-    search,
     travel_time,
     under,
 )
@@ -33,8 +36,8 @@ from .swim import ARRIVED, DEFAULT_SWIM_LIMITS, SwimRefused, center, column_of, 
 
 STAYED, VISITED = "stayed", "visited"
 ABSENT, UNSEEN, TOO_OLD, ENDING = "effect_absent", "effect_unseen", "duration_too_old", "effect_ending"
-TOO_SHORT, TOO_FAR = "effect_too_short", "too_far"
-STAY_TOO_LONG, STAY_TOO_BLIND, STAY_OVERRUN = "stay_too_long", "stay_too_blind", "stay_overrun"
+TOO_SHORT, STAY_TOO_LONG, STAY_OVERRUN = "effect_too_short", "stay_too_long", "stay_overrun"
+NO_WAY, SEARCH_BOUNDED = "no_known_way", "search_bounded"
 DETAILS = {
     ABSENT: "respiration aquatique non prouvée : icône non vue ou non lisible, ou durée jamais lue dans l'inventaire.",
     UNSEEN: "icône de respiration aquatique non relue depuis trop longtemps.",
@@ -42,12 +45,11 @@ DETAILS = {
              "l'inventaire (read_effects).",
     ENDING: "l'effet finit : il en reste 10 s ou moins.",
     TOO_SHORT: "la durée restante moins 10 s ne couvre pas le trajet, le retour et la marge.",
-    TOO_FAR: "si l'effet se perdait au point le plus loin, l'air ordinaire (water.max_dive_seconds) ne suffirait pas "
-             "au retour.",
     STAY_TOO_LONG: "la durée maximale de l'étape sur place ne tient pas avec le retour et la marge.",
-    STAY_TOO_BLIND: "l'étape sur place reste trop longtemps sans relire l'effet : perdu à son début, l'air ordinaire "
-                    "ne suffirait pas au retour.",
     STAY_OVERRUN: "l'étape sur place a dépassé la durée annoncée.",
+    NO_WAY: "aucun chemin d'eau entièrement vu et praticable ne mène à la case.",
+    SEARCH_BOUNDED: "recherche du chemin arrêtée à son nombre maximal d'états, sans conclure : un chemin existe "
+                    "peut-être ; viser une case plus proche.",
 }
 
 
@@ -59,8 +61,9 @@ class TripLimits:
     ready_seconds: float = 6.0  # s : mise à la surface, dérive, regard et air relu plein avant de descendre
     gap: float = 1.0  # blocs : écart du joueur à la case la plus proche que compte ``Guide.back``
     drift: float = 0.25  # blocs du centre de la case avant de s'y ramener, pendant une étape
-    slice_seconds: float = 20.0  # s : durée d'un maintien sur place, renouvelé
-    max_nodes: int = 24000  # états examinés au plus : une eau ouverte en a bien plus qu'une galerie
+    slice_seconds: float = 20.0  # s : durée d'un maintien, sur place ou en route, renouvelé
+    max_nodes: int = 24000  # états examinés au plus par recherche : une eau ouverte en a bien plus qu'une galerie
+    detour_seconds: float = 120.0  # s d'un autre chemin de retour, cherché seulement si la borne de D3 n'en donne pas
 
     def __post_init__(self):
         if not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in vars(self).values()):
@@ -123,17 +126,14 @@ def far_back(cells, cave=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWIM_LIMITS, limits=D
     return back_time(cells[::-1], cave, swim) + cave.release_seconds + limits.gap / cave.speed
 
 
-def time_refusal(effect, now, ahead, stays, back, ordinary, limits=DEFAULT_TRIP_LIMITS):
+def time_refusal(effect, now, ahead, stays, back, limits=DEFAULT_TRIP_LIMITS):
     """Motif qui interdit de continuer, ou ``None``. ``ahead`` : trajet restant avant les étapes ``stays`` ; ``back`` :
-    temps du retour ; ``ordinary`` : durée admise sans respirer. D'abord sans aucune étape, puis avec toutes :
+    temps du retour. D'abord sans aucune étape, puis avec toutes, qu'elles relisent l'effet ou non :
 
-    - l'effet perdu juste après sa dernière relecture laisse encore l'air de revenir ;
     - trajet, étapes, retour et marge tiennent dans la durée restante moins 10 s ;
     - la durée lue reste assez récente jusqu'à la fin des étapes."""
     for some in ((), tuple(stays)):
         seconds = ahead + sum(stay.seconds for stay in some)
-        if back + max((stay.blind for stay in some), default=0.0) > ordinary:
-            return STAY_TOO_BLIND if some else TOO_FAR
         if now + seconds + back + limits.margin_seconds > effect.end:
             return STAY_TOO_LONG if some else TOO_SHORT
         if now + seconds > effect.fresh_until:
@@ -159,8 +159,86 @@ class TripPlan:
         return self.back + max((stay.blind for stay in self.stays), default=0.0)
 
 
-def plan_trip(terrain, fluids, home, to, effect, now, stays, ordinary, limits=DEFAULT_TRIP_LIMITS,
-              cave=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWIM_LIMITS, *, allowed=lambda cell: True):
+def find_way(terrain, fluids, start, to, seconds, max_nodes, cave=DEFAULT_CAVE_LIMITS, *, allowed=lambda cell: True):
+    """Chemin le plus rapide de ``start`` à ``to`` par des cases d'eau vues : ``(cases, None)``. Mêmes cases et mêmes
+    durées que ``cave.search``, mais dirigé vers ``to`` : une eau ouverte ne se parcourt pas en entier. Sans chemin,
+    ``(None, motif)`` :
+
+    - ``no_known_way`` : tout ce qui s'atteint a été examiné, sans qu'aucune borne n'arrête la recherche ;
+    - ``effect_too_short`` : des chemins sont abandonnés car ils prendraient plus de ``seconds`` ;
+    - ``search_bounded`` : ``max_nodes`` états examinés sans conclure.
+
+    Pire coût : ``max_nodes`` états, six voisines chacun, chaque case jugée une seule fois."""
+    judged = {start: True}
+
+    def free(cell):
+        if cell not in judged:
+            judged[cell] = allowed(cell) and cell_refusal(terrain, fluids, cell) is None
+        return judged[cell]
+
+    def step_time(move, came):
+        """Durée d'une case dans la direction ``move``, virage compris, en arrivant par ``came``."""
+        total = 1 / cave.climb if move[1] else 1 / cave.speed
+        if move != came:
+            total += (0.0 if came is None else cave.corner_seconds) + (0.0 if move[1] else cave.turn_seconds)
+        return total
+
+    def left(cell, came):
+        """Durée qu'il reste **au moins** : ligne droite sur chaque axe, un virage par direction encore à prendre."""
+        total, first = 0.0, came is None
+        for axis in range(3):
+            gap = to[axis] - cell[axis]
+            if not gap:
+                continue
+            total += abs(gap) / (cave.climb if axis == 1 else cave.speed)
+            if came is None or came[axis] * gap <= 0:
+                total += (0.0 if first else cave.corner_seconds) + (0.0 if axis == 1 else cave.turn_seconds)
+                first = False
+        return total
+
+    origin = start, None
+    best, parent, done, late, pushed = {origin: 0.0}, {origin: None}, set(), False, 0
+    queue = [(left(*origin), 0, origin)]
+    while queue:
+        state = heapq.heappop(queue)[2]
+        if state in done:
+            continue
+        cell, came = state
+        if cell == to:
+            path = []
+            while state is not None:
+                path.append(state[0])
+                state = parent[state]
+            return tuple(reversed(path)), None
+        if len(done) >= max_nodes:
+            return None, SEARCH_BOUNDED
+        done.add(state)
+        for move in reversed(MOVES):  # à durée égale, descendre d'abord
+            other = cell[0] + move[0], cell[1] + move[1], cell[2] + move[2]
+            node, total = (other, move), best[state] + step_time(move, came)
+            if total >= best.get(node, math.inf) or not free(other):
+                continue
+            expected = total + left(other, move)
+            if expected > seconds:
+                late = True
+                continue
+            best[node], parent[node] = total, state
+            pushed += 1
+            heapq.heappush(queue, (round(expected, 9), pushed, node))  # arrondi : l'ordre des ex æquo est le leur
+    return None, TOO_SHORT if late else NO_WAY
+
+
+def way_seconds(effect, now, start, cave=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWIM_LIMITS, limits=DEFAULT_TRIP_LIMITS):
+    """``(durée, motif)`` : plus long trajet d'aller que ``time_refusal`` pourrait encore admettre, sans étape, et le
+    motif de la borne qui le fixe. Le retour prend au moins le temps de l'aller. Aucun trajet admis n'est écarté."""
+    ready = limits.ready_seconds + cave.dip / cave.climb
+    by_effect = (effect.end - now - ready - far_back((start,), cave, swim, limits) - limits.margin_seconds) / 2
+    by_age = effect.fresh_until - now - ready
+    return (by_effect, TOO_SHORT) if by_effect <= by_age else (by_age, TOO_OLD)
+
+
+def plan_trip(terrain, fluids, home, to, effect, now, stays, limits=DEFAULT_TRIP_LIMITS, cave=DEFAULT_CAVE_LIMITS,
+              swim=DEFAULT_SWIM_LIMITS, *, allowed=lambda cell: True):
     """``TripPlan``, ou ``SwimRefused`` avant toute entrée."""
     home, to, stays, start = tuple(home), tuple(to), tuple(stays), under(home)
     code = pocket_refusal(terrain, fluids, home)
@@ -173,15 +251,14 @@ def plan_trip(terrain, fluids, home, to, effect, now, stays, ordinary, limits=DE
     code = cell_refusal(terrain, fluids, to)
     if code is not None:
         raise SwimRefused(code, "la case visée et celle du dessus ne sont pas une eau vue, libre et sans danger.")
-    wide = replace(cave, max_nodes=limits.max_nodes)
-    cells = search(terrain, fluids, start, ordinary, wide, allowed=allowed).get(to)
+    seconds, bound = way_seconds(effect, now, start, cave, swim, limits)
+    cells, code = find_way(terrain, fluids, start, to, seconds, limits.max_nodes, cave, allowed=allowed)
     if cells is None:
-        if to in search(terrain, fluids, start, math.inf, wide, allowed=allowed):
-            raise SwimRefused(TOO_FAR, DETAILS[TOO_FAR])
-        raise SwimRefused("no_known_way", "aucun chemin d'eau entièrement vu et praticable ne mène à la case.")
+        code = bound if code == TOO_SHORT else code
+        raise SwimRefused(code, DETAILS[code])
     out = cave.dip / cave.climb + travel_time(cells, cave, worst=True)
     plan = TripPlan(home, to, cells, out, far_back(cells, cave, swim, limits), stays)
-    code = time_refusal(effect, now, limits.ready_seconds + out, stays, plan.back, ordinary, limits)
+    code = time_refusal(effect, now, limits.ready_seconds + out, stays, plan.back, limits)
     if code is not None:
         raise SwimRefused(code, DETAILS[code])
     return plan
@@ -232,6 +309,7 @@ def strayed(cell, position, limits=DEFAULT_TRIP_LIMITS):
     return column_of(position) != (cell[0], cell[2]) or abs(y - 0.1 - cell[1]) > limits.gap
 
 
-__all__ = ["ABSENT", "DEFAULT_TRIP_LIMITS", "DETAILS", "ENDING", "STAYED", "STAY_OVERRUN", "STAY_TOO_BLIND",
-           "STAY_TOO_LONG", "TOO_FAR", "TOO_OLD", "TOO_SHORT", "UNSEEN", "VISITED", "Effect", "Hover", "PlaceGuide",
-           "Stay", "TripLimits", "TripPlan", "far_back", "judge_effect", "plan_trip", "strayed", "time_refusal"]
+__all__ = ["ABSENT", "DEFAULT_TRIP_LIMITS", "DETAILS", "ENDING", "NO_WAY", "SEARCH_BOUNDED", "STAYED", "STAY_OVERRUN",
+           "STAY_TOO_LONG", "TOO_OLD", "TOO_SHORT", "UNSEEN", "VISITED", "Effect", "Hover", "PlaceGuide", "Stay",
+           "TripLimits", "TripPlan", "far_back", "find_way", "judge_effect", "plan_trip", "strayed", "time_refusal",
+           "way_seconds"]

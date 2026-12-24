@@ -12,9 +12,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 from minecraftia.breath_trip import (
     ABSENT,
     ENDING,
-    STAY_TOO_BLIND,
+    NO_WAY,
+    SEARCH_BOUNDED,
     STAY_TOO_LONG,
-    TOO_FAR,
     TOO_OLD,
     TOO_SHORT,
     UNSEEN,
@@ -23,13 +23,17 @@ from minecraftia.breath_trip import (
     Stay,
     TripLimits,
     far_back,
+    find_way,
     judge_effect,
     plan_trip,
     strayed,
     time_refusal,
 )
+from minecraftia.cave import search, travel_time
 from minecraftia.effects import NIGHT_VISION, WATER_BREATHING, EffectBook
 from minecraftia.state import Uncertain
+from minecraftia.swim import SwimRefused
+from minecraftia.water_config import DEFAULT_WATER
 from test_cave import HOME, LEVEL, CaveCase, line
 
 FEET = LEVEL - 1
@@ -67,9 +71,9 @@ class EffectTests(unittest.TestCase):
 
 
 class TimeTests(unittest.TestCase):
-    def refusal(self, now, *stays, ahead=0.0, back=5.0, ordinary=8.0, fresh=1000.0):
+    def refusal(self, now, *stays, ahead=0.0, back=5.0, fresh=1000.0):
         limits = TripLimits(margin_seconds=2.0)
-        return time_refusal(Effect(100.0, fresh, 0.0), now, ahead, stays, back, ordinary, limits)
+        return time_refusal(Effect(100.0, fresh, 0.0), now, ahead, stays, back, limits)
 
     def test_only_the_return_and_its_margin_are_left(self):
         self.assertIsNone(self.refusal(92.9))
@@ -81,11 +85,11 @@ class TimeTests(unittest.TestCase):
         self.assertIsNone(self.refusal(72.9, watched, watched))
         self.assertEqual(self.refusal(73.1, watched, watched), STAY_TOO_LONG)
 
-    def test_the_ordinary_air_covers_the_return_and_the_longest_time_without_a_look(self):
-        self.assertEqual(self.refusal(0.0, back=8.1), TOO_FAR)
-        self.assertIsNone(self.refusal(0.0, Stay("a", 2.9), Stay("b", 2.9)))
-        self.assertEqual(self.refusal(0.0, Stay("a", 3.1)), STAY_TOO_BLIND)
-        self.assertIsNone(self.refusal(0.0, Stay("a", 30.0, blind=2.9)))
+    def test_a_far_return_and_a_stay_without_a_look_are_bounded_by_the_effect_alone(self):
+        self.assertIsNone(self.refusal(77.9, back=20.0))
+        self.assertEqual(self.refusal(78.1, back=20.0), TOO_SHORT)
+        self.assertIsNone(self.refusal(47.9, Stay("a", 30.0), back=20.0))
+        self.assertEqual(self.refusal(48.1, Stay("a", 30.0), back=20.0), STAY_TOO_LONG)
 
     def test_the_duration_stays_recent_until_the_end_of_the_stays(self):
         self.assertIsNone(self.refusal(0.0, Stay("a", 10.0, blind=0.0), fresh=10.1))
@@ -103,19 +107,70 @@ class TimeTests(unittest.TestCase):
 
 
 class PlanTests(CaveCase):
-    def plan(self, to, seconds=8, effect=LONG, stays=(), **options):
-        return plan_trip(self.terrain, self.fluids, HOME, (to, FEET, 100), effect, 0.0, stays, seconds, **options)
+    def plan(self, to, effect=LONG, stays=(), **options):
+        return plan_trip(self.terrain, self.fluids, HOME, (to, FEET, 100), effect, 0.0, stays, **options)
 
-    def test_the_distance_is_bounded_by_the_ordinary_air(self):
-        for to, seconds, fits in ((107, 8, True), (108, 8, False), (110, 10, True), (111, 10, False)):
-            with self.subTest(to=to, seconds=seconds):
+    def refused(self, code, to, **options):
+        with self.assertRaises(SwimRefused) as caught:
+            self.plan(to, **options)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_the_distance_is_bounded_by_the_effect_and_not_by_the_ordinary_air(self):
+        for to in (108, 111, 125):
+            with self.subTest(to=to):
                 self.maps(to)
-                if fits:
-                    plan = self.plan(to, seconds)
-                    self.assertEqual(plan.cells, line(100, to))
-                    self.assertLessEqual(plan.airless, seconds)
-                else:
-                    self.refused(TOO_FAR, to, seconds)
+                plan, limits = self.plan(to), TripLimits()
+                self.assertEqual(plan.cells, line(100, to))
+                self.assertGreater(plan.airless, DEFAULT_WATER.max_dive_seconds)
+                needed = limits.ready_seconds + plan.out + plan.back + limits.margin_seconds
+                self.plan(to, effect=Effect(needed + 0.01, 1000.0, 0.0))
+                self.refused(TOO_SHORT, to, effect=Effect(needed - 0.01, 1000.0, 0.0))
+                recent = limits.ready_seconds + plan.out
+                self.plan(to, effect=Effect(1000.0, recent + 0.01, 0.0))
+                self.refused(TOO_OLD, to, effect=Effect(1000.0, recent - 0.01, 0.0))
+
+    def lake(self, to=115):
+        """Eau ouverte, sous un plafond : bien plus de cases que le chemin n'en demande."""
+        self.maps(to, width=range(95, 106), depth=4)
+        self.judged = []
+
+    def zone(self, cell):
+        self.judged.append(cell)
+        return True
+
+    def test_the_search_goes_straight_to_the_place_in_open_water(self):
+        self.lake()
+        self.assertEqual(self.plan(115, allowed=self.zone).cells, line(100, 115))
+        self.assertLess(len(self.judged), 100)
+
+    def test_a_search_stopped_by_its_bound_never_says_there_is_no_way(self):
+        self.lake()
+
+        def sealed(cell):
+            return self.zone(cell) and cell[0] != 114
+        self.refused(NO_WAY, 115, allowed=sealed)
+        self.judged.clear()
+        self.refused(SEARCH_BOUNDED, 115, allowed=sealed, limits=TripLimits(max_nodes=200))
+        self.assertLessEqual(len(self.judged), 200 * 6 + 1)
+
+    def test_the_search_is_bounded_by_the_duration_of_the_effect(self):
+        self.lake()
+        self.refused(TOO_SHORT, 115, allowed=self.zone, effect=Effect(20.0, 1000.0, 0.0))
+        self.assertLess(len(self.judged), 100)
+
+    def test_the_way_found_is_as_short_as_the_one_of_the_caves(self):
+        self.maps(106, width=range(97, 104), depth=4)
+        for y in range(LEVEL - 3, LEVEL + 1):
+            for z in range(97, 103):
+                self.terrain.placed((103, y, z), "minecraft:stone", 2.0)
+        start = HOME[0], FEET, HOME[2]
+        known = search(self.terrain, self.fluids, start, 1000.0)
+        for to in ((105, LEVEL - 3, 100), (104, FEET, 98), (106, LEVEL - 2, 103), (102, LEVEL - 3, 97)):
+            with self.subTest(to=to):
+                cells, why = find_way(self.terrain, self.fluids, start, to, 1000.0, 24000)
+                self.assertIsNone(why)
+                self.assertEqual((cells[0], cells[-1]), (start, to))
+                self.assertAlmostEqual(travel_time(cells), travel_time(known[to]))
 
     def test_out_stay_return_margin_and_preparation_fit_in_the_effect(self):
         self.maps(103)
@@ -154,6 +209,21 @@ class PlanTests(CaveCase):
             for step in range(71):
                 for y in (62.9, 63.4, 64.2):
                     self.assertLessEqual(guide.back((100.5 + step / 10, y, 100.5)), worst + 1e-9)
+
+    def test_on_a_far_winding_way_the_plan_is_never_more_optimistic_than_the_watch(self):
+        """Joueur parti juste à temps, arrivé dans la durée prévue : la garde en route n'a rien à redire."""
+        self.maps(103)
+        cells = (*line(100, 110), (110, 62, 100), (110, 61, 100), *((110, 61, z) for z in range(101, 106)),
+                 (110, 62, 105), *((x, 62, 105) for x in range(111, 121)))
+        guide, worst, limits = PlaceGuide(cells, HOME, self.terrain, 0.0), far_back(cells), TripLimits()
+        effect = Effect(worst + limits.margin_seconds, 1000.0, 0.0)
+        for keys in ({"jump"}, {"sneak"}, set()):
+            guide.keys = frozenset(keys)
+            for x, y, z in cells:
+                for dx, dy, dz in ((0, 0, 0), (0.9, 0, 0), (0, 0.9, 0), (0, 0, -0.9), (2, 2, 2)):
+                    back = guide.back((x + 0.5 + dx, y + 0.1 + dy, z + 0.5 + dz))
+                    self.assertLessEqual(back, worst + 1e-9)
+                    self.assertIsNone(time_refusal(effect, -1e-6, 0.0, (), back))
 
     def test_a_player_away_from_the_place_is_told(self):
         place = (103, FEET, 100)

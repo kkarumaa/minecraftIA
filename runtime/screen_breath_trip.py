@@ -15,10 +15,11 @@ chemin. Il reprend de ``ScreenCaver`` la mise à la surface, la conduite, le ret
 """
 
 import math
+from dataclasses import replace
 from functools import partial
 
 from runtime.minecraft_control import ControlError
-from runtime.screen_cave import BandTracker, ScreenCaver
+from runtime.screen_cave import HOLD_SECONDS, BandTracker, ScreenCaver
 from runtime.screen_effects import breath_of
 from runtime.screen_rapids import RISE_AFTER, UNDER_DRIFT
 from runtime.screen_swim import run_swim
@@ -75,12 +76,16 @@ class ScreenBreather(ScreenCaver):
 
     def report(self):
         """Compte rendu de la nage, plus : ``breathing`` (effet prouvé à la dernière lecture), étapes menées avec durée
-        annoncée et réelle, motif du demi-tour, autre issue, pire temps sans air prévu et temps réel sans l'effet."""
+        annoncée et réelle, motif du demi-tour, autre issue, pire temps sans air prévu si l'effet se perdait
+        (``airless_max``), s'il dépasse l'air ordinaire (``airless_over_ordinary`` : noyade possible) et temps réel
+        sans l'effet."""
         found = super().report()
         del found["pockets"], found["air"]  # sous cet effet, aucun air n'est prouvé
         return {**found, "detail": DETAILS.get(self.reason), "breathing": self.breathing,
                 "stays": [dict(stay) for stay in self.stays],
                 "airless_max": None if self.plan is None else round(self.plan.airless, 2),
+                "airless_over_ordinary": (None if self.plan is None
+                                          else self.plan.airless > self.water.max_dive_seconds),
                 "airless_seconds": None if self.airless is None else round(self.airless, 2)}
 
     def _effect(self):
@@ -108,8 +113,8 @@ class ScreenBreather(ScreenCaver):
         x, z = column_of(self.last.position)
         self.steps = tuple(steps)
         self.plan = plan_trip(self.terrain, self.fluids, (x, self.level, z), to, self.effect, self.clock(),
-                              [stay for stay, _ in self.steps], self.water.max_dive_seconds, self.trip_limits,
-                              self.cave_limits, self.limits, allowed=self._allowed)
+                              [stay for stay, _ in self.steps], self.trip_limits, self.cave_limits, self.limits,
+                              allowed=self._allowed)
         self._sneak_ready()
         self.watching = False  # sous un plafond, un saut sans montée est normal : ``Guide`` juge l'avance
         why = self._depart()
@@ -150,7 +155,7 @@ class ScreenBreather(ScreenCaver):
         return why
 
     def _time(self, ahead, stays, back, now):
-        return time_refusal(self.effect, now, ahead, stays, back, self.water.max_dive_seconds, self.trip_limits)
+        return time_refusal(self.effect, now, ahead, stays, back, self.trip_limits)
 
     def _close(self, began):
         """Durées réelles, jugées sur la preuve de tête sortie, sinon sur l'heure présente."""
@@ -160,6 +165,34 @@ class ScreenBreather(ScreenCaver):
         self.airless = None if self.lost_at is None else end - self.lost_at
         if out and self.band is not None:
             self.band.release()
+
+    # -- trajets longs -------------------------------------------------------------------------------------------------
+
+    def _hold(self, names, step, seconds, label):
+        """Un maintien de ``_drive`` est renouvelé après ``slice_seconds`` : une longue ligne droite, mêmes touches
+        tenues, dépasserait sinon sa durée, et l'erreur couperait le trajet ou le retour."""
+        if seconds != HOLD_SECONDS:
+            return super()._hold(names, step, seconds, label)
+        until = self.clock() + self.trip_limits.slice_seconds
+
+        def renewed(reading, now):
+            keep = step(reading, now)
+            return None if keep and now >= until else keep
+
+        return super()._hold(names, renewed, seconds, label)
+
+    def _return(self):
+        """Retour de D3. Sans issue dans la borne de détour de D3, faite pour des passages courts : un second passage,
+        borné par ``TripLimits``. Le détour court passe d'abord : l'effet est peut-être perdu."""
+        why, near = super()._return(), self.cave_limits
+        if why == HEAD_OUT:
+            return why
+        self.cave_limits = replace(near, detour_seconds=max(near.detour_seconds, self.trip_limits.detour_seconds),
+                                   max_nodes=max(near.max_nodes, self.trip_limits.max_nodes))
+        try:
+            return super()._return()
+        finally:
+            self.cave_limits = near
 
     # -- aller et étapes -----------------------------------------------------------------------------------------------
 

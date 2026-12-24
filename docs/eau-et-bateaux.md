@@ -1700,12 +1700,21 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 **Le temps se compte sur l’effet.** Une seule règle, `time_refusal`, sert au plan, au départ, à chaque lecture et avant chaque étape :
 
 - trajet restant + étapes + retour + marge (2 s) ≤ durée restante − 10 s ;
-- retour + plus longue durée sans relire l’effet ≤ `water.max_dive_seconds`, l’air ordinaire ;
 - la durée lue dans l’inventaire reste récente (120 s) jusqu’à la fin des étapes.
 
-**Pire temps sans air.** Si l’effet se perd au point le plus loin, le joueur revient sur son air, lu plein au départ. Ce temps vaut au pire `airless_max`, au plus **8 s** par défaut (10 s au réglage maximal), si les vitesses supposées tiennent. La distance est donc bornée : en ligne droite, **7 blocs avec 8 s, 10 blocs avec 10 s**, moins avec des coudes. Au-delà : `too_far`, même avec un effet très long.
+En route, le trajet d’aller restant n’est pas recompté : à chaque lecture, étapes à faire + retour depuis la place du joueur + marge doivent tenir. Un aller plus lent que prévu finit donc par un demi-tour, jamais par un retour entamé. Le retour du plan (`far_back`) n’est jamais plus court que celui de cette garde.
 
-**Avant toute entrée.** Refus : `effect_absent` (icône non vue ou illisible, durée jamais lue), `effect_ending`, `duration_too_old`, `effect_too_short`, `too_far`, `stay_too_long`, `stay_too_blind`, `no_air_here`, `no_known_way`, `already_there`, `out_of_zone`, danger ou doute de la case, et ceux d’A3 sur la touche de descente. Les préparatifs sont comptés pour 6 s, puis le temps est jugé de nouveau avant la descente, avec leur durée réelle.
+**Distance (D9).** Décision de l’opérateur, qui applique PR2 du cahier : sous respiration aquatique prouvée, la limite est la durée restante moins 10 s. L’air ordinaire (`water.max_dive_seconds`) ne borne plus ni la distance, ni une étape sans relecture. En ligne droite, avec les vitesses supposées et sans étape : 50 blocs pour un effet de 1 min 30, 118 pour 3 min, 169 au plus car la durée lue vieillit.
+
+**Risque accepté par l’opérateur : effet perdu d’un coup au loin = noyade possible.** Le joueur fait demi-tour dès que l’icône n’est plus vue, mais son seul air est celui du départ. `airless_max` donne le pire temps sans air prévu (retour + plus longue durée sans relire l’effet) ; `airless_over_ordinary` dit s’il dépasse `water.max_dive_seconds`. Ces champs informent, ils ne refusent rien.
+
+**Recherche du chemin (D9).** Une seule recherche, dirigée vers la case (`find_way`), bornée par la durée de l’effet, l’âge de la durée lue, la zone et 24 000 états. Pire coût : 24 000 états, six voisines chacun, chaque case jugée une fois ; D7 pouvait en faire deux de cette taille. Durée réelle non mesurée ; elle est décomptée avant la descente. Issues sans chemin :
+
+- `no_known_way` : tout ce qui s’atteint a été examiné ;
+- `effect_too_short` ou `duration_too_old` : des chemins ont été abandonnés car trop longs, sans savoir s’ils mènent à la case ;
+- `search_bounded` : nombre d’états atteint, rien n’est conclu.
+
+**Avant toute entrée.** Refus : `effect_absent` (icône non vue ou illisible, durée jamais lue), `effect_ending`, `duration_too_old`, `effect_too_short`, `stay_too_long`, `no_air_here`, `no_known_way`, `search_bounded`, `already_there`, `out_of_zone`, danger ou doute de la case, et ceux d’A3 sur la touche de descente. Les préparatifs sont comptés pour 6 s, puis le temps est jugé de nouveau avant la descente, avec leur durée réelle.
 
 **À chaque lecture**, à l’aller comme sur place, l’icône est relue. Demi-tour immédiat, motif dans `turned_back` :
 
@@ -1718,20 +1727,20 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 | `path_blocked`, `off_path`, `path_closed`, `unseen_on_path`, `unseen_cell`, `hazard_on_path`, `pull_on_path`, `return_closed` | Comme en D3 ; `off_path` aussi si le joueur a quitté sa case pendant une étape |
 | `damage`, `low_health`, `health_unknown`, `out_of_zone`, `unreadable`, `stale` | Gardes de la nage |
 
-**Retour.** Celui de D3 : chemin de l’aller à l’envers, sinon un autre chemin connu, sinon un autre air connu, quatre essais au plus. Fini ailleurs, `exit` donne la surface et l’issue n’est jamais `visited` (`other_exit`). Fini après la durée qui compte : `effect_overrun`.
+**Retour.** Celui de D3 : chemin de l’aller à l’envers, sinon un autre chemin connu, sinon un autre air connu, quatre essais au plus. Le détour de D3 se borne à 12 s ; s’il ne donne rien, un second passage cherche jusqu’à 120 s et 24 000 états, quatre essais au plus (D9). Fini ailleurs, `exit` donne la surface et l’issue n’est jamais `visited` (`other_exit`). Fini après la durée qui compte : `effect_overrun`. Une longue ligne droite se fait par maintiens de 20 s, renouvelés.
 
 ### Réserve pour l’appelant
 
 `run_breath_trip(control, action, before, steps)` reçoit des étapes `(Stay(nom, seconds, blind), run)`.
 
 - `seconds` : durée **maximale**. `blind` : plus longue durée sans relire l’effet ; par défaut, toute l’étape.
-- L’étape n’est admise que si elle tient avec le retour et la marge. Le trajet entier est refusé au départ si une étape ne tient pas.
+- L’étape n’est admise que si sa durée maximale tient dans l’effet avec le retour et la marge, qu’elle relise l’effet ou non. Le trajet entier est refusé au départ si une étape ne tient pas.
 - `run(trip, judge)` rend `None` ou le motif de son échec. `judge(lecture, heure)` applique toutes les gardes ; `trip.hover(seconds, judge)` tient la place.
 - La durée réelle est mesurée et rendue dans `stays`. L’effet et l’air sont relus avant toute autre décision. Durée ou intervalle sans relecture dépassés de plus de 0,75 s (une lecture et un relâchement) : `stay_overrun`, aucune étape ne suit.
 - Un motif rendu par `judge` met fin au trajet, même si l’étape l’ignore.
 - Refus sans aucune entrée : retour, motif de l’étape. Erreur imprévue : retour, puis `step_error`, effet de l’étape incertain.
 
-**Conséquence pour D4 et D5.** Une étape qui cache l’icône (coffre ouvert) compte sur l’air ordinaire. Avec 8 s, il lui reste au plus 2,6 s à trois blocs, et 0,6 s à six blocs. Il faut une étape courte, un départ proche, ou relire l’effet pendant l’étape.
+**Conséquence pour D4 et D5.** Une étape qui cache l’icône (coffre ouvert) est admise tant que l’effet la couvre. Un effet perdu pendant qu’elle dure n’est vu qu’à sa fin : sa durée s’ajoute à `airless_max`. Une étape courte, ou qui relit l’effet, réduit ce risque.
 
 **Interruption.** Arrêt d’urgence, focus perdu, envoi en échec : tout est relâché, rien ne suit, `in_water` vaut `true` et `head_out` `null`, même si l’interruption vient d’une étape.
 
@@ -1743,12 +1752,17 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 | --- | --- | --- |
 | Effet prouvé, motif précis sinon | `breath_trip.py`, `judge_effect` | P `EffectTests` ; S `RefusalTests.test_without_a_proven_effect` |
 | Retour et marge gardés sur l’effet | `breath_trip.py`, `time_refusal` | P `TimeTests` ; S `TurnBackTests.test_only_the_return_and_its_margin_are_left` |
-| Distance bornée par l’air ordinaire | `breath_trip.py`, `time_refusal`, `far_back` | P `PlanTests.test_the_distance_is_bounded_by_the_ordinary_air` ; S `TurnBackTests.test_an_effect_lost_at_the_farthest_place_leaves_enough_ordinary_air` |
-| Plan jamais plus court que la surveillance | `breath_trip.py`, `far_back` | P `PlanTests.test_the_return_planned_is_never_shorter_than_the_one_watched` |
+| Distance bornée par l’effet et l’âge de la durée lue | `breath_trip.py`, `time_refusal`, `way_seconds` | P `PlanTests.test_the_distance_is_bounded_by_the_effect_and_not_by_the_ordinary_air` ; S `RefusalTests.test_a_place_too_far_unknown_or_out_of_the_zone` |
+| Effet perdu au loin : demi-tour immédiat, temps sans air rapporté | `screen_breath_trip.py`, `_judge`, `_close` | S `FarTests.test_an_effect_lost_far_away_turns_back_at_once` |
+| Dépassement de l’air ordinaire annoncé | `screen_breath_trip.py`, `report` | S `FarTests.test_a_far_place_is_visited_and_the_accepted_risk_is_told` |
+| Recherche bornée, motif distinct | `breath_trip.py`, `find_way` | P `PlanTests.test_a_search_stopped_by_its_bound_never_says_there_is_no_way`, `test_the_search_is_bounded_by_the_duration_of_the_effect`, `test_the_search_goes_straight_to_the_place_in_open_water` |
+| Longue ligne droite : maintien renouvelé | `screen_breath_trip.py`, `_hold` | S `FarTests.test_a_long_straight_way_renews_its_holds` |
+| Retour fermé au loin : détour plus long que celui de D3 | `screen_breath_trip.py`, `_return` | S `FarTests.test_a_far_return_that_closes_takes_a_detour_longer_than_the_one_of_the_caves` |
+| Plan jamais plus court que la surveillance | `breath_trip.py`, `far_back` | P `PlanTests.test_the_return_planned_is_never_shorter_than_the_one_watched`, `test_on_a_far_winding_way_the_plan_is_never_more_optimistic_than_the_watch` |
 | Chemin vu, zone | `breath_trip.py`, `plan_trip` | P `PlanTests` ; S `RefusalTests` |
 | Effet perdu ou usé pendant les préparatifs, air non plein | `screen_breath_trip.py`, `_depart` | S `DepartureTests` |
 | Effet ou air perdu à chaque étape | `screen_breath_trip.py`, `_judge` | S `TurnBackTests.test_the_effect_or_the_air_no_longer_proven_at_every_stage` |
-| Étape trop longue ou trop longtemps aveugle refusée | `breath_trip.py`, `time_refusal` | P `TimeTests` ; S `RefusalTests.test_a_stay_that_does_not_fit` |
+| Étape trop longue refusée, avec ou sans relecture | `breath_trip.py`, `time_refusal` | P `TimeTests` ; S `RefusalTests.test_a_stay_that_does_not_fit`, `FarTests.test_a_long_stay_without_a_look_is_led_when_the_effect_covers_it` |
 | Étape qui ne tient plus : demi-tour | `screen_breath_trip.py`, `_judge` | S `TurnBackTests.test_a_stay_that_no_longer_fits_is_not_reached` |
 | Durée réelle mesurée, effet et air relus d’abord | `screen_breath_trip.py`, `_there`, `_stay` | S `StepTests` |
 | Avance, courant, dégât, lecture, chemin fermé | `screen_breath_trip.py`, `_judge` | S `TurnBackTests` |
@@ -1758,8 +1772,26 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 | Aucune trame entière du départ au retour | `screen_breath_trip.py`, `run_breath_trip` | S `EngineTests.test_no_whole_frame_is_read_from_the_departure_to_the_return` |
 | Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_it_is_internal_only` |
 
+### Attendus de D7 changés par D9
+
+Tous viennent de la décision de l’opérateur (PR2 : durée restante moins 10 s, l’air ordinaire ne borne plus rien). Aucune tolérance n’est élargie.
+
+| Test de D7 | Avant | Maintenant |
+| --- | --- | --- |
+| P `TimeTests.test_the_ordinary_air_covers_the_return_and_the_longest_time_without_a_look` | `too_far`, `stay_too_blind` au-delà de 8 s | remplacé par `test_a_far_return_and_a_stay_without_a_look_are_bounded_by_the_effect_alone` |
+| P `PlanTests.test_the_distance_is_bounded_by_the_ordinary_air` | 8 blocs refusés avec 8 s, 11 avec 10 s | remplacé par `test_the_distance_is_bounded_by_the_effect_and_not_by_the_ordinary_air` : 8, 11 et 25 blocs admis |
+| S `RefusalTests.test_a_stay_that_does_not_fit` | étape de 4 s sans relecture : `stay_too_blind` | étape de 20 s sans relecture, effet de 40 s : `stay_too_long` |
+| S `RefusalTests.test_a_place_too_far_unknown_or_out_of_the_zone` | 8 blocs, effet de 90 s : `too_far` | 8 blocs, effet de 30 s : `effect_too_short` |
+
+Les appels de P perdent aussi l’argument de l’air ordinaire, sans autre effet sur leurs attendus.
+
 ### Limites de D7
 
+- **Effet perdu d’un coup au loin : noyade possible**, risque accepté (D9). Rien ne le détecte avant la perte de l’icône.
+- **Marge fixe.** 2 s, plus les 10 s retirées à l’effet, quelle que soit la distance : plus le retour est long, plus un écart de vitesse compte.
+- Le chemin choisi est le plus rapide sans compter les relâchements de descente (0,5 s chacun) : un trajet tout juste possible par un autre chemin peut être refusé.
+- Chaque lecture de l’aller rejuge toutes les cases du chemin : son coût croît avec la distance, non mesuré. Une lecture trop lente finit en `stale`, donc en demi-tour.
+- Pendant la recherche d’un détour, aucune touche n’est tenue ; sa durée, non mesurée, s’ajoute au retour.
 - **Air du départ non prouvé.** Sous l’effet, l’air lu ne distingue pas une vraie surface d’une surface noyée. Celle du départ vient de la carte, et de la tête lue au-dessus.
 - Une étape ne peut pas être interrompue de l’extérieur. Si elle dépasse son annonce alors que l’effet vient de se perdre, le temps sans air dépasse `airless_max`.
 - Le retour n’est tenu à temps que si les vitesses réelles ne sont pas pires que celles supposées.
