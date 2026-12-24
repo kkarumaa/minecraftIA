@@ -1692,3 +1692,80 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 
 **À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof` et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.
+
+## D7 : trajet immergé sous respiration aquatique prouvée
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-01, SUB-04). Décisions pures dans `src/minecraftia/breath_trip.py`, exécution dans `runtime/screen_breath_trip.py` (`ScreenBreather`, sous-classe de `ScreenCaver`). Une capacité **interne**, `swim_breathing {to: [x, y, z], seconds?}` : `to` est la case des **pieds**, `seconds` un séjour sur place de 1 à 100 s. Aucun but ne l’appelle encore. Issue réussie : `visited`, case atteinte, étapes tenues, tête ressortie au départ. A3, D1 et D3 sont inchangés : `swim_to_pocket` refuse toujours sous cet effet.
+
+**Le temps se compte sur l’effet.** Une seule règle, `time_refusal`, sert au plan, au départ, à chaque lecture et avant chaque étape :
+
+- trajet restant + étapes + retour + marge (2 s) ≤ durée restante − 10 s ;
+- retour + plus longue durée sans relire l’effet ≤ `water.max_dive_seconds`, l’air ordinaire ;
+- la durée lue dans l’inventaire reste récente (120 s) jusqu’à la fin des étapes.
+
+**Pire temps sans air.** Si l’effet se perd au point le plus loin, le joueur revient sur son air, lu plein au départ. Ce temps vaut au pire `airless_max`, au plus **8 s** par défaut (10 s au réglage maximal), si les vitesses supposées tiennent. La distance est donc bornée : en ligne droite, **7 blocs avec 8 s, 10 blocs avec 10 s**, moins avec des coudes. Au-delà : `too_far`, même avec un effet très long.
+
+**Avant toute entrée.** Refus : `effect_absent` (icône non vue ou illisible, durée jamais lue), `effect_ending`, `duration_too_old`, `effect_too_short`, `too_far`, `stay_too_long`, `stay_too_blind`, `no_air_here`, `no_known_way`, `already_there`, `out_of_zone`, danger ou doute de la case, et ceux d’A3 sur la touche de descente. Les préparatifs sont comptés pour 6 s, puis le temps est jugé de nouveau avant la descente, avec leur durée réelle.
+
+**À chaque lecture**, à l’aller comme sur place, l’icône est relue. Demi-tour immédiat, motif dans `turned_back` :
+
+| Motif | Cause |
+| --- | --- |
+| `effect_absent`, `effect_unseen`, `effect_ending`, `duration_too_old` | Effet perdu, non lu, finissant, ou durée trop ancienne |
+| `air_dropping`, `low_air`, `air_unknown` | Air qui n’est plus plein, ou non lu |
+| `effect_too_short` | Il ne reste que le retour et sa marge |
+| `stay_too_long` | Les étapes encore à faire ne tiennent plus : continuer serait inutile |
+| `path_blocked`, `off_path`, `path_closed`, `unseen_on_path`, `unseen_cell`, `hazard_on_path`, `pull_on_path`, `return_closed` | Comme en D3 ; `off_path` aussi si le joueur a quitté sa case pendant une étape |
+| `damage`, `low_health`, `health_unknown`, `out_of_zone`, `unreadable`, `stale` | Gardes de la nage |
+
+**Retour.** Celui de D3 : chemin de l’aller à l’envers, sinon un autre chemin connu, sinon un autre air connu, quatre essais au plus. Fini ailleurs, `exit` donne la surface et l’issue n’est jamais `visited` (`other_exit`). Fini après la durée qui compte : `effect_overrun`.
+
+### Réserve pour l’appelant
+
+`run_breath_trip(control, action, before, steps)` reçoit des étapes `(Stay(nom, seconds, blind), run)`.
+
+- `seconds` : durée **maximale**. `blind` : plus longue durée sans relire l’effet ; par défaut, toute l’étape.
+- L’étape n’est admise que si elle tient avec le retour et la marge. Le trajet entier est refusé au départ si une étape ne tient pas.
+- `run(trip, judge)` rend `None` ou le motif de son échec. `judge(lecture, heure)` applique toutes les gardes ; `trip.hover(seconds, judge)` tient la place.
+- La durée réelle est mesurée et rendue dans `stays`. L’effet et l’air sont relus avant toute autre décision. Durée ou intervalle sans relecture dépassés de plus de 0,75 s (une lecture et un relâchement) : `stay_overrun`, aucune étape ne suit.
+- Un motif rendu par `judge` met fin au trajet, même si l’étape l’ignore.
+- Refus sans aucune entrée : retour, motif de l’étape. Erreur imprévue : retour, puis `step_error`, effet de l’étape incertain.
+
+**Conséquence pour D4 et D5.** Une étape qui cache l’icône (coffre ouvert) compte sur l’air ordinaire. Avec 8 s, il lui reste au plus 2,6 s à trois blocs, et 0,6 s à six blocs. Il faut une étape courte, un départ proche, ou relire l’effet pendant l’étape.
+
+**Interruption.** Arrêt d’urgence, focus perdu, envoi en échec : tout est relâché, rien ne suit, `in_water` vaut `true` et `head_out` `null`, même si l’interruption vient d’une étape.
+
+### Gardes et tests de D7
+
+**P** = `tests/test_breath_trip.py`, **S** = `tests/test_screen_breath_trip.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Effet prouvé, motif précis sinon | `breath_trip.py`, `judge_effect` | P `EffectTests` ; S `RefusalTests.test_without_a_proven_effect` |
+| Retour et marge gardés sur l’effet | `breath_trip.py`, `time_refusal` | P `TimeTests` ; S `TurnBackTests.test_only_the_return_and_its_margin_are_left` |
+| Distance bornée par l’air ordinaire | `breath_trip.py`, `time_refusal`, `far_back` | P `PlanTests.test_the_distance_is_bounded_by_the_ordinary_air` ; S `TurnBackTests.test_an_effect_lost_at_the_farthest_place_leaves_enough_ordinary_air` |
+| Plan jamais plus court que la surveillance | `breath_trip.py`, `far_back` | P `PlanTests.test_the_return_planned_is_never_shorter_than_the_one_watched` |
+| Chemin vu, zone | `breath_trip.py`, `plan_trip` | P `PlanTests` ; S `RefusalTests` |
+| Effet perdu ou usé pendant les préparatifs, air non plein | `screen_breath_trip.py`, `_depart` | S `DepartureTests` |
+| Effet ou air perdu à chaque étape | `screen_breath_trip.py`, `_judge` | S `TurnBackTests.test_the_effect_or_the_air_no_longer_proven_at_every_stage` |
+| Étape trop longue ou trop longtemps aveugle refusée | `breath_trip.py`, `time_refusal` | P `TimeTests` ; S `RefusalTests.test_a_stay_that_does_not_fit` |
+| Étape qui ne tient plus : demi-tour | `screen_breath_trip.py`, `_judge` | S `TurnBackTests.test_a_stay_that_no_longer_fits_is_not_reached` |
+| Durée réelle mesurée, effet et air relus d’abord | `screen_breath_trip.py`, `_there`, `_stay` | S `StepTests` |
+| Avance, courant, dégât, lecture, chemin fermé | `screen_breath_trip.py`, `_judge` | S `TurnBackTests` |
+| Joueur hors de sa case | `breath_trip.py`, `strayed` | P `PlanTests.test_a_player_away_from_the_place_is_told` |
+| Retour fermé : autre issue signalée | `cave.py`, `way_back` | S `TurnBackTests.test_a_return_that_closes_leads_to_the_other_known_air` |
+| Urgence, focus : rien ne suit ; erreur : retour | `screen_breath_trip.py`, `_failed` ; `screen_swim.py`, `_hold` | S `InterruptionTests`, `StepTests` |
+| Aucune trame entière du départ au retour | `screen_breath_trip.py`, `run_breath_trip` | S `EngineTests.test_no_whole_frame_is_read_from_the_departure_to_the_return` |
+| Hors catalogue | `engine.py`, `Engine.permits` | S `EngineTests.test_it_is_internal_only` |
+
+### Limites de D7
+
+- **Air du départ non prouvé.** Sous l’effet, l’air lu ne distingue pas une vraie surface d’une surface noyée. Celle du départ vient de la carte, et de la tête lue au-dessus.
+- Une étape ne peut pas être interrompue de l’extérieur. Si elle dépasse son annonce alors que l’effet vient de se perdre, le temps sans air dépasse `airless_max`.
+- Le retour n’est tenu à temps que si les vitesses réelles ne sont pas pires que celles supposées.
+- Une étape finit en vue de jeu, touches relâchées. Sans touche, le joueur coule lentement : au-dessus d’un vide, elle doit tenir sa place.
+- La durée se lit avant de partir (`read_effects`). Le trajet n’ouvre jamais l’inventaire et ne boit pas de potion.
+- La force de conduit n’est pas admise. Galeries d’au moins deux blocs de haut, comme en D3.
+- Comme en D3, « Maj » encore lue tenue plus de 4 s arrête tout sous l’eau (`modifiers_held`).
+
+**À qualifier**, aucune valeur mesurée : `TripLimits`, `CaveLimits`, le coût de l’icône relue à chaque lecture, et l’air qui reste plein sous l’effet (de mémoire).
