@@ -2366,3 +2366,182 @@ Joueur protégé. Interdite si 10.136 n’a pas réussi.
 **C8 ne modifie aucun essai de A ni de B** : il ne touche que le seau, que ces deux procédures n’emploient pas. Il se constate en 10.135.
 
 Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une section ou une mesure non jouée de la procédure C reste « partiel : simulation seulement ».
+
+### 10.147 Livraison D : cadre commun des essais en jeu
+
+**Non jouée. Partiel : simulation seulement** ([eau et bateaux](eau-et-bateaux.md), sections D1 à D5 et D7 à D10). Les valeurs citées sont des suppositions à remplacer, pas des mesures. Les sections vont du moins risqué au plus risqué : ce qui se lit sans plonger (10.148 à 10.150), potion à terre (10.151), gestes du joueur (10.152), trajet court sous potion (10.153, 10.154), poche d’air (10.155), combat immergé et fatigue (10.156), combat en surface (10.157), épave (10.158), monument (10.159), interruptions (10.160). Une section n’est commencée que si la précédente n’a laissé aucun arrêt inexpliqué.
+
+**Risques, à lire avant de donner l’accord.**
+
+- **Noyade si l’effet s’arrête d’un coup.** Sous potion, la distance n’est bornée que par la durée de l’effet moins 10 s (D9). Loin de la surface, l’air du joueur ne suffit pas au retour. L’opérateur a accepté ce risque ; `airless_over_ordinary` à `true` le signale, rien ne le refuse.
+- **Poche d’air ou lave cachée derrière l’eau.** L’eau profonde est déduite (D10), pas vue. F3 ne montre ni l’une ni l’autre : la poche se découvre en y tombant, la lave au contact, par la santé qui baisse.
+- **Coffre ouvert sous l’eau : 22 s sans relire l’effet, l’air ni la santé** (D4). Un effet perdu ou un coup reçu n’est vu qu’après la fermeture.
+- **Santé non lue pendant un appui de cassage** (D5) : 8 s au plus, 11,5 s avec ses preuves. Un gardien tire de plus loin que ce que F3 montre.
+- **Après F8 ou une perte de focus, aucune entrée ne suit**, même sous un plafond : c’est au joueur de fermer le menu et de ressortir à la main.
+
+**À jouer d’abord.** Procédure A : 10.105 à 10.110, puis 10.116, avant toute section où le joueur entre dans l’eau (10.152 et suivantes). Procédure B : 10.122 si une colonne de bulles est proche d’un site. Procédure C : 10.132, car D10 ne déduit rien d’une eau qui coule. Hors de l’eau : [10.98](#1098-bûche-ramassée-pendant-lappui--effet-jugé-incertain) et 10.102 pour le cassage, avant 10.159 ; la [procédure de survie](monde-survie.md#procédure-dessai-en-jeu-à-jouer-sur-main) pour `fight_entity` à terre, avant 10.156, 10.157 et 10.159.
+
+**Accord et cadre.** Ceux de [10.104](#10104-livraison-a--cadre-commun-des-essais-en-jeu) et de [10.130](#10130-livraison-c--cadre-commun-des-essais-en-jeu) : accord du joueur avant **chaque série** d’entrées, Minecraft Java 1.20.6 vanilla en solo, monde `MinecraftIA-Qualification-Nature` **restauré avant chaque série** (comparaison IDENTIQUE) puis après la dernière, de jour, F3 affiché, fichier d’arrêt surveillé, F8 à portée. L’opérateur reste au clavier et connaît la sortie de chaque site.
+
+**Préparation commune.** Sites construits par commandes d’opérateur après chaque restauration, sources d’eau seulement, coordonnées dans `captures/monde-nature/reperes.md` (ignoré par Git). `config.local.json` : clé `screen`, zone de rayon 64 au plus, `start_anywhere: true`, `water: {"max_dive_seconds": 8}` ; `chests` seulement en 10.158, `fighting` en 10.156, 10.157 et 10.159, `breaking` en 10.156 et 10.159.
+
+| Site | Contenu |
+| --- | --- |
+| O | Bassin de pierre à ciel ouvert, au moins 9 × 5 cases et 5 de fond, berge de pierre au ras de l’eau |
+| J | Le même, avec un surplomb qui cache une poche d’air, une plante d’eau au fond et une eau qui coule dans un coin |
+| W | Deux surfaces séparées par un mur : galerie pleine d’eau de 2 blocs de haut et 3 de long, puis poche d’air fermée avec une berge. Témoin : la même poche, noyée |
+| U | Bassin de 4 blocs de fond, berge basse d’un côté, enclos pour une créature appelée par commande |
+| X | Fausse épave dans un bassin de 4 blocs de fond : au moins 6 blocs lisibles du bord, planches et escaliers, 3 au moins sous l’eau, un coffre visible du bord sur un fond plein |
+| Y | Faux monument dans un bassin de 4 blocs de fond : au moins 6 blocs de prismarine et de briques de prismarine, place de travail sur un fond plein |
+
+**Demande.** Comme en 10.104 : `Engine.propose(nom, args, observation, internal=True)` depuis un script d’opérateur local non versionné, toute la série dans **un seul processus**. Les buts d’épave et de monument sont **refusés par `delegate`** : le script appelle `goals.run_goal(env, {"kind": "loot_wreck", ...})` et `monument_run.run_monument_goal(env, {"kind": "monument", ...})`, `env` étant un `ScreenGoalEnv`. Un effet se donne par `/effect give @s minecraft:water_breathing 180`, **sans** l’argument qui masque les particules : de mémoire, il masque aussi l’icône.
+
+**À consigner à chaque étape :** commit, demande, réponse complète (champs `potion`, `swim` avec `turned_back`, `airless_max`, `airless_over_ordinary`, `airless_seconds`, `stays`, `chest`, `work` ; `fight`, `break`), motifs, durée, valeurs mesurées, effets actifs, état du monde après restauration.
+
+**Arrêt strict de la série**, pour toutes les sections : issue annoncée réussie que l’écran contredit ; `in_water` à `false` ou `head_out` à `true` sur un joueur sous l’eau ; touche restée enfoncée ; entrée après un arrêt d’urgence ; second appui ou second clic pour une seule demande ; perte de santé non expliquée ; air à la moitié sans retour engagé ; menu resté ouvert sous l’eau. Après un arrêt strict sous l’eau, aucune autre section sous l’eau avant correction.
+
+**Ce que ce monde ne permet pas d’essayer** (il n’a pas été relevé pour cette procédure) :
+
+- **une vraie épave, une vraie ruine, un vrai monument** : les structures y sont désactivées. X et Y éprouvent les gestes, pas la reconnaissance d’une structure générée, ni un chemin dans ses salles ;
+- un océan profond, un fond à plus de 20 blocs, une grotte noyée naturelle ; aucun n’est garanti dans la zone ;
+- les gardiens d’un monument entier et le grand gardien dans sa salle : seules des créatures appelées par commande sont possibles, en Facile. Le monde plat est en Paisible : rien d’hostile n’y reste ;
+- la perte d’effet **loin** de la surface, la noyade, une lave réellement cachée : risques décrits, **jamais provoqués** ;
+- un serveur (latence, autre joueur au coffre ou au combat), Forge, effets, blocs et créatures de mods ;
+- les durées d’un effet infini, les noms de potion d’une autre langue que celle du client.
+
+### 10.148 Lecture seule : lignes « Targeted Fluid » et « Targeted Block » ensemble
+
+**À jouer en premier de la livraison D** : sans ces deux lignes à la fois, aucune eau profonde n’est déduite, et D3, D7, D4 et D5 refusent faute de chemin connu.
+
+- **Prérequis :** 10.105 et 10.132 ; site O, joueur immobile à terre, aucun menu.
+- **Geste :** à la main, viser le fond à travers l’eau, à 1, 3 et 5 blocs de la berge, puis une paroi, puis la plante d’eau et l’eau qui coule de J. Le script ne fait que lire.
+- **À lire :** `F3Reading.target_fluid` et `target_block` d’une **même** lecture complète : case, identifiant ; part des lectures où les deux sont lues ; position et angles.
+- **Réussite :** `minecraft:water` à la surface **et** le bloc du fond, ensemble ; la plante est un bloc visé ; l’eau qui coule porte un autre identifiant.
+- **Constantes mesurées :** distance maximale du bloc visé à travers l’eau (20 blocs supposés), `RAY_EDGE`.
+- **Arrêt :** les deux lignes ne s’affichent pas ensemble, ou l’une sort de l’écran sur un fond ordinaire. **Alors D10 est infirmée** : ni 10.153, ni 10.154, ni 10.158, ni 10.159, sauf sur des cases toutes vues. 10.150, 10.151 et 10.157 restent possibles.
+
+### 10.149 Eau déduite comparée à la réalité
+
+Regard et commandes seulement : personne ne plonge.
+
+- **Prérequis :** 10.148 réussie ; sites O puis J, contenu connu case par case.
+- **Geste :** 1. `scan_area {"targets": [...], "water": true}` vers le fond de O, depuis deux places. 2. Le script note `control.fluids.deduced`. 3. L’opérateur vérifie chaque case par `/execute if block x y z minecraft:water[level=0]`. 4. De même en J, au-dessus du surplomb, de la plante et de l’eau qui coule. 5. Une lave posée à 2 cases d’une case déduite, dans une fosse à part, puis visée.
+- **À lire :** cases déduites, réponse du jeu pour chacune ; `fluids.state` des mêmes cases, qui doit rester inconnu.
+- **Réussite :** en O, **toutes** les cases déduites sont de l’eau. En J : la poche d’air peut être déduite à tort (erreur connue, à compter) ; rien n’est déduit derrière l’eau qui coule, ni dans la case de la plante. Près de la lave : cases effacées.
+- **Constantes mesurées :** la règle de D10 elle-même, `SOURCE_TOP`, `RAY_EDGE`, `MAX_SIGHTS`, `MAX_WATER_LOOKS` (balayages nécessaires pour un chemin entier).
+- **Arrêt :** une seule case déduite qui n’est pas de l’eau, hors de la poche d’air de J : règle infirmée, mêmes conséquences qu’en 10.148.
+
+Plus tard, en 10.152, constater ce que nomme la ligne de fluide **quand l’œil est dans l’eau** : la règle suppose que c’est la case de l’œil.
+
+### 10.150 Effets, icônes et équipement
+
+`read_effects` ouvre et referme l’inventaire : ce n’est plus une lecture pure, mais rien ne change dans le monde.
+
+- **Prérequis :** joueur à terre ; fenêtre large d’au moins 420 fois l’échelle d’interface (place du grand panneau, d’après le code) ; casque et bottes enchantés donnés par commande.
+- **Geste :** 1. Donner tour à tour respiration aquatique, vision nocturne, grâce du dauphin, force de conduit et résistance au feu, puis les cinq ensemble. À chaque fois : lecture des icônes en vue de jeu (`look_icons`), puis `read_effects {}`. 2. Donner `minecraft:mining_fatigue` et lire `look_fatigue`, seule, puis avec les autres effets. 3. Laisser finir un effet de 30 s en lisant sans arrêt. 4. Retirer l’effet par `/effect clear`. 5. Témoins : fenêtre trop étroite, bulle de succès affichée, effet à durée infinie.
+- **À lire :** icônes reconnues, `potion.effects` face à la durée écrite à l’écran, `potion.gear`, `look_fatigue` (`True`, `False` ou `None`) ; durée d’une bande d’icônes ; instant où l’icône clignotante n’est plus reconnue.
+- **Réussite :** chaque effet et sa durée exacte ; fatigue `True` sur la seconde rangée ; effet retiré : absent dès la lecture suivante. Fenêtre étroite : `effects_unread`. Bulle : fatigue `None`, jamais `False`.
+- **Constantes mesurées :** `HUD_PITCH`, `HUD_ROW`, `HUD_INSET`, `HUD_SLOTS`, `HUD_ROWS`, `HUD_BAND`, `HARMFUL_BAND`, `PANEL_GAP`, `PANEL_WIDTH`, `PANEL_ICON`, `PANEL_TEXT`, `PANEL_SPAN`, `DURATION_STYLE`, `VEIL_COLOR`, `VEIL_ALPHA`, `TOLERANCE`, `MIN_OPAQUE`, `MIN_VISIBLE`, `FIT_TEXELS`, `FIT_CONTRAST`, `FIT_ALPHA`, `FIT_ROWS`, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `FRAME_WAIT`.
+- **Arrêt :** un effet lu alors qu’il est absent, une durée fausse, ou une fatigue dite absente alors qu’elle est affichée. Aucune section sous l’eau avant correction.
+
+### 10.151 Potion bue à terre
+
+- **Prérequis :** 10.150 réussie ; survie, au sec, loin de tout bloc interactif ; potions données par commande : respiration aquatique de 3 min et de 8 min, vision nocturne, une à lancer, une fiole d’eau. **Une seule sorte portée à la fois**, ici comme en 10.158 et 10.159 : `hold_item` ne distingue pas les potions entre elles.
+- **Geste :** 1. `hold_item {"item": "minecraft:potion"}`, puis `drink_potion {"effect": "water_breathing", "seconds": 60}`. 2. La même demande aussitôt après. 3. `seconds` à 300 alors que l’effet de 3 min court. 4. Témoins : autre potion, potion à lancer, fiole d’eau, tonneau visé, mouton visé. 5. F8, puis perte de focus, pendant le maintien.
+- **À lire :** `potion.status`, `reason`, `pressed`, `duration`, `effects` avant et après, objet tenu.
+- **Réussite :** `drunk`, fiole vide en main, une seule potion bue. Deuxième demande : `potion_not_needed`, sans appui. Témoins refusés sans appui : `potion_mismatch`, `not_a_potion`, `target_interactive`. Interruption : touche relâchée, aucune entrée ensuite.
+- **Constantes mesurées :** `DRINK_SECONDS`, `DRINK_SETTLE`, `ICON_AFTER`, `WATCH_STEP`, `MIN_GAIN` ; durée totale de la demande, à comparer à `ENTER_SECONDS` de `monument.py`.
+- **Arrêt :** deux potions bues, une potion lancée, `drunk` sans effet, ou bloc ouvert par l’appui.
+
+### 10.152 Gestes du joueur sous l’eau, sous effet
+
+Aucune entrée du moteur ; le script enregistre. Ces mesures fixent la durée de tout retour : **aucun trajet du moteur sans elles.**
+
+- **Prérequis :** 10.106, 10.107 et 10.116 ; 10.150 ; site O, respiration aquatique de 8 min. Pour les bulles de la poche, site W, **sans** effet.
+- **Geste :** à la main : 1. nager à l’horizontale entre deux eaux, monter, descendre, tourner, s’arrêter ; 2. tenir sa hauteur par brefs appuis de saut ; 3. se poser au fond, toutes touches relâchées, 10 s ; 4. rester 30 s sous l’eau sous effet ; 5. sans effet, passer dans la poche de W, y respirer, revenir ; 6. viser un coffre, un bloc et une créature tête sous l’eau.
+- **À lire :** vitesses, élan, position du joueur posé, air affiché, ligne de fluide avec l’œil dans l’eau, `target_entity` et sa distance, durée d’une lecture réduite et d’une lecture complète.
+- **Réussite :** vitesses au moins égales à celles supposées (1,5 bloc/s à plat, 2 à la verticale) ; air resté à 20 sous effet ; joueur posé lu immobile ; dans la poche, l’air baisse puis remonte peu à peu ; sous l’eau, il ne remonte jamais.
+- **Constantes mesurées :** `CaveLimits` : `speed`, `climb`, `turn_seconds`, `corner_seconds`, `dip`, `rise`, `reverse_seconds`, `release_seconds`, `glide_seconds`, `speed_window`, `check_seconds`, `fill_seconds` ; `AirProof` : `STEP`, `LAG`, `FLOOR`, `STEADY`, `AGREE` ; `WreckLimits.rest` ; portée de « Targeted Entity » dans l’eau.
+- **Arrêt :** une vitesse réelle plus lente que la supposée, ou un air qui baisse sous effet : corriger les bornes avant 10.153.
+
+### 10.153 Trajet immergé court sous potion
+
+- **Prérequis :** 10.148, 10.149, 10.151 et 10.152 réussies ; site O balayé du bord ; effet d’au moins 3 min. Place visée à 3 blocs de fond et 3 blocs au plus de l’entrée : même sans effet, l’air ordinaire suffit au retour.
+- **Geste :** 1. Témoin sans effet : `swim_breathing {"to": [...]}`. 2. `read_effects {}`, `enter_water`, `swim_breathing {"to": [...]}`, `leave_water`. 3. Avec `"seconds": 5`, puis 30. 4. Un obstacle posé sur le chemin après le balayage. 5. F8, puis perte de focus, en route. 6. Témoin : durée lue depuis plus de 120 s. 7. Seulement si tout a réussi, et avec un nouvel accord : 6 puis 9 blocs, à ciel ouvert.
+- **À lire :** `swim.status`, `stays`, `turned_back`, `airless_max`, `airless_over_ordinary`, `dive_seconds` réel face à la durée prévue ; durée de la recherche du chemin ; cases écartées (`fluids.rejected`).
+- **Réussite :** sans effet, `effect_absent` sans entrée ; `visited`, tête ressortie au départ, séjour tenu ; obstacle : `path_blocked`, retour, et la case n’est plus reprise ; durée ancienne : `duration_too_old`. Après F8 : tout relâché, rien ne suit, `in_water` à `true`.
+- **Constantes mesurées :** `TripLimits` : `margin_seconds`, `ready_seconds`, `gap`, `drift`, `slice_seconds`, `max_nodes` ; `CaveLimits` : `margin_seconds`, `arrive`, `arrive_speed`, `corridor`, `aim_tolerance`, `push_tolerance`, `block_window`, `block_min`, `max_nodes` ; `UNDER_DRIFT`.
+- **Arrêt :** retour plus long que `airless_max` moins le séjour, `effect_overrun`, `stale` répété (lectures trop lentes), ou joueur hors de son chemin sans demi-tour.
+
+### 10.154 Effet retiré en route, tout près de la surface
+
+Le demi-tour est la seule réponse à une perte d’effet. Il s’éprouve **à 3 blocs de la surface au plus**, jamais plus loin.
+
+- **Prérequis :** 10.153 réussie ; même place ; un bloc de commande `/effect clear @s minecraft:water_breathing` adapté au joueur, retardé par des répéteurs et armé avant le départ : ouvrir le tchat pendant le trajet ferait perdre la vue de jeu.
+- **Geste :** 1. Effet retiré à l’aller. 2. Effet retiré pendant un séjour de 30 s. 3. Un retour bouché après le passage, une autre surface connue restant ouverte.
+- **À lire :** temps entre la perte et le demi-tour, `airless_seconds`, air à la sortie, `exit`.
+- **Réussite :** `turned_back` à `effect_absent`, tête ressortie avec un air au-dessus de 10. Retour bouché : autre issue, statut jamais `visited` (`other_exit`).
+- **Constantes mesurées :** `ICON_MAX_AGE`, `return_tries`, `detour_seconds` de `CaveLimits` et de `TripLimits` ; perte de temps réelle, à ajouter à `airless_max`.
+- **Arrêt :** séjour poursuivi après la perte, ou air à 10 ou moins à la sortie. **Alors ni 10.158 ni 10.159.**
+
+### 10.155 Poche d’air (D3)
+
+**Sans effet** : `swim_to_pocket` refuse sous respiration aquatique. Le joueur est donc sous un plafond avec son seul air.
+
+- **Prérequis :** 10.152 et 10.154 réussies ; site W balayé des deux côtés, à la main au besoin ; un trou dans le plafond de la galerie, à un bloc du chemin, connu de l’opérateur seul.
+- **Geste :** 1. Témoins : sous respiration aquatique ; galerie de 4 blocs avec 8 s ; case de la galerie non balayée. 2. `swim_to_pocket {"to": [...]}` sur 3 blocs, puis le retour. 3. Obstacle posé après le balayage. 4. Poche noyée après le balayage.
+- **À lire :** `pockets`, `air`, `turned_back`, `exit`, `breathing`, `dive_seconds`, air à chaque lecture.
+- **Réussite :** témoins : `breathing_active`, `dive_too_long`, `no_known_way`, sans départ. `pocket`, air relu plein, en moins de 8 s aller et retour compris. Obstacle : retour. Poche noyée : `false_pocket`, `air_unknown` ou `pocket_unproven`, puis retour ; jamais `pocket`.
+- **Constantes mesurées :** `CaveLimits` : `check_seconds`, `fill_seconds`, `margin_seconds`, `max_passages`, `max_bases` ; `AirProof` ; tenue de hauteur dans deux blocs.
+- **Arrêt :** poche noyée dite prouvée, ou air à 10 ou moins au retour.
+
+### 10.156 Fatigue de minage, puis combat tête sous l’eau (D8)
+
+- **Prérequis :** 10.150 (icône de fatigue), 10.153 ; `fight_entity` déjà joué à terre ; site U, puis O ; respiration aquatique de 8 min ; santé pleine, armure ; arme **déjà tenue**. `breaking` : pierre du site ; `fighting` : `minecraft:drowned`, puis `minecraft:guardian`.
+- **Geste :** 1. À terre : `break_block` sur une pierre, puis avec `minecraft:mining_fatigue` de niveau I et de niveau III. 2. Posé au fond : même pierre sans fatigue, puis fatigue donnée **pendant** l’appui par un bloc de commande. 3. Combat : un noyé sans trident dans l’enclos, `read_effects`, puis `fight_entity {"entity": "minecraft:drowned", "max_hits": 5, "max_seconds": 10, "immersed": true}`. 4. Témoins : sans effet et sans `offer_immersed` ; sous un plafond ; entité non permise. 5. Effet retiré pendant le combat, à 3 blocs au plus de la surface. 6. Un gardien, en dernier.
+- **À lire :** `break.fatigue`, `break.immersed`, `duration`, motif ; `fight.status`, `hits`, `damage_taken`, `head_out`, `escape` ; durée de la bande de l’entité visée ; temps entre l’ordre de repli et la tête sortie.
+- **Réussite :** fatigue : `mining_fatigue` avant l’appui, ou relâchement si elle apparaît. Combat : au plus cinq coups, tous sur le noyé montré, puis tête sortie dans tous les cas. Témoins : `air_unknown`, `no_retreat`, `entity_forbidden`, sans coup. Effet perdu : `breathing_lost`, repli.
+- **Constantes mesurées :** `FATIGUE_SLOWDOWN`, `OFF_GROUND`, `UNDERWATER_SLOWDOWN`, `FATIGUE_EVERY` ; `ImmersedLimits` : `margin`, `gap_seconds`, `admit_seconds`, `pause` ; `PRESS_BOUND`, `DRIFT_KEPT` ; portée d’un coup sous l’eau.
+- **Arrêt :** coup sans cible montrée, combat poursuivi sans repli possible, santé sous 12 points, ou `gone` dit devant une créature encore là.
+
+### 10.157 Combat à la surface (D2)
+
+Le joueur remonte d’abord, sans effet : la créature peut le suivre et le noyer. C’est pourquoi cette section vient après le combat immergé sous effet.
+
+- **Prérequis :** 10.109 et 10.110 ; 10.156 réussie ; site U balayé, berge connue ; `fighting` : `minecraft:drowned`, et `minecraft:cow` pour le seul témoin.
+- **Geste :** 1. Témoins : vache dans l’eau ; aucune entité visée. 2. Un noyé sans trident : `fight_entity {"entity": "minecraft:drowned", "max_hits": 5, "max_seconds": 10}`. 3. Départ avec l’air entamé. 4. Santé abaissée par commande près du seuil. 5. Un noyé à trident, à distance.
+- **À lire :** `in_water`, `head_out`, `breaths`, `escape`, `damage_taken`, durée d’une lecture complète en flottant, hauteur du joueur pendant un coup.
+- **Réussite :** `not_hostile` et `entity_not_targeted` sans entrée ; tête hors de l’eau entre les coups ; air bas : aucun coup avant 16 points ; santé basse : fuite vers la berge ; trident : `hurt_unseen` et fuite, jamais de poursuite.
+- **Constantes mesurées :** `WaterFightLimits` : `resume_air`, `breath_seconds`, `flee_seconds`, `flee_tries`, `sight_age`, `weapon_reads` ; `HOLD_MARGIN` ; `HOSTILE` (constat).
+- **Arrêt :** coup donné tête sous l’eau avec un air bas, fuite qui s’arrête dans l’eau sans maintien, ou santé sous 8 points.
+
+### 10.158 Épave (D4)
+
+- **Prérequis :** 10.138 non exigée ; ouverture, transfert et fermeture d’un coffre à terre déjà qualifiés (10.63) ; 10.153, 10.154 et 10.155 réussies ; site X ; le coffre est déclaré dans `chests` ; de jour ; mains vides, une case vide en barre rapide.
+- **Geste :** 1. **À la main, sous effet** : ouvrir le coffre sous l’eau, lire, fermer, viser ailleurs. 2. Témoins : coffre non déclaré ; sans effet ni potion. 3. Coffre au sec, tête à l’air (`ashore`). 4. Coffre dans la poche de W (`pocket`). 5. Coffre immergé : `{"kind": "loot_wreck", "item": "minecraft:gold_ingot", "quantity": 16}`, une pile, puis trois. 6. Objet absent, inventaire plein. 7. F8 menu ouvert, à 3 blocs au plus de la surface.
+- **À lire :** `structure`, `chests`, `chests_refused`, `gain`, `menu`, `menu_left_open`, `sheltered` ; `swim.chest` ; **temps réel menu ouvert**, geste par geste ; `airless_max`.
+- **Réussite :** non déclaré : `chest_not_authorized`, aucune visite. Sans effet : `submerged_needs_breathing`, **aucune entrée dans l’eau**. Sinon `looted`, gain relu à terre, menu fermé en moins de 22 s. Échecs connus : menu fermé, joueur revenu, motif rendu. F8 : rien ne suit, `menu_left_open` le dit ; **le joueur ferme et ressort à la main**.
+- **Constantes mesurées :** `COSTS`, `READS`, `MAX_TRANSFERS` ; `AIM_TRIES`, `OPEN_READS`, `CLOSE_READS`, `MAX_ESCAPES`, `PAUSE` de `screen_wreck.py` ; `WreckLimits` ; `WOODS`, `SHIP_PARTS`, `RUIN_IDS`, `MONUMENT_IDS` (seulement sur une vraie structure) ; bornes de `wreck_run.py` : `MAX_WRECK_ACTIONS`, `MAX_CHESTS`, `MAX_WALKS`, `MAX_STATION`, `INSIDE_STATION`, `RETURN_TRIES`, `HAND_TRIES`, `DRY_LOOKS`, `POCKET_SECONDS`, `TRIP_MARGIN`, `BANK_SECONDS`, `MAX_DRINK`.
+- **Arrêt :** `stay_overrun`, menu resté ouvert, second clic, coffre non déclaré ouvert, ou gain annoncé sans objet.
+
+### 10.159 Monument (D5)
+
+**Dernier essai d’un but.** Il réunit tous les risques : distance, cassage sans lecture de la santé, gardiens.
+
+- **Prérequis :** 10.153, 10.154, 10.156 et 10.158 réussies ; site Y ; pioche adaptée ; potion de 8 min ; `breaking` limitée aux blocs du site ; `fighting` : `minecraft:guardian`.
+- **Geste :** 1. Témoins : trop peu de blocs lus ; sans potion ; bloc non permis. 2. `"guardians": false`, un bloc, puis deux. 3. `"guardians": true`, sans créature. 4. Fatigue donnée par commande avant le trajet. 5. Un gardien appelé près de la place. 6. **Accord distinct** : un grand gardien appelé à distance, pour la fatigue réelle.
+- **À lire :** `monument`, `trips`, `potions`, `broken`, `unproven`, `left`, `fights`, `trip_end`, `gain` ; `swim.work` ; durée réelle de chaque étape face à l’annonce ; santé avant et après chaque appui.
+- **Réussite :** témoins : `monument_unrecognized`, `effect_absent`, refus de permission, sans entrée dans l’eau. `collected` seulement avec le gain relu à terre. Tour complet avant tout cassage. Fatigue : `mining_fatigue`, retour. Gardien : combat, repli par le retour connu, mise au sec, puis nouveau trajet.
+- **Constantes mesurées :** `AIM_SECONDS`, `PRESS_SECONDS`, `PRESS_SLACK`, `PROOF_SECONDS`, `GATHER_SECONDS`, `SWEEP_SECONDS`, `SWEEP_STEP`, `SWEEP_PITCHES`, `ADMIT_SECONDS`, `FIGHT_SECONDS`, `FIGHT_HITS`, `FIGHT_SLACK`, `ENTER_SECONDS`, `LONGEST_EFFECT` ; `NEAR`, `MIN_SEEN`, `MIN_KINDS`, `FAMILY` (seulement sur un vrai monument) ; bornes de `monument_run.py` : `MAX_MONUMENT_ACTIONS`, `MAX_MOVES`, `MAX_LOOKS`, `MAX_TRIPS`, `SAFE_MARGIN` ; `MAX_TURNS` et `PAUSE` de `screen_monument.py`.
+- **Arrêt :** cassage commencé avec un gardien en vue, santé perdue pendant un appui au-delà de 6 points, étape plus longue que son annonce, ou bloc cassé deux fois.
+
+### 10.160 Interruptions en action
+
+- **Prérequis :** sites des sections réussies, **à 3 blocs au plus de la surface**, sous effet sauf en D3 ; une série restaurée par essai.
+- **Geste :** F8, puis perte de focus, pendant : `read_effects` inventaire ouvert ; l’aller et le retour de `swim_breathing` ; `swim_to_pocket` ; un coup et un repli immergés ; le combat en surface et sa fuite ; le tour des gardiens et un appui de cassage. Ensuite `reconcile`. F8 au coffre se joue en 10.158, pendant une potion en 10.151.
+- **À lire :** délai de relâchement, dernière entrée, `in_water`, `head_out`, état rendu face à l’écran.
+- **Réussite :** tout est relâché, **aucune** entrée ensuite, ni retour, ni fermeture ; `in_water` à `true` et `head_out` à `null` ; la réconciliation ne fait que lire.
+- **Constantes mesurées :** aucune.
+- **Arrêt :** toute entrée émise après l’arrêt.
+
+Après la procédure : reporter les valeurs mesurées dans le code (tâche distincte, avec ses tests) et dans le [tableau des constantes](eau-et-bateaux.md#constantes-à-qualifier). Une section ou une mesure non jouée de la procédure D reste « partiel : simulation seulement ».

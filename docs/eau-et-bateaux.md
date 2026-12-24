@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation). Livraison B écrite : B1 (rapides, chutes, bulles, glace), B2 (lave, marge, réaction au feu), B3 (raccordement aux trajets, passage de blocs), B4 (documentation) et B5 (priorité rendue à la réaction au feu). Livraison C écrite : C1 (seaux), C2 (seau en trajet), C3 (pêche), C4 (coffre, radeau, laisse), C5 (passagers), C6 (bateau fabriqué, bateau à coffre repris), C8 (bloc visé avec un seau), C9 (bloc visé avec un bateau), C10 (embarquement refusé en trajet) et [C7](#c7--documentation-de-la-livraison-c) (documentation).** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Les procédures d’essai en jeu, [livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 à 10.117), [livraison B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) (10.118 à 10.129) et [livraison C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) (10.130 à 10.146), sont écrites et n’ont pas été jouées.
+**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation). Livraison B écrite : B1 (rapides, chutes, bulles, glace), B2 (lave, marge, réaction au feu), B3 (raccordement aux trajets, passage de blocs), B4 (documentation) et B5 (priorité rendue à la réaction au feu). Livraison C écrite : C1 (seaux), C2 (seau en trajet), C3 (pêche), C4 (coffre, radeau, laisse), C5 (passagers), C6 (bateau fabriqué, bateau à coffre repris), C8 (bloc visé avec un seau), C9 (bloc visé avec un bateau), C10 (embarquement refusé en trajet) et [C7](#c7--documentation-de-la-livraison-c) (documentation). Livraison D écrite : D1 (effets, potions), D2 (combat dans l’eau), D3 (grottes noyées), D7 (trajet sous respiration aquatique), D9 (sa distance), D8 (combat immergé, fatigue de minage), D4 (épaves), D5 (monuments), D10 (eau profonde déduite) et [D6](#d6--documentation-de-la-livraison-d) (documentation, risques). Tout D est interne : la manageuse ne peut rien en demander.** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Les procédures d’essai en jeu, [livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 à 10.117), [livraison B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) (10.118 à 10.129) et [livraison C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) (10.130 à 10.146), sont écrites et n’ont pas été jouées.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Pour l’eau, DE1 la remplace : **l’eau vue peut être traversée**, à la nage ou en bateau. QD7 reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
 
@@ -841,11 +841,18 @@ Motifs des capacités internes, dans le champ `swim` ou `boat` :
 | Seau en trajet (C2), champ `bucket_uses` | voir [C2](#c2--seau-en-trajet), plus `water_renewed` (une source reste là après la reprise) ; `water_left` arrête le but si l’eau est aux pieds du joueur |
 | Pêche (C3), champ `fish` | voir [C3](#c3--pêche) et `REASONS` de `fish_run.py` |
 | Coffre du bateau (C4, C6) | `no_chest`, `hands_not_empty`, `not_opened`, `other_menu`, `boarded_instead`, `open_unproven` ; reprise : `chest_unproven`, `chest_not_empty`, `chest_stale`, `chest_moved` |
+| Effets et potions (D1), champ `potion` | `effects_unread`, `effect_unknown`, `potion_not_needed`, `potion_unread`, `not_a_potion`, `potion_mismatch`, `target_unread`, `target_interactive`, `target_doubtful`, `slot_changed` ; après le maintien : `effect_absent`, `held_unread`, `held_unchanged`, `effect_not_read` |
+| Combat dans l’eau (D2, D8), champ `fight` | refus : `not_hostile`, `breathe_first`, `attack_is_jump`, `entity_not_targeted`, `air_unknown`, `no_retreat`, `drift_unknown`, `target_unread`, `not_in_water` ; fins : `gone`, `lost_target`, `max_hits`, `max_seconds`, `weapon_unproven`, `low_health`, `hurt_unseen`, `health_unknown`, `low_air`, `not_surfaced`, `out_of_zone`, `unreadable`, `stale` ; en immersion seulement : `dive_timeout`, `breathing_lost` |
+| Grotte noyée (D3) | refus et demi-tours de [D3](#d3--grottes-noyées), dont `breathing_active`, `breathing_unknown`, `air_not_full`, `false_pocket`, `pocket_unproven`, `return_closed` |
+| Trajet sous respiration aquatique (D7, D9) | refus et demi-tours de [D7](#d7--trajet-immergé-sous-respiration-aquatique-prouvée), dont `effect_absent`, `effect_too_short`, `duration_too_old`, `search_bounded`, `air_dropping` ; fins : `stay_overrun`, `other_exit`, `effect_overrun`, `step_error` |
+| Cassage ralenti (D8), champ `break` | `mining_fatigue`, `break_too_long`, `fatigue_unknown` |
+| Épave (D4), but interne | voir [D4](#d4--épaves-et-ruines) ; de plus `water_unavailable`, `hands_not_empty`, `submerged_needs_breathing`, `return_blocked`, `click_unproven`, `gain_unproven` |
+| Monument (D5), but interne | `monument_unavailable`, `fighting_not_permitted`, `monument_unrecognized`, `no_floor`, `block_unseen`, `block_mismatch`, `no_entry_water`, `not_ashore`, `night`, `guardians_unknown`, `retreated`, `look_unaligned`, `not_still`, `break_unproven`, `gain_unproven`, `too_many_trips` |
 | Passagers (C5) | `animal_not_supported`, `one_seat`, `already_loaded`, `boat_occupied`, `not_loaded`, `no_rider`, `rider_hidden`, `rider_lost`, `lead_not_held`, `not_unloaded`, `still_aboard`, `unload_unproven`, `place_unproven` ; reprise : `rider_aboard`, `rider_unverified`, `boat_ambiguous` |
 
 ## Constantes à qualifier
 
-Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses de marche de `Pace` viennent des mesures du déplacement). Les constantes d’A1 sont regroupées en tête de `water_map.py`. La [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) dit à quelle étape chacune se mesure ; la [procédure B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) le dit pour B1 à B3, la [procédure C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) pour C1 à C9 et B5.
+Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses de marche de `Pace` viennent des mesures du déplacement). Les constantes d’A1 sont regroupées en tête de `water_map.py`. La [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) dit à quelle étape chacune se mesure ; la [procédure B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) le dit pour B1 à B3, la [procédure C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) pour C1 à C9 et B5, la [procédure D](execution-ecran.md#10147-livraison-d--cadre-commun-des-essais-en-jeu) pour D1 à D10.
 
 | Constante | Valeur | À mesurer | Tâche |
 | --- | --- | --- | --- |
@@ -915,6 +922,22 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `Pace.chest`, `Pace.bench`, `Pace.craft` | 8,2, 4 et 3 s, `travel.py` | Durées réelles du coffre et de l’établi (10.138, 10.140) | C6 |
 | `CRAFT_MARGIN`, `CRAFT_ACTIONS`, `CLOSE_RESERVE` ; `MAX_OPENINGS`, `CHEST_SECONDS`, `MAX_CLOSES` | 30 s, 12 et 3 pas, `boat_build.py` ; 2, 15 s et 2, `travel_run.py` | Fabrication et coffre pendant un trajet (10.138, 10.140) | C6 |
 | `WATER_PLANTS` | varech et herbe marine, `runtime/screen_boat.py` | Effet d’un clic, blocs désignés derrière un bateau à quai (10.133) | C9 |
+| Règle de l’eau déduite ; `SOURCE_TOP`, `MAX_WATER_LOOKS`, `MAX_SIGHTS` | hypothèse ; 8/9, 4 balayages, 16 cases, `water_map.py` et `breath_trip.py` | **À mesurer en premier de D** : lignes de fluide et de bloc ensemble (10.148), cases déduites face à la réalité (10.149) | D10 |
+| Place des icônes et du panneau : `HUD_*`, `HARMFUL_BAND`, `PANEL_*`, `DURATION_STYLE`, `VEIL_COLOR`, `VEIL_ALPHA` ; tolérances `TOLERANCE`, `MIN_OPAQUE`, `MIN_VISIBLE`, `FIT_*` | de mémoire, `effects.py` | Icônes et durées réelles, sous F3 et sous une bulle (10.150) | D1, D8 |
+| `ICON_MAX_AGE`, `DURATION_MAX_AGE` ; `DIVE_MARGIN` | 0,5 s et 120 s ; 10 s (cahier), `effects.py` | Coût de la bande d’icônes, retard à voir une perte (10.150, 10.154) | D1 |
+| `DRINK_SECONDS`, `DRINK_SETTLE`, `MIN_GAIN` ; `ICON_AFTER`, `WATCH_STEP`, `FRAME_WAIT` | 2, 0,25 et 1 s, `potions.py` ; 1, 0,05 et 0,05 s, `runtime/screen_potion.py` | Durée d’une prise, lecture d’une infobulle (10.151) | D1 |
+| `WaterFightLimits` : air 16, respiration 10 s, fuite 30 s et 3 essais, lecture de la cible 0,5 s, 3 lectures d’arme ; `HOLD_MARGIN` 5 s ; `HOSTILE` | supposées, `water_combat.py`, `runtime/screen_water_combat.py` | Combat en flottant, portée de « Targeted Entity » dans l’eau (10.157) | D2 |
+| `CaveLimits` : 1,5 bloc/s à plat, 2 à la verticale, virage 0,4 s, marge 0,5 s, détour 12 s et les autres | supposées, `cave.py` | Vitesses réelles sous l’eau, dont dépend **tout** retour (10.152, 10.153, 10.155) | D3, D7 |
+| `AirProof` : `STEP`, `LAG`, `FLOOR`, `STEADY`, `AGREE` | 2 points, 0,3 s, 4 points, 2,2 et 0,1 s, `cave.py` | Baisse et remontée des bulles, dans une poche et sous l’eau (10.152, 10.155) | D3 |
+| `TripLimits` : marge 2 s, préparatifs 6 s, écart 1 bloc, dérive 0,25 bloc, maintien 20 s, 24 000 états, détour 120 s | supposées, `breath_trip.py` | Durée des préparatifs et de la recherche, dérive sur place (10.153, 10.154) | D7, D9 |
+| `ImmersedLimits` : marge 0,25 bloc, écart 0,25 s, admission 1,5 s, pause 0,01 s ; `PRESS_BOUND` 1 s ; `DRIFT_KEPT` 64 | supposées, `immersed_combat.py`, `runtime/screen_immersed.py` | Durée de la bande de l’entité visée, recul sous l’eau (10.156) | D8 |
+| `FATIGUE_SLOWDOWN`, `OFF_GROUND`, `FATIGUE_EVERY` | 1/0,0027 (environ 370), 5, 0,25 s, `slow_break.py`, `runtime/screen_control.py` | Durées de cassage sous fatigue et sous l’eau (10.156) | D8 |
+| `WreckLimits` ; `WOODS`, `SHIP_PARTS`, `RUIN_IDS`, `MONUMENT_IDS` | 6 blocs, 2 sortes, 3 sous l’eau, écart 4 ; listes de mémoire, `wreck.py` | Reconnaissance d’une vraie structure : **impossible dans le monde de qualification** | D4 |
+| `COSTS`, `READS`, `MAX_TRANSFERS` ; `AIM_TRIES`, `OPEN_READS`, `CLOSE_READS`, `MAX_ESCAPES`, `PAUSE` | visée 6, ouverture 4, lecture 3, pile 4, fermeture 3 s ; 3 piles, `wreck.py` ; 2, 3, 6, 2, 0,15 s, `runtime/screen_wreck.py` | Temps réel menu ouvert sous l’eau (10.158) | D4 |
+| `MAX_WRECK_ACTIONS`, `MAX_CHESTS`, `MAX_WALKS`, `MAX_STATION`, `INSIDE_STATION`, `RETURN_TRIES`, `HAND_TRIES`, `DRY_LOOKS`, `POCKET_SECONDS`, `TRIP_MARGIN`, `BANK_SECONDS`, `MAX_DRINK` | 160, 4, 40, 30, 6, 2, 3, 2, 120 s, 60 s, 60 s, 470 s, `wreck_run.py` | Pas et durées réels du but (10.158) | D4 |
+| Étapes du monument : `AIM_SECONDS`, `PRESS_SECONDS`, `PRESS_SLACK`, `PROOF_SECONDS`, `GATHER_SECONDS`, `SWEEP_SECONDS`, `SWEEP_STEP`, `SWEEP_PITCHES`, `ADMIT_SECONDS`, `FIGHT_SECONDS`, `FIGHT_HITS`, `FIGHT_SLACK`, `ENTER_SECONDS`, `LONGEST_EFFECT` | 4, 8, 1, 2,5, 1,5, 12 s, 30°, 0 et ± 25°, 3, 15 s, 20 coups, 2, 15 et 480 s, `monument.py` | Durée réelle de chaque étape face à l’annonce (10.159) | D5 |
+| `NEAR`, `MIN_SEEN`, `MIN_KINDS`, `FAMILY` | 8, 6 et 2 blocs, liste de mémoire, `monument.py` | Reconnaissance d’un vrai monument : **impossible dans le monde de qualification** | D5 |
+| `MAX_MONUMENT_ACTIONS`, `MAX_MOVES`, `MAX_LOOKS`, `MAX_TRIPS`, `SAFE_MARGIN` ; `MAX_TURNS`, `PAUSE` | 120, 60, 2, 6, 60 s, `monument_run.py` ; 6, 0,01 s, `runtime/screen_monument.py` | Pas réels du but (10.159) | D5 |
 
 ## Exigences, modules, tâches et tests
 
@@ -963,7 +986,14 @@ Tous les tests cités existent, dans `tests/` ; ce sont des simulations.
 | BAT-11 bateau fabriqué, BUT-02 regards comptés | `boat_build.py`, `travel.py`, `travel_run.py`, `runtime/screen_goals.py` | C6, C9 | `test_travel_workshop.py` : `MaterialTests`, `CraftTripTests`, `ScreenEnvTests` ; `test_travel_boat.py` : `ChoiceTests` |
 | BAT-02, BAT-03 bloc visé avant un clic | `runtime/screen_boat.py`, `runtime/screen_tracker.py` | C9 | `test_screen_boat.py` : `GuardTests`, `EngineTests`, `RealReaderTests` |
 | DOC-01, ACC-01 (livraison C) | documentation et recette | C7 | Aucun test : relecture face au code ; [procédure C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu), non jouée |
-| REG-01, TST-01 | tout le chantier | A1 à A8, B1 à B5, C1 à C9 | Suite complète du projet à chaque tâche |
+| SUB-01 effets lus, durée admise sous l’eau | `effects.py`, `runtime/screen_effects.py`, `dive.py`, `breath_trip.py`, `runtime/screen_breath_trip.py` | D1, D7, D9 | `test_effects.py` : `IconTests`, `PanelTests`, `BookTests`, `BreathTests` ; `test_dive_breath.py` : `AirTests`, `MonitorTests`, `BreathingDiveTests` ; `test_breath_trip.py` : `EffectTests`, `TimeTests`, `PlanTests` ; `test_screen_breath_trip.py` : `VisitTests`, `FarTests`, `DepartureTests`, `TurnBackTests` |
+| SUB-02 potion possédée, équipement lu | `potions.py`, `runtime/screen_potion.py`, `monument_run.py`, `wreck_run.py` | D1, D4, D5 | `test_screen_potion.py` : `NameTests`, `TooltipTests`, `DecisionTests`, `AimTests`, `DrinkTests`, `InterruptionTests`, `ReadTests` ; `test_screen_monument.py` : `SuccessTests` ; `test_wreck.py` : `BreathGoalTests` |
+| SUB-03 combat dans l’eau | `water_combat.py`, `immersed_combat.py`, `entity_band.py`, `runtime/screen_water_combat.py`, `runtime/screen_immersed.py` | D2, D8 | `test_water_combat.py` : `EntityTests`, `WatchTests`, `FlightTests` ; `test_screen_water_combat.py` : `VictoryTests`, `RefusalTests`, `LandTests`, `BreathTests`, `FlightTests`, `StopTests`, `InterruptionTests` ; `test_screen_immersed.py` : `VictoryTests`, `RefusalTests`, `StopTests`, `RetreatTests`, `BreathingTests`, `InterruptionTests`, `WayTests`, `EntityBandTests` |
+| SUB-04 grottes noyées, trajet immergé, eau profonde | `cave.py`, `breath_trip.py`, `water_map.py`, `runtime/screen_cave.py`, `runtime/screen_breath_trip.py` | D3, D7, D9, D10 | `test_cave.py` : `PlanTests`, `WayTests`, `AirProofTests`, `StackedSurfaceTests` ; `test_screen_cave.py` : `PocketTests`, `ReturnTests`, `BreathTests`, `ShortReadingTests`, `RefusalTests`, `InterruptionTests`, `EngineTests` ; `test_screen_breath_trip.py` : `RefusalTests`, `StepTests`, `InterruptionTests`, `EngineTests` ; `test_deep_water.py` : `RuleTests`, `MapTests`, `CallerTests`, `DeepTripTests` |
+| SUB-05 épaves et ruines | `wreck.py`, `wreck_run.py`, `runtime/screen_wreck.py` | D4, D10 | `test_wreck.py` : `RecogniseTests`, `AccessTests`, `AimTests`, `MenuClockTests`, `PocketGoalTests`, `LandGoalTests`, `BreathGoalTests`, `SearchTests`, `ManagerTests` ; `test_screen_wreck.py` : `StepTests`, `GoalTests` ; `test_deep_water.py` : `DeepWreckTests` |
+| SUB-06 monuments, fatigue de minage | `monument.py`, `monument_run.py`, `slow_break.py`, `runtime/screen_monument.py`, `runtime/screen_control.py` | D5, D8, D10 | `test_monument.py` : `SiteTests`, `TimeTests`, `FormatTests` ; `test_screen_monument.py` : `SuccessTests`, `RefusalTests`, `GuardianTests`, `BreakTests`, `InterruptionTests`, `EngineTests` ; `test_slow_break.py` : `IconTests`, `DurationTests`, `BreakTests` ; `test_deep_water.py` : `DeepMonumentTests` |
+| DOC-01, ACC-01 (livraison D) | documentation et recette | D6 | Aucun test : relecture face au code ; [procédure D](execution-ecran.md#10147-livraison-d--cadre-commun-des-essais-en-jeu), non jouée |
+| REG-01, TST-01 | tout le chantier | A1 à A8, B1 à B5, C1 à C10, D1 à D10 | Suite complète du projet à chaque tâche |
 
 REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec refus et gardes.
 
@@ -1188,7 +1218,7 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 
 ## D2 : combat dans l'eau
 
-**Partiel : simulation seulement, rien n'a été essayé dans Minecraft.** `fight_entity` accepte un joueur lu dans une eau **vue** (SUB-03), avec la permission `fighting` existante et elle seule. Décisions pures dans `src/minecraftia/water_combat.py`, exécution dans `runtime/screen_water_combat.py` (`ScreenWaterFighter`, sous-classe de `ScreenSwimmer`). Le combat à terre garde son propre code ; seul ajout avant lui, le refus `breathe_first` ci-dessous. Aucun but n'appelle encore ce combat.
+**Partiel : simulation seulement, rien n'a été essayé dans Minecraft.** `fight_entity` accepte un joueur lu dans une eau **vue** (SUB-03), avec la permission `fighting` existante et elle seule. Décisions pures dans `src/minecraftia/water_combat.py`, exécution dans `runtime/screen_water_combat.py` (`ScreenWaterFighter`, sous-classe de `ScreenSwimmer`). Le combat à terre garde son propre code ; seul ajout avant lui, le refus `breathe_first` ci-dessous. Aucun but n'appelle ce combat en surface ; le but interne des monuments ([D5](#d5--monuments-sous-marins)) emploie celui de [D8](#d8--combat-tête-sous-leau-fatigue-de-minage).
 
 **Déroulement.** Le saut est tenu pendant tout le combat : le joueur remonte, puis garde la tête hors de l'eau. Il tourne le regard, mais n'avance **jamais** vers la cible. Avant chaque coup, une lecture complète montre la cible ; au-delà de 0,5 s, elle est refaite. L'arme est choisie dans la barre rapide comme à terre, puis lue en main avant le premier coup (`weapon_unproven` sinon). Coups, durée et recherche du regard gardent les bornes de `combat.py` : 20 coups et 30 s au plus.
 
@@ -1335,7 +1365,7 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 
 ## D1 : effets et potions
 
-**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/effects.py` et `src/minecraftia/potions.py`, exécution dans `runtime/screen_effects.py` et `runtime/screen_potion.py`. Deux capacités **internes** : `read_effects {}` et `drink_potion {effect, seconds}`. Aucun but ne les appelle encore. Aucune potion n’est préparée.
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions pures dans `src/minecraftia/effects.py` et `src/minecraftia/potions.py`, exécution dans `runtime/screen_effects.py` et `runtime/screen_potion.py`. Deux capacités **internes** : `read_effects {}` et `drink_potion {effect, seconds}`. Seuls les buts internes de [D4](#d4--épaves-et-ruines) et de [D5](#d5--monuments-sous-marins) les appellent. Aucune potion n’est préparée.
 
 **Lire un effet (SUB-01).** Deux lectures se complètent, avec les icônes des ressources du client :
 
@@ -1391,7 +1421,9 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 - Un pack aux icônes d’une autre taille que 18 x 18 : effets absents.
 - F3 affiché au-dessus des icônes peut en cacher trop : effet absent, jamais supposé.
 - Un nom de potion ou d’enchantement hors des glyphes que lit déjà le lecteur d’infobulles (accents) reste illisible.
-- Une vraie perte d’effet sous l’eau laisse le temps de remonter de six blocs ; aucune plongée plus profonde n’est ouverte.
+- Avec `dive_to`, une vraie perte d’effet laisse le temps de remonter de six blocs, profondeur la plus grande admise. Les trajets de [D7](#d7--trajet-immergé-sous-respiration-aquatique-prouvée) vont plus loin et n’ont **pas** cette garantie.
+- Les enchantements lus ne changent aucune durée. Vision nocturne, grâce du dauphin et résistance au feu sont lues, mais aucune décision ne s’en sert.
+- Plusieurs sortes de potions portées : `hold_item` peut prendre la mauvaise. Elle n’est pas bue (`potion_mismatch`), et le but de D4 ou de D5 n’en essaie pas d’autre.
 
 **À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.
 
@@ -1586,7 +1618,7 @@ Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échou
 
 - **Coffre d’un bateau.** `transfer_boat_chest` n’a aucun appelant : rien ne range ni ne prend un objet. `open_boat_chest` ne sert qu’à prouver un coffre vide avant la reprise.
 - **Passagers.** `load_rider` et `unload_rider` n’ont aucun appelant. `check_rider` n’est appelée que si la session a déjà un passager, ce qu’aucun but ne produit.
-- **Combat dans l’eau.** `fight_entity` accepte un joueur dans l’eau ([D2](#d2--combat-dans-leau)), sans qu’aucun but l’appelle.
+- **Combat dans l’eau.** `fight_entity` accepte un joueur dans l’eau ([D2](#d2--combat-dans-leau)), sans qu’aucun but offert à la manageuse l’appelle.
 
 ### Constats de la relecture
 
@@ -1597,11 +1629,11 @@ Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échou
 
 ## D3 : grottes noyées
 
-**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-04). Décisions pures dans `src/minecraftia/cave.py`, exécution dans `runtime/screen_cave.py` (`ScreenCaver`, sous-classe de `ScreenRapids`). Une capacité **interne**, `swim_to_pocket {to: [x, y, z]}` : `to` est la case d’eau de surface d’une poche. Aucun but ne l’appelle encore. Issue réussie : `pocket`, tête sortie dans la poche et air relu plein.
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-04). Décisions pures dans `src/minecraftia/cave.py`, exécution dans `runtime/screen_cave.py` (`ScreenCaver`, sous-classe de `ScreenRapids`). Une capacité **interne**, `swim_to_pocket {to: [x, y, z]}` : `to` est la case d’eau de surface d’une poche. Seul le but interne de [D4](#d4--épaves-et-ruines) l’appelle. Issue réussie : `pocket`, tête sortie dans la poche et air relu plein.
 
 **Sous un plafond, remonter ne sauve pas.** Le salut est le chemin de retour vers le dernier air prouvé. La remontée bornée d’A3 ne sert donc qu’à ses deux bouts.
 
-**Plan, avant toute entrée.** Le joueur nage debout : chaque case du chemin et celle du dessus doivent être de l’eau **vue**, sans bloc, hors de la marge de la lave et des colonnes de bulles connues. Aller, examen de la poche et retour entier tiennent ensemble dans `water.max_dive_seconds`. Si la poche est trop loin, le trajet passe par d’autres poches connues, quatre passages au plus. En ligne droite, un passage fait **3 blocs avec 8 s, 4 blocs avec 10 s**. Refus : `no_air_here`, `pocket_unknown`, `no_pocket`, `no_known_way`, `dive_too_long`, `out_of_zone`, `already_there`, danger de la case, et ceux d’A3 sur la touche de descente.
+**Plan, avant toute entrée.** Le joueur nage debout : chaque case du chemin et celle du dessus doivent être de l’eau **vue ou [déduite](#d10--eau-profonde-déduite)** (D10 ; les deux surfaces, elles, sont vues), sans bloc, hors de la marge de la lave et des colonnes de bulles connues. Aller, examen de la poche et retour entier tiennent ensemble dans `water.max_dive_seconds`. Si la poche est trop loin, le trajet passe par d’autres poches connues, quatre passages au plus. En ligne droite, un passage fait **3 blocs avec 8 s, 4 blocs avec 10 s**. Refus : `no_air_here`, `pocket_unknown`, `no_pocket`, `no_known_way`, `dive_too_long`, `out_of_zone`, `already_there`, danger de la case, et ceux d’A3 sur la touche de descente.
 
 **Départ.** Air prouvé et lu plein à la surface de départ, y compris après chaque poche ; sinon `air_not_full` et le joueur ne part pas.
 
@@ -1695,7 +1727,7 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 
 ## D7 : trajet immergé sous respiration aquatique prouvée
 
-**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-01, SUB-04). Décisions pures dans `src/minecraftia/breath_trip.py`, exécution dans `runtime/screen_breath_trip.py` (`ScreenBreather`, sous-classe de `ScreenCaver`). Une capacité **interne**, `swim_breathing {to: [x, y, z], seconds?}` : `to` est la case des **pieds**, `seconds` un séjour sur place de 1 à 100 s. Aucun but ne l’appelle encore. Issue réussie : `visited`, case atteinte, étapes tenues, tête ressortie au départ. A3, D1 et D3 sont inchangés : `swim_to_pocket` refuse toujours sous cet effet.
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-01, SUB-04). Décisions pures dans `src/minecraftia/breath_trip.py`, exécution dans `runtime/screen_breath_trip.py` (`ScreenBreather`, sous-classe de `ScreenCaver`). Une capacité **interne**, `swim_breathing {to: [x, y, z], seconds?}` : `to` est la case des **pieds**, `seconds` un séjour sur place de 1 à 100 s. Le chemin emprunte l’eau vue ou [déduite](#d10--eau-profonde-déduite) (D10) ; la surface de départ est vue. Aucun but n’appelle `swim_breathing` ; `loot_submerged` ([D4](#d4--épaves-et-ruines)) et `raid_monument` ([D5](#d5--monuments-sous-marins)) mènent le même trajet avec leurs étapes. Issue réussie : `visited`, case atteinte, étapes tenues, tête ressortie au départ. A3, D1 et D3 sont inchangés : `swim_to_pocket` refuse toujours sous cet effet.
 
 **Le temps se compte sur l’effet.** Une seule règle, `time_refusal`, sert au plan, au départ, à chaque lecture et avant chaque étape :
 
@@ -1704,7 +1736,7 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 
 En route, le trajet d’aller restant n’est pas recompté : à chaque lecture, étapes à faire + retour depuis la place du joueur + marge doivent tenir. Un aller plus lent que prévu finit donc par un demi-tour, jamais par un retour entamé. Le retour du plan (`far_back`) n’est jamais plus court que celui de cette garde.
 
-**Distance (D9).** Décision de l’opérateur, qui applique PR2 du cahier : sous respiration aquatique prouvée, la limite est la durée restante moins 10 s. L’air ordinaire (`water.max_dive_seconds`) ne borne plus ni la distance, ni une étape sans relecture. En ligne droite, avec les vitesses supposées et sans étape : 50 blocs pour un effet de 1 min 30, 118 pour 3 min, 169 au plus car la durée lue vieillit.
+**Distance (D9, remplace celle de D7).** La première version de D7 bornait la distance par l’air ordinaire ; cette règle n’existe plus. Décision de l’opérateur, qui applique PR2 du cahier : sous respiration aquatique prouvée, la limite est la durée restante moins 10 s. L’air ordinaire (`water.max_dive_seconds`) ne borne plus ni la distance, ni une étape sans relecture. En ligne droite, avec les vitesses supposées et sans étape : 50 blocs pour un effet de 1 min 30, 118 pour 3 min, 169 au plus car la durée lue vieillit.
 
 **Risque accepté par l’opérateur : effet perdu d’un coup au loin = noyade possible.** Le joueur fait demi-tour dès que l’icône n’est plus vue, mais son seul air est celui du départ. `airless_max` donne le pire temps sans air prévu (retour + plus longue durée sans relire l’effet) ; `airless_over_ordinary` dit s’il dépasse `water.max_dive_seconds`. Ces champs informent, ils ne refusent rien.
 
@@ -1804,7 +1836,7 @@ Les appels de P perdent aussi l’argument de l’air ordinaire, sans autre effe
 
 ## D8 : combat tête sous l’eau, fatigue de minage
 
-**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-03, SUB-06). Deux briques internes ; aucun but ne les appelle encore.
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-03, SUB-06). Deux briques internes. Le combat immergé n’est appelé que par le but interne de [D5](#d5--monuments-sous-marins) ; la fatigue est lue par tout `break_block`.
 
 ### Combat immergé
 
@@ -1813,7 +1845,7 @@ Les appels de P perdent aussi l’argument de l’air ordinaire, sans autre effe
 **Ce que l’appelant fournit**, pour un seul combat, par `ScreenControl.offer_immersed(out_at, retreat)` :
 
 - `out_at` : heure (horloge des entrées) de sa dernière preuve de tête à l’air. Sans elle, ni respiration aquatique prouvée, ni tête lue sortie au départ : refus `air_unknown` ;
-- `retreat` : objet facultatif. `seconds(position, heure)` rend la durée au pire jusqu’à l’air prouvé, ou `None` si la retraite n’est plus garantie. `run(nageur)` l’exécute et rend `head_out` ou un motif. D7 pourra le fournir.
+- `retreat` : objet facultatif. `seconds(position, heure)` rend la durée au pire jusqu’à l’air prouvé, ou `None` si la retraite n’est plus garantie. `run(nageur)` l’exécute et rend `head_out` ou un motif. D5 fournit le retour connu de D7 (`KnownReturn`).
 
 **Repli garanti à chaque lecture.** La remontée d’abord, si toutes les colonnes que le corps toucherait sont de l’eau vue et découverte, avec 0,25 bloc de marge et la dérive mesurée ; sa durée est celle d’A3 (`dive.return_time`). Sinon la retraite de l’appelant. Sans aucune des deux : `no_retreat`, avant toute entrée ou en combat. La réserve ajoute l’écart prévu entre deux lectures, ou le plus long constaté s’il est pire.
 
@@ -1930,7 +1962,7 @@ Pour l’offrir : l’ajouter à `GOAL_KINDS`, à `parse_goal`, `run_goal`, `del
 | Gardiens | 32 s | 20 s | Tour de 36 regards (12 s), admission, combat de 15 s et 20 coups |
 | Un cassage | 17 s | 11,5 s | Regard et immobilité (4 s), appui (8 s au plus), preuve, ramassage (1,5 s) |
 
-D7 garde le retour et sa marge avant chaque étape, puis relit l’effet, l’air et la santé.
+D7 garde le retour et sa marge avant chaque étape, puis relit l’effet, l’air et la santé. Les durées « sans relire l’effet » sont vues de D7 : pendant un combat, D8 relit lui-même l’effet, l’air et la santé à chaque lecture. Pendant un cassage, rien ne les relit : 11,5 s au plus, dont 8 s d’appui.
 
 **L’appui est borné par l’étape.** `break_block` ne surveille ni l’air ni la santé. `ScreenControl.press_bound` refuse (`break_too_long`), avant l’appui, un cassage dont le délai admis dépasse 8 s, même si `break_block` l’accepterait seul.
 
@@ -2004,7 +2036,7 @@ La recherche est celle de `find` : balayages, pas bornés, trajets communs, dans
 - au moins 6 blocs, sans écart de plus de 4 blocs entre voisins ;
 - au moins 2 sortes de blocs ;
 - au moins 3 de ces blocs sous une eau vue, à 2 colonnes au plus ;
-- aucun bloc de monument contre le groupe.
+- aucun bloc de monument à 4 blocs ou moins du groupe.
 
 Épave : planches, escaliers, dalles, trappes, barrières, bûches et portes de bois. Ruine : briques de pierre et variantes, granite et diorite polis, grès taillé, ciselé ou lisse, sable et gravier suspects. Listes écrites de mémoire, identifiants vanilla seulement.
 
@@ -2160,7 +2192,7 @@ Avant `no_known_way`, `unseen_on_path`, `no_entry_water` (D5) ou `chest_unreacha
 
 ### Mesure en jeu qui tranche
 
-Dans le monde de qualification, au bord d’une eau profonde sans surplomb : relever `Targeted Fluid` et `Targeted Block` d’un même regard vers le fond, noter les cases déduites, puis lire le fluide de chacune tête sous l’eau. L’hypothèse est **confirmée** si toutes sont de l’eau ; **infirmée** dès qu’une seule ne l’est pas hors des cas ci-dessus, ou si les deux lignes ne s’affichent pas ensemble. Vérifier aussi ce que nomme la ligne de fluide quand l’œil est dans l’eau.
+Dans le monde de qualification, au bord d’une eau profonde sans surplomb : relever `Targeted Fluid` et `Targeted Block` d’un même regard vers le fond, noter les cases déduites, puis vérifier le contenu réel de chacune, sans plonger, par une commande d’opérateur ([10.148 et 10.149](execution-ecran.md#10148-lecture-seule--lignes--targeted-fluid--et--targeted-block--ensemble)). L’hypothèse est **confirmée** si toutes sont de l’eau ; **infirmée** dès qu’une seule ne l’est pas hors des cas ci-dessus, ou si les deux lignes ne s’affichent pas ensemble. Vérifier aussi ce que nomme la ligne de fluide quand l’œil est dans l’eau.
 
 ### Gardes et tests de D10
 
@@ -2182,3 +2214,43 @@ Dans le monde de qualification, au bord d’une eau profonde sans surplomb : rel
 | Regards bornés, de la terre ferme | `monument_run.py`, `wreck_run.py`, `_look_at_water` | T `DeepMonumentTests`, `DeepWreckTests` |
 
 **À qualifier** : la règle elle-même, `SOURCE_TOP`, `RAY_EDGE`, `MAX_WATER_LOOKS` et `MAX_SIGHTS`.
+
+## D6 : documentation de la livraison D
+
+**Partiel : simulation seulement.** Aucune simulation citée dans ce document n’est un essai en jeu. La [procédure D](execution-ecran.md#10147-livraison-d--cadre-commun-des-essais-en-jeu) (10.147 à 10.160) est écrite, pas jouée.
+
+### Ce que la manageuse peut demander
+
+**Rien.** Aucun format de la livraison D n’est accepté par l’opérateur, donc aucun n’est annoncé comme disponible.
+
+| Brique | Qui l’appelle |
+| --- | --- |
+| Effets et potions (D1), passage vers une poche (D3), trajet sous potion (D7, D9), combat immergé (D8), eau déduite (D10) | les seuls buts internes ci-dessous |
+| Combat en surface (D2), `swim_breathing` seul | personne |
+| Fatigue de minage (D8) | tout `break_block`, y compris hors de l’eau |
+| But `loot_wreck` (D4) | `goals.run_goal`, depuis un script ; refusé par `parse_goal`, donc par `delegate` |
+| But `monument` (D5) | `run_monument_goal`, depuis un script ; refusé de même |
+
+### Risques
+
+- **Noyade si l’effet s’arrête d’un coup au loin.** Accepté par l’opérateur (D9). Le demi-tour part dès que l’icône manque, mais le joueur n’a que son air ordinaire : au-delà, il peut se noyer. `airless_max` donne le pire temps prévu, `airless_over_ordinary` dit s’il dépasse cet air. Ni l’un ni l’autre ne refuse le trajet.
+- **Poche d’air ou lave cachée derrière l’eau déduite** (D10). Invisible pour F3. La poche fait tomber ou dévier le joueur ; la lave n’est connue qu’au contact, par la santé qui baisse. Le demi-tour suit, il ne prévient pas.
+- **Coffre ouvert sous l’eau** (D4) : jusqu’à 22 s sans relire l’effet, l’air ni la santé. Ce temps s’ajoute au pire temps sans air.
+- **Appui de cassage sous l’eau** (D5) : santé, effet et air non lus, 8 s d’appui et 11,5 s avec les preuves. Un gardien tire de plus loin que ce que F3 montre.
+- **Arrêt d’urgence ou focus perdu** : aucune entrée ne suit, même sous un plafond ou menu ouvert. Le joueur doit ressortir seul.
+- **Vitesses supposées.** Tout retour est calculé avec des vitesses jamais mesurées. Plus lentes en réalité, elles rendent le retour trop tardif.
+
+### Constats de la relecture
+
+- **Corrigé dans la documentation** : D1, D3, D7 et D8 disaient qu’aucun but ne les appelait, D3 et D7 que le chemin devait être entièrement vu, D8 que la retraite de D7 restait à fournir, D4 qu’un bloc de monument devait toucher le groupe.
+- **Non corrigé dans le code** : plusieurs messages parlent encore d’un chemin « entièrement vu » (`breath_trip.DETAILS`, `cave.plan_cave`, textes de preuve d’`engine.py`), alors que l’eau déduite y est acceptée depuis D10.
+- **Lu sans usage** : enchantements du casque et des bottes, vision nocturne, grâce du dauphin, résistance au feu.
+
+### Ce que les tests ne prouvent pas
+
+- **DOC-01 et ACC-01** n’ont aucun test : relecture et essais en jeu seulement.
+- **SUB-01 à SUB-06** : tests simulés seulement. Les simulateurs suivent le jeu de mémoire ; ils éprouvent les règles, pas le jeu.
+- **SUB-02 dans les buts** : les tests de D4 et D5 remplacent la lecture des effets et la potion par leur effet. La prise réelle n’est éprouvée que seule, sur des images construites.
+- **SUB-05 et SUB-06, reconnaissance** : listes de blocs écrites de mémoire, jamais confrontées à une structure générée.
+- **BAT-10** : seul le refus de la laisse est testé, le geste n’est pas écrit.
+- Le cahier n’est pas dans le dépôt : la table des exigences reprend les identifiants connus du projet, sans preuve qu’elle soit complète.

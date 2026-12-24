@@ -18,6 +18,18 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D6 : documentation et procédure d’essai, livraison D
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `2bae579`.
+- **Objectif de la session** — Mettre la documentation de la livraison D (D1 à D5, D7 à D10) en accord avec le code et écrire sa procédure d’essai en jeu.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md#d6--documentation-de-la-livraison-d) (statut, motifs d’arrêt, constantes, exigences SUB-01 à SUB-06, D6 : accès, risques, constats) ; [procédure D](../execution-ecran.md#10147-livraison-d--cadre-commun-des-essais-en-jeu), 10.147 à 10.160 ; `manager.md`, `README.md`, `etat.md`. Aucun code ni test modifié.
+- **Vérifications** — Relecture face au code ; existence des tests cités pour D vérifiée par recherche dans les fichiers. Aucun test lancé par l'exécutant : le service les exécute sur le commit candidat. **Partiel : simulation seulement** ; la procédure n’a pas été jouée.
+- **Écarts trouvés et corrigés dans la documentation** — D1, D3, D7 et D8 disaient encore qu’aucun but ne les appelait : faux depuis D4 et D5, qui restent internes. D3 et D7 ne parlaient que d’eau « vue » : l’aller accepte aussi l’eau déduite depuis D10. D8 disait que D7 « pourrait » fournir la retraite : D5 la fournit. D4 disait « contre » un bloc de monument : le code dit à 4 blocs.
+- **Constats sur le code, non corrigés** — 1. Des messages parlent encore d’un chemin « entièrement vu » alors que l’eau déduite est acceptée (`breath_trip.DETAILS`, `cave.plan_cave`, textes de preuve d’`engine.py`). 2. Les enchantements lus par `read_effects` ne changent aucune durée. 3. Vision nocturne, grâce du dauphin et résistance au feu sont lues sans qu’aucune décision s’en serve.
+- **Décisions** — Aucune sur le produit. Dans la procédure, les lignes de F3 et l’eau déduite passent avant les effets, car tout trajet profond en dépend.
+- **Non terminé / blocages** — Toutes les constantes de la livraison D restent à mesurer. Le cahier n’est pas dans le dépôt : la liste des exigences n’a pu être comparée qu’aux identifiants déjà cités.
+- **Passation** — Demander l’accord du joueur, puis jouer 10.148 et 10.149, sans plonger. Faire trancher par l’opérateur le format des buts `loot_wreck` et `monument`.
+
 ## 2026-12-24 — Eau et bateaux, tâche D10 : eau profonde déduite
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `634984c`.
