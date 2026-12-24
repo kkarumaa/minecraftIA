@@ -24,7 +24,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Objectif de la session :** rendre `ruff check` propre sans changer le comportement.
 - **Réalisé :** 24 fichiers de `runtime/`, `src/` et `tests/` : lignes trop longues repliées ou reformulées (commentaires et docstrings), textes de preuve d’`engine.py` recoupés sans changer leur contenu, 2 variables inutilisées retirées (`screen_boat.py`, `screen_sail.py`), 1 parenthèse superflue, 1 ordre d’imports, 1 paramètre de test renommé (B023). Aucun `# noqa`, configuration inchangée.
 - **Vérifications :** `ruff check`, `compileall` et `pip check` réussis ; suite complète, 0 échec et 2 ignorés. Arbres syntaxiques comparés avant et après : seules différences, les deux variables, l’ordre d’imports et le paramètre renommé. Aucune action dans Minecraft.
-- **Décisions :** aucune.
+- **Décisions :** `main` poussée sur `origin` avec l’accord du joueur.
 - **Non terminé / blocages :** les autres [défauts consignés](reprise.md#défauts-du-code-consignés-non-corrigés) restent à traiter.
 - **Passation :** demander l’accord du joueur pour 10.105, 10.148 et 10.149.
 

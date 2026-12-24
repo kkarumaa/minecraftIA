@@ -8,7 +8,7 @@ Ensuite : [état du projet](etat.md) (exigences, décisions, dette), [journal](j
 
 - Travail à jour : **`main`**, qui contient l’eau, les bateaux et la lave depuis le 2026-12-24 (avance rapide depuis `73819e9`, accord du joueur).
 - `orchestrateur/minecraftia-eau-et-bateaux` est la branche d’origine de ce travail, conservée ; ne plus y développer.
-- Rien n’est poussé : au 2026-12-24, `origin/main` est encore à `2bb727a`. Envoi : accord du joueur.
+- `main` est poussée sur `origin/main` depuis le 2026-12-24. Tout nouvel envoi : accord du joueur.
 - Les branches `orchestrator/…` non fusionnées contiennent deux ébauches anciennes (`effects.py`, `boat.py`), remplacées par les modules actuels. Ne pas les fusionner.
 - Des worktrees de l’orchestrateur et d’anciens agents existent encore (`git worktree list`). Leur nettoyage demande l’accord du joueur.
 
