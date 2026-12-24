@@ -1,5 +1,7 @@
 # Fabrication et cuisson (E8) : conception validée
 
+**Niveau de preuve au 2026-12-24 :** fabrication (10.70), cuisson (10.72), sommeil (10.75) et sous-missions sans choix (10.76) sont qualifiés en vanilla 1.20.6 solo ([essais](execution-ecran.md#1076-sous-missions-e85-en-jeu--fabrication-cuisson-arrêt-et-reprise)). Les mentions « simulation seulement » des titres plus bas datent de la livraison de chaque lot.
+
 Décisions prises avec le joueur le 2026-12-15, avant toute implémentation. Spécification de la mission : [collecte de la ferme à fer](../tasks/collect_iron_farm_materials.md). Capacités attendues : [control-windows.md](control-windows.md#capacités-de-collecte). Suivi : [etat.md](pilotage/etat.md).
 
 ## Existant au 2026-12-15

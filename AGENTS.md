@@ -59,8 +59,8 @@ La mémoire du monde sert à planifier. Une action qui modifie le monde repose t
 
 Plusieurs chefs de projet (humains ou agents) peuvent se succéder sur le développement, l’un après l’autre. La continuité repose sur [docs/pilotage/](docs/pilotage/).
 
-- **En début de session**, lire [l’état du projet](docs/pilotage/etat.md) puis les dernières entrées du [journal](docs/pilotage/journal.md), et vérifier qu’ils concordent avec `git log` et `git status`. Signaler et corriger tout écart avant de commencer.
-- **En fin de session**, ou avant de rendre la main, mettre à jour `etat.md` (statuts des exigences, prochaines étapes, décisions, dette, blocages, dernière vérification) et ajouter en tête du journal une entrée selon le modèle fourni. Les commiter avec le travail de la session.
+- **En début de session**, lire le [point de reprise](docs/pilotage/reprise.md), [l’état du projet](docs/pilotage/etat.md) puis les dernières entrées du [journal](docs/pilotage/journal.md), et vérifier qu’ils concordent avec `git log` et `git status`. Signaler et corriger tout écart avant de commencer.
+- **En fin de session**, ou avant de rendre la main, mettre à jour `reprise.md` s’il n’est plus exact, `etat.md` (statuts des exigences, prochaines étapes, décisions, dette, blocages, dernière vérification) et ajouter en tête du journal une entrée selon le modèle fourni. Les commiter avec le travail de la session.
 - La « dernière vérification » d’`etat.md` cite le commit sur lequel les vérifications ont été lancées et leur résultat. `etat.md` ne peut pas citer le commit qui l’enregistre : sa propre version se lit avec `git log -1 -- docs/pilotage/etat.md`, et c’est elle qu’on compare au journal et à `git log`.
 - Une session interrompue laisse au minimum une entrée de journal décrivant le travail en cours, non commité ou inachevé.
 - Ces fichiers sont partagés : n’y consigner ni coordonnées réelles, ni captures, ni données personnelles.

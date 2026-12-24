@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Reprise sans l’orchestrateur : documentation remise en accord avec le code
+
+- **Agent / modèle :** Claude Code, session directe du joueur, sans l’orchestrateur, depuis `9d1a46f`.
+- **Objectif de la session :** permettre la reprise du développement dans ce dépôt, documents comparés au code et à l’historique.
+- **Réalisé :** nouveau [point de reprise](reprise.md) ; en-tête, statuts, dette et questions d’[etat.md](etat.md) ; [premiers essais proposés](../execution-ecran.md#premiers-essais-proposés-sans-plonger) sans plonger, prérequis de 10.148 précisés ; portée réelle de `max_dive_seconds` ; statuts « simulation seulement » périmés corrigés (README, casser, poser, récolter, ramasser, barre rapide, déplacement, fabrication) ; rayon de zone 64 au lieu de 20 dans le README ; trois liens vers 10.92, dont un dans une ancienne entrée de ce journal (cible seule). Aucun code ni test modifié.
+- **Vérifications :** sur `9d1a46f`, Python 3.12.3 : `ruff check` **en échec, 39 constats** ; `compileall` et `pip check` réussis ; `test_screen_gauges.py` et `test_screen_vitals.py`, 53 tests et 98 sous-tests réussis ; suite complète, 0 échec et 2 ignorés en 4 min 31 s. Un premier lancement de pytest avait échoué avant tout test, dossier temporaire illisible : [contournement](reprise.md#tests). Aucune action dans Minecraft.
+- **Constats sur le code, non corrigés :** SUB-02 et BAT-10 confirmés ; messages « entièrement vu » inexacts ; capacités sans appelant. [Détail](reprise.md#défauts-du-code-consignés-non-corrigés).
+- **Décisions :** avec l’accord du joueur, documentation commitée puis `main` avancée jusqu’à ce travail (avance rapide), sans envoi. Trois questions restent ouvertes : ordre des essais, fouille des épaves et monuments par la manageuse, coffres non déclarés d’une épave.
+- **Non terminé / blocages :** rien n’est poussé. Aucune constante de l’eau mesurée.
+- **Passation :** corriger les constats de ruff, puis demander l’accord du joueur pour 10.105, 10.148 et 10.149.
+
 ## 2026-12-24 — Eau et bateaux, tâche D6 : documentation et procédure d’essai, livraison D
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `2bae579`.
@@ -996,7 +1007,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Agent / modèle** — Claude Code (Opus 5.5), chef de projet.
 - **Objectif de la session** — Demande du joueur : montées d’un bloc.
 - **Réalisé** — Mesures en jeu du saut et de la descente ; capacité interne `step_segment` (`engine.py`), `StepMonitor`/`prove_step` (`screen_walk.py`), `ScreenWalker.step`, `ScreenControl._step` ; itinéraire à plusieurs hauteurs (`route.next_move`) employé par `GoalRun.station` ; correctif de `TerrainMap.walked` (sol déduit seulement sous un corps à une colonne). Tests `tests/test_step_segment.py`.
-- **Vérifications** — Simulation : ruff propre, unittest 2481 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.92](../execution-ecran.md#1092-marche-dun-bloc-montée-par-saut-et-descente-step_segment)) : montée 5/5 identique, descente réglée ; coffre ouvert par le but après une montée (2 passes) et après une descente (2 passes) ; monde restauré IDENTIQUE.
+- **Vérifications** — Simulation : ruff propre, unittest 2481 tests dont le même échec hors périmètre (CRLF du worktree, `test_client_profile`), 28 ignorés, compileall et pip check OK. Minecraft 1.20.6 vanilla, FTB, solo ([10.92](../execution-ecran.md#1092-marche-dun-bloc--montée-par-saut-et-descente-step_segment)) : montée 5/5 identique, descente réglée ; coffre ouvert par le but après une montée (2 passes) et après une descente (2 passes) ; monde restauré IDENTIQUE.
 - **Décisions** — `step_segment` interne distinct de `walk_segment` (paramètre `to` à trois coordonnées, protocole v1 inchangé) ; jamais de descente vers un sol inconnu ; marche d’un bloc seulement de côté (pas en diagonale).
 - **Non terminé / blocages** — Demi-blocs (dalle, lit), départ hors de l’origine, mission de bout en bout ; branche non fusionnée ni poussée.
 - **Passation** — Mission de la ferme à fer de bout en bout par la manageuse, avec déplacement.

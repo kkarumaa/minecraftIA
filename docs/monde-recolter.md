@@ -2,7 +2,7 @@
 
 Chantier « Casser, outils et récolte », lot B. Suivi : [etat.md](pilotage/etat.md). S'appuie sur [casser un bloc](monde-casser.md), [ramasser](monde-ramasser.md) et [la barre rapide](monde-barre-rapide.md).
 
-**Statut : livré en simulation (2026-12-18).** Aucune entrée n'a été envoyée à Minecraft pour ce lot. Les constantes non mesurées sont marquées « à qualifier » ; les mesures à faire en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
+**Statut : livré et joué en jeu (1.20.6 vanilla, solo, monde plat, [10.102](execution-ecran.md#10102-procédure-à-jouer-sur-main--outils-blocs-de-début-de-partie-et-récolte-dun-arbre)).** Arbres de génération naturelle non essayés. Les constantes non mesurées sont marquées « à qualifier » ; les mesures à faire en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
 
 ## Objectif
 

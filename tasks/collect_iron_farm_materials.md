@@ -20,4 +20,4 @@
 
 Checklist des quantités à préciser à partir du plan validé avant les transferts. Les captures et observations de la partie doivent déterminer le contenu réel des coffres.
 
-La [session assistée](../README.md) vérifie séparément les petites actions de déplacement, de visée et de transfert. La fabrication et la cuisson ne sont pas automatisées.
+La [session assistée](../README.md) vérifie séparément les petites actions de déplacement, de visée et de transfert. Elle n’automatise ni la fabrication ni la cuisson ; le backend écran le fait par les buts `craft` et `smelt` ([fabrication et cuisson](../docs/fabrication-cuisson.md)).

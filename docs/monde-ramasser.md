@@ -1,6 +1,6 @@
 # Agir sur le monde : ramasser les objets tombés (`collect_drops`)
 
-**Statut au 2026-12-18 : R1 et R2 livrés en simulation, décisions du joueur du jour appliquées (section [Décisions du joueur](#décisions-du-joueur-2026-12-18))** (but `collect_drops` délégable sur le backend écran, lecteur d’inventaire complet). Aucun essai en jeu. Chantier « agir sur le monde », lot 3 sur 4 (barre rapide, casser, **ramasser**, poser), mené en parallèle des autres lots. Suivi : [etat.md](pilotage/etat.md). Les ajouts au protocole, à la configuration et au catalogue sont facultatifs et **validés par le joueur** (section [Questions](#questions-pour-le-joueur)).
+**Statut au 2026-12-18 : R1 et R2 livrés en simulation, décisions du joueur du jour appliquées (section [Décisions du joueur](#décisions-du-joueur-2026-12-18))** (but `collect_drops` délégable sur le backend écran, lecteur d’inventaire complet). Joué en jeu depuis ([10.99](execution-ecran.md#1099-bûche-cassée-ramassée-et-apprise), 10.102). Chantier « agir sur le monde », lot 3 sur 4 (barre rapide, casser, **ramasser**, poser), mené en parallèle des autres lots. Suivi : [etat.md](pilotage/etat.md). Les ajouts au protocole, à la configuration et au catalogue sont facultatifs et **validés par le joueur** (section [Questions](#questions-pour-le-joueur)).
 
 ## Objectif
 

@@ -2,7 +2,7 @@
 
 Chantier « agir sur le monde », lot 2 sur 4 (décision du joueur du 2026-12-18) : (1) barre rapide et objet tenu, (2) **casser un bloc**, (3) ramasser les objets tombés, (4) poser un bloc. Suivi : [etat.md](pilotage/etat.md). Modèle de chantier : [déplacement](deplacement.md).
 
-**Statut : livré en simulation (2026-12-18), décisions du joueur appliquées le même jour (voir [Décisions du joueur](#décisions-du-joueur-2026-12-18)).** Aucune entrée n'a été envoyée à Minecraft pour ce lot ; toutes les constantes non mesurées sont configurables et marquées « à qualifier ». Les mesures à faire en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
+**Statut : livré et joué en jeu (1.20.6 vanilla, solo), décisions du joueur appliquées le même jour (voir [Décisions du joueur](#décisions-du-joueur-2026-12-18)).** Essais : [10.96 à 10.99](execution-ecran.md#1099-bûche-cassée-ramassée-et-apprise) et [10.102](execution-ecran.md#10102-procédure-à-jouer-sur-main--outils-blocs-de-début-de-partie-et-récolte-dun-arbre) ; toutes les constantes non mesurées sont configurables et marquées « à qualifier ». Les mesures à faire en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
 
 ## Ce qui existe déjà
 

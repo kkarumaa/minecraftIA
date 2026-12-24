@@ -1883,6 +1883,18 @@ Corrections apportées pendant la série (simulation, puis vérifiées en jeu) :
 - la portée du regard au-delà de ce que la zone de 64 blocs permet ;
 - les rapides, chutes, colonnes de bulles, glace et lave (livraison B : [10.118 et suivantes](#10118-livraison-b--cadre-commun-des-essais-en-jeu)).
 
+#### Premiers essais proposés, sans plonger
+
+Proposition du 2026-12-24 ; **l’ordre des essais reste à décider par le joueur**. Personne n’entre dans l’eau.
+
+| Ordre | Section | Entrées du moteur | Ne passer à la suite que si |
+| --- | --- | --- | --- |
+| 1 | [10.105](#10105-lecture-seule--la-ligne--targeted-fluid-), sites G et P | Aucune : le joueur vise à la main | l’eau et `minecraft:empty` sont lus |
+| 2 | [10.148](#10148-lecture-seule--lignes--targeted-fluid--et--targeted-block--ensemble), site O | Aucune : le joueur vise à la main | les deux lignes sont lues ensemble |
+| 3 | [10.149](#10149-eau-déduite-comparée-à-la-réalité), site O | **Regard** (`scan_area` déplace la souris) | toutes les cases déduites sont de l’eau |
+
+Le site J de 10.148 et 10.149 contient une eau qui coule : jouer avant lui l’étape 1 de [10.132](#10132-lecture-seule--source-eau-qui-coule-renouvellement), une lecture depuis la berge. Les sites se construisent par commandes d’opérateur, dans le monde de qualification restauré. L’accord du joueur est demandé avant la série, et de nouveau avant 10.149, qui envoie des entrées.
+
 ### 10.105 Lecture seule : la ligne « Targeted Fluid »
 
 Aucune entrée du moteur : le joueur vise à la main, le script lit (`F3Reading.target_fluid`, `target_block`).
@@ -2379,7 +2391,7 @@ Après la procédure : reporter les valeurs mesurées dans le code (tâche disti
 - **Santé non lue pendant un appui de cassage** (D5) : 8 s au plus, 11,5 s avec ses preuves. Un gardien tire de plus loin que ce que F3 montre.
 - **Après F8 ou une perte de focus, aucune entrée ne suit**, même sous un plafond : c’est au joueur de fermer le menu et de ressortir à la main.
 
-**À jouer d’abord.** Procédure A : 10.105 à 10.110, puis 10.116, avant toute section où le joueur entre dans l’eau (10.152 et suivantes). Procédure B : 10.122 si une colonne de bulles est proche d’un site. Procédure C : 10.132, car D10 ne déduit rien d’une eau qui coule. Hors de l’eau : [10.98](#1098-bûche-ramassée-pendant-lappui--effet-jugé-incertain) et 10.102 pour le cassage, avant 10.159 ; la [procédure de survie](monde-survie.md#procédure-dessai-en-jeu-à-jouer-sur-main) pour `fight_entity` à terre, avant 10.156, 10.157 et 10.159.
+**À jouer d’abord.** Procédure A : 10.105 à 10.110, puis 10.116, avant toute section où le joueur entre dans l’eau (10.152 et suivantes). Procédure B : 10.122 si une colonne de bulles est proche d’un site. Procédure C : étape 1 de 10.132, avant le site J seulement, car D10 ne déduit rien d’une eau qui coule. 10.105 suffit pour jouer 10.148 et 10.149 au site O. Hors de l’eau : [10.98](#1098-bûche-ramassée-pendant-lappui--effet-jugé-incertain) et 10.102 pour le cassage, avant 10.159 ; la [procédure de survie](monde-survie.md#procédure-dessai-en-jeu-à-jouer-sur-main) pour `fight_entity` à terre, avant 10.156, 10.157 et 10.159.
 
 **Accord et cadre.** Ceux de [10.104](#10104-livraison-a--cadre-commun-des-essais-en-jeu) et de [10.130](#10130-livraison-c--cadre-commun-des-essais-en-jeu) : accord du joueur avant **chaque série** d’entrées, Minecraft Java 1.20.6 vanilla en solo, monde `MinecraftIA-Qualification-Nature` **restauré avant chaque série** (comparaison IDENTIQUE) puis après la dernière, de jour, F3 affiché, fichier d’arrêt surveillé, F8 à portée. L’opérateur reste au clavier et connaît la sortie de chaque site.
 
@@ -2413,7 +2425,7 @@ Après la procédure : reporter les valeurs mesurées dans le code (tâche disti
 
 **À jouer en premier de la livraison D** : sans ces deux lignes à la fois, aucune eau profonde n’est déduite, et D3, D7, D4 et D5 refusent faute de chemin connu.
 
-- **Prérequis :** 10.105 et 10.132 ; site O, joueur immobile à terre, aucun menu.
+- **Prérequis :** 10.105 réussie ; site O, joueur immobile à terre, aucun menu. Pour l’eau qui coule du site J, étape 1 de 10.132.
 - **Geste :** à la main, viser le fond à travers l’eau, à 1, 3 et 5 blocs de la berge, puis une paroi, puis la plante d’eau et l’eau qui coule de J. Le script ne fait que lire.
 - **À lire :** `F3Reading.target_fluid` et `target_block` d’une **même** lecture complète : case, identifiant ; part des lectures où les deux sont lues ; position et angles.
 - **Réussite :** `minecraft:water` à la surface **et** le bloc du fond, ensemble ; la plante est un bloc visé ; l’eau qui coule porte un autre identifiant.
@@ -2422,7 +2434,7 @@ Après la procédure : reporter les valeurs mesurées dans le code (tâche disti
 
 ### 10.149 Eau déduite comparée à la réalité
 
-Regard et commandes seulement : personne ne plonge.
+Regard et commandes seulement : personne ne plonge. **Ce n’est pas une lecture seule** : `scan_area` déplace la souris, donc accord du joueur, F8 à portée.
 
 - **Prérequis :** 10.148 réussie ; sites O puis J, contenu connu case par case.
 - **Geste :** 1. `scan_area {"targets": [...], "water": true}` vers le fond de O, depuis deux places. 2. Le script note `control.fluids.deduced`. 3. L’opérateur vérifie chaque case par `/execute if block x y z minecraft:water[level=0]`. 4. De même en J, au-dessus du surplomb, de la plante et de l’eau qui coule. 5. Une lave posée à 2 cases d’une case déduite, dans une fosse à part, puis visée.

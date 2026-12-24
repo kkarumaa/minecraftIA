@@ -51,7 +51,7 @@ Aucune capacité ne doit dépendre de ce module. Le [guide du producteur Forge](
 
 ## Capacités de collecte
 
-Le catalogue retourné par le moteur dépend du backend. Le scénario des deux coffres ne requiert ni recette ni cuisson. La fabrication et le four restent à implémenter après collecte des observations et qualification de leur exécution.
+Le catalogue retourné par le moteur dépend du backend. Le scénario des deux coffres ne requiert ni recette ni cuisson. La fabrication et la cuisson sont livrées pour le backend écran et jouées en vanilla 1.20.6 solo ([fabrication et cuisson](fabrication-cuisson.md)).
 
 | Capacité | Préconditions et observations nécessaires | Effet attendu et contrôle |
 | --- | --- | --- |

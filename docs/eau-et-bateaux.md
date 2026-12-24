@@ -4,6 +4,17 @@
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Pour l’eau, DE1 la remplace : **l’eau vue peut être traversée**, à la nage ou en bateau. QD7 reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
 
+Pour reprendre ce chantier : [point de reprise](pilotage/reprise.md). « Le cahier » désigne le cahier des charges « Eau et bateaux », version 2, resté dans le dépôt de l’orchestrateur ; « l’opérateur » et « le maître » viennent aussi de cette organisation, qui n’est plus employée.
+
+| Moyen | Ce qui existe dans le code | Employé par un but |
+| --- | --- | --- |
+| Nage | Entrer, nager par tronçons, tenir la surface, sortir | Oui, par les trajets, `move_to` compris |
+| Plongée | `dive_to`, remontée prouvée d’avance | **Non** |
+| Bateau | Poser, monter, naviguer, descendre, reprendre, fabriquer | Oui, par les trajets |
+| Coffre du bateau, passagers | Transférer, faire monter, faire descendre | **Non** |
+| Laisse sur un bateau | Rien : toujours refusée | **Non** |
+| Trajet immergé sous potion | Aller, étapes, retour | Seulement `loot_wreck` et `monument`, internes |
+
 ## Principes
 
 1. **L’eau n’est crue que lue.** Le bloc visé de F3 traverse l’eau ; seule la ligne « Targeted Fluid » (`F3Reading.target_fluid`) la révèle. Une ligne absente ou illisible n’apprend rien.
@@ -41,7 +52,7 @@ Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est
 
 ### Réglage `water`
 
-`{"water": {"max_dive_seconds": 8}}` : nombre de 1 à 10, 8 par défaut. Clé inconnue, booléen, autre type ou valeur hors bornes : configuration refusée avec le nom de la clé. Validée par `Config.load`, lue à part par `state.load_water`, hors de `asdict(config)`.
+`{"water": {"max_dive_seconds": 8}}` : nombre de 1 à 10, 8 par défaut. Clé inconnue, booléen, autre type ou valeur hors bornes : configuration refusée avec le nom de la clé. Validée par `Config.load`, lue à part par `state.load_water`, hors de `asdict(config)`. Elle borne `dive_to`, mais aussi une chute d’eau empruntée par un trajet (B1, B3), le passage sous la glace, les poches d’air (D3) et le combat immergé (D8).
 
 ## A2 : ce qui est livré
 

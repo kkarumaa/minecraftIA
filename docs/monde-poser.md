@@ -4,7 +4,7 @@ Chantier « agir sur le monde », lot 4 sur 4 (décision du joueur du 2026-12-18
 
 **Décisions du joueur du 2026-12-18 appliquées (simulation seulement) :** QP2 autorisée (accroupi), QP3 (échec prouvé rendu à l'agent local), QP4 (tags). Voir [Décisions du joueur](#décisions-du-joueur-du-2026-12-18) ; les cellules P1, P4, P8 et P9 ci-dessous sont lues avec ces changements.
 
-**Statut : simulation seulement.** Aucune entrée n'a été envoyée à Minecraft pour ce lot. Toutes les constantes non mesurées sont configurables et marquées « à qualifier » ; les mesures en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
+**Statut : livré et joué en jeu (1.20.6 vanilla, solo, [10.103](execution-ecran.md#10103-procédure-à-jouer-sur-main--refaire-la-pose-10100-avec-le-dessin-des-icônes)).** Restent des formes d'appui à essayer. Toutes les constantes non mesurées sont configurables et marquées « à qualifier » ; les mesures en jeu sont listées en [fin de document](#mesures-à-faire-en-jeu).
 
 ## Ce qui existe déjà
 

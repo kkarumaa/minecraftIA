@@ -1,6 +1,6 @@
 # Agir sur le monde : barre rapide et objet tenu
 
-**Statut : interface stable (2026-12-18), lots A à D livrés en simulation, aucun essai en jeu.** Chantier « agir sur le monde », lot 1 sur 4 (barre rapide, casser, ramasser, poser). Les lots « casser » (`block_break`), « ramasser » (`collect_drops`) et « poser » (`place_block`) s’appuient sur l’[interface](#interface) ci-dessous. Suivi : [etat.md](pilotage/etat.md).
+**Statut : interface stable (2026-12-18), lots A à D livrés ; dessin des icônes et `hold_item` joués en jeu ([10.103](execution-ecran.md#10103-procédure-à-jouer-sur-main--refaire-la-pose-10100-avec-le-dessin-des-icônes)).** Chantier « agir sur le monde », lot 1 sur 4 (barre rapide, casser, ramasser, poser). Les lots « casser » (`block_break`), « ramasser » (`collect_drops`) et « poser » (`place_block`) s’appuient sur l’[interface](#interface) ci-dessous. Suivi : [etat.md](pilotage/etat.md).
 
 ## Décisions du joueur du 2026-12-18 (lot B, simulation)
 
