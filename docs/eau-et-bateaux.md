@@ -1395,7 +1395,6 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 
 **À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.
 
-<<<<<<< 98c9d151672d5579fc08f002beaf14085ab7063d
 ## C2 : seau en trajet
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions et enchaînement dans `src/minecraftia/bucket_trip.py` (`BucketUse`), porté par `Crossing`. Aucune capacité nouvelle : chaque pas est un `hold_item`, `empty_bucket`, `fill_bucket`, `scan_area` ou `walk_segment` existant, avec sa preuve. `empty_bucket` et `fill_bucket` gagnent le paramètre interne `underfoot` : de l’eau seulement, dans la case du joueur. L’agent local ne verse jamais de lave de lui-même.
@@ -1595,7 +1594,7 @@ Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échou
 - **Bateau posé, puis plus aucun trajet** : corrigé par C10. Le but tente de le reprendre avant de s’arrêter, sinon il le signale (même section).
 - **Seau en trajet** : les durées supposées annoncent que le courant atteint le joueur avant ou pendant la reprise ([limites de C2](#limites-de-c2)).
 - **Corrigé dans la documentation** : l’accès à `open_boat_chest` et la reprise d’un bateau à coffre (C4), le seuil entre nage et bateau (A6), et la docstring de tête de `fish_run.py`, qui disait que le but ne tourne pas le regard.
-=======
+
 ## D3 : grottes noyées
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-04). Décisions pures dans `src/minecraftia/cave.py`, exécution dans `runtime/screen_cave.py` (`ScreenCaver`, sous-classe de `ScreenRapids`). Une capacité **interne**, `swim_to_pocket {to: [x, y, z]}` : `to` est la case d’eau de surface d’une poche. Aucun but ne l’appelle encore. Issue réussie : `pocket`, tête sortie dans la poche et air relu plein.
@@ -1693,4 +1692,3 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 
 **À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof` et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.
->>>>>>> b53b432cbb815a441dd8a499c334f2790fbed357

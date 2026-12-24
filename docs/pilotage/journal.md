@@ -18,7 +18,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
-<<<<<<< 98c9d151672d5579fc08f002beaf14085ab7063d
 ## 2026-12-24 — Eau et bateaux, tâche C10 : embarquement refusé et bateau posé sans autre trajet
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `fa5323c`.
@@ -97,7 +96,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Eau versée entre le joueur et la lave, à trois cases, ou à ses pieds loin de toute pente. Pas de maintien accroupi pendant le versement : de mémoire, il n'arrête pas le courant.
 - **Non terminé / blocages** — Toutes les constantes sont à qualifier. Une eau hors de portée est laissée et signalée, aucun trajet ne remonte le courant.
 - **Passation** — À mesurer d'abord en jeu : le délai entre le versement et l'arrivée du courant sur un joueur à trois cases.
-=======
+
 ## 2026-12-24 — Eau et bateaux, tâche D3 : grottes noyées
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `f55497b`.
@@ -113,7 +112,6 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Une poche se prouve par l'air lu, pas par la position. Sous respiration aquatique, aucun départ (opérateur). `swim_under_ice` et `leave_ice` ne conviennent pas et restent sans appelant.
 - **Non terminé / blocages** — Aucun but n'appelle encore `swim_to_pocket`. Toutes les bornes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : la vitesse sous l'eau, le délai de remontée des bulles dans une poche, la tenue de hauteur dans une galerie de deux blocs.
->>>>>>> b53b432cbb815a441dd8a499c334f2790fbed357
 
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 
