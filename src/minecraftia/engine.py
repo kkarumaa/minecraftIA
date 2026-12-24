@@ -497,6 +497,44 @@ INTERNAL_EVIDENCE["swim_breathing"] = (
 GAME_VIEW_INTERNAL += tuple(BREATH_ACTIONS)
 SWIM_ACTIONS |= BREATH_ACTIONS
 SWIM_SUCCESS |= {"visited"}
+<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
+# Monument sous-marin (docs/eau-et-bateaux.md, D5) : interne, un trajet de D7 dont les étapes sont un tour des gardiens
+# et des cassages. ``targets`` et ``blocks`` : cases et identifiants attendus, dans le même ordre.
+MONUMENT_ACTIONS = frozenset({"raid_monument"})
+INTERNAL_RULES["raid_monument"] = (
+    "Aller sous l'eau à une place posée, combattre un gardien montré ou casser les blocs demandés, et revenir, sous "
+    "respiration aquatique prouvée.", {
+        "to": BLOCK, "targets": {"type": "array", "items": {"type": "array"}, "maxItems": 8},
+        "blocks": {"type": "array", "items": {"type": "string"}, "maxItems": 8}, "guardians": {"type": "boolean"}})
+INTERNAL_EVIDENCE["raid_monument"] = (
+    "Celles de swim_breathing, plus : sol plein lu sous la place, chaque bloc permis par breaking, permission fighting "
+    "si guardians ; durée maximale de chaque étape tenue dans l'effet avec le retour et la marge.",
+    "Comme swim_breathing ; le champ « work » de « swim » dit chaque combat et chaque cassage, prouvé ou non. Un "
+    "combat mené ramène toujours le joueur : failed, motif retreated. Le gain se relit en inventaire, à terre.")
+GAME_VIEW_INTERNAL += tuple(MONUMENT_ACTIONS)
+SWIM_ACTIONS |= MONUMENT_ACTIONS
+
+
+def plan_monument(config, reading, args, breaking, block_tags):
+    """Préconditions de ``raid_monument`` visibles du moteur : vue de jeu, place dans la zone, un identifiant par bloc,
+    chaque bloc permis par la clé ``breaking`` de la session. Effet, chemin et durée relèvent du backend."""
+    from .block_break import permits
+
+    if reading.screen != "jeu" or reading.position is None or reading.yaw is None:
+        raise Uncertain("Un trajet au monument exige la vue de jeu avec position et angles lus.")
+    end, targets = block_center(args["to"]), tuple(tuple(cell) for cell in args["targets"])
+    if not config.zone.contains(end, WALK_ZONE_MARGIN):
+        raise Uncertain("La place à atteindre sort de la zone autorisée (avec marge).")
+    if len(targets) != len(args["blocks"]) or len(set(targets)) != len(targets):
+        raise Uncertain("Monument : un identifiant par bloc, chaque bloc une seule fois.")
+    blocks = tuple(zip(targets, args["blocks"], strict=True))
+    for at, name in blocks:
+        allowed, code = permits(breaking, at, name, block_tags)
+        if not allowed:
+            raise Uncertain(f"{code} : cassage refusé par les permissions de la session.")
+    return Action("raid_monument", target=end, prefer=blocks, kind="guarded" if args["guardians"] else None,
+                  seconds=0.0)
+=======
 # Coffre immergé (docs/eau-et-bateaux.md, D4) : interne, étape d'un trajet de D7, mêmes règles que tout coffre. Effet
 # d'inventaire : jamais clos par une fuite.
 WRECK_ACTIONS = frozenset({"loot_submerged"})
@@ -513,6 +551,7 @@ INTERNAL_EVIDENCE["loot_submerged"] = (
 GAME_VIEW_INTERNAL += tuple(WRECK_ACTIONS)
 SWIM_ACTIONS |= WRECK_ACTIONS
 FIRE_KEEPS |= WRECK_ACTIONS
+>>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
 
 
 def plan_rapids(config, reading, name, to=None):
@@ -1180,10 +1219,15 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_rapids(config, reading, name, args.get("to"))
     if name in BREATH_ACTIONS:
         return replace(plan_rapids(config, reading, name, args["to"]), quantity=args.get("seconds"))
+<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
+    if name in MONUMENT_ACTIONS:
+        return plan_monument(config, reading, args, breaking, block_tags)
+=======
     if name in WRECK_ACTIONS:
         from .wreck import plan_loot
 
         return plan_loot(config, state, args)
+>>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_CHEST_ACTIONS:

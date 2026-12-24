@@ -18,6 +18,18 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
+## 2026-12-24 — Eau et bateaux, tâche D5 : monuments sous-marins
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e10b0de`.
+- **Objectif de la session** — Approcher un monument, combattre les gardiens, casser les blocs demandés et ressortir, en assemblant D1, D7, D8 et D9 (SUB-06, SUB-02).
+- **Réalisé** — `monument.py` (décisions), `monument_run.py` (but), `runtime/screen_monument.py` (`raid_monument`, interne), nouveaux. Raccords : `engine.py`, `screen_goals.py`, `screen_control.py`, dont `press_bound`, borne d'appui propre à une étape immergée. `goals.py`, `sub_missions.py`, `breath_trip.py`, `screen_breath_trip.py` et `immersed_combat.py` inchangés. Règles et format proposé : [eau-et-bateaux.md](../eau-et-bateaux.md#d5--monuments-sous-marins).
+- **Tests** — `test_monument.py`, `test_screen_monument.py` et le simulateur `monument_sim.py`, nouveaux. Aucun attendu existant changé.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu ; les menus y sont remplacés par leur effet.
+- **Décisions** — Un combat met toujours fin au trajet ; le but en refait un, 6 au plus. Une direction illisible autour de la place interdit de casser. Un seul objet tenu, outil et arme.
+- **Non terminé / blocages** — Le but reste hors du catalogue : **l'opérateur doit accepter son format**. Aucune capacité n'apprend une eau profonde : le chemin doit déjà être dans la carte.
+- **Passation** — Avant d'offrir le but, décider comment la carte apprend l'eau d'un monument. En jeu, mesurer d'abord l'immobilité d'un joueur posé sous l'eau, dont dépend tout cassage.
+=======
 ## 2026-12-24 — Eau et bateaux, tâche D4 : épaves et ruines
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e10b0de`.
@@ -29,6 +41,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Permission des coffres inchangée : un coffre non déclaré est signalé, sans visite. Le but est refusé à la manageuse, JSON et MCP. Après un clic sans preuve, l'attente du clic est levée une fois le menu quitté, sinon la sortie de l'eau serait refusée ; le clic n'est pas renvoyé et l'inventaire relu tranche.
 - **Non terminé / blocages** — Aucune lecture connue n'apprend l'eau sous la surface : en jeu, un trajet immergé peut finir en `chest_unreachable` faute de cases vues. Le format du but et la permission des coffres trouvés attendent l'opérateur.
 - **Passation** — En jeu, relever d'abord ce que montre la ligne de fluide de F3 tête sous l'eau : tout trajet de D3, D7 et D4 en dépend.
+>>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
 
 ## 2026-12-24 — Eau et bateaux, tâche D9 : distance sous potion, durée restante moins 10 s
 

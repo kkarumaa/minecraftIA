@@ -1886,6 +1886,108 @@ Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appu
 
 **À qualifier**, aucune valeur mesurée : `ImmersedLimits`, les facteurs de ralentissement (× 5, × 25, × 370), la place et le clignotement de l’icône, `FATIGUE_EVERY`, la durée réelle de la bande de l’entité visée et la portée de « Targeted Entity » sous l’eau.
 
+<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
+## D5 : monuments sous-marins
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-06, SUB-02). Décisions pures dans `src/minecraftia/monument.py`, but dans `src/minecraftia/monument_run.py` (`MonumentRun`), exécution dans `runtime/screen_monument.py`. Une capacité **interne** nouvelle, `raid_monument`. `breath_trip.py`, `screen_breath_trip.py` et `immersed_combat.py` sont inchangés.
+
+### Format proposé, à accepter par l’opérateur
+
+**La manageuse ne peut pas encore le demander** : `monument` n’est ni dans `GOAL_KINDS`, ni dans le schéma MCP ; `delegate` le refuse (`invalid_goal`). Seul `run_monument_goal` le mène.
+
+```json
+{"kind": "monument", "entry": [99, 65, 100], "stand": [103, 63, 100],
+ "blocks": [{"at": [104, 64, 100], "block": "minecraft:prismarine"}],
+ "guardians": true, "tool": "minecraft:diamond_pickaxe", "seconds": 900}
+```
+
+| Clé | Sens |
+| --- | --- |
+| `entry` | Case des pieds, **à terre**, contre une eau vue d’au moins deux blocs de fond |
+| `stand` | Case des pieds dans le monument, sur un sol plein **lu** : le cassage exige un joueur posé |
+| `blocks` | 1 à 8 blocs dans une colonne voisine de `stand`, à la hauteur des pieds ou de la tête (portée de ramassage). `item` : objet attendu en inventaire si ce n’est pas le bloc, par exemple `minecraft:prismarine_crystals` pour une lanterne |
+| `guardians` | Vrai par défaut : tour du regard et combat avant de casser ; exige la permission `fighting`. Faux : aucun coup, aucun tour |
+| `tool` | Objet tenu tout le trajet : il casse **et** sert d’arme. Sans lui, le meilleur outil pour le premier bloc |
+| `seconds` | 180 à 1800, 900 par défaut |
+
+Pour l’offrir : l’ajouter à `GOAL_KINDS`, à `parse_goal`, `run_goal`, `delegate_goal` et au schéma MCP, et laisser passer le champ `potion` d’un pas dans `goal_performer`.
+
+### Déroulement
+
+1. **À terre.** S’approcher de `entry` par le trajet commun, regarder les blocs demandés jamais lus, reconnaître le monument.
+2. **Temps.** `plan_raid` calcule le trajet par la règle de D7 et D9 : aller, étapes, retour et marge. Il prend autant de blocs qu’un trajet peut en tenir, 3 avec le tour des gardiens et 5 sans, sur un trajet court ; la durée lue, qui vieillit en 120 s, est la borne.
+3. **Effet.** L’inventaire est ouvert (`read_effects`). Effet absent ou trop court : `minecraft:potion` est tenue, puis `drink_potion`. Toujours trop court : refus (`effect_absent`, `effect_too_short`), sans entrer dans l’eau. Rien de tout cela n’est fait tant que le joueur n’est pas **prouvé** au sec (`not_ashore`).
+4. **Trajet.** Outil en main, entrée dans l’eau, puis **un** `raid_monument`, qui rejuge effet, chemin et temps avant de descendre.
+5. **Retour à terre**, inventaire relu, puis un autre trajet s’il reste des blocs et si le motif le permet : 6 au plus.
+
+`collected` exige chaque bloc prouvé cassé **et** le gain lu en inventaire depuis le premier trajet. Sinon `gain_unproven`.
+
+**Reconnaissance, critères à qualifier.** À 8 blocs de `stand`, au moins 6 blocs lus parmi prismarine, briques de prismarine, prismarine sombre et lanterne aquatique, de deux sortes au moins. Un bloc lu puis vu vide ne compte pas. Une construction de joueur passerait : les permissions `breaking` restent la protection.
+
+### Étapes et durées annoncées
+
+| Étape | Durée maximale | Sans relire l’effet | Contenu |
+| --- | --- | --- | --- |
+| Gardiens | 32 s | 20 s | Tour de 36 regards (12 s), admission, combat de 15 s et 20 coups |
+| Un cassage | 17 s | 11,5 s | Regard et immobilité (4 s), appui (8 s au plus), preuve, ramassage (1,5 s) |
+
+D7 garde le retour et sa marge avant chaque étape, puis relit l’effet, l’air et la santé.
+
+**L’appui est borné par l’étape.** `break_block` ne surveille ni l’air ni la santé. `ScreenControl.press_bound` refuse (`break_too_long`), avant l’appui, un cassage dont le délai admis dépasse 8 s, même si `break_block` l’accepterait seul.
+
+**Fatigue.** Vue ou inconnue, D8 refuse l’appui, ou le relâche si elle apparaît pendant : `mining_fatigue`, `fatigue_unknown`. Le joueur revient, le but s’arrête avec ce motif.
+
+### Combat
+
+Chaque direction doit être lue **sans** gardien avant de casser. Une seule direction illisible : `guardians_unknown`, aucun cassage et retour.
+
+La retraite donnée à D8 (`KnownReturn`) est le retour du plan de D7 plus sa marge de 2 s, jamais plus court que celui que D7 surveille. Elle vaut `None`, donc combat refusé ou arrêté (`no_retreat`), dès que le joueur a quitté sa case ou qu’une case du retour n’est plus connue et libre. Elle passe avant la remontée droite, qui laisserait le joueur loin de son départ ; celle-ci reste essayée si le retour échoue.
+
+**Après un combat, le trajet s’arrête toujours**, victoire comprise : le repli a ramené le joueur à son départ (`retreated`). Le but le met au sec, puis repart pour un trajet entier, effet relu. Il ne repart pas si le combat a fini par un danger : santé basse, effet perdu, retraite perdue.
+
+### Interruptions et doutes
+
+- Arrêt d’urgence, focus perdu : tout est relâché, aucune entrée ne suit, le but finit `uncertain`.
+- Cassage sans preuve : noté `unproven`, jamais renvoyé ; le joueur revient et le but finit `break_unproven`.
+- Annulation : mise au sec par le trajet commun, comme pour les autres buts.
+
+Le champ additif `work` de `swim` donne `sweep`, `fights` et `blocks` (`broken`, `not_broken`, `refused`, `uncertain`, `not_tried`). Le compte rendu du but ajoute `monument`, `trips`, `potions`, `broken`, `unproven`, `left`, `fights`, `trip_end` et `gain`.
+
+### Gardes et tests de D5
+
+**M** = `tests/test_monument.py`, **S** = `tests/test_screen_monument.py`, simulateur `tests/monument_sim.py`. S va du but aux touches ; la lecture des effets, la potion, l’objet tenu et l’inventaire y sont remplacés par leur effet. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Effet suffisant avant l’entrée, potion à terre | `monument_run.py`, `_breathe`, `_prepare` | S `RefusalTests.test_without_enough_water_breathing`, `SuccessTests.test_an_owned_potion_is_drunk_ashore_when_the_effect_is_missing_or_too_short` |
+| Joueur prouvé au sec avant tout menu | `monument_run.py`, `_survey` | S `RefusalTests.test_a_player_who_is_not_proven_ashore_opens_nothing` |
+| Durée demandée jamais inférieure à la règle de D7 | `monument.py`, `plan_raid` | M `TimeTests` |
+| Monument, sol et blocs lus | `monument.py`, `recognize`, `site_refusal` | M `SiteTests` ; S `RefusalTests.test_a_place_that_is_not_read_as_a_monument` |
+| Permissions `fighting` et `breaking` non élargies | `monument_run.py`, `_start` ; `engine.py`, `plan_monument` | S `RefusalTests.test_without_the_permissions_of_the_session`, `GuardianTests.test_a_guardian_that_the_session_does_not_permit_ends_the_trip_without_a_blow`, `EngineTests` |
+| Tour des gardiens complet avant de casser | `screen_monument.py`, `Raid.guard` | S `GuardianTests.test_a_sweep_that_cannot_be_read_allows_no_break` |
+| Retraite jamais plus optimiste que D7 | `screen_monument.py`, `KnownReturn` | S `GuardianTests.test_the_retreat_is_never_more_optimistic_than_the_known_return` |
+| Repli par le retour connu, puis nouveau trajet | `screen_monument.py`, `ReturnFighter`, `Raid._fight` | S `GuardianTests.test_a_guardian_is_beaten_then_another_trip_breaks_the_blocks` |
+| Santé basse : fuite, plus aucun coup | `monument_run.py`, `_judge_end` | S `GuardianTests.test_low_health_flees_by_the_known_return_and_ends_the_goal` |
+| Fatigue vue, inconnue ou apparue | `slow_break.py`, par `Raid.dig` | S `BreakTests.test_a_fatigue_seen_or_unknown_refuses_the_break_and_leads_back`, `test_a_fatigue_that_appears_during_the_press_releases_it` |
+| Appui borné par l’étape | `screen_control.py`, `press_bound` | S `BreakTests.test_a_press_longer_than_the_announced_stay_is_refused` |
+| Effet et santé relus après un cassage | `Raid._gather`, D7 | S `BreakTests.test_an_effect_lost_during_a_break_is_seen_right_after_it`, `test_health_lost_during_a_break_leads_back_before_the_next_one` |
+| Cassage incertain jamais renvoyé | `Raid.dig` ; `monument_run.py`, `_note` | S `BreakTests.test_a_break_without_a_proof_is_never_sent_again` |
+| Gain prouvé en inventaire | `monument_run.py`, `_count` | S `BreakTests.test_broken_blocks_that_are_not_in_the_inventory_are_not_a_success` |
+| Urgence, focus : rien ne suit | D7, D8, par `Raid` | S `InterruptionTests` |
+| Hors catalogue | `goals.py`, `GOAL_KINDS` ; `engine.py` | M `FormatTests.test_the_manager_can_neither_see_nor_ask_for_it` ; S `EngineTests` |
+
+### Limites de D5
+
+- **Le chemin doit déjà être vu.** Chaque case d’eau jusqu’à `stand` doit figurer dans la carte. Or, depuis la surface, F3 ne nomme que le premier fluide touché : aucune capacité actuelle n’apprend une eau profonde. Sans cela, le but s’arrête `no_known_way`.
+- **Un monument est loin des côtes.** L’entrée se fait à pied depuis une berge ; partir d’un bateau n’est pas prévu, car la potion se boit à terre.
+- **Un appui ne surveille pas la santé**, 8 s au plus. Le tour des gardiens réduit ce risque sans l’annuler : F3 ne montre qu’une entité à portée de coup, alors qu’un gardien tire de plus loin.
+- Un grand gardien donne la fatigue : tant qu’il vit, le but ne casse en pratique rien, et ne va pas le chercher ailleurs que devant `stand`.
+- La durée réelle rendue pour l’étape des gardiens comprend le repli ; il est couvert par le retour gardé, pas par l’annonce.
+- L’objet tombé peut être emporté hors de portée : le but finit alors `gain_unproven`, bloc cassé.
+- Une seule place par but. Un effet perdu d’un coup au loin peut noyer le joueur : risque accepté en D9.
+
+**À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `monument.py` et de `monument_run.py`, l’immobilité d’un joueur posé sous l’eau, et le ramassage d’un objet qui flotte.
+=======
 ## D4 : épaves et ruines
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-05). Décisions pures dans `src/minecraftia/wreck.py`, but dans `src/minecraftia/wreck_run.py`, coffre immergé dans `runtime/screen_wreck.py`.
@@ -1984,3 +2086,4 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 - Une annulation pendant une visite de poche ne mène pas le retour. À traiter avant d’offrir le but à la manageuse.
 
 **À qualifier**, aucune valeur mesurée : listes de blocs, `WreckLimits`, `COSTS`, `READS`, les bornes de `wreck_run.py` et `screen_wreck.py`, l’ouverture d’un coffre sous l’eau et la visée après la fermeture d’un menu.
+>>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2

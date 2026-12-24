@@ -429,6 +429,19 @@ class ScreenGoalEnv:
         items += [cell[0] for cell in getattr(self.known_inventory(), "slots", ()) if cell]
         return FILLED[WATER] in items
 
+    # -- monument (docs/eau-et-bateaux.md, D5) ----------------------------------------------------------------
+
+    @property
+    def fighting(self):
+        """Permission de combat de la session (``FightPermissions``), ou ``None`` : aucun coup permis."""
+        return getattr(self.control, "fighting", None)
+
+    def monument_offered(self):
+        """Trajet au monument, effets, potion, nage, objet tenu et cassage : tout est exécuté par la session."""
+        return (self.swim_offered() and all(self.engine.permits(name, internal=True)
+                                            for name in ("raid_monument", "read_effects", "drink_potion"))
+                and "hold_item" in getattr(self.control, "internal", ()) and self._qualified("break_block"))
+
     def bucket_held(self, observation):
         """Objet tenu lu avec ``observation`` (``ScreenControl.held_item``), ou ``None``."""
         return self.control.held_item(observation)
@@ -484,6 +497,8 @@ class ScreenGoalEnv:
             data["bucket"] = result["bucket"]
         if isinstance(result.get("fire"), dict):  # compte rendu de la réaction au feu
             data["fire"] = result["fire"]
+        if isinstance(result.get("potion"), dict):  # effets lus dans l'inventaire et leur durée (D1)
+            data["potion"] = result["potion"]
         return Outcome(result.get("status", "refused"), str(result.get("reason", "")), str(result.get("code", "")),
                        data)
 
