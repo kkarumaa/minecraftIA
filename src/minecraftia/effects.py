@@ -23,6 +23,7 @@ from collections import Counter
 import numpy as np
 
 from .screen_contracts import Rect, frame_ok
+from .screen_f3 import find_toasts
 from .screen_layout import pixels_of
 from .screen_text import TextStyle
 from .state import Uncertain
@@ -30,6 +31,8 @@ from .state import Uncertain
 WATER_BREATHING, NIGHT_VISION, DOLPHINS_GRACE = "water_breathing", "night_vision", "dolphins_grace"
 CONDUIT_POWER, FIRE_RESISTANCE = "conduit_power", "fire_resistance"
 EFFECTS = (WATER_BREATHING, NIGHT_VISION, DOLPHINS_GRACE, CONDUIT_POWER, FIRE_RESISTANCE)
+MINING_FATIGUE = "mining_fatigue"  # effet néfaste (D8) : lu à part par ``read_fatigue``, jamais parmi ``EFFECTS``
+HARMFUL = (MINING_FATIGUE,)
 
 DIVE_MARGIN = 10.0  # s retirées à la durée restante (cahier) ; l'icône clignote sous cette durée
 ICON_MAX_AGE = 0.5  # s : au-delà, l'icône vue ne prouve plus rien (à qualifier avec la cadence des lectures)
@@ -41,6 +44,10 @@ TOLERANCE = 4  # écart maximal par canal (à qualifier)
 # Vue de jeu, px d'interface : cases de 25 depuis le bord droit, première rangée (effets bénéfiques) à y = 1.
 HUD_PITCH, HUD_ROW, HUD_INSET, HUD_SLOTS = 25, 1, 3, 8
 HUD_BAND = HUD_ROW + HUD_INSET + ICON + 2  # hauteur utile de la bande du haut
+# Effets néfastes (D8) : seconde rangée, 26 plus bas. Les deux rangées sont cherchées : une icône vue n'importe où
+# compte. La bande couvre deux bulles (toasts) entières, qui cacheraient les icônes sans laisser de trace.
+HUD_ROWS, HARMFUL_BAND = (HUD_ROW, HUD_ROW + 26), 64
+FIT_TEXELS, FIT_CONTRAST, FIT_ALPHA, FIT_ROWS = 6, 16, 0.08, 4  # icône peut-être là, mêlée au fond (``_maybe``)
 VEIL_COLOR, VEIL_ALPHA = 80, 0x90 / 255  # fond d'une ligne de F3 (0x90505050)
 MIN_VISIBLE = 0.5  # part des texels opaques qu'aucun glyphe de F3 ne cache
 # Inventaire, px d'interface depuis le coin haut-droit du fond : grand panneau de 120 de large.
@@ -60,14 +67,17 @@ def sprite_path(name):
 
 class EffectSprites:
     """Icônes des effets utiles : ``{nom: tableau (18, 18, 4) RVBA}``. Une icône d'une autre taille ou presque
-    transparente est ignorée : l'effet reste alors toujours absent."""
+    transparente est ignorée : l'effet reste alors toujours absent. ``harmful`` : celles de ``HARMFUL``, à part ; sans
+    elles, un effet néfaste est inconnu, jamais absent."""
 
     def __init__(self, sprites=None):
-        self.icons = {}
+        self.icons, self.harmful = {}, {}
         for name, value in (sprites or {}).items():
             array = np.array(value, dtype=np.uint8)
-            if name in EFFECTS and array.shape == (ICON, ICON, 4) and (array[:, :, 3] == 255).sum() >= MIN_OPAQUE:
-                self.icons[name] = array[:, :, :3].astype(np.int16), array[:, :, 3] == 255
+            kept = self.icons if name in EFFECTS else self.harmful if name in HARMFUL else None
+            if (kept is not None and array.shape == (ICON, ICON, 4)
+                    and (array[:, :, 3] == 255).sum() >= MIN_OPAQUE):
+                kept[name] = array[:, :, :3].astype(np.int16), array[:, :, 3] == 255
 
     def __len__(self):
         return len(self.icons)
@@ -77,7 +87,7 @@ def build_effects(read, decode):
     """``EffectSprites`` des ressources du client (``read(chemin)`` rend des octets ou ``None``, ``decode`` une
     ``PixelSheet``). Une icône absente ou illisible est ignorée."""
     found = {}
-    for name in EFFECTS:
+    for name in EFFECTS + HARMFUL:
         try:
             raw = read(sprite_path(name))
             if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_TEXTURE_BYTES:
@@ -90,9 +100,9 @@ def build_effects(read, decode):
     return EffectSprites(found)
 
 
-def _icon_at(pixels, x, y, scale, sprites, ink=None):
-    """Nom de l'unique icône reconnue au point ``(x, y)`` (px client), ou ``None``. ``ink`` : couleur du texte de F3 ;
-    donnée, un texel peut être vu sous le fond de F3 ou caché par un glyphe."""
+def _icon_at(pixels, x, y, scale, icons, ink=None):
+    """Nom de l'unique icône de ``icons`` reconnue au point ``(x, y)`` (px client), ou ``None``. ``ink`` : couleur du
+    texte de F3 ; donnée, un texel peut être vu sous le fond de F3 ou caché par un glyphe."""
     size = ICON * scale
     if x < 0 or y < 0 or y + size > pixels.shape[0] or x + size > pixels.shape[1]:
         return None
@@ -100,7 +110,7 @@ def _icon_at(pixels, x, y, scale, sprites, ink=None):
     seen = block[:, 0, :, 0, :]
     uniform = (block == seen[:, None, :, None, :]).all(axis=(1, 3, 4))
     names = []
-    for name, (rgb, opaque) in sprites.icons.items():
+    for name, (rgb, opaque) in icons.items():
         shown = (np.abs(seen - rgb) <= TOLERANCE).all(axis=-1)
         if ink is None:
             matched = (uniform & shown)[opaque].all()
@@ -122,8 +132,53 @@ def read_icons(frame, scale, sprites, ink):
         return frozenset()
     pixels, width = pixels_of(frame), -(-frame.width // scale)
     seen = Counter(_icon_at(pixels, (width - HUD_PITCH * slot + HUD_INSET) * scale, (HUD_ROW + HUD_INSET) * scale,
-                            scale, sprites, ink) for slot in range(1, HUD_SLOTS + 1))
+                            scale, sprites.icons, ink) for slot in range(1, HUD_SLOTS + 1))
     return frozenset(name for name, count in seen.items() if name is not None and count == 1)
+
+
+def read_fatigue(frame, scale, sprites, ink):
+    """Fatigue de minage en vue de jeu : ``True`` si son icône est reconnue une seule fois, ``False`` si aucune place
+    ne peut la porter, ``None`` sinon. ``frame`` : bande du haut de la fenêtre, haute d'au moins ``HARMFUL_BAND``.
+    Icône à demi cachée, altérée ou qui clignote, bulle par-dessus : **inconnue**, jamais absente."""
+    icon = sprites.harmful.get(MINING_FATIGUE)
+    if (icon is None or not frame_ok(frame) or type(scale) is not int or scale < 1
+            or frame.height < HARMFUL_BAND * scale):
+        return None
+    pixels, width = pixels_of(frame), -(-frame.width // scale)
+    places = [((width - HUD_PITCH * slot + HUD_INSET) * scale, (row + HUD_INSET) * scale)
+              for row in HUD_ROWS for slot in range(1, HUD_SLOTS + 1) if width - HUD_PITCH * slot + HUD_INSET >= 0]
+    found = sum(_icon_at(pixels, x, y, scale, {MINING_FATIGUE: icon}, ink) is not None for x, y in places)
+    if found == 1:
+        return True
+    if found or find_toasts(frame, scale) or any(_maybe(pixels, x, y, scale, *icon, ink) for x, y in places):
+        return None
+    return False
+
+
+def _maybe(pixels, x, y, scale, rgb, opaque, ink):
+    """L'icône est-elle **peut-être** à cette place ? Oui si trop peu de texels se voient pour le nier, si la moitié
+    des texels vus sont les siens, ou si la moitié des rangées sont un mélange d'elle et d'un fond uni : une icône qui
+    clignote, ou vue sous le voile de F3, reste une fonction affine de ses couleurs."""
+    size = ICON * scale
+    seen = pixels[y:y + size:scale, x:x + size:scale].astype(np.int16)
+    visible = opaque & ~(seen == np.array(ink, dtype=np.int16)).all(axis=-1)
+    veiled = rgb * (1 - VEIL_ALPHA) + VEIL_COLOR * VEIL_ALPHA
+    same = (np.abs(seen - rgb) <= TOLERANCE).all(axis=-1) | (np.abs(seen - veiled) <= TOLERANCE).all(axis=-1)
+    if 2 * same[visible].sum() >= visible.sum():
+        return True
+    judged = fitting = 0
+    for row in range(ICON):
+        known = visible[row]
+        if known.sum() < FIT_TEXELS:
+            continue
+        drawn, shown = rgb[row][known].astype(float), seen[row][known].astype(float)
+        drawn, shown = drawn - drawn.mean(axis=0), shown - shown.mean(axis=0)
+        if np.abs(drawn).max() < FIT_CONTRAST:
+            continue  # rangée unie : elle ressemblerait à n'importe quel fond uni
+        judged += 1
+        alpha = (drawn * shown).sum() / (drawn * drawn).sum()
+        fitting += bool(alpha >= FIT_ALPHA and np.abs(shown - alpha * drawn).max() <= TOLERANCE)
+    return judged < FIT_ROWS or 2 * fitting >= judged
 
 
 def parse_duration(text):
@@ -146,7 +201,7 @@ def read_panel(frame, gui, scale, sprites, reader, *, captured_at):
     dx, dy, width = PANEL_TEXT
     for row in range(PANEL_SPAN):
         top = gui.y + row * scale
-        name = _icon_at(pixels, left + PANEL_ICON[0] * scale, top + PANEL_ICON[1] * scale, scale, sprites)
+        name = _icon_at(pixels, left + PANEL_ICON[0] * scale, top + PANEL_ICON[1] * scale, scale, sprites.icons)
         if name is None:
             continue
         if name in found:
@@ -198,5 +253,6 @@ class EffectBook:
 
 
 __all__ = ["CONDUIT_POWER", "DIVE_MARGIN", "DOLPHINS_GRACE", "DURATION_MAX_AGE", "DURATION_STYLE", "EFFECTS",
-           "FIRE_RESISTANCE", "HUD_BAND", "ICON_MAX_AGE", "NIGHT_VISION", "WATER_BREATHING", "EffectBook",
-           "EffectSprites", "build_effects", "parse_duration", "read_icons", "read_panel", "sprite_path"]
+           "FIRE_RESISTANCE", "HARMFUL", "HARMFUL_BAND", "HUD_BAND", "ICON_MAX_AGE", "MINING_FATIGUE", "NIGHT_VISION",
+           "WATER_BREATHING", "EffectBook", "EffectSprites", "build_effects", "parse_duration", "read_fatigue",
+           "read_icons", "read_panel", "sprite_path"]

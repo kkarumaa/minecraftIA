@@ -1692,3 +1692,81 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 
 **À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof` et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.
+
+## D8 : combat tête sous l’eau, fatigue de minage
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-03, SUB-06). Deux briques internes ; aucun but ne les appelle encore.
+
+### Combat immergé
+
+`fight_entity {…, immersed: true}` : le joueur reste tête sous l’eau. Sans `immersed`, le combat de D2 est inchangé. Mêmes créatures, même permission `fighting`, mêmes bornes de coups et de durée. Décisions dans `src/minecraftia/immersed_combat.py`, exécution dans `runtime/screen_immersed.py` (`ImmersedFighter`, sous-classe du combattant de D2).
+
+**Ce que l’appelant fournit**, pour un seul combat, par `ScreenControl.offer_immersed(out_at, retreat)` :
+
+- `out_at` : heure (horloge des entrées) de sa dernière preuve de tête à l’air. Sans elle, ni respiration aquatique prouvée, ni tête lue sortie au départ : refus `air_unknown` ;
+- `retreat` : objet facultatif. `seconds(position, heure)` rend la durée au pire jusqu’à l’air prouvé, ou `None` si la retraite n’est plus garantie. `run(nageur)` l’exécute et rend `head_out` ou un motif. D7 pourra le fournir.
+
+**Repli garanti à chaque lecture.** La remontée d’abord, si toutes les colonnes que le corps toucherait sont de l’eau vue et découverte, avec 0,25 bloc de marge et la dérive mesurée ; sa durée est celle d’A3 (`dive.return_time`). Sinon la retraite de l’appelant. Sans aucune des deux : `no_retreat`, avant toute entrée ou en combat. La réserve ajoute l’écart prévu entre deux lectures, ou le plus long constaté s’il est pire.
+
+**Air.** Limite d’A3 (`water.max_dive_seconds`) depuis la dernière preuve de tête sortie, ou respiration aquatique prouvée moins 10 s. Un effet qui comptait et ne se lit plus arrête le combat (`breathing_lost`), même si l’air ordinaire suffisait encore.
+
+**Arrêts**, à la première lecture en cause : `low_air`, `air_unknown`, `dive_timeout`, `breathing_lost`, `no_retreat`, `low_health`, `health_unknown`, `hurt_unseen`, `out_of_zone`, `unreadable`, `stale`, et les fins de D2. **Toute** fin ordinaire, victoire comprise, est suivie du repli. Si l’issue garantie échoue, l’autre est essayée.
+
+**Aucune lecture longue après la première entrée.** L’entité visée se lit sur une bande de la colonne de droite de F3 (`src/minecraftia/entity_band.py`), repérée sur une trame entière avant toute entrée. « Aucune entité » exige une ligne fixe relue à sa place, aucune ligne illisible, une dernière rangée vide et aucune bulle : sinon inconnu, donc `lost_target` et jamais `gone`. La barre rapide n’est pas relue : **l’objet déjà tenu sert d’arme**, à choisir avant l’immersion.
+
+**Coup.** Une lecture montre la cible, une seconde est jugée sans motif d’arrêt, puis un appui court. Aucune touche n’est tenue entre deux coups : le joueur peut couler, et le temps du repli est recalculé.
+
+**Interruption.** Arrêt d’urgence et focus perdu : tout est relâché, rien ne suit. Erreur imprévue : repli, issue incertaine.
+
+### Fatigue de minage
+
+**Icône** (`effects.read_fatigue`), cherchée sur les deux rangées de la vue de jeu ; les effets néfastes seraient sur la seconde (de mémoire). `True` si elle est reconnue une fois ; `False` seulement si aucune place ne peut la porter ; `None` si elle est cachée, altérée, en double, clignotante, sous une bulle, ou si les ressources ne la donnent pas.
+
+**Durée prévue** (`src/minecraftia/slow_break.py`), recalculée avant l’appui de `break_block` et à chaque relecture de l’icône. La borne de l’appui est fixée avant lui et ne change plus.
+
+| Condition | Durée prévue | Borne |
+| --- | --- | --- |
+| Ordinaire | inchangée | inchangée |
+| Tête dans une eau vue | mesurée sous l’eau dans la session ; sinon durée apprise à terre × 5, × 25 sans appui au sol ; sinon délai prudent | celle des durées mesurées sous l’eau, sinon le délai prudent (6 s) |
+| Fatigue vue | la précédente × 370 | inchangée |
+
+Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appui, ou relâchement avec ce motif (`released`, issue `not_broken`). L’icône ne donne pas le niveau : le pire est supposé, si bien qu’une fatigue vue refuse presque tout cassage.
+
+**Fatigue inconnue, deux règles.** Tête sous l’eau : refus ou arrêt (`fatigue_unknown`), car l’air y est compté et les grands gardiens y vivent. Ailleurs : l’appui garde sa borne ordinaire et le compte rendu dit `fatigue: null`. Refuser aussi à terre retirerait tout cassage aux clients dont les icônes ne se lisent pas, pour n’éviter qu’un appui déjà borné.
+
+**Apprentissage.** Une durée ou un échec obtenus sous fatigue ne sont pas retenus. Une durée mesurée sous l’eau reste à part, pour la session. Le champ `break` gagne `fatigue` et `immersed`.
+
+### Gardes et tests de D8
+
+**I** = `tests/test_screen_immersed.py`, **B** = `tests/test_slow_break.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Permission `fighting`, joueur dans une eau vue | `screen_water_combat.py`, `run_water_fight` ; `engine.py`, `plan_observed` | I `RefusalTests` |
+| Preuve d’air exigée, ni vieille ni future | `screen_immersed.py`, `_enter` | I `RefusalTests.test_no_proof_of_air_no_fight` |
+| Repli prouvé, marge et dérive | `immersed_combat.py`, `surface_way`, `caller_way` | I `WayTests`, `RefusalTests`, `RetreatTests` |
+| Temps du repli gardé, étapes lentes comprises | `immersed_combat.py`, `ImmersedWatch` | I `StopTests.test_the_head_is_out_before_the_air_limit`, `WayTests.test_the_reserve_follows_the_slowest_step` |
+| Air, santé, zone, lecture perdue | `immersed_combat.py`, `ImmersedWatch` | I `StopTests`, `RefusalTests` |
+| Effet perdu, dix dernières secondes | `immersed_combat.py`, `_air` | I `BreathingTests` |
+| Aucun coup après un motif d’arrêt | `screen_immersed.py`, `_cycle` | I `StopTests.test_a_reason_that_appears_while_the_target_is_read_forbids_the_blow` |
+| Coups et durée bornés | `combat.py`, `FightMachine` | I `StopTests.test_blows_and_time_are_bounded` |
+| Air annoncé par l’appelant jamais cru | `screen_immersed.py`, `_breathes` | I `RetreatTests.test_a_retreat_that_claims_the_air_is_not_believed` |
+| Aucune lecture complète ni nouvel étalonnage | `screen_immersed.py`, `BandPort`, `BandTracker` | I `ImmersedCase.begin`, `EntityBandTests` |
+| Absence d’entité prouvée ou inconnue | `entity_band.py`, `read_entity` | I `EntityBandTests` |
+| Urgence, focus : rien ne suit ; erreur : repli | `screen_immersed.py`, `_cut_off` | I `InterruptionTests` |
+| Icône douteuse : inconnue | `effects.py`, `read_fatigue` | B `IconTests` |
+| Durée recalculée, refus et arrêt | `slow_break.py` ; `screen_control.py`, `_slowed` | B `DurationTests`, `BreakTests` |
+| Borne jamais prolongée | `screen_control.py`, `_break` | B `BreakTests` |
+
+### Limites de D8
+
+- `break_block` ne surveille ni l’air ni la santé : tête sous l’eau, l’appelant doit garder le temps de l’appui (6 s sans mesure, 20 s au plus) et du retour.
+- Un premier cassage sous l’eau d’un bloc jamais mesuré est tenté dans le délai prudent. Un outil adapté à l’eau peut être refusé à tort, sa durée étant surestimée.
+- `pillar_down`, `leave_ice` et `swim_under_ice` ne lisent pas la fatigue ; leurs appuis gardent leurs propres bornes.
+- La santé illisible, par exemple pendant le clignotement des cœurs après un coup, arrête le combat aussitôt. Une bulle sur les icônes rend la fatigue inconnue pendant quelques secondes.
+- Une icône presque éteinte, dans les toutes dernières secondes de l’effet, ou qui clignote sous une ligne de F3 couvrant une partie de ses colonnes, peut être lue absente.
+- Une surface vue est crue sur la position, comme en A3 : une poche d’air noyée depuis son observation ne se verrait pas.
+- Un recul peut pousser le joueur sous un plafond entre deux lectures : le combat s’arrête, mais la remontée n’est alors plus garantie.
+- Après le repli, les touches sont relâchées : l’appelant enchaîne `stay_afloat` ou `leave_water`.
+
+**À qualifier**, aucune valeur mesurée : `ImmersedLimits`, les facteurs de ralentissement (× 5, × 25, × 370), la place et le clignotement de l’icône, `FATIGUE_EVERY`, la durée réelle de la bande de l’entité visée et la portée de « Targeted Entity » sous l’eau.

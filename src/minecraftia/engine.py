@@ -205,7 +205,9 @@ INTERNAL_RULES = {
         "entity": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
         "max_hits": {**integer(1, 20), "optional": True},
         "max_seconds": {**integer(1, 30), "optional": True},
-        "weapon": {"type": "boolean", "optional": True}}),
+        "weapon": {"type": "boolean", "optional": True},
+        # D8 : rester tête sous l'eau, l'objet tenu étant gardé ; sans lui, le combat dans l'eau remonte d'abord (D2).
+        "immersed": {"type": "boolean", "optional": True}}),
 }
 # Capacités internes de la vue de jeu : offertes par le backend seul (``internal_capabilities``), sans station.
 GAME_VIEW_INTERNAL = ("walk_segment", "step_segment", "select_hotbar", "hold_item", "scan_area", "inspect_block", "eat",
@@ -234,7 +236,8 @@ RECOIL_RECONCILE = RECOIL_ACTIONS | frozenset({"break_block", "place_block", "se
 FIGHT_DEFAULTS = (8, 15)  # max_hits, max_seconds (combat.MAX_HITS, combat.MAX_SECONDS)
 # Combat dans l'eau (docs/eau-et-bateaux.md, D2) : ``kind`` d'un ``fight_entity`` dont le backend dit, sur la lecture de
 # départ (``fights_in_water``), que le joueur est dans une eau vue. Mêmes tolérances de mouvement que la nage.
-WATER_FIGHT = {False: "water", True: "water_keep_weapon"}  # clé : garder l'objet tenu
+WATER_FIGHT = {False: "water", True: "water_keep_weapon",  # clé : garder l'objet tenu
+               "immersed": "immersed"}  # D8 : combat tête sous l'eau, demandé par ``immersed``
 WALK_SEGMENT_MAX = 12.0  # blocs : borne de longueur d'un tronçon (la borne de durée du backend s'y ajoute)
 WALK_SEGMENT_MIN = 0.4
 WALK_ZONE_MARGIN = 0.5
@@ -347,7 +350,9 @@ INTERNAL_EVIDENCE = {
                      "view_lost ou uncertain ; coups, coups non tirés faute de cible, arme, santé avant et après. "
                      "Recul toléré (au plus RECOIL_MAX blocs) ; rien en attente, aucune relance automatique. Joueur dans "
                      "une eau vue : créatures hostiles seulement, respiration d'abord, fuite vers la surface ou une "
-                     "berge connue si l'air ou la santé baisse (in_water, head_out, escape)."),
+                     "berge connue si l'air ou la santé baisse (in_water, head_out, escape). Avec immersed : le joueur "
+                     "reste tête sous l'eau dans sa limite d'air, un repli étant garanti à chaque lecture, puis se "
+                     "replie toujours."),
 }
 # Feu et lave (docs/eau-et-bateaux.md, B2) : interne, prioritaire sur toute autre action (``fire_first``). Seule issue
 # réussie : ``extinguished`` ; toute autre issue connue est rendue ``failed`` avec le champ ``fire``. ``FIRE_SPAN`` :
@@ -1187,10 +1192,13 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     if name == "fight_entity":
         if reading.screen != "jeu":
             raise Uncertain("not_game_view : combattre exige la vue de jeu prouvée (aucun menu).")
+        immersed = args.get("immersed") is True
+        if immersed and not water_fight:
+            raise Uncertain("not_in_water : le combat immergé exige un joueur lu dans une eau vue.")
         # ``quantity`` : coups au plus ; ``seconds`` : durée maximale ; ``kind`` ``keep_weapon`` : objet tenu gardé.
         return Action(name, item=args["entity"], quantity=args.get("max_hits", FIGHT_DEFAULTS[0]),
                       seconds=float(args.get("max_seconds", FIGHT_DEFAULTS[1])),
-                      kind=WATER_FIGHT[args.get("weapon") is False] if water_fight
+                      kind=WATER_FIGHT["immersed" if immersed else args.get("weapon") is False] if water_fight
                       else "keep_weapon" if args.get("weapon") is False else None)
     if name == "hold_item":
         if reading.screen != "jeu":

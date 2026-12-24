@@ -249,10 +249,13 @@ class ScreenWaterFighter(ScreenSwimmer):
         counts = [round(max(-limits.max_turn, min(limits.max_turn, gap)) / gain())
                   for gap, gain in zip(gaps, (self.gain, self.pitch_gain), strict=True)]
         if any(counts):
-            self.inputs.move_held(plan_smooth_look(*counts, profile=self.profile, limits=self.look_limits),
-                                  until=self.clock() + 1.0)
+            self._turn_view(plan_smooth_look(*counts, profile=self.profile, limits=self.look_limits))
         search["turned"] = self.floor = self.clock()
         return False
+
+    def _turn_view(self, plan):
+        """Émet un mouvement du regard, pendant le maintien du saut."""
+        self.inputs.move_held(plan, until=self.clock() + 1.0)
 
     def _full(self):
         try:
@@ -338,9 +341,10 @@ def refuse_unseen_water(control, before):
                                             "l'eau (scan_area) avant tout combat.")
 
 
-def run_water_fight(control, action, before):
+def run_water_fight(control, action, before, *, port_type=FightPort, fighter_type=ScreenWaterFighter):
     """Exécute ``fight_entity`` dans l'eau : mêmes refus sans entrée qu'à terre, plus ``not_hostile``. Le compte rendu
-    est ``control.last_fight``, même après une interruption."""
+    est ``control.last_fight``, même après une interruption. ``port_type`` et ``fighter_type`` : combat immergé (D8,
+    ``runtime.screen_immersed``), mené par ce même circuit."""
     control.last_fight = None
     control._internal_request(action)
     try:
@@ -364,10 +368,10 @@ def run_water_fight(control, action, before):
     if resolve_binding(control.observer.profile, "key.jump") == resolve_binding(control.observer.profile, "key.attack"):
         raise InputRefused("attack_is_jump", "attack_is_jump : une même touche remonte et frappe.")
     survival = control.__dict__.get("survival_limits")
-    port, fighters = FightPort(control, keep_weapon=action.kind == "water_keep_weapon"), []
+    port, fighters = port_type(control, keep_weapon=action.kind == "water_keep_weapon"), []
 
     def make(*args, **options):
-        fighters.append(ScreenWaterFighter(
+        fighters.append(fighter_type(
             *args, port=port, entity=action.item, bounds=bounds,
             survival=survival if isinstance(survival, SurvivalLimits) else DEFAULT_SURVIVAL, **options))
         return fighters[0]

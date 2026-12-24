@@ -51,6 +51,7 @@ from runtime.screen_boat_rider import RIDER_CAPABILITIES, run_rider
 from runtime.screen_bucket import BUCKET_CAPABILITIES, bucket_proven, run_bucket
 from runtime.screen_cave import CAVE_CAPABILITIES, run_cave
 from runtime.screen_dive import run_dive
+from runtime.screen_effects import look_fatigue
 from runtime.screen_fire import (
     FIRE_CAPABILITIES,
     fire_alert,
@@ -61,6 +62,7 @@ from runtime.screen_fire import (
     watch_fire,
 )
 from runtime.screen_fishing import FISH_CAPABILITIES, fish_offered, fish_proven, fish_request, run_fish
+from runtime.screen_immersed import run_immersed_fight
 from runtime.screen_inspect import check_inspect, inspect_block
 from runtime.screen_observer import build_screen_observer
 from runtime.screen_pillar import pillar_down, pillar_proven, pillar_up
@@ -121,6 +123,7 @@ from minecraftia.engine import (
 from minecraftia.explore import scan_plan
 from minecraftia.footing import ice_under, landing_refusal, slide_refusal
 from minecraftia.hotbar import HOTBAR_MENU_OFFSET, HoldIntent, HoldPlan, hotbar_cells, hotbar_summary, plan_hold
+from minecraftia.immersed_combat import ImmersedOffer
 from minecraftia.interactions import sleep_blocker
 from minecraftia.lava import FireMemory
 from minecraftia.lava_bridge import edge_refusal
@@ -208,6 +211,7 @@ from minecraftia.screen_target import (
 from minecraftia.screen_text import TemplateGlyphReader
 from minecraftia.screen_track import track_layout
 from minecraftia.screen_walk import DEFAULT_CALIBRATION, SNEAKING, check_rise, choose_mode, heading
+from minecraftia.slow_break import MESSAGES, Slowness, expected_seconds, slow_refusal
 from minecraftia.stack_sizes import StackKnowledge
 from minecraftia.state import FocusLost, IdentityConfig, Uncertain
 from minecraftia.survival import (
@@ -226,7 +230,7 @@ from minecraftia.survival import (
     prove_eat,
     vitals_of,
 )
-from minecraftia.swim import DEFAULT_SWIM_LIMITS
+from minecraftia.swim import DEFAULT_SWIM_LIMITS, head_out, surface_level
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
 from minecraftia.travel import walker_view
 from minecraftia.water_config import DEFAULT_WATER
@@ -248,6 +252,7 @@ COMPOSED_AGE = 2.5  # s : âge maximal de la vraie lecture complète sous une le
 LONG_BREAK = 0.45  # s : appui assez long pour une lecture complète pendant l'appui et une preuve avant relâchement
 TURN_PROOF = 0.08  # s de lectures réduites après l'appui avant de tourner vers le bloc suivant (solo, à qualifier)
 HELD_TURN = 0.2  # s après le cassage vu : fin au plus tard d'un regard « Attaquer » tenu (attente du jeu : 0,25 s)
+FATIGUE_EVERY = 0.25  # s entre deux relectures de l'icône de fatigue pendant un appui, hors de l'eau (à qualifier)
 HELD_TURN_COST = (1.2, 0.005)  # durée réelle d'un mouvement : facteur de sa durée déclarée, puis s en plus (mesurés)
 NOT_BEFORE_MARGIN = 0.02  # s au-delà de l'instant de preuve (time.monotonic : pas de 15,6 ms sous Windows)
 MAINTENANCE_ACTIONS = ("pause_exit", "f3_open", "park")  # ordre de décision : pause, puis F3, puis stationnement
@@ -1313,6 +1318,10 @@ class ScreenControl:
         self.last_fish = None  # compte rendu du dernier lancer (C3)
         # Effets (D1) : durées et icônes prouvées, sprites du client (lus au premier besoin), dernière potion.
         self.effects, self.effect_icons, self.last_potion = EffectBook(), None, None
+        # Combat immergé (D8) : ce que l'appelant offre pour le prochain ; ``sight_reader`` : lecteur de test.
+        self.immersed_offer, self.sight_reader = ImmersedOffer(), None
+        # Cassage ralenti (D8) : durées mesurées sous l'eau, pour la session seulement ; état du dernier cassage.
+        self.wet_breaks, self._slow = BreakTimes(self.break_times.limits), Slowness()
 
     # -- cycle de vie ------------------------------------------------------------------------------------
 
@@ -1404,6 +1413,11 @@ class ScreenControl:
     def fights_in_water(self, state):
         """Un ``fight_entity`` demandé sur ``state`` se mène-t-il dans l'eau (D2) ? Lu par ``Engine`` au plan."""
         return fights_in_water(self, state.reading)
+
+    def offer_immersed(self, out_at=None, retreat=None):
+        """Avant un ``fight_entity`` avec ``immersed`` (D8) : dernière preuve d'air et retraite de l'appelant, pour ce
+        combat seulement (``immersed_combat.ImmersedOffer``)."""
+        self.immersed_offer = ImmersedOffer(out_at, retreat)
 
     def swim_report(self):
         """Champ additif ``swim`` : compte rendu de la dernière demande de nage, ``in_water`` compris."""
@@ -1654,7 +1668,8 @@ class ScreenControl:
             return
         if getattr(action, "label", None) == "fight_entity":
             if action.kind in WATER_FIGHT.values():  # joueur dans une eau vue (D2)
-                run_water_fight(self, action, before)
+                run = run_immersed_fight if action.kind == WATER_FIGHT["immersed"] else run_water_fight  # D8 ou D2
+                run(self, action, before)
                 return
             refuse_unseen_water(self, before)
             self._fight(action, before)
@@ -2341,8 +2356,10 @@ class ScreenControl:
         self.break_times.attach(store)
 
     def break_report(self):
-        """Résultat détaillé du dernier appui (champ additif ``break`` de la réponse), ou ``None``."""
-        return None if self.last_break is None else self.last_break.to_dict()
+        """Résultat détaillé du dernier appui (champ additif ``break`` de la réponse), ou ``None``. ``fatigue`` :
+        ``None`` si l'icône n'a pas pu être lue, jamais « absente » ; ``immersed`` : tête dans une eau vue (D8)."""
+        return None if self.last_break is None else {**self.last_break.to_dict(), "fatigue": self._slow.fatigue,
+                                                     "immersed": self._slow.immersed}
 
     def _break_request(self, action):
         """Refus avant toute entrée de ``break_block`` qui ne demande aucune lecture : capacité non qualifiée, effet ou
@@ -2428,6 +2445,12 @@ class ScreenControl:
             version = self._client_version() or "unknown"
             self._drop_learned = False  # posé par ``_drop`` : la conclusion vient de l'appris, pas des données du jeu
             drop = self._drop(block, held, version) if held_known else None
+            try:
+                fatigue = look_fatigue(self)  # ici : les icônes du client se chargent aussi au premier appel
+            except (Stopped, FocusLost) as error:  # rien n'est pressé : un refus, jamais un effet en attente
+                kind, code = ((InputStopped, "stopped") if isinstance(error, Stopped)
+                              else (InputAborted, "focus_lost"))
+                raise kind(code, str(error), emitted=False, completed=0, ended_at=self.inputs.clock()) from error
             if attempt == 0 and (self.inputs.clock() - observation.captured_at
                                  > self.break_limits.max_observation_age):
                 continue
@@ -2446,13 +2469,49 @@ class ScreenControl:
         if math.dist(start.position.value, value(f3.position)) > self.break_limits.position_tolerance:
             raise InputRefused("moved", "Le joueur a bougé entre les deux lectures : nouvelle observation requise.")
         held_id = held if held_known else "unknown"
-        budget = self.break_times.hold_budget(version, block, held_id)
-        key = break_key(version, block, held_id)
-        if self.break_times.known_unbreakable(key, budget):
+        key, self._slow = break_key(version, block, held_id), self._slowness(start.position.value, before, fatigue)
+        times = self._slow_times()
+        budget = times.hold_budget(version, block, held_id)
+        code = self._slow_refusal(key, budget)
+        if code is not None:
+            raise InputRefused(code, f"{code} : {MESSAGES[code]}")
+        if times.known_unbreakable(key, budget):
             raise InputRefused("no_progress_known", "no_progress_known : un appui aussi long n'a rien cassé sur ce "
                                "bloc avec cet objet ; aucune relance à l'identique.")
-        source = self.break_times.estimate(version, block, held_id)[1]
+        source = times.estimate(version, block, held_id)[1]
         return start, budget, key, drop, source, held_known, held_name(held_known, held)
+
+    # Cassage ralenti (docs/eau-et-bateaux.md, D8) : décisions dans ``minecraftia.slow_break``. La borne de l'appui est
+    # fixée avant lui et ne change plus.
+
+    def _slowness(self, position, before, fatigue):
+        """Fatigue lue et immersion : yeux dans une eau **vue**. Une eau non vue n'est pas supposée."""
+        x, y, z = position
+        wet = (self.fluids.state((math.floor(x), math.floor(y + STANDING_EYE), math.floor(z))) == WATER
+               and self.fluids.dimension in (None, before.reading.dimension))
+        if wet:
+            level = surface_level(self.terrain, self.fluids, position)
+            wet = level is None or not head_out(position, level)
+        return Slowness(fatigue, wet, abs(y - round(y)) <= POSITION_ERROR)
+
+    def _slow_times(self):
+        """Durées apprises dans les conditions du cassage : une mesure faite sous l'eau fausserait celles à terre."""
+        return self.wet_breaks if self._slow.immersed else self.break_times
+
+    def _slow_refusal(self, key, budget):
+        expected = expected_seconds(self.break_times.learned(key), self.wet_breaks.learned(key),
+                                    self._slow_times().limits.default_seconds, self._slow)
+        return slow_refusal(self._slow, expected, budget)
+
+    def _slowed(self, state, now, key, budget):
+        """Pendant l'appui : icône relue, durée rejugée si la fatigue apparaît ou devient inconnue. Rend le motif de
+        l'arrêt, ou ``None``. Sous l'eau, à chaque lecture ; ailleurs, toutes les ``FATIGUE_EVERY`` s."""
+        if not self._slow.immersed and now - state["looked"] < FATIGUE_EVERY:
+            return None
+        state["looked"] = now
+        self._slow = replace(self._slow, fatigue=look_fatigue(self))
+        state["tired"] = state["tired"] or self._slow.fatigue is True
+        return self._slow_refusal(key, budget)
 
     def _break(self, action, before):
         """``break_block`` : appui maintenu de la touche « Attaquer » effective par ``hold_during`` (garde de la
@@ -2466,12 +2525,13 @@ class ScreenControl:
         self._break_reference(action, before)
         start, budget, key, expected, source, held_known, held = self._break_preconditions(action, before)
         target, block, limits, clock = tuple(action.target), action.item, self.break_limits, self.inputs.clock
-        state = {"monitor": None, "read": False, "gone": None, "proof": None, "turn": None}
+        state = {"monitor": None, "read": False, "gone": None, "proof": None, "turn": None, "looked": clock(),
+                 "tired": self._slow.fatigue is True}
         # Temps appris assez long : une lecture complète pendant l'appui (elle ne retarde rien) tient à jour la barre et
-        # la santé, et la preuve commence avant le relâchement.
+        # la santé, et la preuve commence avant le relâchement. Jamais tête sous l'eau (D8).
         learned_time = self.break_times.learned(key)
         quick = self._quick_tracker() is not None
-        long = quick and learned_time is not None and learned_time >= LONG_BREAK
+        long = quick and learned_time is not None and learned_time >= LONG_BREAK and not self._slow.immersed
         if not action.collect:
             self.last_inventory = None  # un objet peut être ramassé pendant l'appui : aucune référence n'y survit
 
@@ -2492,6 +2552,9 @@ class ScreenControl:
                     return None
                 return {code}
             if monitor.step(reading, now) is None:
+                monitor.reason = self._slowed(state, now, key, budget)
+                if monitor.reason is not None:
+                    return None
                 if long and not state["read"] and monitor.first_seen is not None:
                     state["read"] = True
                     self._read_for_maintenance()
@@ -2562,10 +2625,11 @@ class ScreenControl:
             self.break_contexts[target] = {"key": key, "block": block}
             while len(self.break_contexts) > 16:
                 del self.break_contexts[next(iter(self.break_contexts))]
-        if result.status == "broken" and result.measured_seconds is not None and not changed:
-            self.break_times.record(key, result.measured_seconds)
-        elif result.status == "not_broken" and released == "timeout":
-            self.break_times.record_no_progress(key, budget)
+        # Fatigue vue pendant l'appui (D8) : ni ce temps, ni cet échec ne sont ceux du bloc et de l'outil.
+        if result.status == "broken" and result.measured_seconds is not None and not changed and not state["tired"]:
+            self._slow_times().record(key, result.measured_seconds)
+        elif result.status == "not_broken" and released == "timeout" and not state["tired"]:
+            self._slow_times().record_no_progress(key, budget)
         self._journal("verification", "break_block", result.reason, f"{result.status} ({released}), "
                       f"{result.readings} lectures, source du temps {source}.")
 

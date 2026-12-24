@@ -8,7 +8,15 @@ la plongée ordinaire est inchangée.
 
 from runtime.client_files import decode_png, open_resource_stack
 
-from minecraftia.effects import HUD_BAND, WATER_BREATHING, EffectSprites, build_effects, read_icons
+from minecraftia.effects import (
+    HARMFUL_BAND,
+    HUD_BAND,
+    WATER_BREATHING,
+    EffectSprites,
+    build_effects,
+    read_fatigue,
+    read_icons,
+)
 from minecraftia.engine import Stopped
 from minecraftia.state import FocusLost, Uncertain
 
@@ -44,6 +52,23 @@ def look_icons(control):
         raise Uncertain("Icônes d'effets non lisibles dans cette session.")
     captured = grab(0, HUD_BAND * scale.value)
     return read_icons(captured.frame, scale.value, sprites, observer.config.f3_style.color), captured.captured_at
+
+
+def look_fatigue(control):
+    """Fatigue de minage d'après son icône (D8) : ``True`` (vue), ``False`` (absence lue) ou ``None`` (inconnue :
+    icône douteuse ou couverte, bande ou ressources illisibles). Arrêt d'urgence et focus perdu remontent."""
+    observer, sprites = control.observer, effect_sprites(control)
+    grab = getattr(getattr(observer, "source", None), "grab_band", None)
+    if not sprites.harmful or grab is None or not observer.profile.gui_scale.ok:
+        return None
+    scale = observer.profile.gui_scale.value
+    try:
+        captured = grab(0, HARMFUL_BAND * scale)
+    except (Stopped, FocusLost):
+        raise
+    except Uncertain:
+        return None
+    return read_fatigue(captured.frame, scale, sprites, observer.config.f3_style.color)
 
 
 class Breath:
@@ -93,4 +118,4 @@ def breath_of(control, session):
     return Breath(control.effects, lambda: look_icons(control))
 
 
-__all__ = ["Breath", "breath_of", "effect_sprites", "load_effects", "look_icons"]
+__all__ = ["Breath", "breath_of", "effect_sprites", "load_effects", "look_fatigue", "look_icons"]

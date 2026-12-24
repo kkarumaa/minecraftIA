@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D8 : combat tête sous l’eau et fatigue de minage
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `031ef6b`.
+- **Objectif de la session** — Combattre sans remonter, dans la limite d'air (SUB-03) ; reconnaître la fatigue de minage et refuser ou arrêter un cassage trop lent (SUB-06).
+- **Réalisé** — `immersed_combat.py`, `entity_band.py`, `slow_break.py`, `runtime/screen_immersed.py`, nouveaux. Paramètre interne `immersed` de `fight_entity` (`engine.py`), offre de l'appelant et durée de `break_block` (`screen_control.py`), icône néfaste (`effects.py`, `screen_effects.py`). `screen_water_combat.py` ne change que pour être réemployé. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d8--combat-tête-sous-leau-fatigue-de-minage).
+- **Tests** — `test_screen_immersed.py` et `test_slow_break.py`, nouveaux. Aucun attendu existant changé.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Fatigue inconnue : refus tête sous l'eau, borne ordinaire ailleurs. Niveau de fatigue non lu : le pire est supposé. Toute fin du combat immergé, victoire comprise, est suivie du repli. L'arme est celle déjà tenue.
+- **Non terminé / blocages** — `break_block` ne surveille pas l'air ; `pillar_down` et le cassage de glace ne lisent pas la fatigue.
+- **Passation** — L'appelant (D5) doit donner sa dernière preuve d'air par `offer_immersed`, et la retraite de D7 quand la colonne est couverte. En jeu, vérifier d'abord la place de l'icône de fatigue.
+
 ## 2026-12-24 — Eau et bateaux, tâche C10 : embarquement refusé et bateau posé sans autre trajet
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `fa5323c`.
