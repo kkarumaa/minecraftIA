@@ -18,6 +18,7 @@ Les règles d'une case, les durées et la conduite sont celles de ``minecraftia.
 import heapq
 import math
 from dataclasses import dataclass
+from functools import partial
 
 from .cave import (
     DEFAULT_CAVE_LIMITS,
@@ -25,6 +26,7 @@ from .cave import (
     SHAFT,
     Guide,
     back_time,
+    body_of,
     cell_refusal,
     pocket_refusal,
     travel_time,
@@ -33,7 +35,12 @@ from .cave import (
 from .effects import DURATION_MAX_AGE, ICON_MAX_AGE, WATER_BREATHING
 from .state import Uncertain
 from .swim import ARRIVED, DEFAULT_SWIM_LIMITS, SwimRefused, center, column_of, flat
+from .terrain import PROBE_RANGE, STANDING_EYE
+from .water_map import REFUSED, UNKNOWN, in_lava_margin, surface, water_known
 
+# Regards d'un but depuis la terre ferme avant de conclure qu'aucun chemin n'est connu (D10), **à qualifier**.
+MAX_WATER_LOOKS = 4  # balayages par but
+MAX_SIGHTS = 16  # cases visées au plus par balayage
 STAYED, VISITED = "stayed", "visited"
 ABSENT, UNSEEN, TOO_OLD, ENDING = "effect_absent", "effect_unseen", "duration_too_old", "effect_ending"
 TOO_SHORT, STAY_TOO_LONG, STAY_OVERRUN = "effect_too_short", "stay_too_long", "stay_overrun"
@@ -159,10 +166,11 @@ class TripPlan:
         return self.back + max((stay.blind for stay in self.stays), default=0.0)
 
 
-def find_way(terrain, fluids, start, to, seconds, max_nodes, cave=DEFAULT_CAVE_LIMITS, *, allowed=lambda cell: True):
+def find_way(terrain, fluids, start, to, seconds, max_nodes, cave=DEFAULT_CAVE_LIMITS, *, allowed=lambda cell: True,
+             refusal=None):
     """Chemin le plus rapide de ``start`` à ``to`` par des cases d'eau vues : ``(cases, None)``. Mêmes cases et mêmes
-    durées que ``cave.search``, mais dirigé vers ``to`` : une eau ouverte ne se parcourt pas en entier. Sans chemin,
-    ``(None, motif)`` :
+    durées que ``cave.search``, mais dirigé vers ``to`` : une eau ouverte ne se parcourt pas en entier. ``refusal`` :
+    autre jugement d'une case que ``cave.cell_refusal``, eau vue seule. Sans chemin, ``(None, motif)`` :
 
     - ``no_known_way`` : tout ce qui s'atteint a été examiné, sans qu'aucune borne n'arrête la recherche ;
     - ``effect_too_short`` : des chemins sont abandonnés car ils prendraient plus de ``seconds`` ;
@@ -170,10 +178,11 @@ def find_way(terrain, fluids, start, to, seconds, max_nodes, cave=DEFAULT_CAVE_L
 
     Pire coût : ``max_nodes`` états, six voisines chacun, chaque case jugée une seule fois."""
     judged = {start: True}
+    refusal = refusal or partial(cell_refusal, terrain, fluids)
 
     def free(cell):
         if cell not in judged:
-            judged[cell] = allowed(cell) and cell_refusal(terrain, fluids, cell) is None
+            judged[cell] = allowed(cell) and refusal(cell) is None
         return judged[cell]
 
     def step_time(move, came):
@@ -239,20 +248,23 @@ def way_seconds(effect, now, start, cave=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWIM_
 
 def plan_trip(terrain, fluids, home, to, effect, now, stays, limits=DEFAULT_TRIP_LIMITS, cave=DEFAULT_CAVE_LIMITS,
               swim=DEFAULT_SWIM_LIMITS, *, allowed=lambda cell: True):
-    """``TripPlan``, ou ``SwimRefused`` avant toute entrée."""
+    """``TripPlan``, ou ``SwimRefused`` avant toute entrée. Le chemin emprunte aussi l'eau déduite (D10) ; la surface de
+    départ, elle, est vue."""
     home, to, stays, start = tuple(home), tuple(to), tuple(stays), under(home)
-    code = pocket_refusal(terrain, fluids, home)
+    immersed = partial(cell_refusal, terrain, fluids, deduced=True)
+    code = pocket_refusal(terrain, fluids, home, deduced=True)
     if code is not None:
         raise SwimRefused("no_air_here", f"l'air de départ n'est pas une surface vue et praticable ({code}).")
     if to == start:
         raise SwimRefused("already_there", "le joueur est déjà à cette case.")
     if not allowed(to):
         raise SwimRefused("out_of_zone", "la case visée sort de la zone autorisée.")
-    code = cell_refusal(terrain, fluids, to)
+    code = immersed(to)
     if code is not None:
-        raise SwimRefused(code, "la case visée et celle du dessus ne sont pas une eau vue, libre et sans danger.")
+        raise SwimRefused(code, "la case visée et celle du dessus ne sont pas une eau connue, libre et sans danger.")
     seconds, bound = way_seconds(effect, now, start, cave, swim, limits)
-    cells, code = find_way(terrain, fluids, start, to, seconds, limits.max_nodes, cave, allowed=allowed)
+    cells, code = find_way(terrain, fluids, start, to, seconds, limits.max_nodes, cave, allowed=allowed,
+                           refusal=immersed)
     if cells is None:
         code = bound if code == TOO_SHORT else code
         raise SwimRefused(code, DETAILS[code])
@@ -262,6 +274,43 @@ def plan_trip(terrain, fluids, home, to, effect, now, stays, limits=DEFAULT_TRIP
     if code is not None:
         raise SwimRefused(code, DETAILS[code])
     return plan
+
+
+# -- regards vers l'eau du trajet, depuis la terre ferme (D10) --------------------------------------------------
+
+def hoped_refusal(terrain, fluids, cell, tried=()):
+    """``cell_refusal`` d'une case qu'un regard pourrait encore montrer : ``None`` aussi si le fluide de ce qui manque
+    est inconnu et n'a pas déjà été visé en vain (``tried``). Sert à **choisir les regards**, jamais à nager."""
+    code = cell_refusal(terrain, fluids, cell, deduced=True)
+    if code != "unseen_on_path":
+        return code
+    if any(fluids.state(part) != UNKNOWN or part in tried or part in fluids.rejected
+           for part in unknown_water(fluids, (cell,))):
+        return code
+    return "hazard_on_path" if in_lava_margin(terrain, fluids, body_of((cell,))) else None
+
+
+def unknown_water(fluids, cells):
+    """Parmi les cases que le joueur occuperait le long de ``cells``, celles qui ne sont ni eau vue ni eau déduite."""
+    return tuple(part for part in body_of(cells) if not water_known(fluids, part, deduced=True))
+
+
+def way_doubts(terrain, fluids, home, to, tried, seconds, max_nodes, *, allowed=lambda cell: True):
+    """Cases d'eau à regarder pour connaître un chemin de la surface ``home`` à ``to``, dans l'ordre du trajet.
+    ``None`` : même en les supposant toutes d'eau, aucun chemin ne passe."""
+    start, refusal = under(home), partial(hoped_refusal, terrain, fluids, tried=tried)
+    if surface(terrain, fluids, home)[0] == REFUSED or start == to or not allowed(to) or refusal(start) or refusal(to):
+        return None
+    cells, _ = find_way(terrain, fluids, start, to, seconds, max_nodes, allowed=allowed, refusal=refusal)
+    return None if cells is None else unknown_water(fluids, cells)
+
+
+def sights(position, cells):
+    """Parmi ``cells``, celles qu'un joueur debout à ``position`` peut viser : à portée de F3, ``MAX_SIGHTS`` au
+    plus."""
+    eye = position[0], position[1] + STANDING_EYE, position[2]
+    near = [cell for cell in dict.fromkeys(cells) if math.dist(eye, [value + 0.5 for value in cell]) <= PROBE_RANGE]
+    return tuple(near[:MAX_SIGHTS])
 
 
 # -- conduite ---------------------------------------------------------------------------------------------------------
@@ -309,7 +358,8 @@ def strayed(cell, position, limits=DEFAULT_TRIP_LIMITS):
     return column_of(position) != (cell[0], cell[2]) or abs(y - 0.1 - cell[1]) > limits.gap
 
 
-__all__ = ["ABSENT", "DEFAULT_TRIP_LIMITS", "DETAILS", "ENDING", "NO_WAY", "SEARCH_BOUNDED", "STAYED", "STAY_OVERRUN",
+__all__ = ["MAX_SIGHTS", "MAX_WATER_LOOKS", "hoped_refusal", "sights", "unknown_water", "way_doubts",
+           "ABSENT", "DEFAULT_TRIP_LIMITS", "DETAILS", "ENDING", "NO_WAY", "SEARCH_BOUNDED", "STAYED", "STAY_OVERRUN",
            "STAY_TOO_LONG", "TOO_OLD", "TOO_SHORT", "UNSEEN", "VISITED", "Effect", "Hover", "PlaceGuide", "Stay",
            "TripLimits", "TripPlan", "far_back", "find_way", "judge_effect", "plan_trip", "strayed", "time_refusal",
            "way_seconds"]

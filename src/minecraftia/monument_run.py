@@ -23,6 +23,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from .block_break import permits
+from .breath_trip import MAX_WATER_LOOKS, NO_WAY, sights
 from .collect_drops import CollectDropsGoal, judge
 from .effects import DIVE_MARGIN, WATER_BREATHING
 from .engine import WALK_ZONE_MARGIN, block_center
@@ -35,6 +36,7 @@ from .monument import (
     UNPROVEN,
     ZONE_MARGIN,
     adjacent,
+    entry_doubts,
     entry_water,
     ordered,
     plan_raid,
@@ -56,6 +58,7 @@ MAX_TRIPS = 6
 LOOK_RANGE = 20.0  # blocs : portée de F3
 SAFE_MARGIN = 60.0  # s de but gardées en plus du trajet, pour la mise au sec
 INTERRUPTIONS = ("stopped", "focus_lost")
+UNSEEN_WAY = (NO_WAY, "unseen_on_path")  # refus du trajet qu'un regard vers l'eau peut lever (D10)
 # Combats finis dont le repli ne dit aucun danger propre au joueur : un autre trajet peut partir.
 FOUGHT = ("gone", "lost_target", "max_hits", "max_seconds")
 # Fins de trajet après lesquelles un autre trajet a un sens. Toute autre arrête le but : fatigue, permission, effet
@@ -129,7 +132,8 @@ class MonumentRun(GoalRun):
 
     def __init__(self, goal, env, *, max_actions=MAX_MONUMENT_ACTIONS, max_seconds=3600.0, poll=1.0, **_ignored):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
-        self.moves = self.looks = self.trips = 0
+        self.moves = self.looks = self.trips = self.water_looks = 0
+        self.aimed = set()  # cases d'eau du trajet déjà visées de la terre ferme (D10)
         self.grounded = False  # balayage du sol déjà fait pour prouver le joueur au sec
         self.known = self.stock = None  # reconnaissance ; inventaire d'avant le premier trajet
         self.broken, self.doubt = set(), set()  # cases prouvées cassées ; cassages restés sans preuve
@@ -251,19 +255,40 @@ class MonumentRun(GoalRun):
             self._refuse(code)
         self.phase = "prepare"
 
-    def _plan(self):
-        env, goal, zone = self.env, self.goal, getattr(self.env.config, "zone", None)
+    def _allowed(self, cell):
+        zone = getattr(self.env.config, "zone", None)
+        return zone is None or zone.contains((cell[0] + 0.5, cell[1] + 0.1, cell[2] + 0.5), ZONE_MARGIN)
+
+    def _plan(self, position):
+        """Trajet admis, ou ``None`` : un balayage vers l'eau vient d'être fait, tout est à rejuger."""
+        env, goal = self.env, self.goal
         water = entry_water(env.terrain, env.fluids, goal.entry, goal.stand)
         if water is None:
+            if self._look_at_water(position):
+                return None
             self._refuse("no_entry_water")
-
-        def allowed(cell):
-            return zone is None or zone.contains((cell[0] + 0.5, cell[1] + 0.1, cell[2] + 0.5), ZONE_MARGIN)
         try:
             return plan_raid(env.terrain, env.fluids, water, goal.stand, len(self._remaining()), goal.guardians,
-                             allowed=allowed)
+                             allowed=self._allowed)
         except SwimRefused as error:
+            if error.code in UNSEEN_WAY and self._look_at_water(position):
+                return None
             self._refuse(error.code, detail=str(error))
+
+    def _look_at_water(self, position):
+        """Aucun chemin connu : regarder l'eau du trajet, joueur prouvé au sec (``_prepare``), ``MAX_WATER_LOOKS`` fois
+        au plus par but et jamais deux fois la même case (D10). Faux si aucun regard n'y peut plus rien."""
+        env, goal, offered = self.env, self.goal, getattr(self.env, "scan_offered", None)
+        if self.water_looks >= MAX_WATER_LOOKS or not callable(offered) or not offered():
+            return False
+        cells = sights(position, entry_doubts(env.terrain, env.fluids, goal.entry, goal.stand, self.aimed,
+                                              allowed=self._allowed))
+        if not cells:
+            return False
+        self.water_looks += 1
+        self.aimed.update(cells)
+        self.act("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
+        return True
 
     def _prepare(self):
         """À terre, dans l'ordre : temps, inventaire, effets, potion au besoin, outil. Puis l'eau, sans attendre : la
@@ -276,7 +301,10 @@ class MonumentRun(GoalRun):
             self._refuse("not_ashore")
         if self.trip._night_refuses(reading, self.goal.entry):
             raise _Stop("blocked", "night", detail="De nuit, seul un trajet qui rapproche du lit est permis.")
-        plan = self.last_plan = self._plan()
+        plan = self._plan(reading.position)
+        if plan is None:
+            return
+        self.last_plan = plan
         if self.time_left() < plan.seconds + SAFE_MARGIN:
             raise _Stop("blocked", "budget_exhausted", seconds_budget=self.goal.seconds, needed=plan.seconds)
         if self.stock is None:

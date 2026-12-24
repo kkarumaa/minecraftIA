@@ -40,7 +40,7 @@ from minecraftia.breath_trip import (
     strayed,
     time_refusal,
 )
-from minecraftia.cave import PROVEN, Passage, body_refusal, way_refusal
+from minecraftia.cave import PROVEN, Passage
 from minecraftia.engine import Stopped
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_walk import heading
@@ -137,7 +137,7 @@ class ScreenBreather(ScreenCaver):
         préparatifs ont pris : ``None``, ou le motif qui interdit de descendre."""
         plan = self.plan
         self.leg = Passage(plan.home, plan.home, plan.cells, plan.out, plan.back)
-        self.drift, self.safety, self.barred = None, self._watch(), set()
+        self.drift, self.safety, self.barred, self.reached = None, self._watch(), set(), 0
         ahead = next((cell for cell in plan.cells if column_of(cell) != column_of(plan.home)), None)
         why = self._start(lambda position, drift: self.last.yaw if ahead is None
                           else heading(flat(position), center(column_of(ahead))))
@@ -204,6 +204,7 @@ class ScreenBreather(ScreenCaver):
                            afloat=True)
         why = self._drive(guide, partial(self._judge, guide, safety, plan.stays))
         if why != ARRIVED:
+            self._reject(guide, why)
             return why
         while True:
             # Effet, air et temps relus avant de décider de la suite, durée réelle de l'étape précédente comprise.
@@ -247,14 +248,7 @@ class ScreenBreather(ScreenCaver):
             why = AIR_DROPS
         if why is None:
             why = self._time(0.0, stays, guide.back(reading.position), now)
-        if why is None and way_refusal(self.terrain, self.fluids, guide.behind(reading.position)) is not None:
-            why = "return_closed"
-        if why is None:
-            why = way_refusal(self.terrain, self.fluids, guide.cells)
-        if why is None and not guide.centering:
-            why = ("off_path" if guide.offset(reading.position) > self.cave_limits.corridor
-                   else body_refusal(self.terrain, self.fluids, reading.position))
-        return why
+        return why or self._way_refusal(guide, reading.position)
 
     def _judge_here(self, guide, safety, stays, reading, now):
         why = self._judge(guide, safety, stays, reading, now)

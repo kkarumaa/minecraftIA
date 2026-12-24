@@ -22,6 +22,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 
+from .breath_trip import MAX_WATER_LOOKS, sights
 from .effects import WATER_BREATHING
 from .engine import WALK_ZONE_MARGIN, Stopped, block_center
 from .explore import DEFAULT_FIND_RADIUS, FindGoal, ResourceSpec, column_of, max_scans, parse_find_goal
@@ -56,6 +57,7 @@ from .wreck import (
     in_reach_of,
     pocket_ways,
     recognise,
+    water_doubts,
 )
 
 KIND = "loot_wreck"
@@ -144,7 +146,8 @@ class WreckRun(FindRun):
         self.problem, self.detail = None, None  # échec connu du coffre en cours
         self.taken, self.click, self.stock = 0, None, None
         self.before = self.gain = None  # lecture de l'inventaire avant de partir ; gain prouvé
-        self.walks = self.tries = self.returns = self.ground_looks = 0
+        self.walks = self.tries = self.returns = self.ground_looks = self.water_looks = 0
+        self.aimed = set()  # cases d'eau déjà visées de la terre ferme (D10)
 
     # -- recherche -------------------------------------------------------------------------------------------
 
@@ -303,12 +306,40 @@ class WreckRun(FindRun):
             return
         ways = self._ways()
         if not ways:
+            if self.problem is None and self._look_at_water():
+                return
             # Sans accès à l'air et sans effet prouvé, un coffre immergé est refusé avant d'entrer dans l'eau.
             self._leave_chest(self.problem or "chest_unreachable")
             return
         self.access, self.problem, self.detail = ways[0], None, None
         self.tries = self.returns = self.ground_looks = 0
         self.phase = "station" if self.access.mode == ASHORE else "walk"
+
+    def _look_at_water(self):
+        """Aucun accès connu : regarder l'eau d'un trajet jusqu'au coffre, joueur prouvé au sec, ``MAX_WATER_LOOKS``
+        fois au plus par but et jamais deux fois la même case (D10). Faux si aucun regard n'y peut plus rien."""
+        env, breath = self.env, self._offers("loot_submerged", "read_effects") and not self.no_breath
+        pocket = self._offers("swim_to_pocket")
+        if self.water_looks >= MAX_WATER_LOOKS or not (breath or pocket) or not self._scan_offered():
+            return False
+        reading = self.read(env.observe).reading
+        if reading.position is None or self.trip.wet is not False:
+            return False
+        cells = sights(reading.position, water_doubts(env.terrain, env.fluids, self.chest, self.aimed, breath=breath,
+                                                      pocket=pocket, allowed=self._allowed))
+        if not cells:
+            return False
+        if self.trip.locate(reading) is not False:
+            try:
+                return self._prove_dry(reading)
+            except _Stop as stop:
+                if self._final(stop):
+                    raise
+                return False
+        self.water_looks += 1
+        self.aimed.update(cells)
+        self._try("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
+        return True
 
     def _count(self):
         """Inventaire lu avant de partir : référence du gain. Le menu du joueur s'ouvre et se referme."""

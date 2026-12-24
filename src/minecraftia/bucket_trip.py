@@ -209,6 +209,7 @@ def forget_flow(fluids, before, at):
     for cell in [cell for cell, seen in fluids.cells.items()
                  if seen.kind == WATER and cell not in before and _apart(cell, at) <= FLOW_REACH + 1]:
         del fluids.cells[cell]
+    fluids.drop_deduced([cell for cell in fluids.deduced if _apart(cell, at) <= FLOW_REACH + 1])  # D10
 
 
 def doubt_flow(fluids, at):

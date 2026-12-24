@@ -13,12 +13,21 @@ Toutes les bornes sont **à qualifier** en jeu.
 import math
 from dataclasses import dataclass
 
-from .breath_trip import DEFAULT_TRIP_LIMITS, DETAILS, Effect, Stay, plan_trip, time_refusal
-from .cave import pocket_refusal
+from .breath_trip import (
+    DEFAULT_TRIP_LIMITS,
+    DETAILS,
+    Effect,
+    Stay,
+    plan_trip,
+    time_refusal,
+    way_doubts,
+    way_seconds,
+)
+from .cave import pocket_refusal, under
 from .effects import DIVE_MARGIN, DURATION_MAX_AGE
 from .swim import SwimRefused
 from .terrain import SOLID
-from .water_map import SIDES, is_ground
+from .water_map import SIDES, USABLE, is_ground, surface
 
 GUARDIANS = ("minecraft:guardian", "minecraft:elder_guardian")
 # Reconnaissance : blocs que le jeu ne pose que dans un monument (de mémoire). Une construction de joueur l'imite.
@@ -114,10 +123,31 @@ def site_refusal(terrain, stand, blocks):
 def entry_water(terrain, fluids, entry, stand):
     """Case d'eau de surface où entrer depuis ``entry`` (case des pieds), la plus proche de ``stand`` ; ``None`` sans
     eau vue assez profonde pour y descendre."""
-    x, y, z = entry
-    found = [(x + dx, level, z + dz) for dx, dz in SIDES for level in (y - 1, y - 2)
-             if pocket_refusal(terrain, fluids, (x + dx, level, z + dz)) is None]
+    found = [water for water in _beside(entry) if pocket_refusal(terrain, fluids, water, deduced=True) is None]
     return min(found, key=lambda water: (math.dist(water, stand), water)) if found else None
+
+
+def _beside(entry):
+    """Cases où l'eau de l'entrée peut affleurer, contre la case des pieds ``entry``."""
+    x, y, z = entry
+    return [(x + dx, level, z + dz) for dx, dz in SIDES for level in (y - 1, y - 2)]
+
+
+def entry_doubts(terrain, fluids, entry, stand, tried=(), *, allowed=lambda cell: True, limits=DEFAULT_TRIP_LIMITS):
+    """Cases à regarder depuis ``entry``, à terre, pour connaître une eau d'entrée puis un chemin jusqu'à ``stand``
+    (D10) ; ``()`` si aucun regard n'y peut plus rien. ``tried`` : cases déjà visées. Une surface prouvée d'abord."""
+    def order(water):
+        return surface(terrain, fluids, water)[0] != USABLE, -water[1], math.dist(water, stand), water
+    for water in sorted(_beside(entry), key=order):
+        state, doubt = surface(terrain, fluids, water)
+        if doubt in tried:
+            continue
+        seconds, _ = way_seconds(_longest(), 0.0, under(water), limits=limits)
+        cells = way_doubts(terrain, fluids, water, stand, tried, seconds, limits.max_nodes, allowed=allowed)
+        found = (*(() if state == USABLE or doubt is None else (doubt,)), *(cells or ()))
+        if cells is not None and found:
+            return tuple(dict.fromkeys(found))
+    return ()
 
 
 def sweep(yaw):
@@ -155,11 +185,16 @@ class RaidPlan:
     trip: object
 
 
+def _longest():
+    """Effet le plus long que le but puisse demander, à l'heure 0 du trajet."""
+    return Effect(LONGEST_EFFECT - DIVE_MARGIN - ENTER_SECONDS, DURATION_MAX_AGE - ENTER_SECONDS, 0.0)
+
+
 def plan_raid(terrain, fluids, water, stand, count, guarded, *, allowed=lambda cell: True, limits=DEFAULT_TRIP_LIMITS):
     """Plus grand nombre de blocs, ``count`` au plus, qu'un seul trajet peut casser. ``SwimRefused`` avec le motif de
     D7 si même un seul ne tient pas. La durée d'effet supposée est la plus longue possible : ``seconds`` dit ce qu'il en
     faut vraiment, que l'appelant compare à la durée lue."""
-    effect = Effect(LONGEST_EFFECT - DIVE_MARGIN - ENTER_SECONDS, DURATION_MAX_AGE - ENTER_SECONDS, 0.0)
+    effect = _longest()
     trip = plan_trip(terrain, fluids, water, stand, effect, 0.0, (), limits, allowed=allowed)
     code = None
     for number in range(count, 0, -1):
@@ -173,5 +208,6 @@ def plan_raid(terrain, fluids, water, stand, count, guarded, *, allowed=lambda c
     raise SwimRefused(code or "stay_too_long", DETAILS.get(code, "aucun cassage demandé."))
 
 
-__all__ = ["FAMILY", "GUARDIANS", "MAX_TARGETS", "MESSAGES", "RaidPlan", "adjacent", "break_stay", "entry_water",
+__all__ = ["FAMILY", "GUARDIANS", "MAX_TARGETS", "MESSAGES", "RaidPlan", "adjacent", "break_stay",
+           "entry_doubts", "entry_water",
            "floor_refusal", "guard_stay", "ordered", "plan_raid", "recognize", "site_refusal", "stays", "sweep"]

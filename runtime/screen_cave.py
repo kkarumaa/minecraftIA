@@ -29,7 +29,9 @@ from minecraftia.cave import (
     PROVEN,
     AirProof,
     Guide,
+    body_of,
     body_refusal,
+    nearest_index,
     plan_cave,
     way_back,
     way_refusal,
@@ -84,6 +86,7 @@ class ScreenCaver(ScreenRapids):
         self.cave_limits, self.band = cave_limits, None
         self.home = self.leg = self.turned_back = self.air = self.exit = None
         self.passed, self.barred = [], set()
+        self.reached = 0  # indice de la case la plus loin atteinte à l'aller : le retour admet l'eau déduite jusque-là
         self.proof = self.below = self.found = None  # poche visée : examen, dernier air lu avant, verdict
         self.dropped = False  # baisse de l'air lue sous l'eau pendant ce passage
 
@@ -156,7 +159,7 @@ class ScreenCaver(ScreenRapids):
         if why is not None:
             return why
         began = self.last.at
-        self.air, self.barred = AirWatch(began), set()
+        self.air, self.barred, self.reached = AirWatch(began), set(), 0
         self.proof = self.below = self.found = None
         self.dropped = False
         try:
@@ -182,9 +185,18 @@ class ScreenCaver(ScreenRapids):
         guide = Guide(leg.cells, leg.goal, self.terrain, self.clock(), self.cave_limits, self.limits, afloat=True)
         why = self._drive(guide, partial(self._check, guide, safety))
         if why != HEAD_OUT:
+            self._reject(guide, why)
             return why
         self.level = leg.goal[1]
         return self._prove_air(leg.goal, guide)
+
+    def _reject(self, guide, why):
+        """Avance manquée à l'aller : la case devant, si elle n'était que déduite (D10), ne le sera plus de la session.
+        Aucun autre trajet ne la réessaie."""
+        if why == "path_blocked":
+            index = nearest_index(guide.cells, self.last.position)
+            walked = body_of(guide.cells[:index + 1])
+            self.fluids.reject(part for part in body_of((guide.ahead(self.last.position),)) if part not in walked)
 
     def _immersion(self, reading, now):
         """Met à jour le compte de l'immersion ; rend la lecture, air douteux retiré. Seuls comptent la surface de l'air
@@ -224,13 +236,17 @@ class ScreenCaver(ScreenRapids):
             why = FALSE_POCKET
         if why is None and self._late(guide, reading.position, now):
             why = "dive_timeout"
-        if why is None and way_refusal(self.terrain, self.fluids, guide.behind(reading.position)) is not None:
-            why = "return_closed"
-        if why is None:
-            why = way_refusal(self.terrain, self.fluids, guide.cells)
+        return why or self._way_refusal(guide, reading.position)
+
+    def _way_refusal(self, guide, position):
+        """Chemin de l'aller encore connu et praticable, joueur sur sa ligne : ``None``, ou le motif du demi-tour.
+        L'eau déduite (D10) y vaut l'eau vue ; derrière le joueur, elle est parcourue."""
+        if way_refusal(self.terrain, self.fluids, guide.behind(position), deduced=True) is not None:
+            return "return_closed"
+        why = way_refusal(self.terrain, self.fluids, guide.cells, deduced=True)
         if why is None and not guide.centering:
-            why = ("off_path" if guide.offset(reading.position) > self.cave_limits.corridor
-                   else body_refusal(self.terrain, self.fluids, reading.position))
+            why = ("off_path" if guide.offset(position) > self.cave_limits.corridor
+                   else body_refusal(self.terrain, self.fluids, position, deduced=True))
         return why
 
     # -- retour --------------------------------------------------------------------------------------------------------
@@ -239,9 +255,10 @@ class ScreenCaver(ScreenRapids):
         """Ramène au dernier air prouvé par le chemin de l'aller, sinon par un autre chemin connu. Une avance manquée
         écarte la case en cause. Essais bornés ; ``head_out`` ou le motif du dernier."""
         why = "no_way_back"
+        self.reached = max(self.reached, nearest_index(self.leg.cells, self.last.position))
         for _ in range(self.cave_limits.return_tries):
             way = way_back(self.terrain, self.fluids, self.leg, self.last.position, self.cave_limits,
-                           barred=self.barred)
+                           barred=self.barred, reached=self.reached)
             if way is None:
                 break
             cells, air = way

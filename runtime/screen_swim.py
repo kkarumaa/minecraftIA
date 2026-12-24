@@ -730,6 +730,7 @@ def feed_fluids(control, f3, at):
         control.fluids.record(f3, at, eye_height=STANDING_EYE)
     except Uncertain:
         pass
+    control.fluids.drop_blocks(control.terrain)
 
 
 def learn_afloat(control, reader):
@@ -775,6 +776,7 @@ def run_swim(control, action, before, *, make=ScreenSwimmer, request=None):
         raise InputRefused("zone_unknown", "zone_unknown : la zone de la session n'est pas connue du backend.")
     if control.fluids.dimension not in (None, before.reading.dimension):
         raise InputRefused("other_dimension", "other_dimension : l'eau vue est dans une autre dimension.")
+    control.fluids.drop_blocks(control.terrain)  # blocs appris depuis par une lecture sans ligne de fluide
     reader = control.swim_reader
     if reader is None:
         if control._tracker is None:

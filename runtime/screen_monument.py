@@ -65,10 +65,11 @@ class KnownReturn:
     def seconds(self, position, now):
         """Durée au pire : celle que le plan de D7 garde pour revenir de la place (``far_back``, jamais plus courte que
         celle de sa surveillance), plus sa marge. ``None`` dès que le joueur a quitté sa place ou qu'une case du retour
-        n'est plus connue et libre."""
+        n'est plus connue et libre. Joueur à sa place : tout le chemin de l'aller est parcouru, cases déduites (D10)
+        comprises."""
         trip = self.trip
         if (strayed(trip.plan.to, position, trip.trip_limits)
-                or way_refusal(trip.terrain, trip.fluids, trip.plan.cells) is not None):
+                or way_refusal(trip.terrain, trip.fluids, trip.plan.cells, deduced=True) is not None):
             return None
         return trip.plan.back + trip.trip_limits.margin_seconds
 

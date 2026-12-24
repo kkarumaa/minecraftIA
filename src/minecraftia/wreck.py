@@ -10,9 +10,10 @@ entrée : ``wreck_run`` mène le but, ``runtime.screen_wreck`` lit et presse.
 
 import math
 from dataclasses import dataclass, replace
+from functools import partial
 
-from .breath_trip import DEFAULT_TRIP_LIMITS, STAYED, Hover, Stay, far_back, find_way
-from .cave import DEFAULT_CAVE_LIMITS, cell_refusal, plan_cave, pocket_refusal, travel_time, under
+from .breath_trip import DEFAULT_TRIP_LIMITS, STAYED, Hover, Stay, far_back, find_way, hoped_refusal, way_doubts
+from .cave import DEFAULT_CAVE_LIMITS, cell_refusal, plan_cave, travel_time, under
 from .effects import DIVE_MARGIN
 from .engine import plan_rapids
 from .explore import in_radius
@@ -200,21 +201,26 @@ class Access:
 def clear_view(terrain, fluids, feet, chest):
     """La ligne de l'œil (joueur debout au centre de ``feet``) au centre du coffre ne passe que par des cases connues
     libres. Une case inconnue la ferme : ce qui n'a pas été vu n'est pas supposé ouvert."""
-    eye = eye_position((feet[0] + 0.5, float(feet[1]), feet[2] + 0.5))
+    return view_doubts(terrain, fluids, feet, chest) == ()
+
+
+def view_doubts(terrain, fluids, feet, chest):
+    """Cases inconnues de cette ligne, ou ``None`` si un bloc connu ou douteux la ferme."""
+    doubts, eye = [], eye_position((feet[0] + 0.5, float(feet[1]), feet[2] + 0.5))
     end = tuple(value + 0.5 for value in chest)
     length = math.dist(eye, end)
     ray = tuple((b - a) / length for a, b in zip(eye, end, strict=True))
     for cell, part in traversed(eye, ray, length):
         if cell == tuple(chest):
-            return True
+            break
         if part < 0.05:
             continue
         known = terrain.get(cell)
         if known is not None and (known.state != EMPTY or known.contradictions):
-            return False
+            return None
         if known is None and fluids.state(cell) not in (WATER, DRY):
-            return False
-    return True
+            doubts.append(cell)
+    return tuple(doubts)
 
 
 def stands(chest, limits=DEFAULT_WRECK_LIMITS):
@@ -246,13 +252,20 @@ def ashore(terrain, fluids, chest, limits=DEFAULT_WRECK_LIMITS):
     return None
 
 
-def _banks(terrain, fluids):
-    """Berges sans aucun doute dont l'eau permet de plonger debout, une par case d'eau."""
-    found = {}
+def _banks(terrain, fluids, refusal=None):
+    """Berges sans aucun doute dont l'eau permet de plonger debout, une par case d'eau. ``refusal`` : jugement de la
+    case des pieds sous leur surface, qui est toujours vue ; par défaut, eau vue ou déduite (D10)."""
+    refusal, found = refusal or partial(cell_refusal, terrain, fluids, deduced=True), {}
     for bank in find_banks(terrain, fluids):
-        if bank.confirmed and bank.water not in found and pocket_refusal(terrain, fluids, bank.water) is None:
+        if bank.confirmed and bank.water not in found and refusal(under(bank.water)) is None:
             found[bank.water] = bank
     return tuple(found.values())
+
+
+def _apart(terrain, fluids, water, pocket):
+    """Faux sur la même nappe à l'air libre que ``pocket`` : aucun passage immergé à faire."""
+    return water[1] != pocket[1] or water_path(
+        terrain, fluids, (pocket[0], pocket[2]), (water[0], water[2]), pocket[1]) is None
 
 
 def _near(banks, place, count):
@@ -262,18 +275,11 @@ def _near(banks, place, count):
 def pocket_ways(terrain, fluids, chest, max_seconds, limits=DEFAULT_WRECK_LIMITS, *, allowed=lambda cell: True):
     """Accès par une poche d'air (D3) : une berge **dans** la poche, d'où le coffre se voit, et une surface de départ
     d'où ``plan_cave`` admet l'aller **et** le retour. ``()`` sinon."""
-    every, good = _banks(terrain, fluids), set(stands(chest, limits))
-    inner = [bank for bank in find_banks(terrain, fluids)
-             if bank.confirmed and bank.feet in good and pocket_refusal(terrain, fluids, bank.water) is None
-             and dry_stand(terrain, fluids, bank.feet) and clear_view(terrain, fluids, bank.feet, chest)]
-    out = []
-    for inside in _near(inner, chest, limits.max_stands):
+    every, out = _banks(terrain, fluids), []
+    for inside in _near(_inner(terrain, fluids, chest, limits), chest, limits.max_stands):
         pocket = inside.water
-
-        def apart(bank, pocket=pocket):  # même nappe à l'air libre : aucun passage immergé à faire
-            return bank.water[1] != pocket[1] or water_path(
-                terrain, fluids, (pocket[0], pocket[2]), (bank.water[0], bank.water[2]), pocket[1]) is None
-        for home in _near([bank for bank in every if apart(bank)], pocket, limits.max_homes):
+        for home in _near([bank for bank in every if _apart(terrain, fluids, bank.water, pocket)], pocket,
+                          limits.max_homes):
             try:
                 out_, back = (plan_cave(terrain, fluids, *ends, max_seconds, allowed=allowed)
                               for ends in ((home.water, pocket), (pocket, home.water)))
@@ -284,6 +290,43 @@ def pocket_ways(terrain, fluids, chest, max_seconds, limits=DEFAULT_WRECK_LIMITS
     return tuple(access for _, access in sorted(out, key=lambda entry: (entry[0], entry[1].stand, entry[1].home)))
 
 
+def _inner(terrain, fluids, chest, limits, refusal=None):
+    """Berges de poche d'où le coffre se voit et s'atteint. ``refusal`` : comme ``_banks``."""
+    refusal, good = refusal or partial(cell_refusal, terrain, fluids, deduced=True), set(stands(chest, limits))
+    return [bank for bank in find_banks(terrain, fluids)
+            if bank.confirmed and bank.feet in good and refusal(under(bank.water)) is None
+            and dry_stand(terrain, fluids, bank.feet) and clear_view(terrain, fluids, bank.feet, chest)]
+
+
+def water_doubts(terrain, fluids, chest, tried=(), limits=DEFAULT_WRECK_LIMITS, *, breath=True, pocket=True,
+                 allowed=lambda cell: True):
+    """Cases à regarder, de la terre ferme, pour connaître un chemin immergé jusqu'au coffre (D10), ``()`` si aucun
+    regard n'y peut plus rien. ``tried`` : cases déjà visées ; ``breath``, ``pocket`` : accès que la session offre."""
+    refusal, goals = partial(hoped_refusal, terrain, fluids, tried=tried), []
+    for feet in stands(chest, limits) if breath else ():
+        floor, view = (feet[0], feet[1] - 1, feet[2]), view_doubts(terrain, fluids, feet, chest)
+        unseen = terrain.get(floor) is None
+        if view is None or refusal(feet) is not None or not (unseen or firm(terrain, floor)):
+            continue
+        more = (*view, floor) if unseen else view
+        if not set(more) & set(tried):
+            goals.append((feet, more, None))
+        if len(goals) == limits.max_stands:
+            break
+    if pocket:
+        goals += [(under(bank.water), (), bank.water)
+                  for bank in _near(_inner(terrain, fluids, chest, limits, refusal), chest, limits.max_stands)]
+    homes = _banks(terrain, fluids, refusal) if goals else ()
+    for to, more, inside in goals:
+        good = [bank for bank in homes if inside is None or _apart(terrain, fluids, bank.water, inside)]
+        for home in _near(good, to, limits.max_homes):
+            cells = way_doubts(terrain, fluids, home.water, to, tried, limits.way_seconds, limits.max_nodes,
+                               allowed=allowed)
+            if cells is not None and (cells or more):
+                return tuple(dict.fromkeys((*cells, *more)))
+    return ()
+
+
 def firm(terrain, cell):
     """Fond plein, entier et sans danger : le joueur s'y pose et y reste immobile, touches relâchées."""
     block = _block(terrain, cell)
@@ -291,11 +334,12 @@ def firm(terrain, cell):
 
 
 def breath_ways(terrain, fluids, chest, limits=DEFAULT_WRECK_LIMITS, *, allowed=lambda cell: True):
-    """Accès immergés (D7) : une case d'eau vue sur un fond ferme, d'où le coffre se voit, et un chemin d'eau
-    entièrement vu depuis une surface. ``need`` compte tout ce que D7 comptera. ``()`` sinon."""
+    """Accès immergés (D7) : une case d'eau vue ou déduite (D10) sur un fond ferme, d'où le coffre se voit, et un chemin
+    de cette eau depuis une surface vue. ``need`` compte tout ce que D7 comptera. ``()`` sinon."""
     trip, cave, out = DEFAULT_TRIP_LIMITS, DEFAULT_CAVE_LIMITS, []
+    immersed = partial(cell_refusal, terrain, fluids, deduced=True)
     feet = [cell for cell in stands(chest, limits)
-            if firm(terrain, (cell[0], cell[1] - 1, cell[2])) and cell_refusal(terrain, fluids, cell) is None
+            if firm(terrain, (cell[0], cell[1] - 1, cell[2])) and immersed(cell) is None
             and allowed(cell) and clear_view(terrain, fluids, cell, chest)][:limits.max_stands]
     homes = _banks(terrain, fluids) if feet else ()
     for to in feet:
@@ -303,7 +347,7 @@ def breath_ways(terrain, fluids, chest, limits=DEFAULT_WRECK_LIMITS, *, allowed=
             if under(home.water) == to:
                 continue
             cells, _ = find_way(terrain, fluids, under(home.water), to, limits.way_seconds, limits.max_nodes,
-                                allowed=allowed)
+                                allowed=allowed, refusal=immersed)
             if cells is None:
                 continue
             need = (DIVE_MARGIN + trip.ready_seconds + cave.dip / cave.climb + travel_time(cells, worst=True)
@@ -407,4 +451,4 @@ __all__ = ["AIM", "AIMED", "AIM_TIMEOUT", "ANY", "ASHORE", "BREATH", "CHEST", "C
            "DEFAULT_WRECK_LIMITS", "MARKER_IDS", "MAX_TRANSFERS", "OCEAN_RUIN", "OPEN", "POCKET", "READ", "SHIPWRECK",
            "STRUCTURES", "TRANSFER", "Access", "AimAt", "MenuClock", "Structure", "WreckLimits", "ashore",
            "breath_ways", "chest_refusal", "chest_stay", "chests_in", "choose", "clear_view", "dry_stand", "firm",
-           "in_reach_of", "part_of", "pocket_ways", "recognise", "stands"]
+           "in_reach_of", "part_of", "pocket_ways", "recognise", "stands", "water_doubts"]

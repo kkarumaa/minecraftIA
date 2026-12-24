@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D10 : eau profonde déduite
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `634984c`.
+- **Objectif de la session** — Permettre aux trajets immergés (D3, D7, donc D4 et D5) de trouver un chemin : déduire l'eau entre une surface vue et un bloc vu dessous (décision de l'opérateur).
+- **Réalisé** — `water_map.py` (`deduced_water`, eau déduite tenue à part, `water_known`), `cave.py`, `breath_trip.py`, `bubbles.py`, `monument.py`, `wreck.py`, les deux buts et leurs exécutants. Règle, appelants et limites : [eau-et-bateaux.md](../eau-et-bateaux.md#d10--eau-profonde-déduite).
+- **Tests** — `test_deep_water.py` et le simulateur `deep_sim.py`, nouveaux : cartes apprises par des regards simulés. Aucun attendu existant changé.
+- **Vérifications** — Non lancées par l'exécutant, qui n'a pas d'outil d'exécution : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — L'eau qui coule et l'eau touchée par le côté ne permettent aucune déduction ; une case à la hauteur de la surface non plus. Sans demande explicite, l'eau déduite est refusée.
+- **Non terminé / blocages** — L'hypothèse reste à qualifier en jeu.
+- **Passation** — En jeu, relever d'abord si les lignes de fluide et de bloc visés s'affichent ensemble, puis comparer les cases déduites à ce qui se lit tête sous l'eau.
+
 ## 2026-12-24 — Eau et bateaux, tâche D5 : monuments sous-marins
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e10b0de`.

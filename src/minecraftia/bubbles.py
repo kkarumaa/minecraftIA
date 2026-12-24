@@ -11,7 +11,7 @@ from .dive import body_columns
 from .screen_walk import swept_columns
 from .swim import center, flat, swimmable
 from .terrain import SOLID, STANDING_EYE
-from .water_map import WATER, in_lava_margin
+from .water_map import WATER, in_lava_margin, water_known
 
 PULLS, LIFTS, CALM, UNKNOWN = "pulls", "lifts", "calm", "unknown"
 PULL, LIFT = "pulled_down", "lifted_up"
@@ -26,9 +26,9 @@ WINDOW = 0.25  # s de lectures sous l'eau, mêmes touches
 EXPECTED = {"jump": (0.7, 5.0), "rest": (-1.5, 1.0), "sneak": (-6.0, 0.3)}
 
 
-def column_kind(terrain, fluids, column, level):
+def column_kind(terrain, fluids, column, level, deduced=()):
     """Nature de la colonne d'eau sous la surface ``level``, d'après le bloc du fond : ``pulls``, ``lifts``, ``calm``
-    (autre bloc identifié) ou ``unknown`` (eau ou fond non vus)."""
+    (autre bloc identifié) ou ``unknown`` (eau ou fond non vus). ``deduced`` : comme ``water_map.water_known``."""
     x, z = column
     for y in range(level, level - MAX_DEPTH, -1):
         cell = terrain.get((x, y, z))
@@ -36,7 +36,7 @@ def column_kind(terrain, fluids, column, level):
             if cell.contradictions or not cell.block:
                 return UNKNOWN
             return FLOORS.get(cell.block, CALM)
-        if fluids.state((x, y, z)) != WATER:
+        if not water_known(fluids, (x, y, z), deduced):
             return UNKNOWN
     return UNKNOWN
 

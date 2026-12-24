@@ -33,7 +33,7 @@ from .swim import (
     flat,
 )
 from .terrain import SOLID
-from .water_map import DRY, REFUSED, UNKNOWN, USABLE, WATER, in_lava_margin, surface
+from .water_map import DRY, REFUSED, UNKNOWN, USABLE, in_lava_margin, surface, water_known
 
 CENTER, LEVEL, SHAFT, SURFACING = "center", "level", "shaft", "surfacing"
 PROVEN, FALSE_POCKET = "proven", "false_pocket"
@@ -81,29 +81,35 @@ DEFAULT_CAVE_LIMITS = CaveLimits()
 
 # -- cases ------------------------------------------------------------------------------------------------------------
 
-def cell_refusal(terrain, fluids, cell):
+def body_of(cells):
+    """Cases que le joueur occupe en passant par ``cells`` (pieds) : pieds et tête, sans doublon."""
+    return tuple(dict.fromkeys(part for x, y, z in cells for part in ((x, y, z), (x, y + 1, z))))
+
+
+def cell_refusal(terrain, fluids, cell, deduced=()):
     """Motif qui interdit au joueur de nager debout dans ``cell`` (pieds), ou ``None``. Une case jamais vue ou douteuse
-    n'est jamais empruntée."""
+    n'est jamais empruntée. ``deduced`` (ici et dans tout ce module, D10) : eau déduite acceptée, comme
+    ``water_map.water_known`` ; aucune par défaut."""
     x, y, z = cell
     body = (cell, (x, y + 1, z))
     known = [terrain.get(part) for part in body]
     if any(found is not None and found.state == SOLID for found in known):
         return "path_closed"
-    if any(fluids.state(part) != WATER for part in body):
+    if not all(water_known(fluids, part, deduced) for part in body):
         return "unseen_on_path"
     if in_lava_margin(terrain, fluids, body):
         return "hazard_on_path"
-    if column_kind(terrain, fluids, (x, z), y + 1) in (PULLS, LIFTS):
+    if column_kind(terrain, fluids, (x, z), y + 1, bool(deduced)) in (PULLS, LIFTS):
         return "pull_on_path"
     return None
 
 
-def way_refusal(terrain, fluids, cells):
+def way_refusal(terrain, fluids, cells, deduced=()):
     """Premier motif de ``cell_refusal`` le long de ``cells``, ou ``None``."""
-    return next((code for cell in cells if (code := cell_refusal(terrain, fluids, cell)) is not None), None)
+    return next((code for cell in cells if (code := cell_refusal(terrain, fluids, cell, deduced)) is not None), None)
 
 
-def body_refusal(terrain, fluids, position):
+def body_refusal(terrain, fluids, position, deduced=()):
     """``unseen_cell`` si le corps déborde franchement (0,1 bloc) sur une case dont on ne sait rien."""
     x, y, z = position
     reach = 0.2
@@ -114,7 +120,8 @@ def body_refusal(terrain, fluids, position):
                 state, known = fluids.state(cell), terrain.get(cell)
                 if state == DRY:
                     break  # hors de l'eau : rien n'est à nager au-dessus
-                if state == UNKNOWN and (known is None or known.state != SOLID):
+                if (state == UNKNOWN and (known is None or known.state != SOLID)
+                        and not water_known(fluids, cell, deduced)):
                     return "unseen_cell"
     return None
 
@@ -124,13 +131,14 @@ def under(water):
     return water[0], water[1] - 1, water[2]
 
 
-def pocket_refusal(terrain, fluids, water):
+def pocket_refusal(terrain, fluids, water, deduced=()):
     """Motif qui empêche de viser la case d'eau ``water`` comme poche d'air, ou ``None``. La carte sert à choisir la
-    poche ; seul ``AirProof``, sur place, la prouve."""
+    poche ; seul ``AirProof``, sur place, la prouve. La surface est toujours une eau **vue**, sous une case prouvée
+    sans fluide : ``deduced`` ne vaut que pour la case des pieds."""
     state = surface(terrain, fluids, water)[0]
     if state != USABLE:
         return "no_pocket" if state == REFUSED else "pocket_unknown"
-    return cell_refusal(terrain, fluids, under(water))
+    return cell_refusal(terrain, fluids, under(water), deduced)
 
 
 # -- durées -----------------------------------------------------------------------------------------------------------
@@ -189,14 +197,15 @@ def make_passage(home, goal, cells, limits=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWI
 # -- recherche --------------------------------------------------------------------------------------------------------
 
 def search(terrain, fluids, start, max_seconds, limits=DEFAULT_CAVE_LIMITS, *, barred=(),
-           allowed=lambda cell: True):
+           allowed=lambda cell: True, deduced=()):
     """Chemins les plus rapides depuis ``start`` par les cases d'eau vues : ``{case: chemin}``, en au plus
     ``max_seconds``. ``barred`` : cases où l'avance a manqué."""
     judged = {start: True}
 
     def free(cell):
         if cell not in judged:
-            judged[cell] = cell not in barred and allowed(cell) and cell_refusal(terrain, fluids, cell) is None
+            judged[cell] = (cell not in barred and allowed(cell)
+                            and cell_refusal(terrain, fluids, cell, deduced) is None)
         return judged[cell]
 
     origin = start, None
@@ -228,12 +237,12 @@ def search(terrain, fluids, start, max_seconds, limits=DEFAULT_CAVE_LIMITS, *, b
     return found
 
 
-def pockets_near(terrain, fluids, paths):
+def pockets_near(terrain, fluids, paths, deduced=()):
     """Parmi les cases de ``paths``, celles qui sont sous une poche visée : ``{case d'eau de surface: chemin}``."""
     out = {}
     for cell, path in paths.items():
         water = cell[0], cell[1] + 1, cell[2]
-        if len(path) > 1 and pocket_refusal(terrain, fluids, water) is None:
+        if len(path) > 1 and pocket_refusal(terrain, fluids, water, deduced) is None:
             out[water] = path
     return out
 
@@ -241,14 +250,14 @@ def pockets_near(terrain, fluids, paths):
 def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS, swim=DEFAULT_SWIM_LIMITS, *,
               allowed=lambda cell: True):
     """Passages de l'air ``home`` à la poche ``to``, au besoin par d'autres poches connues, le moins possible ;
-    ``SwimRefused`` avant toute entrée sinon."""
+    ``SwimRefused`` avant toute entrée sinon. L'aller emprunte aussi l'eau déduite (D10), jamais les surfaces."""
     home, to = tuple(home), tuple(to)
-    code = pocket_refusal(terrain, fluids, home)
+    code = pocket_refusal(terrain, fluids, home, deduced=True)
     if code is not None:
         raise SwimRefused("no_air_here", f"l'air de départ n'est pas une surface vue et praticable ({code}).")
     if home == to:
         raise SwimRefused("already_there", "le joueur est déjà à cette surface.")
-    code = pocket_refusal(terrain, fluids, to)
+    code = pocket_refusal(terrain, fluids, to, deduced=True)
     if code is not None:
         raise SwimRefused(code, "la case visée n'est pas une surface d'eau vue, sous une case vue sans eau ni bloc.")
     if not allowed(under(to)):
@@ -260,8 +269,8 @@ def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS
             seen += 1
             if seen > limits.max_bases:
                 break
-            paths = search(terrain, fluids, under(base), max_seconds, limits, allowed=allowed)
-            for water, cells in pockets_near(terrain, fluids, paths).items():
+            paths = search(terrain, fluids, under(base), max_seconds, limits, allowed=allowed, deduced=True)
+            for water, cells in pockets_near(terrain, fluids, paths, deduced=True).items():
                 if water in routes:
                     continue
                 passage = make_passage(base, water, cells, limits, swim)
@@ -274,7 +283,7 @@ def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS
         if to in routes:
             return routes[to]
         level = sorted(following, key=lambda water: (math.dist(water, to), water))
-    if under(to) in search(terrain, fluids, under(home), math.inf, limits, allowed=allowed):
+    if under(to) in search(terrain, fluids, under(home), math.inf, limits, allowed=allowed, deduced=True):
         raise SwimRefused("dive_too_long", f"aucune suite de poches connues ne garde l'aller et le retour dans "
                                            f"{max_seconds:g} s.")
     raise SwimRefused("no_known_way", "aucun chemin d'eau entièrement vu et praticable ne mène à la poche.")
@@ -291,22 +300,26 @@ def nearest_index(cells, position):
         (x, y - 0.1, z), (cells[i][0] + 0.5, cells[i][1], cells[i][2] + 0.5)), 6), -i))
 
 
-def way_back(terrain, fluids, passage, position, limits=DEFAULT_CAVE_LIMITS, *, barred=()):
+def way_back(terrain, fluids, passage, position, limits=DEFAULT_CAVE_LIMITS, *, barred=(), reached=0):
     """``(cases, air)`` pour revenir : le chemin de l'aller à l'envers s'il reste connu et ouvert, sinon un autre vers
-    le même air, sinon vers la poche visée ou un autre air connu. ``None`` sans aucun chemin."""
+    le même air, sinon vers la poche visée ou un autre air connu. ``None`` sans aucun chemin.
+
+    Une case déduite (D10) n'y sert que si le joueur l'a **parcourue** : celles de l'aller jusqu'à l'indice
+    ``reached``, le plus loin atteint, ou jusqu'à sa place."""
     index = nearest_index(passage.cells, position)
+    walked = frozenset(body_of(passage.cells[:max(index, reached) + 1]))
     behind = passage.cells[index::-1]
-    if not set(behind[1:]) & set(barred) and way_refusal(terrain, fluids, behind[1:]) is None:
+    if not set(behind[1:]) & set(barred) and way_refusal(terrain, fluids, behind[1:], walked) is None:
         return behind, passage.home
     x, y, z = position
     feet = math.floor(x), math.floor(y), math.floor(z)
     for start in dict.fromkeys((passage.cells[index], feet)):
-        paths = search(terrain, fluids, start, limits.detour_seconds, limits, barred=barred)
+        paths = search(terrain, fluids, start, limits.detour_seconds, limits, barred=barred, deduced=walked)
         if under(passage.home) in paths:
             return paths[under(passage.home)], passage.home
         airs = {water: paths[under(water)] for water in
                 [(cell[0], cell[1] + 1, cell[2]) for cell in paths]
-                if pocket_refusal(terrain, fluids, water) is None}
+                if pocket_refusal(terrain, fluids, water, walked) is None}
         if airs:
             water = min(airs, key=lambda air: (air != passage.goal, travel_time(airs[air], limits), air))
             return airs[water], water

@@ -1977,7 +1977,7 @@ Le champ additif `work` de `swim` donne `sweep`, `fights` et `blocks` (`broken`,
 
 ### Limites de D5
 
-- **Le chemin doit déjà être vu.** Chaque case d’eau jusqu’à `stand` doit figurer dans la carte. Or, depuis la surface, F3 ne nomme que le premier fluide touché : aucune capacité actuelle n’apprend une eau profonde. Sans cela, le but s’arrête `no_known_way`.
+- **Le chemin doit être connu.** Chaque case d’eau jusqu’à `stand` doit être vue ou [déduite](#d10--eau-profonde-déduite) (D10). Le but regarde d’abord l’eau du trajet depuis `entry` ; sans chemin ensuite, il s’arrête `no_known_way`.
 - **Un monument est loin des côtes.** L’entrée se fait à pied depuis une berge ; partir d’un bateau n’est pas prévu, car la potion se boit à terre.
 - **Un appui ne surveille pas la santé**, 8 s au plus. Le tour des gardiens réduit ce risque sans l’annuler : F3 ne montre qu’une entité à portée de coup, alors qu’un gardien tire de plus loin.
 - Un grand gardien donne la fatigue : tant qu’il vit, le but ne casse en pratique rien, et ne va pas le chercher ailleurs que devant `stand`.
@@ -2074,7 +2074,7 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 
 ### Limites de D4
 
-- **Eau sous la surface.** D3, D7 et D4 n’empruntent que des cases d’eau **vues**. Or la ligne de fluide de F3 désigne la première case d’eau du regard : aucune lecture actuelle n’apprend l’eau profonde. En jeu, un coffre immergé finira donc souvent en `chest_unreachable`. Les tests donnent ces cases aux cartes.
+- **Eau sous la surface.** D3, D7 et D4 n’empruntent que des cases d’eau vues ou [déduites](#d10--eau-profonde-déduite) (D10). Le but regarde d’abord l’eau du trajet depuis la terre ferme ; sans chemin ensuite : `chest_unreachable`. Les tests W et S donnent ces cases aux cartes, ceux de D10 les apprennent.
 - **Seul un coffre lu compte.** De l’extérieur, un coffre au fond d’une cale ne se voit pas : `no_chest_seen`.
 - Un ponton à demi immergé ou une construction de joueur peut répondre aux critères ; la permission des coffres reste la seule protection.
 - Menu ouvert, ni la santé ni l’air ne se lisent. Un coup reçu n’est vu qu’à la fermeture.
@@ -2085,3 +2085,81 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 - Une annulation pendant une visite de poche ne mène pas le retour. À traiter avant d’offrir le but à la manageuse.
 
 **À qualifier**, aucune valeur mesurée : listes de blocs, `WreckLimits`, `COSTS`, `READS`, les bornes de `wreck_run.py` et `screen_wreck.py`, l’ouverture d’un coffre sous l’eau et la visée après la fermeture d’un menu.
+
+## D10 : eau profonde déduite
+
+**Partiel : simulation seulement.** F3 ne nomme que la première case de fluide du regard : l’eau sous la surface n’était jamais dans la carte. Décision de l’opérateur : la **déduire** entre une surface d’eau vue et un bloc vu dessous. **C’est une hypothèse, à confirmer en jeu.**
+
+### Règle
+
+`water_map.deduced_water` (fonction pure) reçoit l’œil, le regard, le fluide visé et le bloc visé d’**une même** lecture complète. Elle rend les cases traversées à plus de 0,05 bloc de leurs faces, après l’eau, avant le bloc, et **plus basses** que la case d’eau vue. Elle ne rend rien si :
+
+- le bloc, le fluide, la position ou un angle est illisible, ou si l’eau ou le bloc n’est pas sur le rayon calculé ;
+- le fluide n’est pas une source (`minecraft:water`) : derrière une eau qui coule, il y a souvent de l’air ;
+- l’eau est touchée par le côté, sous sa surface : l’air peut reprendre derrière.
+
+**Œil dans l’eau** : le jeu nomme la case de l’œil (de mémoire). Elle tient lieu de surface vue et seules les cases sous elle sont déduites. **Algues et plantes** sont des blocs visés : la règle s’arrête à elles, et leur case reste fermée.
+
+### Vu et déduit
+
+- L’eau déduite est dans `FluidMap.deduced`, avec ses dates. `state` et `get` la rendent inconnue.
+- Une lecture directe de la case l’emporte toujours, eau comprise. Un bloc lu, ou un regard qui passe à travers elle pour désigner plus loin, l’efface.
+- **Lave** : rien n’est déduit à 2 cases ou moins d’une lave connue, doutes de LAV-01 compris ; une lave vue ensuite efface ces cases. LAV-01 est inchangée, et une case déduite y reste un doute.
+- **Avance manquée** (`path_blocked`) à l’aller : la case devant, si elle n’était que déduite, est écartée pour la session. Seule une lecture directe d’eau la rétablit.
+
+### Qui accepte l’eau déduite
+
+`water_known(fluids, case, deduced=…)` est la seule porte, et refuse par défaut.
+
+| Appelant | Accepte |
+| --- | --- |
+| `cave.plan_cave`, `ScreenCaver._way_refusal` (D3, aller) | Toute case déduite |
+| `breath_trip.plan_trip`, `ScreenBreather._judge` (D7, aller) | Toute case déduite |
+| `cave.way_back` (retour de D3 et D7) | Les seules cases déduites **déjà parcourues** |
+| `screen_monument.KnownReturn` (D5) | Le chemin de l’aller, déjà parcouru |
+| `monument.entry_water` (D5) ; `wreck._banks`, `_inner`, `breath_ways` (D4) | La case des pieds sous une surface **vue**, et le chemin |
+| `bubbles.column_kind`, appelé par ces chemins | Pour **refuser** une colonne qui aspire |
+| `breath_trip.hoped_refusal`, `way_doubts` | Pour choisir où regarder, jamais pour nager |
+
+Tous les autres appelants de `FluidMap.state` ou de `WATER` gardent l’eau vue : `surface`, `judge_bank`, `find_banks`, `exit_search`, `column_state` et `doubtful_cells` ; `swim`, `dive`, `ice`, `rapids`, `travel`, `lava` (feu compris), `lava_bridge`, `bucket`, `bucket_trip`, `fishing` ; `wreck._under_water`, `view_doubts` et `dry_stand` ; `wreck_run._head_in_air` ; la remontée du combat immergé ; `screen_control`. Une case déduite ne prouve donc ni surface, ni berge, ni poche d’air, ni case sèche.
+
+### Regards des buts
+
+Avant `no_known_way`, `unseen_on_path`, `no_entry_water` (D5) ou `chest_unreachable` (D4), le but demande `scan_area` avec `water` vers les cases qui manquent au trajet le plus court possible. Joueur prouvé au sec, 4 balayages de 16 cases au plus par but, jamais deux fois la même case. Aucune entrée dans l’eau. Après un accès connu puis manqué, D4 ne regarde plus.
+
+### Cas où la règle se trompe
+
+- **Poche d’air cachée**, sous un surplomb ou dans une épave : le regard la traverse sans que F3 la montre. Le joueur y tombe ou y perd sa ligne : demi-tour (`off_path`, `path_blocked`). La règle ne la donne jamais pour de l’air.
+- **Lave cachée derrière l’eau** : invisible, et non détectée avant le contact. La santé qui baisse déclenche le demi-tour.
+- **Courant ou bulles** : `off_path`, ou `pull_on_path` si le fond a été lu.
+- Une autre source plus bas, séparée par de l’air, passe pour la même eau.
+
+### Limites
+
+- Une case à la hauteur de la surface n’est jamais déduite. Dans une eau de deux blocs, où la tête reste à cette hauteur, seuls les premiers blocs depuis la rive s’apprennent.
+- Le bloc visé doit être à 20 blocs au plus de l’œil : un fond plus loin n’apprend rien.
+- La rive cache l’eau à son pied et tout ce qui est sous un toit.
+- D4 regarde de la place où il a trouvé le coffre, sans se déplacer, et il lui faut déjà une berge prouvée.
+- La carte n’apprend toujours rien pendant un trajet immergé.
+
+### Mesure en jeu qui tranche
+
+Dans le monde de qualification, au bord d’une eau profonde sans surplomb : relever `Targeted Fluid` et `Targeted Block` d’un même regard vers le fond, noter les cases déduites, puis lire le fluide de chacune tête sous l’eau. L’hypothèse est **confirmée** si toutes sont de l’eau ; **infirmée** dès qu’une seule ne l’est pas hors des cas ci-dessus, ou si les deux lignes ne s’affichent pas ensemble. Vérifier aussi ce que nomme la ligne de fluide quand l’œil est dans l’eau.
+
+### Gardes et tests de D10
+
+**T** = `tests/test_deep_water.py`, simulateur `tests/deep_sim.py`. Les cartes y sont apprises par des regards simulés. Aucun retrait effectif des gardes n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Sous la surface, avant le bloc, franchement | `water_map.py`, `deduced_water` | T `RuleTests` |
+| Bloc illisible : rien | `water_map.py`, `record` | T `MapTests.test_without_a_readable_block_nothing_is_deduced` ; refus de D7, D5 et D4 |
+| Lecture directe, bloc, regard au travers : effacée | `observe`, `drop_blocks`, `record` | T `MapTests` |
+| Marge de la lave | `_deduce`, `_leave_lava` | T `MapTests.test_lava_seen_later_clears_its_margin_and_forbids_any_deduction_there`, `DeepTripTests.test_lava_seen_near_the_place_refuses_the_trip` |
+| Refusée par défaut, jamais une surface ni une berge | `water_known` | T `CallerTests.test_every_other_use_keeps_the_water_seen` |
+| Retour par les cases parcourues ou vues | `cave.py`, `way_back` | T `CallerTests.test_the_way_back_takes_only_the_deduced_cells_already_travelled` |
+| Case fautive écartée | `screen_cave.py`, `_reject` | T `DeepTripTests.test_an_obstacle_leads_back_and_its_cell_is_never_tried_again` |
+| Urgence, focus : rien ne suit | `screen_swim.py`, `_hold` | T `DeepTripTests.test_an_emergency_stop_or_a_lost_focus_sends_nothing_more` |
+| Regards bornés, de la terre ferme | `monument_run.py`, `wreck_run.py`, `_look_at_water` | T `DeepMonumentTests`, `DeepWreckTests` |
+
+**À qualifier** : la règle elle-même, `SOURCE_TOP`, `RAY_EDGE`, `MAX_WATER_LOOKS` et `MAX_SIGHTS`.

@@ -10,6 +10,9 @@ La carte du terrain (``terrain.TerrainMap``) ne voit pas l'eau : le bloc visé d
   l'aurait touché) ;
 - ``unknown`` : tout le reste. Une ligne absente ou illisible n'apprend **rien** et ne prouve jamais l'absence d'eau.
 
+L'eau **déduite** (``deduced_water``, D10) est tenue à part, datée : ``FluidMap.state`` la rend ``unknown``. Seul
+``water_known`` la montre, à l'appelant qui la demande : les trajets immergés de D3 et D7.
+
 Une case ``empty`` du terrain qui n'est pas reconnue comme eau reste un trou (QD7) : ``column_state`` le garde et
 ``doubtful_cells`` désigne les cases à viser avant un trajet (``travel``).
 
@@ -22,10 +25,12 @@ from dataclasses import dataclass, replace
 
 from .explore import FLUID_IDS
 from .state import Uncertain
-from .terrain import EMPTY, PROBE_RANGE, SOLID, STANDING_EYE, TerrainMap, _key, direction, traversed
+from .terrain import EMPTY, PROBE_RANGE, SOLID, STANDING_EYE, TerrainMap, _box_entry, _key, direction, traversed
 
 WATER, LAVA, DRY, UNKNOWN = "water", "lava", "dry", "unknown"
 OTHER = "other"  # fluide lu mais non reconnu (mod) : la case se rend ``unknown``, jamais eau ni sèche
+DEDUCED = "deduced"  # eau déduite (D10) : jamais rendue par ``FluidMap.state``
+WATER_SOURCE = "minecraft:water"  # source ; l'eau qui coule a un autre identifiant
 
 # -- Constantes supposées, toutes « À QUALIFIER » en jeu ------------------------------------------------------------
 # Identifiant que F3 afficherait quand le regard s'arrête sur une case sans fluide : d'après le code de 1.20.6, jamais
@@ -34,6 +39,7 @@ EMPTY_FLUID = "minecraft:empty"
 # Blocs : écart d'un rayon aux bords d'une case en dessous duquel l'arrondi de F3 (0,1° d'angle, soit 0,02 bloc à
 # 20 blocs) ne permet pas de dire par quelle face il passe.
 RAY_EDGE = 0.05
+SOURCE_TOP = 8 / 9  # hauteur de l'eau d'une source dans sa case, sous une case sans eau
 # Hauteur maximale d'une berge, en blocs au-dessus du haut de la case d'eau de surface (0 : sol au ras de l'eau). La
 # sortie réelle d'un bloc plus haut est à mesurer : la surface d'une source est à 8/9 de sa case.
 MAX_BANK_RISE = 1
@@ -75,19 +81,50 @@ def _time(at):
     return at
 
 
+def _path_to(eye, ray, hit):
+    """``[(case, entrée, sortie)]`` du rayon avant ``hit`` ; ``None`` si ``hit`` n'est pas sur le rayon calculé."""
+    path, enter = [], 0.0
+    for cell, length in traversed(eye, ray, PROBE_RANGE + 1):
+        if cell == hit:
+            return path
+        path.append((cell, enter, enter + length))
+        enter += length
+    return None
+
+
+def _clearly(eye, ray, cell):
+    """Le rayon traverse-t-il ``cell`` à plus de ``RAY_EDGE`` de ses six faces ?"""
+    return _box_entry(eye, ray, cell, -RAY_EDGE) is not None
+
+
+def deduced_water(eye, yaw, pitch, fluid, block):
+    """Cases d'eau **déduites** d'une seule lecture (D10, hypothèse à qualifier) : ``fluid``, ``(case, identifiant)``
+    de la ligne de fluide, et ``block``, bloc visé plus loin par le même regard. Ce sont les cases franchement
+    traversées entre les deux, **plus basses** que la case d'eau vue. ``()`` au moindre doute :
+
+    - fluide autre qu'une source d'eau : derrière une chute, il y a de l'air ;
+    - eau ou bloc hors du rayon calculé, ou bloc avant l'eau ;
+    - eau touchée par le côté et non par sa surface : l'air peut reprendre derrière.
+
+    Œil dans l'eau : le jeu nomme la case de l'œil, qui tient lieu de surface vue ; seules les cases sous elle sont
+    déduites. Une poche d'air, une lave ou un courant cachés entre les deux ne se voient pas."""
+    water, ray = _key(fluid[0]), direction(yaw, pitch)
+    path = _path_to(eye, ray, _key(block))
+    if fluid[1] != WATER_SOURCE or path is None:
+        return ()
+    index = next((number for number, entry in enumerate(path) if entry[0] == water), None)
+    if index is None or index and eye[1] + ray[1] * path[index][1] < water[1] + SOURCE_TOP - RAY_EDGE:
+        return ()
+    return tuple(cell for cell, _, _ in path[index + 1:] if cell[1] < water[1] and _clearly(eye, ray, cell))
+
+
 def crossed_down(eye, yaw, pitch, hit):
     """Cases que le regard traverse **jusqu'à leur face du bas** avant d'atteindre ``hit`` : sans fluide si la ligne
     « Targeted Fluid » désigne ``hit``. Une case seulement effleurée, ou traversée au-dessus de son fond, n'en fait
     pas partie (le rayon peut passer au-dessus de la surface). ``()`` si ``hit`` n'est pas sur le rayon calculé."""
     ray = direction(yaw, pitch)
-    path, enter, reached = [], 0.0, False
-    for cell, length in traversed(eye, ray, PROBE_RANGE + 1):
-        if cell == hit:
-            reached = True
-            break
-        path.append((cell, enter, enter + length))
-        enter += length
-    if not reached:
+    path = _path_to(eye, ray, hit)
+    if path is None:
         return ()
     out = []
     for index, (cell, start, end) in enumerate(path):
@@ -107,6 +144,9 @@ class FluidMap:
     def __init__(self, dimension=None):
         self.dimension = dimension
         self.cells = {}
+        # Eau **déduite** (``deduced_water``, D10), hors de ``cells`` : ni ``state`` ni ``get`` ne la montrent. Seul
+        # ``water_known`` la lit, pour l'appelant qui la demande. ``rejected`` : cases où l'avance a manqué.
+        self.deduced, self.rejected = {}, set()
 
     def __len__(self):
         return len(self.cells)
@@ -127,6 +167,9 @@ class FluidMap:
         old = self.cells.get(cell)
         if old is not None and at < old.seen_at:
             return "stale"
+        self.deduced.pop(cell, None)  # une lecture directe confirme ou dément : elle l'emporte
+        if kind == LAVA:
+            self._leave_lava(cell)
         if old is not None and old.kind == kind and not old.doubtful:
             self.cells[cell] = replace(old, identifier=identifier, seen_at=at, confirmations=old.confirmations + 1)
             return "confirmed"
@@ -138,6 +181,7 @@ class FluidMap:
         jamais un fluide lu : l'eau devient douteuse (``doubtful``), la lave reste de la lave (``kept``)."""
         cell, at = _key(cell), _time(at)
         old = self.cells.get(cell)
+        self.deduced.pop(cell, None)
         if old is None:
             self.cells[cell] = FluidCell(DRY, None, at, at)
             return "new"
@@ -163,18 +207,76 @@ class FluidMap:
         hit, identifier = _key(fluid.value[0]), fluid.value[1]
         outcomes = {hit: self.observe(hit, identifier, at)}
         self.dimension = dimension.value
+        block = getattr(reading, "target_block", None)
+        block = _key(block.value) if block is not None and block.ok and block.value is not None else None
+        self.drop_deduced((block,))
         if reading.position.ok and reading.yaw.ok and reading.pitch.ok:
             x, y, z = reading.position.value
-            for cell in crossed_down((x, y + eye_height, z), reading.yaw.value, reading.pitch.value, hit):
+            eye, yaw, pitch = (x, y + eye_height, z), reading.yaw.value, reading.pitch.value
+            for cell in crossed_down(eye, yaw, pitch, hit):
                 outcomes[cell] = self.crossed(cell, at)
+            ray = direction(yaw, pitch)  # la ligne de fluide aurait nommé une eau franchement traversée avant ``hit``
+            self.drop_deduced(cell for cell, _, _ in _path_to(eye, ray, hit) or () if _clearly(eye, ray, cell))
+            if block is not None:
+                for cell in deduced_water(eye, yaw, pitch, (hit, identifier), block):
+                    if self._deduce(cell, at):
+                        outcomes[cell] = DEDUCED
         return outcomes
+
+    # -- eau déduite (D10) -------------------------------------------------------------------------------------
+
+    def _deduce(self, cell, at):
+        """Note ``cell`` déduite. Faux si une lecture directe en dit déjà quelque chose, si l'avance y a manqué, ou si
+        elle est dans la marge d'une lave connue (LAV-01)."""
+        from .lava import lava_refusal  # import tardif : ``lava`` importe ce module
+
+        if cell in self.cells or cell in self.rejected or lava_refusal(self, cell) is not None:
+            return False
+        old = self.deduced.get(cell)
+        self.deduced[cell] = FluidCell(DEDUCED, None, at, at) if old is None else replace(
+            old, seen_at=max(old.seen_at, at), confirmations=old.confirmations + 1)
+        return True
+
+    def _leave_lava(self, lava):
+        """Lave vue en ``lava`` : plus aucune case déduite dans sa marge, doutes de ``lava_refusal`` compris."""
+        from .lava import DOUBT_MARGIN  # import tardif : ``lava`` importe ce module
+
+        self.drop_deduced([cell for cell in self.deduced
+                           if max(abs(a - b) for a, b in zip(cell, lava, strict=True)) <= DOUBT_MARGIN])
+
+    def drop_deduced(self, cells):
+        for cell in cells:
+            self.deduced.pop(cell, None)
+
+    def drop_blocks(self, terrain):
+        """Efface les cases déduites où ``terrain`` connaît un bloc, même douteux : ce bloc a été visé, pas elles."""
+        self.drop_deduced([cell for cell in self.deduced
+                           if (known := terrain.get(cell)) is not None and known.state == SOLID])
+
+    def reject(self, cells):
+        """Avance manquée : celles de ces cases qui n'étaient que déduites ne le seront plus. Seule une lecture directe
+        peut y montrer de l'eau."""
+        failed = [cell for cell in cells if cell in self.deduced]
+        self.rejected.update(failed)
+        self.drop_deduced(failed)
 
     def recent(self, now, max_age):
         """Copie sans les cases vues il y a plus de ``max_age`` s (elles redeviennent inconnues) ; la lave reste."""
         copy = FluidMap(self.dimension)
         copy.cells = {cell: seen for cell, seen in self.cells.items()
                       if seen.kind == LAVA or now - seen.seen_at <= max_age}
+        copy.deduced = {cell: seen for cell, seen in self.deduced.items() if now - seen.seen_at <= max_age}
+        copy.rejected = set(self.rejected)
         return copy
+
+
+def water_known(fluids, cell, deduced=()):
+    """La case est-elle de l'eau **vue** ? ``deduced`` : eau déduite acceptée en plus (D10), ``True`` pour toutes, ou
+    les seules cases de cet ensemble. Réservé aux trajets immergés de D3 et D7 et à leurs préparatifs (D4, D5) ; sans
+    cet argument, une case déduite est refusée."""
+    if fluids.state(cell) == WATER:
+        return True
+    return cell in fluids.deduced and (deduced is True or deduced is not False and cell in deduced)
 
 
 # -- lecture croisée du terrain et des fluides ----------------------------------------------------------------------
@@ -387,7 +489,7 @@ def exit_search(terrain, fluids, start):
     return ExitSearch(False, "no_return_bank")
 
 
-__all__ = ["DRY", "EMPTY_FLUID", "LAVA", "MAX_BANK_RISE", "NOT_GROUND", "OTHER", "RAY_EDGE", "REFUSED", "SIDES",
-           "UNKNOWN", "USABLE", "WATER", "Bank", "ExitSearch", "FluidCell", "FluidMap", "column_state", "crossed_down",
-           "doubtful_cells", "exit_search", "find_banks", "fluid_kind", "in_lava_margin", "is_ground", "judge_bank",
-           "near_lava", "surface"]
+__all__ = ["DEDUCED", "DRY", "EMPTY_FLUID", "LAVA", "MAX_BANK_RISE", "NOT_GROUND", "OTHER", "RAY_EDGE", "REFUSED",
+           "SIDES", "UNKNOWN", "USABLE", "WATER", "Bank", "ExitSearch", "FluidCell", "FluidMap", "column_state",
+           "crossed_down", "deduced_water", "doubtful_cells", "exit_search", "find_banks", "fluid_kind",
+           "in_lava_margin", "is_ground", "judge_bank", "near_lava", "surface", "water_known"]
