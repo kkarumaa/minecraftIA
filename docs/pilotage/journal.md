@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 1d203b3db9c20d6efdc61a6cc946aa300cec314f
+## 2026-12-24 — Eau et bateaux, tâche D7 : trajet immergé sous respiration aquatique prouvée
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `031ef6b`.
+- **Objectif de la session** — Capacité interne commune à D4 et D5 : aller sous un plafond à une case vue, y mener des étapes bornées et revenir, tant que l'effet est prouvé (SUB-01, SUB-04).
+- **Réalisé** — `breath_trip.py` (décisions pures), `runtime/screen_breath_trip.py` (`swim_breathing`, interne) ; raccords dans `engine.py` et `screen_control.py`. Tests : `test_breath_trip.py`, `test_screen_breath_trip.py`. Aucun test existant modifié ; `cave.py`, `screen_cave.py`, `effects.py` et `screen_effects.py` inchangés. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d7--trajet-immergé-sous-respiration-aquatique-prouvée).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — L'air ordinaire est `water.max_dive_seconds`. Il borne la distance (7 blocs en ligne droite avec 8 s) et la durée d'une étape qui ne relit pas l'effet. Une étape qui dépasse son annonce met fin au trajet.
+- **Non terminé / blocages** — Aucun but n'appelle encore `swim_breathing`. Sous l'effet, l'air de la surface de départ ne peut pas être prouvé par l'air lu. Toutes les bornes sont à qualifier.
+- **Passation** — D4 et D5 : une étape menu ouvert compte sur l'air ordinaire, 2,6 s au plus à trois blocs avec 8 s. À mesurer d'abord en jeu : la vitesse sous l'eau et l'air affiché sous l'effet.
+=======
 ## 2026-12-24 — Eau et bateaux, tâche D8 : combat tête sous l’eau et fatigue de minage
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `031ef6b`.
@@ -28,6 +39,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Fatigue inconnue : refus tête sous l'eau, borne ordinaire ailleurs. Niveau de fatigue non lu : le pire est supposé. Toute fin du combat immergé, victoire comprise, est suivie du repli. L'arme est celle déjà tenue.
 - **Non terminé / blocages** — `break_block` ne surveille pas l'air ; `pillar_down` et le cassage de glace ne lisent pas la fatigue.
 - **Passation** — L'appelant (D5) doit donner sa dernière preuve d'air par `offer_immersed`, et la retraite de D7 quand la colonne est couverte. En jeu, vérifier d'abord la place de l'icône de fatigue.
+>>>>>>> 208cc3c5980d52ba7e8b3afdf8b2d88fff962e1b
 
 ## 2026-12-24 — Eau et bateaux, tâche C10 : embarquement refusé et bateau posé sans autre trajet
 

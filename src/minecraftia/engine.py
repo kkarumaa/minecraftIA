@@ -483,6 +483,20 @@ INTERNAL_EVIDENCE["swim_to_pocket"] = (
 GAME_VIEW_INTERNAL += tuple(CAVE_ACTIONS)
 SWIM_ACTIONS |= CAVE_ACTIONS
 SWIM_SUCCESS |= {"pocket"}
+# Trajet sous respiration aquatique (docs/eau-et-bateaux.md, D7) : interne, même circuit. ``to`` : case des pieds.
+BREATH_ACTIONS = frozenset({"swim_breathing"})
+INTERNAL_RULES["swim_breathing"] = (
+    "Aller sous l'eau à une case vue, y rester la durée donnée et revenir, sous respiration aquatique prouvée.", {
+        "to": BLOCK, "seconds": {**integer(1, 100), "optional": True}})
+INTERNAL_EVIDENCE["swim_breathing"] = (
+    "Vue de jeu, joueur à une surface d'eau vue ; respiration aquatique vue, durée lue dans l'inventaire ; chemin d'eau "
+    "entièrement vu ; aller, séjour, retour et marge dans la durée restante moins 10 s ; retour possible sur l'air "
+    "ordinaire si l'effet se perd ; air lu plein avant de partir.",
+    "Case atteinte et séjour tenu, puis lecture distincte tête hors de l'eau au départ (champ « swim »). Tout autre "
+    "arrêt : retour immédiat, rendu failed avec son motif.")
+GAME_VIEW_INTERNAL += tuple(BREATH_ACTIONS)
+SWIM_ACTIONS |= BREATH_ACTIONS
+SWIM_SUCCESS |= {"visited"}
 
 
 def plan_rapids(config, reading, name, to=None):
@@ -1148,6 +1162,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_look_afloat(reading, args["targets"])
     if name in RAPIDS_ACTIONS or name in CAVE_ACTIONS:
         return plan_rapids(config, reading, name, args.get("to"))
+    if name in BREATH_ACTIONS:
+        return replace(plan_rapids(config, reading, name, args["to"]), quantity=args.get("seconds"))
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_CHEST_ACTIONS:
