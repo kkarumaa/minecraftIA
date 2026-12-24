@@ -1886,7 +1886,6 @@ Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appu
 
 **À qualifier**, aucune valeur mesurée : `ImmersedLimits`, les facteurs de ralentissement (× 5, × 25, × 370), la place et le clignotement de l’icône, `FATIGUE_EVERY`, la durée réelle de la bande de l’entité visée et la portée de « Targeted Entity » sous l’eau.
 
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
 ## D5 : monuments sous-marins
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-06, SUB-02). Décisions pures dans `src/minecraftia/monument.py`, but dans `src/minecraftia/monument_run.py` (`MonumentRun`), exécution dans `runtime/screen_monument.py`. Une capacité **interne** nouvelle, `raid_monument`. `breath_trip.py`, `screen_breath_trip.py` et `immersed_combat.py` sont inchangés.
@@ -1987,7 +1986,7 @@ Le champ additif `work` de `swim` donne `sweep`, `fights` et `blocks` (`broken`,
 - Une seule place par but. Un effet perdu d’un coup au loin peut noyer le joueur : risque accepté en D9.
 
 **À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `monument.py` et de `monument_run.py`, l’immobilité d’un joueur posé sous l’eau, et le ramassage d’un objet qui flotte.
-=======
+
 ## D4 : épaves et ruines
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-05). Décisions pures dans `src/minecraftia/wreck.py`, but dans `src/minecraftia/wreck_run.py`, coffre immergé dans `runtime/screen_wreck.py`.
@@ -2086,4 +2085,3 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 - Une annulation pendant une visite de poche ne mène pas le retour. À traiter avant d’offrir le but à la manageuse.
 
 **À qualifier**, aucune valeur mesurée : listes de blocs, `WreckLimits`, `COSTS`, `READS`, les bornes de `wreck_run.py` et `screen_wreck.py`, l’ouverture d’un coffre sous l’eau et la visée après la fermeture d’un menu.
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2

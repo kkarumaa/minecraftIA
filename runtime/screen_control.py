@@ -295,15 +295,10 @@ INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment
 INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
 INTERNAL_QUALIFIED += CAVE_CAPABILITIES  # grottes noyées (D3) : simulation seulement ; de même
 INTERNAL_QUALIFIED += BREATH_CAPABILITIES  # trajet sous respiration aquatique (D7) : simulation seulement ; de même
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
 INTERNAL_QUALIFIED += MONUMENT_CAPABILITIES  # monument (D5) : simulation seulement ; change l'inventaire
-WATER_CAPABILITIES = (SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES
-                      + MONUMENT_CAPABILITIES)
-=======
 INTERNAL_QUALIFIED += WRECK_CAPABILITIES  # coffre immergé (D4) : simulation seulement ; étape d'un trajet de D7
 WATER_CAPABILITIES = (SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES
-                      + WRECK_CAPABILITIES)
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
+                      + MONUMENT_CAPABILITIES + WRECK_CAPABILITIES)
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -318,13 +313,8 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
                                "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS \
-    - frozenset(MONUMENT_CAPABILITIES)
-=======
-                               "inspect_block", "pillar_up", "pillar_down",
-                               *WATER_CAPABILITIES}) - ICE_BREAKERS - frozenset(WRECK_CAPABILITIES)
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
+    - frozenset(MONUMENT_CAPABILITIES + WRECK_CAPABILITIES)
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
@@ -1714,15 +1704,13 @@ class ScreenControl:
             self._internal_request(action)
             run_breath_trip(self, action, before)
             return
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
         if getattr(action, "label", None) in MONUMENT_CAPABILITIES:
             self._internal_request(action)
             run_monument(self, action, before)
-=======
+            return
         if getattr(action, "label", None) in WRECK_CAPABILITIES:
             self._internal_request(action)
             run_loot(self, action, before)
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
             return
         if getattr(action, "label", None) in FIRE_CAPABILITIES:
             run_fire(self, before)
@@ -2210,11 +2198,8 @@ class ScreenControl:
         if action.label in RAPIDS_CAPABILITIES:
             rapids_proven(self, action, after)
             return
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
-        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES + MONUMENT_CAPABILITIES:
-=======
-        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES + WRECK_CAPABILITIES:
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
+        if action.label in (SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES + MONUMENT_CAPABILITIES
+                            + WRECK_CAPABILITIES):
             swim_proven(self, action, after)
             return
         if action.label in BOAT_CAPABILITIES + RIDER_CAPABILITIES:

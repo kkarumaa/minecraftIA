@@ -497,7 +497,6 @@ INTERNAL_EVIDENCE["swim_breathing"] = (
 GAME_VIEW_INTERNAL += tuple(BREATH_ACTIONS)
 SWIM_ACTIONS |= BREATH_ACTIONS
 SWIM_SUCCESS |= {"visited"}
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
 # Monument sous-marin (docs/eau-et-bateaux.md, D5) : interne, un trajet de D7 dont les étapes sont un tour des gardiens
 # et des cassages. ``targets`` et ``blocks`` : cases et identifiants attendus, dans le même ordre.
 MONUMENT_ACTIONS = frozenset({"raid_monument"})
@@ -534,7 +533,8 @@ def plan_monument(config, reading, args, breaking, block_tags):
             raise Uncertain(f"{code} : cassage refusé par les permissions de la session.")
     return Action("raid_monument", target=end, prefer=blocks, kind="guarded" if args["guardians"] else None,
                   seconds=0.0)
-=======
+
+
 # Coffre immergé (docs/eau-et-bateaux.md, D4) : interne, étape d'un trajet de D7, mêmes règles que tout coffre. Effet
 # d'inventaire : jamais clos par une fuite.
 WRECK_ACTIONS = frozenset({"loot_submerged"})
@@ -551,7 +551,6 @@ INTERNAL_EVIDENCE["loot_submerged"] = (
 GAME_VIEW_INTERNAL += tuple(WRECK_ACTIONS)
 SWIM_ACTIONS |= WRECK_ACTIONS
 FIRE_KEEPS |= WRECK_ACTIONS
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
 
 
 def plan_rapids(config, reading, name, to=None):
@@ -1219,15 +1218,12 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_rapids(config, reading, name, args.get("to"))
     if name in BREATH_ACTIONS:
         return replace(plan_rapids(config, reading, name, args["to"]), quantity=args.get("seconds"))
-<<<<<<< 3e29838d5bf3647ca64cd825ea9ef893c74fbef5
     if name in MONUMENT_ACTIONS:
         return plan_monument(config, reading, args, breaking, block_tags)
-=======
     if name in WRECK_ACTIONS:
         from .wreck import plan_loot
 
         return plan_loot(config, state, args)
->>>>>>> 53a9022461da0b4cfdf20252a6856be8ba3e7ca2
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_CHEST_ACTIONS:
