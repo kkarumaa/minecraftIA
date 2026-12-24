@@ -1961,6 +1961,7 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 | Tête à un air prouvé avant `open` | `wreck_run.py`, `_head_in_air` | W `LandGoalTests.test_air_that_is_not_proven_forbids_the_opening` |
 | Air ordinaire seul : refus avant l’entrée | `wreck_run.py`, `_ready`, `_drink` ; `breath_trip.py` | W `BreathGoalTests.test_with_the_ordinary_air_alone_the_water_is_never_entered` ; S `GoalTests.test_without_the_effect_no_key_is_pressed` |
 | Réserve trop courte | `breath_trip.py`, `time_refusal` ; `wreck_run.py`, `_ready` | S `StepTests.test_refusals_press_nothing` ; W `BreathGoalTests.test_without_the_time_to_come_back_the_water_is_never_entered` |
+| Joueur posé au fond avant d’ouvrir, jamais relancé par le saut | `wreck.py`, `AimAt` | W `AimTests` |
 | Menu fermé avant la limite | `wreck.py`, `MenuClock` | W `MenuClockTests` ; S `StepTests.test_a_reading_longer_than_expected_closes_the_menu_before_the_limit` |
 | Effet perdu sous le menu | `screen_breath_trip.py`, `_reread` | S `StepTests.test_an_effect_lost_under_the_menu_is_seen_right_after_the_closing` |
 | Clic jamais renvoyé, sortie libérée | `screen_wreck.py`, `_transfer`, `_leave` ; `wreck_run.py`, `_loot` | S `StepTests.test_a_click_without_proof_is_never_sent_again_and_frees_the_exit` ; W `PocketGoalTests.test_an_unproven_click_is_never_sent_again` |

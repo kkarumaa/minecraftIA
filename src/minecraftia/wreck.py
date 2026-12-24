@@ -58,7 +58,6 @@ class WreckLimits:
     max_homes: int = 6  # surfaces de départ examinées par place
     max_nodes: int = 6000  # états par recherche de chemin immergé
     way_seconds: float = 60.0  # s d'aller au plus
-    settle_seconds: float = 1.0  # s pour se poser au fond avant de viser
     rest: float = 0.02  # blocs : écart au fond d'un joueur posé
 
 
@@ -380,6 +379,12 @@ class AimAt(Hover):
         if target is None or not callable(turn):
             raise Uncertain("Visée immergée sans cible ou sans regard.")
         self.target, self.look, self.rest, self.looked = tuple(target), turn, rest, -math.inf
+
+    def _height(self, y, speed, wanted, floor):
+        """Aucune touche : le joueur doit **se poser** sur le fond, jugé ferme avant de partir. ``Guide`` tient au
+        contraire une hauteur : il prend l'élan d'un joueur qui coule pour une chute sous sa case, et le fait remonter
+        sans fin juste au-dessus du fond."""
+        return set()
 
     def step(self, reading, now):
         keys = super().step(reading, now)

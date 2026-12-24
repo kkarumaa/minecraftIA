@@ -25,7 +25,6 @@ from minecraftia.wreck import (
     AIMED,
     CLOSE,
     COSTS,
-    DEFAULT_WRECK_LIMITS,
     MAX_TRANSFERS,
     OPEN,
     READ,
@@ -116,10 +115,6 @@ class ChestStep:
     def _aim(self, trip, judge):
         """Joueur posé, regard sur le coffre, coffre relu visé par une lecture complète. Les maintiens et leurs erreurs
         appartiennent au trajet, qui sait revenir."""
-        why = trip.hover(DEFAULT_WRECK_LIMITS.settle_seconds, judge)
-        if why is not None:
-            return why
-
         def turn(yaw, pitch):
             counts = round(yaw / trip.gain()), round(pitch / trip.pitch_gain())
             if any(counts):

@@ -17,9 +17,12 @@ from goal_sim import FindSimulation, find_config
 from minecraftia.collect_drops import PlayerReading
 from minecraftia.goals import GOAL_KINDS, Inventory, Outcome, parse_goal, run_goal
 from minecraftia.mcp import GOAL
+from minecraftia.screen_target import aim_angles
 from minecraftia.state import Uncertain, Zone
+from minecraftia.swim import SwimReading
 from minecraftia.water_map import FluidMap
 from minecraftia.wreck import (
+    AIMED,
     BREATH,
     CHEST_SECONDS,
     CLOSE,
@@ -29,6 +32,7 @@ from minecraftia.wreck import (
     READ,
     SHIPWRECK,
     TRANSFER,
+    AimAt,
     MenuClock,
     ashore,
     breath_ways,
@@ -132,6 +136,23 @@ class AccessTests(unittest.TestCase):
         for x in (101, 102, 103):
             terrain.placed((x, 62, 100), "minecraft:oak_slab", 2.0)
         self.assertEqual(breath_ways(terrain, fluids, SUNKEN), ())
+
+
+class AimTests(unittest.TestCase):
+    def test_a_sinking_player_is_left_to_rest_on_the_bottom(self):
+        """À 0,5 bloc/s, la tenue de hauteur de ``Guide`` presserait le saut juste avant le fond, sans fin."""
+        terrain, _ = maps(SUNKEN)
+        guide = AimAt((102, 63, 100), HOME, terrain, 0.0, 6.0, SUNKEN, lambda yaw, pitch: 0.0)
+        yaw, pitch = aim_angles((102.5, 63.0, 100.5), SUNKEN)
+        for count in range(20):
+            at = count * 0.05
+            y = max(63.0, 63.2 - 0.5 * at)
+            keys = guide.step(SwimReading(at, (102.5, y, 100.5), yaw, 20, 20, pitch), at)
+            if keys is None:
+                break
+            self.assertEqual(keys, frozenset(), y)
+        self.assertEqual(guide.done, AIMED)
+        self.assertLessEqual(y, 63.02)
 
 
 class MenuClockTests(unittest.TestCase):
