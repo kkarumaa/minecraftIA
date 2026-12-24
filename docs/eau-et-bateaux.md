@@ -1693,7 +1693,6 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 
 **À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof` et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.
 
-<<<<<<< 1d203b3db9c20d6efdc61a6cc946aa300cec314f
 ## D7 : trajet immergé sous respiration aquatique prouvée
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-01, SUB-04). Décisions pures dans `src/minecraftia/breath_trip.py`, exécution dans `runtime/screen_breath_trip.py` (`ScreenBreather`, sous-classe de `ScreenCaver`). Une capacité **interne**, `swim_breathing {to: [x, y, z], seconds?}` : `to` est la case des **pieds**, `seconds` un séjour sur place de 1 à 100 s. Aucun but ne l’appelle encore. Issue réussie : `visited`, case atteinte, étapes tenues, tête ressortie au départ. A3, D1 et D3 sont inchangés : `swim_to_pocket` refuse toujours sous cet effet.
@@ -1770,7 +1769,7 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 - Comme en D3, « Maj » encore lue tenue plus de 4 s arrête tout sous l’eau (`modifiers_held`).
 
 **À qualifier**, aucune valeur mesurée : `TripLimits`, `CaveLimits`, le coût de l’icône relue à chaque lecture, et l’air qui reste plein sous l’effet (de mémoire).
-=======
+
 ## D8 : combat tête sous l’eau, fatigue de minage
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-03, SUB-06). Deux briques internes ; aucun but ne les appelle encore.
@@ -1854,4 +1853,3 @@ Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appu
 - Après le repli, les touches sont relâchées : l’appelant enchaîne `stay_afloat` ou `leave_water`.
 
 **À qualifier**, aucune valeur mesurée : `ImmersedLimits`, les facteurs de ralentissement (× 5, × 25, × 370), la place et le clignotement de l’icône, `FATIGUE_EVERY`, la durée réelle de la bande de l’entité visée et la portée de « Targeted Entity » sous l’eau.
->>>>>>> 208cc3c5980d52ba7e8b3afdf8b2d88fff962e1b
