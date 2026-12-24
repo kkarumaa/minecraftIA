@@ -26,11 +26,12 @@ import test_screen_wreck
 from cave_sim import CaveWorld
 from deep_sim import SHORE, LookTracker, box, glance, learn
 from minecraftia.breath_trip import DEFAULT_TRIP_LIMITS, MAX_WATER_LOOKS, Effect, plan_trip
-from minecraftia.cave import body_of, cell_refusal, make_passage, way_back
+from minecraftia.cave import DEFAULT_CAVE_LIMITS, body_of, cell_refusal, make_passage, search, way_back
 from minecraftia.collect_drops import PlayerReading
 from minecraftia.effects import WATER_BREATHING
 from minecraftia.goals import run_goal
 from minecraftia.lava import touching
+from minecraftia.monument_run import run_monument_goal
 from minecraftia.screen_target import aim_angles
 from minecraftia.state import Zone
 from minecraftia.swim import SwimRefused, swimmable
@@ -48,7 +49,7 @@ from minecraftia.water_map import (
     surface,
     water_known,
 )
-from monument_sim import BRICKS, PRISMARINE, MonumentWorld, SiteObserver
+from monument_sim import BRICKS, PICKAXE, PRISMARINE, MonumentWorld, SiteObserver
 from test_screen_breath_trip import TripCase
 from test_screen_monument import RaidCase
 from test_screen_swim import CONFIG
@@ -188,6 +189,10 @@ class CallerTests(LakeCase):
         self.assertEqual(cell_refusal(self.terrain, self.fluids, DEEP, deduced=True), "pull_on_path")
 
     def test_the_way_back_takes_only_the_deduced_cells_already_travelled(self):
+        """Sous un plafond : le seul air est celui du départ, en x = 100. À l'air libre, remonter sous une surface vue
+        resterait permis."""
+        for x, _, z in box(range(101, 107), (65,), range(98, 103)):
+            self.terrain.placed((x, 65, z), STONE, 2.0)
         cells = self.plan().cells
         self.assertTrue(set(body_of(cells)) & set(self.fluids.deduced))
         leg = make_passage(HOME, HOME, cells)
@@ -195,6 +200,8 @@ class CallerTests(LakeCase):
         here = x + 0.5, y + 0.1, z + 0.5
         self.assertEqual(way_back(self.terrain, self.fluids, leg, here), (cells[3::-1], HOME))
         self.terrain.placed(cells[2], STONE, 2.0)  # derrière : fermé ; autour, des cases seulement déduites
+        around = search(self.terrain, self.fluids, cells[3], DEFAULT_CAVE_LIMITS.detour_seconds, deduced=True)
+        self.assertIn(cells[0], around)  # toutes acceptées, elles ramèneraient à l'air
         self.assertIsNone(way_back(self.terrain, self.fluids, leg, here))
 
     def test_the_retreat_of_a_fight_accepts_the_way_travelled(self):
@@ -320,15 +327,59 @@ class DeepMonumentTests(RaidCase):
 
         def scan(action, before):
             self.looks.append(len(action.target))
-            self.assertEqual((action.kind, self.world.in_water, self.keys), ("water", False, []))  # de la terre ferme
+            self.assertEqual((action.kind, self.world.in_water, self.world.keys), ("water", False, set()))  # à terre
             real(action, before)
         self.control._scan_area = scan
+
+    def trapped(self, reason, spring):
+        """Carte apprise en entier de la rive. ``spring(monde)`` agit tant que le joueur est, à l'aller, dans la
+        deuxième case du premier trajet. Rend le compte rendu et les chemins prévus par D7, dans l'ordre."""
+        self.deep()
+        learn(self.world, self.terrain, self.fluids, LOOKS, names=RELICS)
+        plans, state = [], {"armed": True, "inside": False}
+
+        def plan(*args, **options):
+            found = plan_trip(*args, **options)
+            plans.append(found.cells)
+            return found
+
+        def on_tick(world):
+            state["armed"] = state["armed"] or not world.head_under
+            inside = bool(plans) and world._feet() == plans[0][1]
+            if inside and state["armed"]:
+                state["inside"] = True
+                spring(world)
+            elif state["inside"]:
+                world.current = (0.0, 0.0)
+                state["armed"] = state["inside"] = False
+        self.world.on_tick = on_tick
+        with unittest.mock.patch("runtime.screen_breath_trip.plan_trip", plan):
+            found = run_monument_goal(self.env, DEEP_GOAL)
+        raids = [step["swim"]["reason"] for step in found.evidence["steps"] if step["name"] == "raid_monument"]
+        self.assertEqual(raids[0], reason, found.evidence)
+        self.assertTrue(self.fluids.rejected)
+        self.assertFalse(self.fluids.rejected & set(self.fluids.deduced))
+        self.assertEqual(len(set(plans)), len(plans))  # jamais deux fois le même chemin
+        self.ashore()
+        return found, plans
+
+    def test_a_place_that_carries_the_player_away_is_not_tried_again(self):
+        self.trapped("off_path", lambda world: setattr(world, "current", (0.0, 3.0)))
+
+    def test_a_place_that_hurts_condemns_the_rest_of_its_way(self):
+        found, plans = self.trapped("damage", lambda world: setattr(world, "health", 19))
+        self.assertEqual((found.status, found.reason), ("blocked", "unseen_on_path"), found.evidence)
+        self.assertEqual((found.evidence["trips"], len(plans)), (1, 1))
+        self.assertLessEqual({(102, 61, 100), (102, 62, 100)}, self.fluids.rejected)
 
     def test_the_goal_looks_at_the_water_then_brings_the_block_ashore(self):
         self.deep()
         found = self.ends_with("succeeded", "collected", DEEP_GOAL)
         self.assertEqual((found["broken"], found["trips"]), ([list(RELIC)], 1))
         self.assertTrue(1 <= len(self.looks) <= MAX_WATER_LOOKS, self.looks)
+        self.assertEqual(self.fluids.state((101, 64, 100)), WATER)  # surface où porte l'élan, regardée de la rive
+        key = self.control._client_version() or "unknown", PRISMARINE, PICKAXE
+        self.assertIsNotNone(self.control.wet_breaks.learned(key))  # yeux dans l'eau déduite : cassage immergé
         self.assertTrue(self.fluids.deduced)
         self.assertEqual(self.world.health, 20)
         self.ashore()
@@ -401,6 +452,8 @@ class DeepWreckTests(ChestCase):
         found = self.goal()
         self.assertEqual((found.status, found.reason), ("succeeded", "looted"), found.evidence)
         self.assertEqual((found.produced, self.world.health), (({"item": GOLD, "count": 5},), 20))
+        names = [step["name"] for step in found.evidence["steps"]]  # porté au-dessus de sa place, le joueur revient
+        self.assertEqual(names[names.index("enter_water"):][:3], ["enter_water", "swim_segment", "loot_submerged"])
         self.assertTrue(self.fluids.deduced)
 
     def test_without_any_deduction_the_chest_stays_out_of_reach(self):

@@ -23,7 +23,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from .block_break import permits
-from .breath_trip import MAX_WATER_LOOKS, NO_WAY, sights
+from .breath_trip import MAX_WATER_LOOKS, NO_WAY, landing_doubt, sights, surface_sight
 from .collect_drops import CollectDropsGoal, judge
 from .effects import DIVE_MARGIN, WATER_BREATHING
 from .engine import WALK_ZONE_MARGIN, block_center
@@ -134,6 +134,7 @@ class MonumentRun(GoalRun):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.moves = self.looks = self.trips = self.water_looks = 0
         self.aimed = set()  # cases d'eau du trajet déjà visées de la terre ferme (D10)
+        self.landings = set()  # doutes déjà regardés sur la surface où l'élan de l'entrée peut porter le joueur
         self.grounded = False  # balayage du sol déjà fait pour prouver le joueur au sec
         self.known = self.stock = None  # reconnaissance ; inventaire d'avant le premier trajet
         self.broken, self.doubt = set(), set()  # cases prouvées cassées ; cassages restés sans preuve
@@ -268,25 +269,37 @@ class MonumentRun(GoalRun):
                 return None
             self._refuse("no_entry_water")
         try:
-            return plan_raid(env.terrain, env.fluids, water, goal.stand, len(self._remaining()), goal.guardians,
+            plan = plan_raid(env.terrain, env.fluids, water, goal.stand, len(self._remaining()), goal.guardians,
                              allowed=self._allowed)
         except SwimRefused as error:
             if error.code in UNSEEN_WAY and self._look_at_water(position):
                 return None
             self._refuse(error.code, detail=str(error))
+        return None if self._look_at_landing(position, water) else plan
 
     def _look_at_water(self, position):
         """Aucun chemin connu : regarder l'eau du trajet, joueur prouvé au sec (``_prepare``), ``MAX_WATER_LOOKS`` fois
         au plus par but et jamais deux fois la même case (D10). Faux si aucun regard n'y peut plus rien."""
-        env, goal, offered = self.env, self.goal, getattr(self.env, "scan_offered", None)
-        if self.water_looks >= MAX_WATER_LOOKS or not callable(offered) or not offered():
-            return False
+        env, goal = self.env, self.goal
         cells = sights(position, entry_doubts(env.terrain, env.fluids, goal.entry, goal.stand, self.aimed,
                                               allowed=self._allowed))
-        if not cells:
+        self.aimed.update(cells)
+        return self._look(cells)
+
+    def _look_at_landing(self, position, water):
+        """Surface où l'élan de l'entrée peut porter le joueur (D10) : la regarder aussi, dans la même borne. Restée
+        inconnue, rien n'est supposé : le trajet la jugera après l'entrée."""
+        doubt = landing_doubt(self.env.terrain, self.env.fluids, self.goal.entry, water)
+        if doubt is None or doubt in self.landings:
+            return False
+        self.landings.add(doubt)
+        return self._look((surface_sight(position, doubt, water[1]),))
+
+    def _look(self, cells):
+        offered = getattr(self.env, "scan_offered", None)
+        if not cells or self.water_looks >= MAX_WATER_LOOKS or not callable(offered) or not offered():
             return False
         self.water_looks += 1
-        self.aimed.update(cells)
         self.act("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
         return True
 
@@ -354,6 +367,7 @@ class MonumentRun(GoalRun):
             self.phase = "approach"  # au sec d'abord (``Crossing.step``), puis tout est rejugé
             trip._missed("enter_water", outcome, swim)
             return
+        trip.recentre(plan.water, self.goal.stand)
         outcome, swim = trip._propose("raid_monument", {
             "to": list(self.goal.stand), "targets": [list(at) for at, _ in targets],
             "blocks": [name for _, name in targets], "guardians": self.goal.guardians})

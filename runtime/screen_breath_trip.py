@@ -126,6 +126,7 @@ class ScreenBreather(ScreenCaver):
             self.turned_back = None if why == VISITED else why
             back = self._submerged(self._return, self._return)
         finally:
+            self.fluids.reject(self.condemned)
             self._close(began)
         if why == VISITED:
             why = (back if back != HEAD_OUT else OTHER_EXIT if self.exit is not None

@@ -237,7 +237,7 @@ from minecraftia.swim import DEFAULT_SWIM_LIMITS, head_out, surface_level
 from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
 from minecraftia.travel import walker_view
 from minecraftia.water_config import DEFAULT_WATER
-from minecraftia.water_map import EMPTY_FLUID, LAVA, WATER, FluidMap
+from minecraftia.water_map import EMPTY_FLUID, LAVA, WATER, FluidMap, water_known
 
 SLOTS = 16  # entrées simultanément tenues au plus (Maj + clic : 2)
 WAIT_STEP = 0.01  # s, pas de garde pendant une attente : réaction à F8 en moins de 100 ms
@@ -2515,9 +2515,12 @@ class ScreenControl:
     # fixée avant lui et ne change plus.
 
     def _slowness(self, position, before, fatigue):
-        """Fatigue lue et immersion : yeux dans une eau **vue**. Une eau non vue n'est pas supposée."""
+        """Fatigue lue et immersion : yeux dans une eau **vue**. Une eau non vue n'est pas supposée, sauf pendant une
+        étape de trajet immergé (``press_bound``) : l'eau déduite (D10) y compte aussi, car elle rend les gardes plus
+        strictes."""
         x, y, z = position
-        wet = (self.fluids.state((math.floor(x), math.floor(y + STANDING_EYE), math.floor(z))) == WATER
+        eyes = math.floor(x), math.floor(y + STANDING_EYE), math.floor(z)
+        wet = (water_known(self.fluids, eyes, deduced=self.press_bound is not None)
                and self.fluids.dimension in (None, before.reading.dimension))
         if wet:
             level = surface_level(self.terrain, self.fluids, position)

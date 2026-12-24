@@ -1009,6 +1009,19 @@ class Crossing:
         if self.failures >= MAX_FAILURES:
             self._raise(name, outcome, swim, "hazard" if reason == "hazard_on_path" else "drift")
 
+    def recentre(self, water, to):
+        """Avant un trajet immergé vers ``to`` (D4, D5) : si l'élan de l'entrée a porté le joueur dans une colonne d'où
+        il ne peut pas partir (``must_recentre``), un seul tronçon de nage le ramène en ``water``. Manqué sans danger,
+        rien n'est supposé : le trajet jugera de sa place. Effet incertain, interruption ou sûreté : le but s'arrête."""
+        from .breath_trip import must_recentre  # import tardif : seuls ces deux buts s'en servent
+
+        env, position = self.run.env, self._position()
+        if position is None or not must_recentre(env.terrain, env.fluids, water, to, position):
+            return
+        outcome, swim = self._propose("swim_segment", {"to": [water[0], water[2]]})
+        if outcome.status == "uncertain" or self.cut or swim.get("reason") in SAFETY_REASONS:
+            self._raise("swim_segment", outcome, swim, SAFETY_REASONS.get(swim.get("reason"), "drift"))
+
     def step(self):
         """Un pas dans l'eau ou en bateau ; faux si le joueur est à terre (le but mène)."""
         if self.builder.run is not None:  # fabrication en cours (C6) : le but ``craft`` mène jusqu'à sa fin

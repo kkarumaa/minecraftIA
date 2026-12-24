@@ -26,6 +26,11 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Tests** — `test_deep_water.py` et le simulateur `deep_sim.py`, nouveaux : cartes apprises par des regards simulés. Aucun attendu existant changé.
 - **Vérifications** — Non lancées par l'exécutant, qui n'a pas d'outil d'exécution : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
 - **Décisions** — L'eau qui coule et l'eau touchée par le côté ne permettent aucune déduction ; une case à la hauteur de la surface non plus. Sans demande explicite, l'eau déduite est refusée.
+- **Correction après le candidat `b5e4af86`** (3 échecs, tous de `test_deep_water.py`) :
+  - *Attendu faux* — Retour par les cases parcourues : le joueur était sous une surface **vue**, où remonter est permis. Le cas est placé sous un plafond ; seules des cases déduites non parcourues y mènent à l'air, ce que le test vérifie, et `None` reste attendu. Code inchangé.
+  - *Défaut de raccord* — L'élan de l'entrée porte le joueur une colonne plus loin : surface jamais regardée (D5, `no_air_here`), ou place juste sous lui (D4, `already_there`). Les buts regardent aussi cette surface de la rive, et ramènent le joueur à la case d'entrée s'il ne peut pas partir. D7 et le simulateur sont inchangés.
+  - *Manque* — `off_path` et `damage` écartent aussi des cases déduites : un même piège n'est plus rejoué. L'écart se fait après le retour, qui peut dépendre de ces cases. Deux tests ajoutés.
+  - *Trouvé en déroulant D5* — Yeux dans une eau seulement déduite, le cassage était jugé comme à terre : fatigue inconnue admise, durée apprise mêlée à celles du sec. `ScreenControl._slowness` compte cette eau pendant une étape de trajet immergé seulement ; les gardes y sont plus strictes.
 - **Non terminé / blocages** — L'hypothèse reste à qualifier en jeu.
 - **Passation** — En jeu, relever d'abord si les lignes de fluide et de bloc visés s'affichent ensemble, puis comparer les cases déduites à ce qui se lit tête sous l'eau.
 

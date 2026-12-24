@@ -2105,7 +2105,13 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 - L’eau déduite est dans `FluidMap.deduced`, avec ses dates. `state` et `get` la rendent inconnue.
 - Une lecture directe de la case l’emporte toujours, eau comprise. Un bloc lu, ou un regard qui passe à travers elle pour désigner plus loin, l’efface.
 - **Lave** : rien n’est déduit à 2 cases ou moins d’une lave connue, doutes de LAV-01 compris ; une lave vue ensuite efface ces cases. LAV-01 est inchangée, et une case déduite y reste un doute.
-- **Avance manquée** (`path_blocked`) à l’aller : la case devant, si elle n’était que déduite, est écartée pour la session. Seule une lecture directe d’eau la rétablit.
+- **Aller interrompu** : des cases qui n’étaient que déduites sont écartées pour la session, une fois le joueur revenu, car le retour peut en dépendre. Seule une lecture directe d’eau les rétablit. Aucun trajet suivant ne reprend donc le même chemin.
+
+| Fin de l’aller | Cases écartées |
+| --- | --- |
+| `path_blocked` | La case devant |
+| `off_path` (poche d’air, courant) | Celle où est le joueur, sauf au départ, et la prochaine qui n’est que déduite |
+| `damage` (lave cachée, mais aussi tout autre coup) | Celle où est le joueur, sauf au départ, et tout le reste du trajet |
 
 ### Qui accepte l’eau déduite
 
@@ -2120,12 +2126,19 @@ Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inv
 | `monument.entry_water` (D5) ; `wreck._banks`, `_inner`, `breath_ways` (D4) | La case des pieds sous une surface **vue**, et le chemin |
 | `bubbles.column_kind`, appelé par ces chemins | Pour **refuser** une colonne qui aspire |
 | `breath_trip.hoped_refusal`, `way_doubts` | Pour choisir où regarder, jamais pour nager |
+| `breath_trip.must_recentre` (D4, D5) | La case des pieds sous une surface **vue** |
+| `ScreenControl._slowness`, pendant une étape de trajet immergé seulement (D5) | Les yeux, pour les gardes **plus strictes** du cassage sous l’eau : fatigue inconnue refusée, durées à part |
 
 Tous les autres appelants de `FluidMap.state` ou de `WATER` gardent l’eau vue : `surface`, `judge_bank`, `find_banks`, `exit_search`, `column_state` et `doubtful_cells` ; `swim`, `dive`, `ice`, `rapids`, `travel`, `lava` (feu compris), `lava_bridge`, `bucket`, `bucket_trip`, `fishing` ; `wreck._under_water`, `view_doubts` et `dry_stand` ; `wreck_run._head_in_air` ; la remontée du combat immergé ; `screen_control`. Une case déduite ne prouve donc ni surface, ni berge, ni poche d’air, ni case sèche.
 
 ### Regards des buts
 
 Avant `no_known_way`, `unseen_on_path`, `no_entry_water` (D5) ou `chest_unreachable` (D4), le but demande `scan_area` avec `water` vers les cases qui manquent au trajet le plus court possible. Joueur prouvé au sec, 4 balayages de 16 cases au plus par but, jamais deux fois la même case. Aucune entrée dans l’eau. Après un accès connu puis manqué, D4 ne regarde plus.
+
+**Élan de l’entrée.** Le joueur finit souvent une colonne plus loin que la case d’entrée, et D7 part de la surface où il flotte, qui doit être vue. Deux raccords dans les buts, D7 inchangé :
+
+- **À terre** (`landing_doubt`, `surface_sight`) : la surface de la colonne suivante, tout droit depuis la berge, est regardée aussi, dans la même borne de 4 balayages. Le regard est choisi pour sortir par le bas de la case d’air et toucher l’eau : une lecture prouve la surface.
+- **Dans l’eau** (`Crossing.recentre`) : si le trajet ne peut pas partir de la colonne du joueur, ou si la place est juste sous lui, un tronçon de `swim_segment` le ramène à la case d’entrée. Un seul essai ; ensuite D7 juge.
 
 ### Cas où la règle se trompe
 
@@ -2141,6 +2154,9 @@ Avant `no_known_way`, `unseen_on_path`, `no_entry_water` (D5) ou `chest_unreacha
 - La rive cache l’eau à son pied et tout ce qui est sous un toit.
 - D4 regarde de la place où il a trouvé le coffre, sans se déplacer, et il lui faut déjà une berge prouvée.
 - La carte n’apprend toujours rien pendant un trajet immergé.
+- L’élan n’est prévu que d’une colonne, tout droit. Un courant qui porte le joueur ailleurs, au-dessus d’une eau jamais vue, finit en refus de D7 et retour à terre.
+- Un coup sans rapport avec le chemin (`damage`) condamne aussi le reste du trajet : prudence voulue, le but peut s’arrêter alors que la voie était bonne.
+- Une poche d’air qui fait seulement tomber le joueur, sans l’écarter de sa ligne, peut finir autrement (`unseen_cell`, `path_blocked`).
 
 ### Mesure en jeu qui tranche
 
@@ -2158,7 +2174,10 @@ Dans le monde de qualification, au bord d’une eau profonde sans surplomb : rel
 | Marge de la lave | `_deduce`, `_leave_lava` | T `MapTests.test_lava_seen_later_clears_its_margin_and_forbids_any_deduction_there`, `DeepTripTests.test_lava_seen_near_the_place_refuses_the_trip` |
 | Refusée par défaut, jamais une surface ni une berge | `water_known` | T `CallerTests.test_every_other_use_keeps_the_water_seen` |
 | Retour par les cases parcourues ou vues | `cave.py`, `way_back` | T `CallerTests.test_the_way_back_takes_only_the_deduced_cells_already_travelled` |
-| Case fautive écartée | `screen_cave.py`, `_reject` | T `DeepTripTests.test_an_obstacle_leads_back_and_its_cell_is_never_tried_again` |
+| Cases fautives écartées, même chemin jamais repris | `screen_cave.py`, `_reject` | T `DeepTripTests.test_an_obstacle_leads_back_and_its_cell_is_never_tried_again`, `DeepMonumentTests.test_a_place_that_carries_the_player_away_is_not_tried_again`, `test_a_place_that_hurts_condemns_the_rest_of_its_way` |
+| Surface où porte l’élan regardée de la rive | `breath_trip.py`, `landing_doubt`, `surface_sight` | T `DeepMonumentTests.test_the_goal_looks_at_the_water_then_brings_the_block_ashore` |
+| Retour à la case d’entrée | `travel_run.py`, `recentre` | T `DeepWreckTests.test_the_goal_looks_at_the_water_then_brings_the_gold_ashore` |
+| Cassage sous eau déduite jugé immergé | `screen_control.py`, `_slowness` | T `DeepMonumentTests.test_the_goal_looks_at_the_water_then_brings_the_block_ashore` |
 | Urgence, focus : rien ne suit | `screen_swim.py`, `_hold` | T `DeepTripTests.test_an_emergency_stop_or_a_lost_focus_sends_nothing_more` |
 | Regards bornés, de la terre ferme | `monument_run.py`, `wreck_run.py`, `_look_at_water` | T `DeepMonumentTests`, `DeepWreckTests` |
 

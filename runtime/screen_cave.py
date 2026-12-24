@@ -86,6 +86,7 @@ class ScreenCaver(ScreenRapids):
         self.cave_limits, self.band = cave_limits, None
         self.home = self.leg = self.turned_back = self.air = self.exit = None
         self.passed, self.barred = [], set()
+        self.condemned = []  # cases déduites que cet aller met en cause (``_reject``)
         self.reached = 0  # indice de la case la plus loin atteinte à l'aller : le retour admet l'eau déduite jusque-là
         self.proof = self.below = self.found = None  # poche visée : examen, dernier air lu avant, verdict
         self.dropped = False  # baisse de l'air lue sous l'eau pendant ce passage
@@ -159,7 +160,7 @@ class ScreenCaver(ScreenRapids):
         if why is not None:
             return why
         began = self.last.at
-        self.air, self.barred, self.reached = AirWatch(began), set(), 0
+        self.air, self.barred, self.reached, self.condemned = AirWatch(began), set(), 0, []
         self.proof = self.below = self.found = None
         self.dropped = False
         try:
@@ -170,6 +171,7 @@ class ScreenCaver(ScreenRapids):
                 self.turned_back = why
                 self._submerged(self._return, self._return)
         finally:
+            self.fluids.reject(self.condemned)
             seconds = self.clock() - began
             self.dive_seconds = seconds if self.dive_seconds is None else max(self.dive_seconds, seconds)
             if self.band is not None and (why == PROVEN or self.breathed
@@ -191,12 +193,25 @@ class ScreenCaver(ScreenRapids):
         return self._prove_air(leg.goal, guide)
 
     def _reject(self, guide, why):
-        """Avance manquée à l'aller : la case devant, si elle n'était que déduite (D10), ne le sera plus de la session.
-        Aucun autre trajet ne la réessaie."""
+        """Aller interrompu là où l'eau n'était que déduite (D10) : les cases en cause ne le seront plus de la session,
+        aucun autre trajet ne les réessaie. Les cases derrière le joueur, dont dépend le retour, ne sont pas touchées.
+
+        - ``path_blocked`` : la case devant ;
+        - ``off_path`` (poche d'air, courant) : celle où il est, et la prochaine qui n'est que déduite ;
+        - ``damage`` (lave cachée) : celle où il est, et tout le reste du trajet."""
+        if why not in ("path_blocked", "off_path", "damage"):
+            return
+        cells, index = guide.cells, nearest_index(guide.cells, self.last.position)
+        first = index + 1 if why == "path_blocked" else max(index, 1)
+        behind = body_of(cells[:first])
+        parts = [[part for part in body_of((cell,)) if part in self.fluids.deduced and part not in behind]
+                 for cell in cells[first:]]
         if why == "path_blocked":
-            index = nearest_index(guide.cells, self.last.position)
-            walked = body_of(guide.cells[:index + 1])
-            self.fluids.reject(part for part in body_of((guide.ahead(self.last.position),)) if part not in walked)
+            parts = parts[:1]
+        elif why == "off_path":
+            here = index + 1 - first  # 1 si le joueur est dans une case après le départ
+            parts = parts[:here] + [found for found in parts[here:] if found][:1]
+        self.condemned = [part for found in parts for part in found]  # écartées après le retour, qui peut en dépendre
 
     def _immersion(self, reading, now):
         """Met à jour le compte de l'immersion ; rend la lecture, air douteux retiré. Seuls comptent la surface de l'air

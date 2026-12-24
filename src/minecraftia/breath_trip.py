@@ -19,6 +19,7 @@ import heapq
 import math
 from dataclasses import dataclass
 from functools import partial
+from itertools import product
 
 from .cave import (
     DEFAULT_CAVE_LIMITS,
@@ -33,10 +34,20 @@ from .cave import (
     under,
 )
 from .effects import DURATION_MAX_AGE, ICON_MAX_AGE, WATER_BREATHING
+from .screen_target import aim_angles, eye_position
 from .state import Uncertain
 from .swim import ARRIVED, DEFAULT_SWIM_LIMITS, SwimRefused, center, column_of, flat
-from .terrain import PROBE_RANGE, STANDING_EYE
-from .water_map import REFUSED, UNKNOWN, in_lava_margin, surface, water_known
+from .terrain import PROBE_RANGE, SOLID, STANDING_EYE, direction
+from .water_map import (
+    REFUSED,
+    SOURCE_TOP,
+    UNKNOWN,
+    WATER,
+    crossed_down,
+    in_lava_margin,
+    surface,
+    water_known,
+)
 
 # Regards d'un but depuis la terre ferme avant de conclure qu'aucun chemin n'est connu (D10), **à qualifier**.
 MAX_WATER_LOOKS = 4  # balayages par but
@@ -313,6 +324,44 @@ def sights(position, cells):
     return tuple(near[:MAX_SIGHTS])
 
 
+def landing_doubt(terrain, fluids, bank, water):
+    """L'élan de l'entrée peut porter le joueur une colonne plus loin que ``water``, tout droit depuis la berge
+    ``bank``. Ce qu'il faut encore voir pour en connaître la surface, ou ``None`` : surface connue, mur, ou pas
+    d'eau."""
+    cell = 2 * water[0] - bank[0], water[1], 2 * water[2] - bank[2]
+    known = terrain.get(cell)
+    if known is not None and known.state == SOLID or fluids.state(cell) not in (UNKNOWN, WATER):
+        return None
+    return surface(terrain, fluids, cell)[1]
+
+
+def surface_sight(position, doubt, level):
+    """Case à viser de ``position`` pour que le regard sorte par le bas de la case d'air au-dessus de l'eau de la
+    colonne de ``doubt``, à la hauteur ``level``, puis touche cette eau : une seule lecture prouve alors la surface.
+    Viser son centre passe souvent trop près d'un bord. La case d'eau elle-même si aucun regard ne convient."""
+    x, y, z = water = doubt[0], level, doubt[2]
+    eye = eye_position(position)
+    around = product(range(x - 4, x + 5), range(y - 4, y + 1), range(z - 4, z + 5))
+    for cell in sorted(around, key=lambda cell: (math.dist(cell, water), cell)):
+        yaw, pitch = aim_angles(position, cell, 0.0)
+        ray = direction(yaw, pitch)
+        if ray[1] >= 0 or (x, y + 1, z) not in crossed_down(eye, yaw, pitch, water):
+            continue
+        far = (eye[1] - y - SOURCE_TOP) / -ray[1]
+        if (math.floor(eye[0] + ray[0] * far), math.floor(eye[2] + ray[2] * far)) == (x, z):
+            return cell
+    return water
+
+
+def must_recentre(terrain, fluids, water, to, position):
+    """Après l'entrée en ``water``, le joueur flotte-t-il dans une autre colonne d'où le trajet vers ``to`` ne peut pas
+    partir : surface ou dessous non connus, ou case ``to`` juste sous lui ? Il doit alors revenir en ``water``."""
+    x, z = column_of(position)
+    here = x, water[1], z
+    return here != tuple(water) and (under(here) == tuple(to)
+                                     or pocket_refusal(terrain, fluids, here, deduced=True) is not None)
+
+
 # -- conduite ---------------------------------------------------------------------------------------------------------
 
 class PlaceGuide(Guide):
@@ -358,7 +407,8 @@ def strayed(cell, position, limits=DEFAULT_TRIP_LIMITS):
     return column_of(position) != (cell[0], cell[2]) or abs(y - 0.1 - cell[1]) > limits.gap
 
 
-__all__ = ["MAX_SIGHTS", "MAX_WATER_LOOKS", "hoped_refusal", "sights", "unknown_water", "way_doubts",
+__all__ = ["MAX_SIGHTS", "MAX_WATER_LOOKS", "hoped_refusal", "landing_doubt", "must_recentre", "sights",
+           "surface_sight", "unknown_water", "way_doubts",
            "ABSENT", "DEFAULT_TRIP_LIMITS", "DETAILS", "ENDING", "NO_WAY", "SEARCH_BOUNDED", "STAYED", "STAY_OVERRUN",
            "STAY_TOO_LONG", "TOO_OLD", "TOO_SHORT", "UNSEEN", "VISITED", "Effect", "Hover", "PlaceGuide", "Stay",
            "TripLimits", "TripPlan", "far_back", "find_way", "judge_effect", "plan_trip", "strayed", "time_refusal",

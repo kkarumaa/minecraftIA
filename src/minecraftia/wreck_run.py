@@ -22,7 +22,8 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 
-from .breath_trip import MAX_WATER_LOOKS, sights
+from .breath_trip import MAX_WATER_LOOKS, landing_doubt, sights, surface_sight
+from .cave import under
 from .effects import WATER_BREATHING
 from .engine import WALK_ZONE_MARGIN, Stopped, block_center
 from .explore import DEFAULT_FIND_RADIUS, FindGoal, ResourceSpec, column_of, max_scans, parse_find_goal
@@ -148,6 +149,7 @@ class WreckRun(FindRun):
         self.before = self.gain = None  # lecture de l'inventaire avant de partir ; gain prouvé
         self.walks = self.tries = self.returns = self.ground_looks = self.water_looks = 0
         self.aimed = set()  # cases d'eau déjà visées de la terre ferme (D10)
+        self.landings = set()  # doutes déjà regardés sur la surface où l'élan de l'entrée peut porter le joueur
 
     # -- recherche -------------------------------------------------------------------------------------------
 
@@ -341,6 +343,20 @@ class WreckRun(FindRun):
         self._try("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
         return True
 
+    def _look_at_landing(self):
+        """Sur la berge de départ : regarder la surface où l'élan de l'entrée peut porter le joueur (D10), dans la même
+        borne que les autres regards. Restée inconnue, rien n'est supposé : le trajet la jugera après l'entrée."""
+        env, access = self.env, self.access
+        doubt = landing_doubt(env.terrain, env.fluids, access.bank, access.home)
+        if (doubt is None or doubt in self.landings or self.water_looks >= MAX_WATER_LOOKS
+                or not self._scan_offered()):
+            return False
+        self.landings.add(doubt)
+        self.water_looks += 1
+        sight = surface_sight(self._game_position(), doubt, access.home[1])
+        self._try("scan_area", {"targets": [list(sight)], "water": True})
+        return True
+
     def _count(self):
         """Inventaire lu avant de partir : référence du gain. Le menu du joueur s'ouvre et se referme."""
         self.before = self._pack()
@@ -516,6 +532,8 @@ class WreckRun(FindRun):
         needed = POCKET_SECONDS if access.mode == POCKET else access.need + TRIP_MARGIN
         if self.time_left() < needed:
             raise _Stop("blocked", "budget_exhausted", needed_seconds=round(needed, 1))
+        if self._look_at_landing():
+            return
         if access.mode == POCKET:
             self.phase = "enter"
             return
@@ -587,6 +605,15 @@ class WreckRun(FindRun):
         entered, swim = self._swim("enter_water", {"to": [home[0], home[2]]})
         self.trip.held = entered
         if entered:
+            to = self.access.stand if self.access.mode == BREATH else under(self.access.pocket)
+            try:
+                self.trip.recentre(home, to)
+            except OnFire:
+                self.trip.held, self.phase = False, "give_up"
+                raise
+            except _Stop:
+                self.trip.held = False
+                raise
             self.phase = "dive" if self.access.mode == BREATH else "pocket"
         elif self.trip.wet is False:
             self._drop_way("chest_unreachable", self.detail)
