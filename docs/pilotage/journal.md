@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche C10 : embarquement refusé et bateau posé sans autre trajet
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `fa5323c`.
+- **Objectif de la session** — Corriger les constats 1 à 3 de C7 dans `travel_run.py`.
+- **Réalisé** — Après `interactive_target` ou `target_doubtful`, le second embarquement se fait d'une autre place connue, sinon le bateau est abandonné aussitôt (`Crossing._launch`, `_give_boat_up` ; `BoatPlan.closed` dans `travel.py`). Sans autre trajet, le but reprend le bateau qu'il a posé avant de s'arrêter (`Crossing._salvage`), motif d'origine gardé. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#embarquement-refusé-pendant-un-trajet).
+- **Tests** — `test_travel_refused_boat.py`, nouveau. Dans `test_travel_boat.py`, la méthode `ends` passe dans une classe commune ; aucun attendu changé.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — `target_unread` : un seul nouvel essai, sur place, car une lecture peut manquer une fois. Joueur en feu à l'arrêt : le bateau est signalé, pas repris. Un bateau hors de portée n'est pas suivi à la nage quand le but s'arrête.
+- **Non terminé / blocages** — Une pose refusée pour le bloc visé est encore retentée de la même place. `MAX_BOARD_MOVES` est à qualifier.
+- **Passation** — En jeu, voir en 10.137 si une colonne voisine suffit à ne plus viser le bloc gênant.
+
 ## 2026-12-24 — Eau et bateaux, tâche C7 : documentation et procédure d’essai, livraison C
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `69beeae`.

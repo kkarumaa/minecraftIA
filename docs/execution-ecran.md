@@ -2226,7 +2226,7 @@ Ni rivière, ni animal, ni banc de poissons n’est garanti près d’un site : 
 - **À lire :** bloc visé, son identifiant, et le motif que donnerait la garde (`BoatSight.aim`).
 - **Réussite :** aucun motif pour la pierre, le varech, l’herbe marine et rien ; `interactive_target` pour tonneau, coffre et porte ; `target_doubtful` pour dalle et clôture. Le clic sur les deux plantes n’a aucun effet propre.
 - **Constantes mesurées :** `WATER_PLANTS` ; distance maximale du bloc désigné (20 blocs) ; fréquence de `target_doubtful` sur des berges **ordinaires**, herbe comprise.
-- **Arrêt :** un tonneau, un coffre ou une porte lus comme permis. Si une berge ordinaire refuse souvent, le noter : un trajet abandonne le bateau après deux refus (10.137).
+- **Arrêt :** un tonneau, un coffre ou une porte lus comme permis. Si une berge ordinaire refuse souvent, le noter : un trajet abandonne le bateau après deux refus au plus (10.137).
 
 ### 10.134 Pêche
 
@@ -2262,7 +2262,7 @@ Ni rivière, ni animal, ni banc de poissons n’est garanti près d’un site : 
 - **Prérequis :** site L entièrement balayé, un bateau de chêne dans la barre rapide, aucun établi déclaré. Pour le témoin, l’opérateur pose un tonneau derrière la coque **après** l’issue `placed`.
 - **Geste :** `delegate` `{"kind": "move_to", "at": [...], "seconds": 400}` sur 20, 30, 34, 45 puis 60 cases, avec puis sans bateau. Témoin sur 45 cases, avec le tonneau.
 - **À lire :** `modes`, durée totale, durée de chaque pas, `boat_left` ; pour le témoin, la suite des pas et leurs motifs.
-- **Réussite :** `arrived` ; le moyen choisi est aussi le plus rapide mesuré. Témoin : deux `board_boat` refusés `interactive_target` sans appui, puis `recover_boat`, puis la nage, jamais un troisième essai. Aucun test de trajet n’emploie ce motif ([eau et bateaux](eau-et-bateaux.md#embarquement-refusé-pendant-un-trajet)) : l’essai compte.
+- **Réussite :** `arrived` ; le moyen choisi est aussi le plus rapide mesuré. Témoin : `board_boat` refusé `interactive_target` sans appui, puis un second essai **d’une autre colonne** ou aucun, jamais un troisième ; s’il échoue aussi, `recover_boat`, puis la nage ([eau et bateaux](eau-et-bateaux.md#embarquement-refusé-pendant-un-trajet)). Noter si l’autre colonne a suffi.
 - **Constantes mesurées :** `Pace.launch`, `board`, `survey`, `recover`, `sail`, `sail_leg`, `unboard`, `swim`, `leg`, `enter`, `leave` ; `MAX_BOAT_FAILURES` ; `CLEAR_SECONDS`, `CLEAR_PLACE`, `MAX_CENTERS` pendant la reprise.
 - **Arrêt :** tonneau ouvert, plus de deux embarquements refusés, ou but fini avec le bateau perdu et `boat_left` vide.
 

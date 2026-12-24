@@ -110,11 +110,13 @@ class Pace:
 class BoatPlan:
     """Bateau dont dispose le trajet. ``berth`` : case d'eau où flotte celui de la session, ``None`` s'il est encore
     porté ; ``aboard`` : le joueur y est assis, le trajet part de là ; ``chest`` : son coffre se lit avant la
-    reprise."""
+    reprise ; ``closed`` : colonnes d'où l'embarquement a été refusé pour le bloc visé (C10). S'il y en a, seule une
+    autre place **connue** praticable, hors danger, convient."""
 
     berth: tuple | None = None
     aboard: bool = False
     chest: bool = False
+    closed: frozenset = frozenset()
 
 
 class OutOfTime(Uncertain):
@@ -412,6 +414,8 @@ class _Graph:
     def _launch(self, node):
         """Poser le bateau porté, puis y monter ; ou monter dans celui de la session, resté à portée."""
         pace, (x, y, z) = self.pace, node
+        if self.boat.closed and ((x, z) in self.boat.closed or self.ground.state(node) != "walkable"):
+            return
         if self.boat.berth is not None:
             cell = self.boat.berth
             if cell[1] == y - 1 and math.dist((x, z), cell[::2]) <= BOAT_REACH:

@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation). Livraison B écrite : B1 (rapides, chutes, bulles, glace), B2 (lave, marge, réaction au feu), B3 (raccordement aux trajets, passage de blocs), B4 (documentation) et B5 (priorité rendue à la réaction au feu). Livraison C écrite : C1 (seaux), C2 (seau en trajet), C3 (pêche), C4 (coffre, radeau, laisse), C5 (passagers), C6 (bateau fabriqué, bateau à coffre repris), C8 (bloc visé avec un seau), C9 (bloc visé avec un bateau) et [C7](#c7--documentation-de-la-livraison-c) (documentation).** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Les procédures d’essai en jeu, [livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 à 10.117), [livraison B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) (10.118 à 10.129) et [livraison C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) (10.130 à 10.146), sont écrites et n’ont pas été jouées.
+**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation). Livraison B écrite : B1 (rapides, chutes, bulles, glace), B2 (lave, marge, réaction au feu), B3 (raccordement aux trajets, passage de blocs), B4 (documentation) et B5 (priorité rendue à la réaction au feu). Livraison C écrite : C1 (seaux), C2 (seau en trajet), C3 (pêche), C4 (coffre, radeau, laisse), C5 (passagers), C6 (bateau fabriqué, bateau à coffre repris), C8 (bloc visé avec un seau), C9 (bloc visé avec un bateau), C10 (embarquement refusé en trajet) et [C7](#c7--documentation-de-la-livraison-c) (documentation).** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Les procédures d’essai en jeu, [livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 à 10.117), [livraison B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) (10.118 à 10.129) et [livraison C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) (10.130 à 10.146), sont écrites et n’ont pas été jouées.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Pour l’eau, DE1 la remplace : **l’eau vue peut être traversée**, à la nage ou en bateau. QD7 reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
 
@@ -710,18 +710,47 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/sail.py`,
 
 ### Embarquement refusé pendant un trajet
 
-Lu dans le code pour C7. `board_boat` peut être refusé sans appui par `interactive_target`, `target_doubtful` ou `target_unread` (C9). `Crossing._launch` ne regarde pas le motif : tout embarquement non réussi, sans effet incertain, est compté de la même façon.
+Corrigé par C10, simulation seulement. `board_boat` peut être refusé sans appui à cause du bloc derrière la coque (C9). La suite dépend du motif :
 
-1. Le compteur `sail_failures` augmente de un. Il est commun aux poses, aux embarquements et aux tronçons manqués, et n’est jamais remis à zéro pendant le but.
-2. Au premier refus, le trajet est choisi de nouveau. Rien n’ayant changé, c’est en général le même embarquement, **de la même place** : le joueur ne se déplace pas pour viser autrement.
-3. Au second (`MAX_BOAT_FAILURES` = 2), `boat_off` écarte le bateau pour le reste du but.
-4. Le trajet repart à pied ou à la nage. Un bateau posé par ce but est d’abord repris par `recover_boat`, qui frappe et n’est pas soumis au bloc visé. Sinon il est laissé et `boat_left` donne sa place.
+| Motif | Second essai |
+| --- | --- |
+| `interactive_target`, `target_doubtful` | Jamais de la même colonne : le regard y retrouve le même bloc. Le trajet monte d’une autre colonne **connue** praticable, hors danger et à portée du bateau. S’il n’y en a pas, ou si un trajet sans bateau est plus rapide, le bateau est abandonné aussitôt. |
+| `target_unread` | **Un seul, sur place.** Une lecture peut manquer une fois (image en cours de changement, ligne cachée un instant), rien n’a été pressé, et changer de place ne la rendrait pas plus lisible. |
+| Autre motif connu (`not_boarded`…) | Un seul, sur place, comme avant C10. |
 
-**L’issue est donc bornée** : deux embarquements refusés ou manqués au plus par but, un seul si une pose ou un tronçon a déjà manqué.
+**Bornes.** Deux embarquements non réussis au plus par but (`MAX_BOAT_FAILURES`), un seul si une pose ou un tronçon a déjà manqué. Deux pas demandés au plus pour gagner l’autre place (`MAX_BOARD_MOVES`), refusés ou non. Même état, même choix.
 
-**Test.** `test_travel_boat.py`, `FerryTests.test_a_boat_that_cannot_be_boarded_is_taken_back_then_the_player_swims` couvre cette borne avec le motif `not_boarded` (issue `failed`). **Aucun test de trajet n’emploie les trois motifs de C9**, dont l’issue est `refused` : ils ne sont éprouvés qu’au niveau de la capacité (`test_screen_boat.py`, `EngineTests.test_a_block_that_forbids_a_click_presses_nothing`). Le chemin suivi est le même à la lecture du code, mais ce n’est pas prouvé par un test.
+**Bateau abandonné.** Il n’est plus employé par ce but. S’il a été posé par ce but, il est repris par `recover_boat` avant que le trajet reparte ; sinon `boat_left` donne sa place.
 
-**Limite relevée, non corrigée.** Si aucun trajet n’existe sans le bateau, `Crossing.next` arrête le but avant l’étape de reprise : le bateau posé reste sur place, signalé par `boat_left`. Aucun test ne couvre ce cas.
+**Plus aucun trajet.** Avant l’arrêt, `Crossing._salvage` tente de reprendre le bateau que ce but a posé, avec les conditions habituelles : portée, 30 s restantes, coffre lu vide, aucun passager. Sinon `boat_left` donne sa place. Le motif d’arrêt d’origine reste rendu, quelle que soit la durée de la reprise.
+
+- **Rien n’est tenté** si le joueur brûle ou n’est pas prouvé hors de l’eau, si un effet est incertain, ou après un arrêt d’urgence, une perte de focus ou une annulation. Santé sous le seuil : aucun coup.
+- **Joueur en feu** : la réaction au feu est menée, puis le but s’arrête ; le bateau est signalé, sans nouvelle tentative.
+- **Pas de poursuite** : un bateau hors de portée n’est pas rejoint à la nage, contrairement à une reprise en cours de trajet.
+- **Reprise devenue incertaine** : relue, jamais redemandée.
+- **Exceptions au motif d’origine** : arrêt d’urgence, focus perdu, effet resté incertain ou menu du coffre resté ouvert pendant la reprise. Ce motif plus grave est rendu, et `no_trip` garde l’absence de trajet.
+
+**Limites.**
+
+- Une **pose** refusée pour le bloc visé est toujours retentée de la même place, une fois : C10 ne traite que l’embarquement.
+- Une place voisine peut montrer le même bloc : le second refus fait alors abandonner le bateau.
+- Un bateau de la session que ce but n’a pas posé est signalé, pas repris.
+- Les autres arrêts (temps écoulé, marches refusées à répétition) ne tentent pas la reprise : le bateau est signalé.
+
+Tests dans `tests/test_travel_refused_boat.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Second essai d’une autre place | `Crossing._launch`, `_fleet` ; `travel._Graph._launch` | `RefusedBoardingTests.test_the_second_try_is_made_from_another_known_place`, `test_a_second_refusal_gives_the_boat_up` |
+| Autre place bouchée ou inconnue : abandon immédiat | `travel._Graph._launch` ; `Crossing._give_boat_up` | `test_without_another_proven_place_the_boat_is_given_up_at_once` |
+| `target_unread` : un seul essai de plus, sur place | `Crossing._launch` (`SAME_AIM`) | `test_an_unread_aim_is_tried_once_more_from_the_same_place` |
+| Pas vers l’autre place bornés, ou impossibles | `Crossing._give_boat_up`, `next` | `test_the_way_to_another_place_is_bounded`, `test_no_clear_way_to_another_place_gives_the_boat_up` |
+| Reprise avant l’arrêt, pour chaque motif et de nuit | `Crossing.next`, `_salvage` | `NoOtherTripTests.test_the_boat_is_taken_back_before_the_goal_stops`, `test_a_night_that_closes_the_crossing_does_not_leave_the_boat` |
+| Motif d’origine, temps restant | `Crossing._salvage`, `_recover` | `test_the_first_reason_is_kept_however_long_the_recovery_takes`, `test_too_little_time_left_leaves_the_boat` |
+| Hors de portée : signalé, jamais suivi | `Crossing._recover` (`follow`) | `test_a_boat_out_of_reach_is_told_and_never_followed` |
+| Coffre non prouvé vide, passager : aucun coup | `Crossing._recover` | `test_a_chest_not_proven_empty_is_never_struck`, `test_a_boat_with_a_rider_is_never_struck` |
+| Feu, eau, santé : le joueur d’abord | `Crossing._salvage` | `test_a_burning_player_is_made_safe_first`, `test_a_player_fallen_in_the_water_is_led_ashore`, `test_a_low_health_leaves_the_boat_and_keeps_the_reason`, `test_nothing_is_tried_for_a_player_not_proven_safe_or_after_a_stop` |
+| Urgence, focus, effet incertain, annulation | `Crossing.next`, `_salvage` | `test_an_emergency_stop_or_a_lost_focus_sends_nothing_more`, `test_an_uncertain_recovery_is_never_asked_again`, `test_a_cancelled_goal_sends_nothing_for_the_boat` |
 
 ### Gardes et tests d’A6
 
@@ -863,6 +892,7 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `NAMED_BLOCK_SECONDS` | 0,2 s, `travel.py` ; comptée une fois à la pose et au coffre, deux fois à l’embarquement | Étalonnage et lecture réduite qui nomment le bloc visé avant un clic | C9 |
 | `Pace` : pose 6 s, embarquement 3 s (hors C9), 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
 | Bornes du bateau dans `Crossing` : 3 poses, 2 échecs, 6 reprises, 8 blocs de poursuite, 30 s de marge | supposées, `travel_run.py` | Dérive réelle d’un bateau quitté | A6 |
+| `MAX_BOARD_MOVES` | 2 pas, `travel_run.py` | Autre colonne d’où le bloc visé derrière la coque change (10.137) | C10 |
 | Autres `SwimLimits` : tronçon 12 blocs, avance restante 0,2 s, mesure de dérive 1 s, poussée de sortie 3 s, pose 1,5 s, 6 tronçons, maintien renouvelé par 30 s, marge de zone 0,3 | supposées, `swim.py` | Dérive après relâchement, durée d’une sortie réussie | A2 |
 | `DOUBT_SECONDS` ; `center_tolerance`, `swim_tries`, `miss_margin` | 2 s, `air_watch.py` ; 0,4 bloc, 3, 0,05 bloc, `dive.py` | Apparition des bulles, placement avant la descente | A3 |
 | `VITALS_BAND` | 64 px d’interface, `runtime/screen_swim.py` | Santé et air lus à l’échelle d’interface du joueur, F3 affiché | A2 |
@@ -915,6 +945,7 @@ Tous les tests cités existent, dans `tests/` ; ce sont des simulations.
 | BAT-06 reprise du bateau | `sail.py`, `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
 | BAT-07 interruption | `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `SailTests`, `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
 | BUT-02 choix du moyen | `travel.py` | A6 | `test_travel_boat.py` : `ChoiceTests` |
+| BAT-08, BUT-02 embarquement refusé, bateau posé sans autre trajet | `travel.py`, `travel_run.py` | C10 | `test_travel_refused_boat.py` : `RefusedBoardingTests`, `NoOtherTripTests` |
 | EAU-04 sortie à côté de la berge visée | `swim.py`, `runtime/screen_swim.py`, `travel_run.py` | A8 | `test_swim.py` : `StrayTests` ; `test_screen_swim.py` : `AsideTests` |
 | DOC-01, ACC-01 | documentation et recette | A7 | Aucun test : relecture face au code ; [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu), non jouée |
 | DIF-01 courant et chute | `rapids.py`, `runtime/screen_rapids.py`, `travel.py`, `travel_run.py` | B1, B3 | `test_rapids.py` : `ArrivalTests` ; `test_screen_rapids.py` : `CurrentTests`, `FallTests`, `EngineTests` ; `test_hard_travel.py` : `FallTripTests`, `HardWaterTests` |
@@ -1559,7 +1590,7 @@ Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échou
 
 ### Constats de la relecture
 
-- **Embarquement refusé en trajet** : issue bornée, mais motifs de C9 sans test de trajet, et second essai de la même place ([détail](#embarquement-refusé-pendant-un-trajet)).
-- **Bateau posé, puis plus aucun trajet** : le but s’arrête sans le reprendre ; il est signalé, sans test (même section).
+- **Embarquement refusé en trajet** : corrigé par C10. Le second essai se fait d’une autre place connue, sinon le bateau est abandonné ; chaque motif de C9 a son test de trajet ([détail](#embarquement-refusé-pendant-un-trajet)).
+- **Bateau posé, puis plus aucun trajet** : corrigé par C10. Le but tente de le reprendre avant de s’arrêter, sinon il le signale (même section).
 - **Seau en trajet** : les durées supposées annoncent que le courant atteint le joueur avant ou pendant la reprise ([limites de C2](#limites-de-c2)).
 - **Corrigé dans la documentation** : l’accès à `open_boat_chest` et la reprise d’un bateau à coffre (C4), le seuil entre nage et bateau (A6), et la docstring de tête de `fish_run.py`, qui disait que le but ne tourne pas le regard.

@@ -181,7 +181,9 @@ class ChoiceTests(unittest.TestCase):
             plan(env, EAST, WEST, boat=BoatPlan(), modes=(BOAT, "walk"), guess=False)
 
 
-class FerryTests(unittest.TestCase):
+class FerryCase(unittest.TestCase):
+    """Commun à ``test_travel_refused_boat`` ; aucun test ici."""
+
     def ends(self, found, status, reason, **expected):
         evidence = found.evidence
         self.assertEqual((found.status, found.reason), (status, reason), evidence)
@@ -189,6 +191,8 @@ class FerryTests(unittest.TestCase):
             self.assertEqual(evidence[name], value, (name, evidence))
         return evidence
 
+
+class FerryTests(FerryCase):
     def test_a_long_crossing_places_boards_sails_leaves_and_recovers(self):
         env = FerryEnv(LAKE, position=WEST)
         evidence = self.ends(move(env), "succeeded", "arrived")

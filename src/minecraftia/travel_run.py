@@ -46,6 +46,11 @@ MAX_LOST = 3  # regards au plus vers une eau que la carte ne montre pas autour d
 # Bateau (A6).
 MAX_LAUNCHES = 3  # poses par but
 MAX_BOAT_FAILURES = 2  # poses ou embarquements manqués avant de renoncer au bateau
+# Embarquement refusé, sans appui, pour le bloc derrière la coque (C9, C10) : de la même place, le regard le retrouve.
+# ``target_unread`` n'y est pas : une lecture peut manquer une fois. Le second essai se fait donc sur place, et
+# ``MAX_BOAT_FAILURES`` en fait le dernier.
+SAME_AIM = ("interactive_target", "target_doubtful")
+MAX_BOARD_MOVES = 2  # pas demandés pour gagner une autre place d'embarquement avant de renoncer au bateau
 MAX_RECOVERIES = 6  # demandes de reprise du bateau par but
 MAX_FOLLOW = 8.0  # blocs : plus loin, un bateau qui dérive est laissé
 RECOVER_MARGIN = 30.0  # s de but restantes sous lesquelles le bateau est laissé
@@ -88,6 +93,11 @@ class OnFire(Exception):
     même phase du but est réévaluée. Ce n'est ni un ``_Stop`` ni un ``Uncertain`` : aucun but ne l'intercepte."""
 
 
+def _interrupted(error):
+    """Arrêt d'urgence ou perte de focus : jamais pris pour une absence de trajet."""
+    return type(error).__name__ == "Stopped" or getattr(error, "code", "") in EMERGENCY
+
+
 def fire_first(outcome):
     return outcome.status == "refused" and str(outcome.reason).startswith("fire_first")
 
@@ -119,6 +129,7 @@ class Crossing:
         self.boat_off = self.recovering = False  # bateau abandonné pour ce but ; reprise en cours
         self.launches = self.sail_failures = self.recoveries = 0
         self.boat_left = None  # bateau laissé sur place
+        self.no_board, self.board_moves = set(), 0  # colonnes d'où monter a été refusé ; pas vers une autre place (C10)
         self.rider = None  # C5 : passager du bateau à la fin d'une traversée (``aboard``, ``lost``, ``unverified``)
         # Bateau fabriqué, coffre lu avant la reprise (C6).
         self.builder = BoatBuilder(self)
@@ -400,10 +411,12 @@ class Crossing:
         offered = getattr(env, "boat_offered", None)
         if self.boat_off or self.recovering or not callable(offered) or not offered():
             return None
+        closed = frozenset(self.no_board)
         if boat is not None:
-            return None if boat.broken or boat.aboard else BoatPlan(tuple(self._moored()["at"]), chest=may_hold(boat))
+            return None if boat.broken or boat.aboard else BoatPlan(
+                tuple(self._moored()["at"]), chest=may_hold(boat), closed=closed)
         item = self._carried() if self.launches < MAX_LAUNCHES else None
-        return None if item is None else BoatPlan(chest=item_may_hold(item))
+        return None if item is None else BoatPlan(chest=item_may_hold(item), closed=closed)
 
     def _carried(self):
         """Bateau lu en inventaire, ou celui que ce but vient de fabriquer et de prouver."""
@@ -458,8 +471,8 @@ class Crossing:
                             code=outcome.code, engine_reason=outcome.reason, boat=dict(found))
         return outcome.status == "confirmed" or found.get("status") in BOAT_DONE, found
 
-    def _launch(self, name, at, leaving):
-        """Tient et pose le bateau porté, ou monte dans celui de la session."""
+    def _launch(self, name, at, leaving, position):
+        """Tient et pose le bateau porté, ou monte dans celui de la session, depuis ``position``."""
         from .goals import _Stop  # import tardif : ``goals`` importe ce module
 
         self.exit = leaving
@@ -472,12 +485,63 @@ class Crossing:
                     raise
                 self.boat_off = True
                 return
-        done, _found = self._boat_act(name, {} if at is None else {"at": list(at)})
+        done, found = self._boat_act(name, {} if at is None else {"at": list(at)})
         if done and name == "place_boat":
             self.builder.built = None  # posé : la session le connaît, et la reprise le rend à l'inventaire
+        elif done:
+            self.no_board, self.board_moves = set(), 0
         if not done:
             self.sail_failures += 1
             self.boat_off = self.sail_failures >= MAX_BOAT_FAILURES  # un autre moyen ; le bateau posé est repris
+            if name == "board_boat" and found.get("reason") in SAME_AIM:
+                self.no_board.add(column_of(position))
+
+    def _give_boat_up(self, trip):
+        """Après un embarquement refusé pour le bloc visé (``SAME_AIM``), ``trip`` monte d'une autre place connue,
+        ``MAX_BOARD_MOVES`` pas au plus pour la gagner ; sinon le bateau est abandonné aussitôt (C10). Vrai si ``trip``
+        comptait encore sur lui : à choisir de nouveau."""
+        if not self.no_board or self.boat_off:
+            return False
+        if BOAT in trip.modes:
+            self.board_moves += trip.action[0] != "board_boat"
+            if self.board_moves <= MAX_BOARD_MOVES:
+                return False
+        self.boat_off = True
+        return BOAT in trip.modes
+
+    def _salvage(self, error):
+        """Plus aucun trajet (``error``) : avant l'arrêt du but, reprend d'ici le bateau qu'il a posé (C10). Tout se
+        fait dans le même tour, puis l'appelant rend ``error`` : le motif d'origine ne dépend pas du temps passé. Vrai
+        seulement si l'ouverture du coffre a fait monter le joueur : ``_sail`` mène alors.
+
+        Rien n'est tenté si le joueur brûle ou n'est pas prouvé hors de l'eau, si un effet reste incertain ou après un
+        arrêt. Le bateau n'est pas suivi à la nage. Urgence, focus perdu, effet resté incertain ou menu resté ouvert
+        pendant la reprise l'emportent sur ``error``, gardé dans ``no_trip``."""
+        from .goals import _Stop  # import tardif : ``goals`` importe ce module
+
+        run = self.run
+        if (not self.launches or self.boat_left is not None or self._moored() is None or self.wet is not False
+                or self.pending or self.cut or self.burning()):
+            return False
+        self.recovering, first = True, len(run.steps)
+        try:
+            for _ in range(MAX_RECOVERIES):
+                if run.actions >= run.max_actions or not self._recover(follow=False):
+                    break
+                if self.aboard:
+                    return True
+                if (not self.recovering or self.wet is not False  # repris, ou joueur tombé à l'eau
+                        or any(step["name"] == "reconcile" for step in run.steps[first:])):  # jamais redemandé
+                    break
+        except OnFire:  # refusé sans entrée : le but s'arrête, et ``GoalRun`` mène d'abord la réaction au feu
+            pass
+        except _Stop as stop:
+            if stop.status == "uncertain" or self.cut or stop.reason in EMERGENCY or self.menu_left_open:
+                stop.evidence["no_trip"] = str(error)
+                raise
+            # Refus connu, dont le seuil de santé : bateau laissé, le motif d'origine reste rendu.
+        self.boat_left, self.recovering, self.boat_off = self.boat_left or self._moored(), False, True
+        return False
 
     def _sail(self):
         """Un pas à bord, d'après une lecture neuve. Sans trajet vers le but, ou si le joueur assis brûle, la berge la
@@ -516,9 +580,9 @@ class Crossing:
             raise _stop("blocked", "drift", step=name, boat=dict(found),
                         detail="Le bateau n'avance pas ou ne peut pas accoster ; le joueur y est resté assis.")
 
-    def _recover(self):
+    def _recover(self, follow=True):
         """Un pas de la reprise du bateau ; faux quand elle est finie. En échec, il est laissé et signalé : le trajet
-        continue."""
+        continue. ``follow`` faux : un bateau hors de portée n'est pas rejoint à la nage."""
         boat = self._boat()
         if boat is None:
             self.recovering = False
@@ -548,7 +612,7 @@ class Crossing:
             boat = self._boat()
             # Un coffre ne se relit que de la terre : un tel bateau n'est suivi à la nage qu'une fois cassé.
             apart = boat is None or boat.broken or not may_hold(boat)
-            if reason in FOLLOWED and apart and self._follow(boat):
+            if follow and reason in FOLLOWED and apart and self._follow(boat):
                 return True
         self.boat_left, self.recovering, self.boat_off = self._moored(), False, True
         return False
@@ -713,19 +777,32 @@ class Crossing:
             self.step()
             return None
         try:
-            trip = self._plan(position)
-        except OutOfTime:  # chercher à la nage ne laisserait plus le temps de revenir
-            self.turned = True
-            trip = self._plan(position)
-        except Uncertain as error:  # aucun détour connu : passage de blocs sur la lave, s'il y en a une (LAV-02)
-            return self._bridge(position, reading, error)
-        if trip.action[0] in ("enter_water", "place_boat", "board_boat") and self._night_refuses(reading, trip.exit):
-            trip = self._plan(position, modes=(WALK,), boat=None)
+            try:
+                trip = self._plan(position)
+            except OutOfTime:  # chercher à la nage ne laisserait plus le temps de revenir
+                self.turned = True
+                trip = self._plan(position)
+            except Uncertain as error:  # aucun détour connu : passage de blocs sur la lave, s'il y en a une (LAV-02)
+                return self._bridge(position, reading, error)
+            if (trip.action[0] in ("enter_water", "place_boat", "board_boat")
+                    and self._night_refuses(reading, trip.exit)):
+                trip = self._plan(position, modes=(WALK,), boat=None)
+        except Uncertain as error:
+            if _interrupted(error):
+                raise
+            if self.no_board and not self.boat_off:  # autre place d'embarquement sans tronçon dégagé : sans le bateau
+                self.boat_off = True
+                return None
+            if self._salvage(error):  # plus aucun trajet : le bateau posé est repris avant l'arrêt (C10)
+                return None
+            raise
+        if self._give_boat_up(trip):  # C10 : autre place d'embarquement hors d'atteinte
+            return None
         if self.builder.consider(trip, reading):  # C6 : fabriquer un bateau d'abord est estimé plus court
             return None
         name, to = trip.action
         if name in ("place_boat", "board_boat"):
-            self._launch(name, to, trip.exit)
+            self._launch(name, to, trip.exit, position)
             return None
         if self.launches and self.boat_left is None and self._moored() is not None and BOAT not in trip.modes:
             self.recovering = True  # posé pour ce trajet, qui ne s'en sert plus : repris d'abord
