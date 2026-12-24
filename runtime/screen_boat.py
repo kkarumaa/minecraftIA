@@ -14,9 +14,9 @@ from dataclasses import replace
 
 from runtime.screen_dive import RISE_AFTER, ScreenDiver
 from runtime.screen_swim import ScreenSwimmer, WaterReader
-from runtime.screen_tracker import ScreenTracker
+from runtime.screen_tracker import ScreenTracker, aimed_block
 
-from minecraftia.block_place import angles_to, held_from_hotbar, interactive_support
+from minecraftia.block_place import angles_to, held_from_hotbar
 from minecraftia.boat import (
     ABSENT,
     DEFAULT_BOAT_LIMITS,
@@ -41,6 +41,7 @@ from minecraftia.boat import (
     seat_height,
 )
 from minecraftia.boat_rider import board_point, dock_limits, unverified
+from minecraftia.bucket import interactive, plain
 from minecraftia.engine import Stopped
 from minecraftia.navigation import POSITION_ERROR
 from minecraftia.screen_input import InputRefused, plan_keytap, plan_smooth_look, resolve_binding
@@ -51,7 +52,12 @@ from minecraftia.swim import DEFAULT_SWIM_LIMITS, SwimReading, center, flat, kno
 from minecraftia.water_map import WATER, fluid_kind
 
 BOAT_CAPABILITIES = ("place_boat", "board_boat", "leave_boat")
-STATION_TYPES = frozenset({"chest", "bed", "crafting_table", "furnace"})  # types que F3 rend pour un bloc visé
+# Plantes d'une eau ordinaire que F3 désigne à travers elle : ni la main nue, ni un bateau, ni une laisse n'y agissent
+# (de mémoire, à qualifier). Tout autre bloc non plein est douteux.
+WATER_PLANTS = frozenset(f"minecraft:{name}" for name in ("kelp", "kelp_plant", "seagrass", "tall_seagrass"))
+CLICK_REFUSALS = {"target_unread": "bloc visé ou son identifiant non lus : le clic pourrait l'actionner.",
+                  "interactive_target": "le bloc visé s'ouvrirait ou réagirait au clic.",
+                  "target_doubtful": "l'effet d'un clic sur le bloc visé n'est pas connu."}
 OPEN = frozenset({"interrupted", "uncertain"})  # issues que seule une relecture peut clore
 # Interruptions du débarquement suivies d'une remontée : ni le joueur, ni la fenêtre, ni les entrées n'en sont la cause ;
 # ou bien ``key.sneak``, à peine relâchée, se lit encore tenue.
@@ -95,6 +101,7 @@ class ScreenBoater:
         self.in_water = self.head_out = self.shore = self.proof = self.rise = self.counts = None
         self.risen = False  # remontée déjà tentée : une seule par demande
         self.since, self.readings = -math.inf, 0
+        self.naming = False  # C9 : la lecture complète en cours est la dernière avant un clic, ``scan`` nomme le bloc
 
     def report(self):
         """Compte rendu additif ``boat``. ``in_boat`` et ``in_water`` : ``None`` si on ne le sait pas. ``session`` :
@@ -144,13 +151,12 @@ class ScreenBoater:
             raise BoatRefused(code, "la case d'eau ne peut pas recevoir le bateau.")
         self._use_plan("place_boat")  # raccourci inconnu : refus avant le regard
         self.look(*angles_to(eye_of(start), point))
-        sight = self._sight(start)
+        sight = self._sight(start, named=True)
         if not sight.entity_known:
             raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue : la pose ne serait pas prouvable.")
         if sight.entity is not None:
             raise BoatRefused("entity_in_the_way", f"{sight.entity} est visé : le clic agirait sur lui.")
-        if sight.interactive:
-            raise BoatRefused("interactive_target", "le bloc visé s'ouvrirait, ou n'est pas lu.")
+        self._clickable(sight)  # bloc sous l'eau visée
         if sight.water != at:
             raise BoatRefused("water_unconfirmed", "la lecture ne montre pas l'eau de la case visée.")
         if sight.held != held:
@@ -196,6 +202,13 @@ class ScreenBoater:
             raise BoatRefused("out_of_reach", "le bateau est hors de portée.")
         # C5 : place du passager lue avant l'appui ; la dernière lecture montre la coque, jamais une créature.
         aimed = board_point(self._show(start), eye_of(start), boat, aimed, middle, limits)
+        sight = self._sight(start, named=True)  # même regard : la coque encore visée, et le bloc derrière elle nommé
+        if not sight.entity_known:
+            raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue.")
+        if sight.entity not in boat_entities(boat.item):
+            code = "boat_not_found" if sight.entity is None else "other_entity"
+            raise BoatRefused(code, "la coque du bateau n'est plus visée.")
+        self._clickable(sight)
         reference = self._read()
         if not reference.usable:
             raise BoatRefused("unreadable", "lecture de référence impossible.")
@@ -467,21 +480,33 @@ class ScreenBoater:
     def _read_sight(self):
         return self._guarded(lambda: self.scan(self.since), BoatSight)
 
-    def _sight(self, start=None):
-        """Lecture complète exigée avant l'appui ; ``start`` : position dont le joueur ne doit pas avoir bougé."""
-        sight = self._read_sight()
+    def _sight(self, start=None, named=False):
+        """Lecture complète exigée avant l'appui ; ``start`` : position dont le joueur ne doit pas avoir bougé.
+        ``named`` : dernière avant un clic « utiliser », le bloc visé est nommé juste avant elle (C9)."""
+        self.naming = named
+        try:
+            sight = self._read_sight()
+        finally:
+            self.naming = False
         if not sight.usable:
             raise BoatRefused("unreadable", "vue de jeu ou position non lues.")
         if start is not None and math.dist(sight.position, start) > POSITION_ERROR:
             raise BoatRefused("moved", "la position a changé pendant le regard.")
         return sight
 
-    def _show(self, start):
+    @staticmethod
+    def _clickable(sight):
+        """Dernière garde avant un clic « utiliser » (C9) : le bloc visé est lu, et ne réagirait pas."""
+        if sight.interactive:
+            code = sight.aim or "interactive_target"
+            raise BoatRefused(code, CLICK_REFUSALS[code])
+
+    def _show(self, start, named=False):
         """``show(point)`` de ``boat_rider`` (C5) : regard prouvé vers ``point``, puis lecture complète, joueur resté à
-        ``start``. Entité non lue : refus, jamais « rien »."""
+        ``start``. Entité non lue : refus, jamais « rien ». ``named`` : voir ``_sight``."""
         def show(point):
             self.look(*angles_to(eye_of(start), point))
-            sight = self._sight(start)
+            sight = self._sight(start, named)
             if not sight.entity_known:
                 raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue.")
             return sight
@@ -490,8 +515,27 @@ class ScreenBoater:
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
 
-def boat_sight(control, read):
-    """``BoatSight`` d'une lecture complète (``ScreenRead``)."""
+def _click_refusal(block, kind, aimed):
+    """Motif qui interdit un clic d'après le bloc visé, ou ``None`` : rien de visé, bloc plein ordinaire ou plante
+    d'eau. ``block``, ``kind`` : ``(lu, valeur)`` de la lecture complète, qui ne nomme que les stations ; ``aimed`` :
+    ``(bloc, identifiant)`` de la lecture réduite, retenu seulement si les deux désignent la même case."""
+    (block_read, cell), (kind_read, name) = block, kind
+    if not (block_read and kind_read):
+        return "target_unread"
+    if cell is None:
+        return None if name is None else "target_unread"
+    if name is None and aimed is not None and aimed[0] == tuple(cell):
+        name = aimed[1]
+    if name is None:
+        return "target_unread"
+    if interactive(name):
+        return "interactive_target"
+    return None if plain(name) or name in WATER_PLANTS else "target_doubtful"
+
+
+def boat_sight(control, read, aimed=None):
+    """``BoatSight`` d'une lecture complète (``ScreenRead``). ``aimed`` : ce que nomme la lecture réduite qui la précède
+    (``aimed_block``) ; sans elle, tout bloc qui n'est pas une station reste non lu."""
     f3 = getattr(read, "f3", None)
 
     def value(name):
@@ -501,12 +545,11 @@ def boat_sight(control, read):
     known, position = value("position")
     entity_known, entity = value("target_entity")
     fluid_known, fluid = value("target_fluid")
-    block_known, block = value("target_type")
+    why = _click_refusal(value("target_block"), value("target_type"), aimed)
     water = tuple(fluid[0]) if fluid_known and fluid is not None and fluid_kind(fluid[1]) == WATER else None
     return BoatSight(read.observation.captured_at, control._game_view(read), tuple(position) if known else None,
-                     entity_known, entity, water,
-                     not block_known or block in STATION_TYPES or interactive_support(block),
-                     held_from_hotbar(getattr(read, "hotbar", None)), _slots(getattr(read, "hotbar", None)))
+                     entity_known, entity, water, why is not None,
+                     held_from_hotbar(getattr(read, "hotbar", None)), _slots(getattr(read, "hotbar", None)), why)
 
 
 def _slots(hotbar):
@@ -545,7 +588,9 @@ def run_boat(control, action, before, *, make=ScreenBoater, request=None, **opti
             control._tracker.layout = None
 
     def scan(since):
-        return boat_sight(control, control.observer.observe_report(not_before=max(0.0, since)))
+        # Bloc visé nommé d'abord : la lecture complète reste la dernière avant l'appui. Jamais après lui (C9).
+        aimed = aimed_block(control) if control.boater.naming else None
+        return boat_sight(control, control.observer.observe_report(not_before=max(0.0, since)), aimed)
 
     survival = control.__dict__.get("survival_limits")
     boater = control.boater = make(

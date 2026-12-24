@@ -1,6 +1,6 @@
 # Eau et bateaux : conception de la livraison A
 
-**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation). Livraison B écrite : B1 (rapides, chutes, bulles, glace), B2 (lave, marge, réaction au feu), B3 (raccordement aux trajets, passage de blocs) et B4 (documentation).** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Les procédures d’essai en jeu, [livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 à 10.117) et [livraison B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) (10.118 à 10.129), sont écrites et n’ont pas été jouées.
+**Statut : partiel, simulation seulement. Livraison A écrite : A1 (carte des fluides, berges, réglage `water`), A2 (nage, entrée, sortie, courant), A3 (plongée, air), A4 (`move_to`, trajets à la nage), A5 (bateau : pose, embarquement, débarquement), A6 (navigation, reprise du bateau, choix du moyen), A8 (sortie sur une colonne voisine) et A7 (documentation). Livraison B écrite : B1 (rapides, chutes, bulles, glace), B2 (lave, marge, réaction au feu), B3 (raccordement aux trajets, passage de blocs), B4 (documentation) et B5 (priorité rendue à la réaction au feu). Livraison C écrite : C1 (seaux), C2 (seau en trajet), C3 (pêche), C4 (coffre, radeau, laisse), C5 (passagers), C6 (bateau fabriqué, bateau à coffre repris), C8 (bloc visé avec un seau), C9 (bloc visé avec un bateau), C10 (embarquement refusé en trajet) et [C7](#c7--documentation-de-la-livraison-c) (documentation).** Rien de ce chantier n’a été essayé dans Minecraft : tous ses tests sont des simulations. Les procédures d’essai en jeu, [livraison A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) (10.104 à 10.117), [livraison B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) (10.118 à 10.129) et [livraison C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) (10.130 à 10.146), sont écrites et n’ont pas été jouées.
 
 Point de départ : [déplacement](deplacement.md), décision QD7 (« l’eau est contournée comme un trou »). Pour l’eau, DE1 la remplace : **l’eau vue peut être traversée**, à la nage ou en bateau. QD7 reste la règle de la marche, et celle de tout trajet tant qu’une case n’est pas **reconnue** comme eau ou que la nage n’est pas offerte.
 
@@ -250,11 +250,32 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/boat.py`,
 
 **Objets.** `*_boat` et `*_raft`, avec ou sans coffre, tout espace de noms. L’entité attendue est `boat` ou `chest_boat` (jusqu’à 1.21.1), ou celle de l’objet (ensuite).
 
-**Pose.** Une seule impulsion de `key.use`. Juste avant, une lecture complète montre l’eau de la case visée, aucune entité, aucun bloc qu’un clic ouvrirait, et l’objet tenu inchangé. Après trois lectures au plus :
+**Pose.** Une seule impulsion de `key.use`. Juste avant, une lecture complète montre l’eau de la case visée, aucune entité, un bloc visé qui permet le clic (ci-dessous), et l’objet tenu inchangé. Après trois lectures au plus :
 
 - les deux preuves : bateau retenu pour la session ;
 - aucune des deux, regard toujours sur l’eau de la case : `place_absent`, échec connu, rien en attente ;
 - une seule, ou une lecture manquante : incertain, rien de retenu, jamais de second appui.
+
+**Bloc visé (corrigé en C9).** La lecture complète ne nomme que coffre, établi, four et lit. Tout autre bloc, tonneau ou porte compris, passait donc pour ordinaire. Une lecture réduite (`aimed_block`, partagée avec le seau) le nomme maintenant **une fois**, juste avant la dernière lecture complète qui précède l’appui. Son identifiant n’est retenu que si les deux lectures désignent la même case. Après l’appui, elle n’est plus faite. F3 désigne le bloc à travers l’eau et les entités : c’est le fond, ou ce qui est derrière le bateau.
+
+| Bloc visé | Suite |
+| --- | --- |
+| Rien, bloc plein ordinaire, varech ou herbe marine | clic permis ; l’entité attendue (bateau, animal) ne gêne pas |
+| Bloc interactif | `interactive_target` |
+| Autre bloc : pupitre, chaudron, clôture, bloc de mod | `target_doubtful` |
+| Visée ou identifiant non lus | `target_unread` |
+
+Tous les clics « utiliser » du bateau :
+
+| Clic | Avant C9 | Preuve |
+| --- | --- | --- |
+| Pose, `ScreenBoater.place` | bloc hors stations non reconnu : corrigé | E `EngineTests.test_a_block_that_forbids_a_click_presses_nothing` |
+| Embarquement, avec ou sans passager, `ScreenBoater.board` | bloc jamais regardé : corrigé, par une lecture complète de plus qui remontre la coque | le même, et E `GuardTests.test_the_hull_must_still_be_aimed_at_by_the_last_full_reading` |
+| Coffre, `ScreenChestBoater.open_chest` | bloc hors stations non reconnu : corrigé | `test_screen_boat_chest.py`, `EngineTests.test_a_block_behind_the_boat_that_forbids_a_click_presses_nothing` |
+| Laisse sur un passager, `ScreenRider.unload` | bloc jamais regardé : corrigé | `test_screen_boat_rider.py`, `EngineTests.test_a_block_behind_the_animal_that_forbids_a_click_presses_nothing` |
+| Montée et relecture d’un passager, `load_rider`, `check_rider` | sain : aucune touche | `test_screen_boat_rider.py`, `LoadTests`, `CheckTests` (`keys` vide) |
+| Reprise, `recover_boat` | sain : `key.attack`, jamais « utiliser » ; aucune lecture ajoutée | S `EngineTests.test_sail_leave_and_recover_are_confirmed_by_the_engine` (`test_screen_sail.py`) |
+| Laisse attachée au bateau (BAT-10) | sans objet : geste non écrit | [C4](#c4--coffre-radeau-laisse) |
 
 **Embarquement.** F3 ne dit pas « à bord ». La preuve compare une lecture de référence, prise juste avant l’appui, à deux lectures postérieures espacées de 0,4 s : joueur déplacé d’au moins 0,5 bloc, à 1,25 bloc au plus du point visé, à la hauteur assise. Un joueur resté à terre donne `not_boarded` ; tout autre cas est incertain. Si le bateau n’est plus à sa place, quatre visées à un bloc le cherchent, puis `boat_not_found`.
 
@@ -280,6 +301,8 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 | Eau vue, dessus libre, lave, huit voisines, portée | `boat.py`, `place_refusal` | E `PlaceTests.test_refusals_press_nothing` (`unseen_water`, `not_surface`, `hazard_near`, `no_room`, `out_of_reach`) |
 | Joueur hors de la place du bateau | `boat.py`, `place_refusal` | B `PlaceTests.test_the_player_must_not_stand_where_the_boat_goes` |
 | Zone, objet tenu lu et inchangé, aucune entité visée, bloc non interactif, eau relue, joueur immobile, pas déjà à bord | `screen_boat.py`, `ScreenBoater.place`, `_sight` | E `PlaceTests.test_refusals_press_nothing` (un cas par motif) |
+| Bloc interactif, douteux ou non lu ; urgence ou focus perdu pendant qu’il est nommé : aucune entrée (C9) | `screen_boat.py`, `_click_refusal`, `_clickable` ; `screen_tracker.py`, `aimed_block` | E `EngineTests.test_a_block_that_forbids_a_click_presses_nothing`, `test_a_full_reading_is_never_completed_by_a_guess`, `RealReaderTests` |
+| Bloc ordinaire, plante d’eau ou rien : permis ; nommé une seule fois, jamais après l’appui (C9) | `screen_boat.py`, `_click_refusal`, `_sight`, `run_boat` | E `EngineTests.test_an_ordinary_block_a_water_plant_or_nothing_lets_the_boat_be_used` |
 | Entité **et** quantité | `boat.py`, `place_effect` | B `PlaceTests.test_only_the_boat_and_the_quantity_together_prove_a_placement`, `test_a_stack_loses_exactly_one` ; E `PlaceTests.test_a_single_proof_is_uncertain_and_nothing_is_remembered` |
 | Lecture postérieure à l’appui | `screen_boat.py`, `_prove_place` | E `GuardTests.test_a_reading_older_than_the_press_proves_no_placement` |
 | Un seul appui ; absence prouvée distincte du doute | `screen_boat.py`, `_prove_place` | E `PlaceTests.test_a_press_without_any_effect_is_a_known_failure_never_repeated` |
@@ -295,6 +318,7 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 | Hauteur stable : nageur à côté | `boat.py`, `SeatWatch.step` | B `SeatTests.test_a_swimmer_next_to_the_boat_is_not_aboard` |
 | Lecture postérieure à l’appui ; lecture perdue | `boat.py`, `SeatWatch.step` | B `SeatTests.test_readings_before_the_end_of_the_press_or_lost_do_not_count` |
 | Lecture de référence présente et inchangée | `screen_boat.py`, `board` | E `GuardTests.test_the_reference_reading_must_be_there_and_unmoved` |
+| Dernière lecture complète : coque encore visée, bloc derrière elle permis (C9) | `screen_boat.py`, `board`, `_clickable` | E `GuardTests.test_the_hull_must_still_be_aimed_at_by_the_last_full_reading`, `EngineTests.test_a_block_that_forbids_a_click_presses_nothing` |
 | Bateau de la session, dimension, zone, portée, autre entité | `screen_boat.py`, `board`, `_find` | E `BoardTests.test_refusals_press_nothing` (un cas par motif) |
 | Bateau qui a dérivé cherché à un bloc | `screen_boat.py`, `_find` | E `BoardTests.test_a_boat_that_drifted_nearby_is_found_again` |
 | « Resté à sa place » exige de n’avoir jamais bougé | `boat.py`, `SeatWatch.unmoved` | E `BoardTests.test_a_player_pushed_elsewhere_is_uncertain` |
@@ -359,6 +383,8 @@ Fichiers : `boat.py` = `src/minecraftia/boat.py`, `screen_boat.py` = `runtime/sc
 - En créatif, la quantité ne baisse pas : la pose reste incertaine.
 - La ligne de fluide doit être à l’écran au moment de la pose, sinon `water_unconfirmed`.
 - La clé `placing` ne régit pas la pose d’un bateau : elle ne porte que sur des blocs.
+- F3 désigne un bloc jusqu’à 20 blocs, plus loin que la portée d’un clic : un tonneau au fond d’une eau profonde fait refuser aussi. De même une dalle, une clôture ou une plante de berge derrière le bateau (`target_doubtful`). Se placer autrement suffit.
+- L’absence d’effet d’un clic sur le varech et l’herbe marine (`WATER_PLANTS`) est écrite de mémoire, à qualifier.
 - **Défaut de `leave_water` (A2) relevé par A5, traité par A8** (simulation seulement) : un nageur monté sur la colonne voisine de la berge visée est désormais reconnu (voir [A2](#a2--ce-qui-est-livré), « Sortie sur une autre colonne »).
 
 ## B1 : rapides, chutes, bulles et glace
@@ -478,7 +504,12 @@ Chaque tronçon est borné, puis relu touches relâchées ; le trajet est recalc
 
 **La session ne se fige pas :**
 
-- `no_safe_ground`, `margin_ground`, `no_known_water`, `path_refused`, `legs_spent`, `out_of_zone`, raccourci ou réglages de souris inconnus : la réaction cède sa priorité **tant que les cartes n’ont rien appris**. L’appelant peut alors chercher un sol ou de l’eau.
+- `no_safe_ground`, `margin_ground`, `no_known_water`, `path_refused`, `legs_spent`, `out_of_zone`, raccourci ou réglages de souris inconnus : la réaction cède sa priorité **tant que rien de nouveau n’est lu**. L’appelant peut alors chercher un sol ou de l’eau. Est nouveau (B5) :
+  - une case apprise par les cartes ;
+  - un contact relu **ailleurs**, dans une colonne `(x, z)` où la réaction n’a pas encore échoué avec ces cartes. Les trajets se cherchent depuis la colonne du joueur : dans la même, la réponse serait la même. S’enfoncer dans la lave ne change donc pas de place ;
+  - un contact relu **après une lecture sans contact**, même au même endroit.
+- La priorité rendue le reste jusqu’à la réaction suivante. Les nouveaux contacts la rendent trois fois au plus (`FIRE_RENEWALS`) tant que les cartes ne changent pas et que le joueur est tenu pour en feu ; ensuite elle reste cédée. Entre deux colonnes déjà essayées, elle n’est pas rendue. L’extinction ou l’expiration du contact efface ce compte.
+- Une lecture manquée (position illisible, menu, autre dimension) n’est ni un contact ni une sortie. À bord d’un bateau, un nouveau contact ne rend rien : la réaction y est impossible (B3).
 - Un effet incertain d’une autre action ne retient pas la fuite : il attend de côté, puis redevient l’effet en attente. Si le contact était prouvé et que sa preuve ordinaire échoue, `reconcile` le clôt sur une lecture distincte : `failed`, `effect: "unknown"`, motif `left_by_fire`. Il faut relire la cible avant toute reprise.
 - Exception : un effet d’inventaire (`transfer_exact`, `craft`, `smelt`, `collect`) n’est jamais clos ainsi, pour ne rien dupliquer. Il laisse passer la fuite et la respiration, pas le reste.
 
@@ -535,6 +566,17 @@ Fichiers : `lava.py`, `water_map.py` et `engine.py` dans `src/minecraftia/`, `sc
 | Contact expiré | `screen_fire.py`, `fire_alert` | F `BreathingTests.test_an_expired_contact_holds_nothing` |
 | Réaction impossible : priorité cédée | `screen_fire.py`, `run_fire` | F `BreathingTests.test_a_reaction_that_cannot_run_gives_way` |
 | Sans issue : priorité cédée, cartes inchangées | `screen_fire.py`, `fire_alert` | F `EngineTests.test_it_gives_way_only_while_the_maps_offer_nothing_more` |
+| Contact relu dans une autre colonne : priorité rendue, jusqu’à la réaction | `screen_fire.py`, `_gives_way` | F `NewContactTests.test_a_contact_read_in_another_column_gives_the_priority_back` |
+| Contact relu après une lecture sans contact : priorité rendue | `screen_fire.py`, `_gives_way`, `watch_fire` ; `screen_control.py`, `ScreenControl.observe`, `proof_after`, `observe_parked` | F `NewContactTests.test_a_contact_read_after_a_reading_without_contact_gives_the_priority_back`, `test_a_way_out_read_without_any_request_counts` |
+| Sortie vue par la lecture qui suit une ouverture : comptée, lecture inchangée, aucune entrée | `screen_control.py`, `ScreenControl.observe` ; `screen_fire.py`, `watch_fire` | F `NewContactTests.test_a_way_out_read_right_after_an_opening_counts` |
+| Même contact, même colonne : priorité toujours cédée | `screen_fire.py`, `_gives_way` | F `NewContactTests.test_the_same_contact_never_gives_it_back` |
+| Lecture manquée, menu encore ouvert compris : ni contact ni sortie | `screen_fire.py`, `_situated` | F `NewContactTests.test_a_missed_reading_is_neither_a_contact_nor_a_way_out`, `test_a_menu_still_open_after_an_opening_is_a_missed_reading` |
+| Va-et-vient entre deux colonnes : une réaction dans chacune | `screen_fire.py`, `_note_end` | F `NewContactTests.test_a_player_going_back_and_forth_between_two_columns_reacts_once_in_each` |
+| Entrées et sorties, colonnes toujours nouvelles : bornées | `screen_fire.py`, `_gives_way` (`FIRE_RENEWALS`) | F `NewContactTests.test_a_player_going_in_and_out_reacts_a_bounded_number_of_times`, `test_ever_new_columns_are_bounded_too` |
+| Priorité rendue : réaction impossible, elle cède encore | `screen_fire.py`, `run_fire` | F `NewContactTests.test_a_reaction_that_cannot_run_gives_way_again_after_each_new_contact` |
+| Priorité rendue : respirer d’abord | `screen_fire.py`, `fire_alert` | F `NewContactTests.test_breathing_in_seen_water_still_comes_first` |
+| Priorité rendue : urgence et focus, rien ne suit | `screen_swim.py`, `ScreenSwimmer._hold` | F `NewContactTests.test_a_stop_or_a_lost_focus_during_the_reaction_given_back_sends_nothing_more` |
+| Nouveau contact à bord : rien n’est rendu | `screen_fire.py`, `_gives_way` | `test_lava_engine.py`, `SeatedFireTests.test_a_new_contact_aboard_never_gives_the_priority_back_to_a_reaction_that_cannot_run` |
 | Lecture perdue : la session continue | `screen_fire.py`, `fire_proven` | F `BreathingTests.test_lost_readings_leave_a_session_that_goes_on` |
 | Fuite interrompue : respiration permise | `engine.py`, `Engine._sets_aside` | F `BreathingTests.test_an_interrupted_reaction_does_not_hold_the_breathing` |
 | Effet en attente : ne retient pas la fuite, jamais oublié | `engine.py`, `Engine.propose` | F `EngineTests.test_an_uncertain_effect_does_not_hold_the_reaction_and_is_not_forgotten` |
@@ -664,7 +706,51 @@ Partiel : simulation seulement. Décisions pures dans `src/minecraftia/sail.py`,
 
 **Après une interruption.** La réconciliation relit bateau, eau ou sol par deux lectures concordantes, sans entrée. `in_boat` et `in_water` restent `null` si rien ne se prouve. Le bateau de la session ne vit qu’en mémoire : après un redémarrage il n’y en a plus, donc `no_session_boat` et aucun coup. Une issue de descente incertaine (`leave_unproven`) est réconciliée aussitôt, puis suivie de `leave_water` ou `stay_afloat`.
 
-**Choix du moyen.** Le même graphe reçoit des nœuds « à bord ». Le bateau coûte 22 s fixes (tenir et poser 6, monter 3, accoster et descendre 5, reprendre 8), puis environ 0,44 s par bloc, contre 15 s puis 0,78 s par bloc à la nage. Il l’emporte donc au-delà d’une vingtaine de blocs. Il ne sert que sur de l’eau entièrement vue, s’il est lu dans la barre rapide ou dans le dernier inventaire complet. Le trajet est recalculé après chaque pas, bateau perdu compris.
+**Choix du moyen.** Le même graphe reçoit des nœuds « à bord ». Le bateau coûte 22 s fixes (tenir et poser 6, monter 3, accoster et descendre 5, reprendre 8), puis environ 0,44 s par bloc, contre 15 s puis 0,78 s par bloc à la nage. Il l’emportait donc au-delà d’une vingtaine de blocs. **Depuis C5, C6 et C9, le coût fixe est de 27,1 s et le seuil d’une trentaine de cases** ([C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris)). Il ne sert que sur de l’eau entièrement vue, s’il est lu dans la barre rapide ou dans le dernier inventaire complet, ou si `move_to` vient de le fabriquer. Le trajet est recalculé après chaque pas, bateau perdu compris.
+
+### Embarquement refusé pendant un trajet
+
+Corrigé par C10, simulation seulement. `board_boat` peut être refusé sans appui à cause du bloc derrière la coque (C9). La suite dépend du motif :
+
+| Motif | Second essai |
+| --- | --- |
+| `interactive_target`, `target_doubtful` | Jamais de la même colonne : le regard y retrouve le même bloc. Le trajet monte d’une autre colonne **connue** praticable, hors danger et à portée du bateau. S’il n’y en a pas, ou si un trajet sans bateau est plus rapide, le bateau est abandonné aussitôt. |
+| `target_unread` | **Un seul, sur place.** Une lecture peut manquer une fois (image en cours de changement, ligne cachée un instant), rien n’a été pressé, et changer de place ne la rendrait pas plus lisible. |
+| Autre motif connu (`not_boarded`…) | Un seul, sur place, comme avant C10. |
+
+**Bornes.** Deux embarquements non réussis au plus par but (`MAX_BOAT_FAILURES`), un seul si une pose ou un tronçon a déjà manqué. Deux pas demandés au plus pour gagner l’autre place (`MAX_BOARD_MOVES`), refusés ou non. Même état, même choix.
+
+**Bateau abandonné.** Il n’est plus employé par ce but. S’il a été posé par ce but, il est repris par `recover_boat` avant que le trajet reparte ; sinon `boat_left` donne sa place.
+
+**Plus aucun trajet.** Avant l’arrêt, `Crossing._salvage` tente de reprendre le bateau que ce but a posé, avec les conditions habituelles : portée, 30 s restantes, coffre lu vide, aucun passager. Sinon `boat_left` donne sa place. Le motif d’arrêt d’origine reste rendu, quelle que soit la durée de la reprise.
+
+- **Rien n’est tenté** si le joueur brûle ou n’est pas prouvé hors de l’eau, si un effet est incertain, ou après un arrêt d’urgence, une perte de focus ou une annulation. Santé sous le seuil : aucun coup.
+- **Joueur en feu** : la réaction au feu est menée, puis le but s’arrête ; le bateau est signalé, sans nouvelle tentative.
+- **Pas de poursuite** : un bateau hors de portée n’est pas rejoint à la nage, contrairement à une reprise en cours de trajet.
+- **Reprise devenue incertaine** : relue, jamais redemandée.
+- **Exceptions au motif d’origine** : arrêt d’urgence, focus perdu, effet resté incertain ou menu du coffre resté ouvert pendant la reprise. Ce motif plus grave est rendu, et `no_trip` garde l’absence de trajet.
+
+**Limites.**
+
+- Une **pose** refusée pour le bloc visé est toujours retentée de la même place, une fois : C10 ne traite que l’embarquement.
+- Une place voisine peut montrer le même bloc : le second refus fait alors abandonner le bateau.
+- Un bateau de la session que ce but n’a pas posé est signalé, pas repris.
+- Les autres arrêts (temps écoulé, marches refusées à répétition) ne tentent pas la reprise : le bateau est signalé.
+
+Tests dans `tests/test_travel_refused_boat.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Second essai d’une autre place | `Crossing._launch`, `_fleet` ; `travel._Graph._launch` | `RefusedBoardingTests.test_the_second_try_is_made_from_another_known_place`, `test_a_second_refusal_gives_the_boat_up` |
+| Autre place bouchée ou inconnue : abandon immédiat | `travel._Graph._launch` ; `Crossing._give_boat_up` | `test_without_another_proven_place_the_boat_is_given_up_at_once` |
+| `target_unread` : un seul essai de plus, sur place | `Crossing._launch` (`SAME_AIM`) | `test_an_unread_aim_is_tried_once_more_from_the_same_place` |
+| Pas vers l’autre place bornés, ou impossibles | `Crossing._give_boat_up`, `next` | `test_the_way_to_another_place_is_bounded`, `test_no_clear_way_to_another_place_gives_the_boat_up` |
+| Reprise avant l’arrêt, pour chaque motif et de nuit | `Crossing.next`, `_salvage` | `NoOtherTripTests.test_the_boat_is_taken_back_before_the_goal_stops`, `test_a_night_that_closes_the_crossing_does_not_leave_the_boat` |
+| Motif d’origine, temps restant | `Crossing._salvage`, `_recover` | `test_the_first_reason_is_kept_however_long_the_recovery_takes`, `test_too_little_time_left_leaves_the_boat` |
+| Hors de portée : signalé, jamais suivi | `Crossing._recover` (`follow`) | `test_a_boat_out_of_reach_is_told_and_never_followed` |
+| Coffre non prouvé vide, passager : aucun coup | `Crossing._recover` | `test_a_chest_not_proven_empty_is_never_struck`, `test_a_boat_with_a_rider_is_never_struck` |
+| Feu, eau, santé : le joueur d’abord | `Crossing._salvage` | `test_a_burning_player_is_made_safe_first`, `test_a_player_fallen_in_the_water_is_led_ashore`, `test_a_low_health_leaves_the_boat_and_keeps_the_reason`, `test_nothing_is_tried_for_a_player_not_proven_safe_or_after_a_stop` |
+| Urgence, focus, effet incertain, annulation | `Crossing.next`, `_salvage` | `test_an_emergency_stop_or_a_lost_focus_sends_nothing_more`, `test_an_uncertain_recovery_is_never_asked_again`, `test_a_cancelled_goal_sends_nothing_for_the_boat` |
 
 ### Gardes et tests d’A6
 
@@ -744,17 +830,22 @@ Motifs des capacités internes, dans le champ `swim` ou `boat` :
 | --- | --- |
 | Nage | `unreadable`, `stale`, `out_of_zone`, `damage`, `low_health`, `health_unknown`, `low_air`, `air_unknown`, `head_under`, `not_surfaced` (sûreté) ; `off_course`, `heading_lost`, `end_missed`, `look_unaligned`, `path_blocked`, `drift`, `timeout` ; `exit_failed`, `lava_near`, `bank_hazard`, `bank_unproven` |
 | Plongée | refus de [A3](#a3--ce-qui-est-livré) ; `dive_timeout`, `dive_overrun`, `target_missed`, `off_column`, `modifiers_held` |
-| Bateau | `place_absent`, `place_unproven`, `water_unconfirmed`, `not_boarded`, `board_unproven`, `bank_too_far`, `no_known_bank`, `still_seated`, `on_boat`, `leave_unproven` |
+| Bateau | `target_unread`, `interactive_target`, `target_doubtful`, `place_absent`, `place_unproven`, `water_unconfirmed`, `not_boarded`, `board_unproven`, `bank_too_far`, `no_known_bank`, `still_seated`, `on_boat`, `leave_unproven` |
 | Navigation et reprise | `no_progress`, `heading_lost`, `height_changed`, `off_lane`, `fell_in_water`, `not_broken`, `item_missing`, `ambiguous_boat`, `boat_not_found`, `out_of_reach` |
 | Courant et chute (B1) | `current_too_strong`, `belt_unknown`, `fall_on_belt`, `hazard_on_path`, `pull_on_path`, `no_known_exit`, `not_a_fall`, `fall_too_high`, `ascent_unknown`, `no_side_exit`, `unseen_on_path`, `dive_too_long`, `left_column`, `path_blocked` |
 | Bulles (B1) | `pulled_down`, `no_pull`, `still_in_pull`, `no_calm_water`, `already_out`, `no_lift`, `lift_unknown`, `lift_unproven` |
 | Glace (B1) | `no_exit_hole`, `break_time_unknown`, `too_close`, `not_in_hole`, `drift`, `not_under_ice`, `ice_not_targeted`, `no_progress`, `dive_timeout`, `dive_overrun`, `end_missed` ; refus de la permission `breaking`, dont `breaking_not_permitted` et `no_drop` |
 | Marche sur la glace et passage (B3) | `ice_slide_hazard`, `ice_landing` ; `placing_not_permitted`, `placing_not_offered`, `no_blocks`, `no_proven_passage`, `night`, `budget`, `sneak_toggled`, `sneak_mode_unknown`, `sneak_unavailable` |
 | Feu (B2), champ `fire` | `not_burning`, `aboard`, puis les issues de [B2](#b2--lave-marge-et-réaction-durgence) ; `fire_first` refuse les autres actions |
+| Seau (C1, C8), champ `bucket` | case : `unseen_source`, `not_a_source`, `target_unknown`, `target_occupied`, `fluid_target`, `evaporates` ; place : `out_of_reach`, `target_hidden`, `no_support`, `no_stand` ; seau : `held_unknown`, `bucket_not_held`, `stacked_buckets`, `hotbar_unread`, `no_free_slot`, `held_changed` ; visée : `target_unread`, `interactive_target`, `support_refused`, `entity_in_the_way`, `fluid_unread`, `source_unconfirmed`, `support_unconfirmed`, `target_not_empty` ; effet : `no_effect`, `renewal_unproven`, `fluid_unchanged`, `held_unchanged`, `effect_unknown` ; lave : `lava_not_requested`, `surroundings_unknown`, `flammable_near`, `player_too_close`, `no_retreat` |
+| Seau en trajet (C2), champ `bucket_uses` | voir [C2](#c2--seau-en-trajet), plus `water_renewed` (une source reste là après la reprise) ; `water_left` arrête le but si l’eau est aux pieds du joueur |
+| Pêche (C3), champ `fish` | voir [C3](#c3--pêche) et `REASONS` de `fish_run.py` |
+| Coffre du bateau (C4, C6) | `no_chest`, `hands_not_empty`, `not_opened`, `other_menu`, `boarded_instead`, `open_unproven` ; reprise : `chest_unproven`, `chest_not_empty`, `chest_stale`, `chest_moved` |
+| Passagers (C5) | `animal_not_supported`, `one_seat`, `already_loaded`, `boat_occupied`, `not_loaded`, `no_rider`, `rider_hidden`, `rider_lost`, `lead_not_held`, `not_unloaded`, `still_aboard`, `unload_unproven`, `place_unproven` ; reprise : `rider_aboard`, `rider_unverified`, `boat_ambiguous` |
 
 ## Constantes à qualifier
 
-Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses de marche de `Pace` viennent des mesures du déplacement). Les constantes d’A1 sont regroupées en tête de `water_map.py`. La [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) dit à quelle étape chacune se mesure ; la [procédure B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) le dit pour B1 à B3.
+Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses de marche de `Pace` viennent des mesures du déplacement). Les constantes d’A1 sont regroupées en tête de `water_map.py`. La [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu) dit à quelle étape chacune se mesure ; la [procédure B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu) le dit pour B1 à B3, la [procédure C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) pour C1 à C9 et B5.
 
 | Constante | Valeur | À mesurer | Tâche |
 | --- | --- | --- | --- |
@@ -768,6 +859,7 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `BURN_SECONDS` | lave 15 s, feu 8 s, `lava.py` | Durée de brûlure après le dernier contact | B2 |
 | `FireLimits` : lave 0,7 bloc/s, sol 4,3, glissades 0,3 et 0,1, portée 24 colonnes, 12 tronçons, fenêtres, caps et délais | supposées, `lava.py` | Vitesse dans la lave, glissade, sortie, entrée dans l’eau | B2 |
 | `FIRE_SPAN`, `PROOF_DRIFT` | 48 blocs, `engine.py` ; 1,5 bloc, `runtime/screen_fire.py` | Distance parcourue pendant une fuite, écart à la relecture | B2 |
+| `FIRE_RENEWALS` | 3, `runtime/screen_fire.py` | Nouveaux contacts réels d’un joueur poussé par une lave qui coule | B5 |
 | `MAX_GAPS`, `MAX_COLUMNS`, `ROW_TOLERANCE`, `OVERHANG`, `WALK_SECONDS`, `PLACE_SECONDS`, `HOLD_SECONDS`, `FLAMMABLE` | 6, 12, 0,35 et 0,1 bloc, 2, 10 et 6 s, liste, `lava_bridge.py` | Pose accroupie au bord, durées | B3 |
 | `SPEED_WINDOW`, `ICE_STOP_SECONDS` | 0,25 s et 5 s, `footing.py` | Arrêt constaté sur la glace | B3 |
 | `MAX_ESCAPES`, `MAX_SEAT_BURNS`, `MAX_PASSAGES`, `PASSAGE_MARGIN` | 3, 8, 3, 30 s, `travel_run.py` | Réactions et passages réels | B3 |
@@ -797,8 +889,10 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `BoatLimits` : portée, rayon, délais, espacements, tolérances | supposées, `boat.py` | Chacune en eau calme, puis avec courant et sur serveur | A5 |
 | `SailLimits` : avance 7,2 blocs par seconde tenue, élan 0,45 s, rotation 200°/s, tolérances, marge 0,35 bloc | supposées, `sail.py` | Chacune en eau calme, puis avec courant et sur serveur | A6 |
 | Reprise : portée d’un coup 3 blocs, 20 coups, attente 0,05 s, ramassage 2 s | supposées, `sail.py` | Coups nécessaires à la main et avec un outil, distance de ramassage | A6 |
-| `Pace` : pose 6 s, embarquement 3 s, 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
+| `NAMED_BLOCK_SECONDS` | 0,2 s, `travel.py` ; comptée une fois à la pose et au coffre, deux fois à l’embarquement | Étalonnage et lecture réduite qui nomment le bloc visé avant un clic | C9 |
+| `Pace` : pose 6 s, embarquement 3 s (hors C9), 0,25 s par bloc, tronçon 3 s, descente 5 s, reprise 8 s ; `BOAT_REACH` 3,2 blocs | supposées, `travel.py` | Durées réelles, lectures comprises | A6 |
 | Bornes du bateau dans `Crossing` : 3 poses, 2 échecs, 6 reprises, 8 blocs de poursuite, 30 s de marge | supposées, `travel_run.py` | Dérive réelle d’un bateau quitté | A6 |
+| `MAX_BOARD_MOVES` | 2 pas, `travel_run.py` | Autre colonne d’où le bloc visé derrière la coque change (10.137) | C10 |
 | Autres `SwimLimits` : tronçon 12 blocs, avance restante 0,2 s, mesure de dérive 1 s, poussée de sortie 3 s, pose 1,5 s, 6 tronçons, maintien renouvelé par 30 s, marge de zone 0,3 | supposées, `swim.py` | Dérive après relâchement, durée d’une sortie réussie | A2 |
 | `DOUBT_SECONDS` ; `center_tolerance`, `swim_tries`, `miss_margin` | 2 s, `air_watch.py` ; 0,4 bloc, 3, 0,05 bloc, `dive.py` | Apparition des bulles, placement avant la descente | A3 |
 | `VITALS_BAND` | 64 px d’interface, `runtime/screen_swim.py` | Santé et air lus à l’échelle d’interface du joueur, F3 affiché | A2 |
@@ -806,6 +900,21 @@ Aucune constante de ce tableau n’a été mesurée en jeu (seules les vitesses 
 | `DOUBT_COST`, `SURFACE_TRIES`, `SAME_PLACE`, `MAX_AFLOAT_CELLS` | 0,02 s, `travel.py` ; 3 et 2 blocs, `travel_run.py` ; 16, `engine.py` | Cases restées douteuses après un regard de nageur | A4 |
 | `MAX_REFUSED`, `MAX_LEAVES`, `MAX_LOST` | 4, 3, 3, `travel_run.py` | Refus répétés pendant une mise au sec | A4 |
 | Autres `BoatLimits` : portée 4,5 blocs, largeur 1,375, hauteur 0,5625 | supposées, `boat.py` | Portée de pose et d’embarquement | A5 |
+| `SURVEY_LOOK_SECONDS` | 0,25 s, `travel.py` ; dix-huit regards par trajet en bateau | Un regard sur la coque, lecture comprise. **À mesurer en premier** : seuil nage ou bateau, utilité de la fabrication (10.131) | C5, C6 |
+| `SOURCES`, `AIM_HEIGHT`, `MIN_CHORD`, `GRAZE`, `WATERLOGGED`, `EVAPORATES` | identifiants de F3, 0,8, 0,1 et 0,05 bloc, listes, `bucket.py` | Identifiants d’une source et d’une eau qui coule, renouvellement de l’eau (10.132) | C1 |
+| `BucketLimits` : portée 4,5 blocs et marge 0,25, arête 0,1, délais 0,15 s, 4 lectures | supposées, `bucket.py` | Preuve d’un seau rempli ou vidé (10.135) | C1 |
+| `LAVA_SPREAD`, `NETHER_SPREAD`, `MAX_FALL`, `POUR_MARGIN`, `RETREAT_CLEAR`, `RETREAT_SEARCH`, `FIRE_REACH`, `FLAMMABLE_TOKENS`, `FLAMMABLE_EXACT`, `NOT_FLAMMABLE` | 4, 8, 12, 2, 5, 16 et 3 cases, listes, `bucket.py` | Étalement et feu d’une lave versée (10.145) ; Nether non mesurable | C1 |
+| `MAX_BUCKET_ACTIONS`, `EXPECTED_ACTIONS`, `MAX_MOVES`, `MAX_LOOKS`, `LOOK_TRIES`, `MAX_STANDS` | 60, 15, 40, 8, 2, 3, `bucket_run.py` | Pas réels d’un but `bucket` (10.135) | C1 |
+| `STAND`, `PUSH_ROOM`, `SLOPE`, `CALM`, `FLOW_REACH`, `WASH_REACH`, `FLOW_START`, `FLOW_STEP`, `DRAIN_SECONDS`, `POUR_SECONDS`, `TAKE_SECONDS`, `TAKE_TRIES`, `TAKE_PAUSE`, `FRAGILE` | 3, 4, 4, 5, 7 et 6 cases ; 0,5, 0,25, 4, 4 et 4 s ; 4 essais, 0,5 s ; liste, `bucket_trip.py` | Dérive du joueur pendant le versement, eau reprise ou laissée (10.136) | C2 |
+| `MAX_CHECKS` ; `MAX_DOUSE_MOVES`, `DOUSE_SECONDS`, `DOUSE_RADIUS` | 4 ; 3 pas, 10 s, 12 cases, `bucket_trip.py` | Lave relue (10.144) ; extinction (10.142) | C2 |
+| `SAMPLE_SECONDS`, `MAX_GAP`, `CHECK_SECONDS` | 0,08, 0,35 et 1 s, `fishing.py` | Cadence de la bande du bouchon et des relectures, avant tout autre essai de pêche (10.134) | C3 |
+| Autres constantes de `fishing.py` : visée, couleur et taille du bouchon, touche, usure de la canne | supposées | Lecture réelle du bouchon (liste complète en 10.134) | C3 |
+| `PICKUP_SECONDS`, `MAX_EMPTY_CASTS`, `MAX_NO_GAIN`, `MAX_AIMS`, `MAX_FISH_ACTIONS` | 1,5 s, 3, 2, 3 et 100, `fish_run.py` | Vol de la prise, lancers réels (10.134) | C3 |
+| `CHEST_SLOTS`, `PROOF_SECONDS`, `PROOF_PLACE`, `CONTAINER_WORDS`, `LEASH_VERSION` | 27 cases, 20 s, 0,05 bloc, liste, 1.21, `boat_chest.py` | Menu du coffre, âge de la preuve (10.138) ; laisse non mesurable en 1.20.6 | C4 |
+| `RIDERS`, `STEP`, `GRID`, `MAX_CENTERS`, `RIMS`, `CLEAR_SECONDS`, `CLEAR_PLACE`, `LOAD_SECONDS`, `PROOF_ROUNDS`, `SEAT_SHIFT`, `DOCK_CLOSER`, `SURVEY_TOLERANCE` | liste, 0,3 bloc, neuf points, 4, cinq distances, 15 s, 0,05 bloc, 30 s, 3, 0,2 et 0,1 bloc, 2°, `boat_rider.py` | Montée, place et lecture d’un passager (10.139) ; examen de la place (10.131, 10.137) | C5 |
+| `Pace.chest`, `Pace.bench`, `Pace.craft` | 8,2, 4 et 3 s, `travel.py` | Durées réelles du coffre et de l’établi (10.138, 10.140) | C6 |
+| `CRAFT_MARGIN`, `CRAFT_ACTIONS`, `CLOSE_RESERVE` ; `MAX_OPENINGS`, `CHEST_SECONDS`, `MAX_CLOSES` | 30 s, 12 et 3 pas, `boat_build.py` ; 2, 15 s et 2, `travel_run.py` | Fabrication et coffre pendant un trajet (10.138, 10.140) | C6 |
+| `WATER_PLANTS` | varech et herbe marine, `runtime/screen_boat.py` | Effet d’un clic, blocs désignés derrière un bateau à quai (10.133) | C9 |
 
 ## Exigences, modules, tâches et tests
 
@@ -836,6 +945,7 @@ Tous les tests cités existent, dans `tests/` ; ce sont des simulations.
 | BAT-06 reprise du bateau | `sail.py`, `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
 | BAT-07 interruption | `runtime/screen_sail.py`, `travel_run.py` | A6 | `test_screen_sail.py` : `SailTests`, `RecoverTests`, `EngineTests` ; `test_travel_boat.py` : `FerryTests` |
 | BUT-02 choix du moyen | `travel.py` | A6 | `test_travel_boat.py` : `ChoiceTests` |
+| BAT-08, BUT-02 embarquement refusé, bateau posé sans autre trajet | `travel.py`, `travel_run.py` | C10 | `test_travel_refused_boat.py` : `RefusedBoardingTests`, `NoOtherTripTests` |
 | EAU-04 sortie à côté de la berge visée | `swim.py`, `runtime/screen_swim.py`, `travel_run.py` | A8 | `test_swim.py` : `StrayTests` ; `test_screen_swim.py` : `AsideTests` |
 | DOC-01, ACC-01 | documentation et recette | A7 | Aucun test : relecture face au code ; [procédure A](execution-ecran.md#10104-livraison-a--cadre-commun-des-essais-en-jeu), non jouée |
 | DIF-01 courant et chute | `rapids.py`, `runtime/screen_rapids.py`, `travel.py`, `travel_run.py` | B1, B3 | `test_rapids.py` : `ArrivalTests` ; `test_screen_rapids.py` : `CurrentTests`, `FallTests`, `EngineTests` ; `test_hard_travel.py` : `FallTripTests`, `HardWaterTests` |
@@ -843,9 +953,17 @@ Tous les tests cités existent, dans `tests/` ; ce sont des simulations.
 | DIF-03 glace | `ice.py`, `footing.py`, `runtime/screen_rapids.py`, `runtime/screen_walk.py` | B1, B3 | `test_rapids.py` : `StoppingTests` ; `test_screen_rapids.py` : `IceTests`, `EngineTests` ; `test_hard_travel.py` : `IceWalkTests` ; `test_lava_engine.py` : `BackendWalkTests` |
 | LAV-01 marge | `lava.py`, `water_map.py`, `travel.py`, `sail.py` | B2, B3 | `test_lava.py` : `MarginTests` ; `test_lava_travel.py` : `MarginTests` ; `test_lava_engine.py` : `BackendWalkTests` |
 | LAV-02 franchir par un passage (la neutralisation au seau relève de C2) | `lava_bridge.py`, `travel.py`, `travel_run.py`, `block_place.py` | B3 | `test_lava_travel.py` : `PassageTests`, `PassageRuleTests` ; `test_lava_engine.py` : `PassageBlockTests`, `EdgePlaceTests` |
-| LAV-03 réaction au feu | `lava.py`, `runtime/screen_fire.py`, `engine.py`, `goals.py`, `travel_run.py` | B2, B3 | `test_lava.py` : `ContactTests`, `RouteTests`, `MonitorTests` ; `test_screen_fire.py` : `EscapeTests`, `KnownFailureTests`, `MarginGroundTests`, `StopTests`, `InterruptionTests`, `BreathingTests`, `EngineTests` ; `test_lava_travel.py` : `EscapeTests`, `SeatedTests` ; `test_lava_engine.py` : `SeatedFireTests` ; `test_travel_delegate.py` : `DelegatedTravelTests` |
+| LAV-03 réaction au feu | `lava.py`, `runtime/screen_fire.py`, `engine.py`, `goals.py`, `travel_run.py` | B2, B3, B5 | `test_lava.py` : `ContactTests`, `RouteTests`, `MonitorTests` ; `test_screen_fire.py` : `EscapeTests`, `KnownFailureTests`, `MarginGroundTests`, `StopTests`, `InterruptionTests`, `BreathingTests`, `EngineTests`, `NewContactTests` ; `test_lava_travel.py` : `EscapeTests`, `SeatedTests` ; `test_lava_engine.py` : `SeatedFireTests` ; `test_travel_delegate.py` : `DelegatedTravelTests` |
 | DOC-01, ACC-01 (livraison B) | documentation et recette | B4 | Aucun test : relecture face au code ; [procédure B](execution-ecran.md#10118-livraison-b--cadre-commun-des-essais-en-jeu), non jouée |
-| REG-01, TST-01 | tout le chantier | A1 à A8 | Suite complète du projet à chaque tâche |
+| SEA-01 remplir et vider un seau | `bucket.py`, `bucket_run.py`, `runtime/screen_bucket.py`, `mcp.py` | C1, C8 | `test_screen_bucket.py` : `JudgeTests`, `ZoneTests`, `FillTests`, `RenewingTests`, `EmptyTests`, `LavaTests`, `EffectTests`, `EngineTests`, `AimedBlockTests` ; `test_bucket_goal.py` : `ParseTests`, `BucketGoalTests`, `DelegateBucketTests` |
+| SEA-02 usages internes du seau, LAV-02 neutraliser la lave, LAV-03 éteindre le joueur | `bucket_trip.py`, `travel_run.py`, `runtime/screen_fire.py` | C2 | `test_bucket_trip.py` : `WashTests`, `TakeBackTests`, `DouseTests`, `RuleTests`, `BucketGoalFireTests`, `UnderfootTests`, `FirePriorityTests`, `DelegatedBucketTests` |
+| PEC-01 pêche | `fishing.py`, `fish_run.py`, `runtime/screen_fishing.py` | C3 | `test_fishing.py` : `BobberTests`, `CastTests`, `RodWearTests`, `ScreenRunTests` ; `test_fish_goal.py` : `ParseTests`, `CatchTests`, `RunTests`, `AimTests` ; `test_fish_engine.py` : `OfferedTests`, `PortsTests`, `JourneyTests` |
+| BAT-08 bateau à coffre, BAT-10 laisse (non offerte) | `boat_chest.py`, `runtime/screen_boat_chest.py`, `runtime/screen_sail.py`, `travel_run.py` | C4, C6, C9 | `test_screen_boat_chest.py` : `RuleTests`, `OpenTests`, `StrikeTests`, `EngineTests`, `TripTests` ; `test_travel_workshop.py` : `ChestTripTests` |
+| BAT-09 passagers | `boat_rider.py`, `runtime/screen_boat_rider.py`, `runtime/screen_sail.py`, `travel_run.py` | C5, C9 | `test_screen_boat_rider.py` : `RuleTests`, `StrikeTests`, `BoardTests`, `LoadTests`, `CheckTests`, `UnloadTests`, `EngineTests`, `TripTests` |
+| BAT-11 bateau fabriqué, BUT-02 regards comptés | `boat_build.py`, `travel.py`, `travel_run.py`, `runtime/screen_goals.py` | C6, C9 | `test_travel_workshop.py` : `MaterialTests`, `CraftTripTests`, `ScreenEnvTests` ; `test_travel_boat.py` : `ChoiceTests` |
+| BAT-02, BAT-03 bloc visé avant un clic | `runtime/screen_boat.py`, `runtime/screen_tracker.py` | C9 | `test_screen_boat.py` : `GuardTests`, `EngineTests`, `RealReaderTests` |
+| DOC-01, ACC-01 (livraison C) | documentation et recette | C7 | Aucun test : relecture face au code ; [procédure C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu), non jouée |
+| REG-01, TST-01 | tout le chantier | A1 à A8, B1 à B5, C1 à C9 | Suite complète du projet à chaque tâche |
 
 REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec refus et gardes.
 
@@ -863,7 +981,7 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 
 ## C4 : coffre, radeau, laisse
 
-**Partiel : simulation seulement.** Décisions pures dans `src/minecraftia/boat_chest.py`, exécution dans `runtime/screen_boat_chest.py`, garde de la reprise dans `ScreenSailer.recover`. Deux capacités **internes**, hors catalogue ; aucun but ne les appelle encore.
+**Partiel : simulation seulement.** Décisions pures dans `src/minecraftia/boat_chest.py`, exécution dans `runtime/screen_boat_chest.py`, garde de la reprise dans `ScreenSailer.recover`. Deux capacités **internes**, hors catalogue. Depuis [C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris), les trajets appellent `open_boat_chest` avant la reprise ; `transfer_boat_chest` reste sans appelant.
 
 | Capacité | Départ | Issue réussie |
 | --- | --- | --- |
@@ -876,15 +994,17 @@ La fermeture est la capacité `close` des coffres. Le transfert est le clic gard
 
 **Ouverture.** Un clic de `key.use` **accroupi**, depuis la terre. Debout, le même clic fait monter le joueur : ce cas est reconnu (`boarded_instead`). Le dépôt ne contient aucune mesure de ce geste : il vient de la mémoire du jeu, **à qualifier**. L’ouverture à bord, par `key.inventory`, n’est pas offerte.
 
+**Bloc derrière le bateau (corrigé en C9).** Avant ce clic, le bloc visé est nommé comme pour la pose, avec les mêmes refus : `target_unread`, `interactive_target`, `target_doubtful` ([A5](#a5--ce-qui-est-livré), « Bloc visé »). Un tonneau ou une porte n’étaient pas reconnus auparavant.
+
 **Preuve du coffre vide.** Casser un bateau répand son contenu. Il n’est frappé que si les 27 cases ont été lues vides :
 
 - il y a 20 s au plus (`PROOF_SECONDS`), âge contrôlé avant **chaque** coup ;
 - à la place même où le coup est visé ;
 - sans autre action depuis que le transfert, la fermeture ou la reprise.
 
-Sinon : `chest_unproven` (jamais lu, lu en partie ou oublié), `chest_not_empty`, `chest_stale` ou `chest_moved`. Le bateau est laissé et `left` donne `{item, at}`. Pendant un trajet, `boat_left` le signale déjà : `Crossing` est inchangé.
+Sinon : `chest_unproven` (jamais lu, lu en partie ou oublié), `chest_not_empty`, `chest_stale` ou `chest_moved`. Le bateau est laissé et `left` donne `{item, at}`. Pendant un trajet, `boat_left` le signale.
 
-**Un coffre posé par la session et jamais ouvert n’est pas prouvé vide.** L’objet peut porter un contenu, et un entonnoir ou un autre joueur peut remplir le coffre ensuite. Un trajet fait en bateau à coffre le laisse donc sur place. Pour l’éviter, un bateau sans coffre est choisi d’abord quand les deux sont portés.
+**Un coffre posé par la session et jamais ouvert n’est pas prouvé vide.** L’objet peut porter un contenu, et un entonnoir ou un autre joueur peut remplir le coffre ensuite. Un trajet ouvre donc le coffre et le lit avant la reprise ([C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris)) ; s’il n’est pas lu vide, ou si l’ouverture n’est pas offerte, le bateau est laissé sur place. Pour éviter ce coût, un bateau sans coffre est choisi d’abord quand les deux sont portés.
 
 **Interruption.** Tout est relâché, rien ne suit. La réconciliation relit l’écran et la place du joueur, sans entrée. Un transfert non prouvé rend le contenu inconnu jusqu’à la relecture des deux inventaires.
 
@@ -906,6 +1026,7 @@ Tests dans `tests/test_screen_boat_chest.py`. Écrits pour échouer si la garde 
 | Autre action entre-temps : preuve oubliée | `screen_boat_chest.py`, `note_action` | `EngineTests.test_another_action_in_between_makes_the_proof_worthless` |
 | Ouverture sans effet : preuve oubliée | `screen_boat_chest.py`, `open_chest` | `OpenTests.test_a_press_without_effect_forgets_what_was_known` |
 | Bateau de la session, visé, mains vides, accroupissement maintenu, bloc visé sans menu | `screen_boat_chest.py`, `open_chest` | `OpenTests.test_refusals_press_nothing` (un cas par motif) |
+| Bloc derrière le bateau interactif, douteux ou non lu ; urgence ou focus pendant qu’il est nommé (C9) | `screen_boat_chest.py`, `open_chest` ; `screen_boat.py`, `_clickable` | `EngineTests.test_a_block_behind_the_boat_that_forbids_a_click_presses_nothing` |
 | Menu d’un autre coffre | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_the_menu_of_a_block_is_not_the_chest_of_the_boat` |
 | Joueur monté à bord reconnu | `screen_boat_chest.py`, `_prove_open` | `OpenTests.test_a_player_seated_instead_is_reported_aboard` |
 | Jour, mains vides | `boat_chest.py`, `plan_chest` | `EngineTests.test_the_chest_opens_by_day_with_empty_hands_only` |
@@ -991,6 +1112,8 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 
 **Déroulement.** Le but regarde les cases inconnues dont dépend la décision (`scan_area`), refuse si la case est interdite, s’approche par le calcul de trajet commun, tient le seau (`hold_item`), relit l’objet tenu, puis fait une seule demande. Avant l’unique impulsion de `key.use`, une lecture complète montre encore la source, ou la face d’appui et la case sans fluide.
 
+**Bloc visé (corrigé en C8).** La lecture complète ne nomme que coffre, établi, four et lit : pour tout autre bloc, `target_type` est valide mais vide (`F3Format.block_type`). Le seau prenait ce vide pour une visée non lue et aurait toujours refusé devant de la pierre. L’identifiant vient maintenant d’une lecture réduite (`aimed_block`, partagée avec les potions), faite juste avant chaque lecture complète qui précède l’appui, et retenu seulement si les deux désignent la même case. Bloc plein ordinaire, ou rien de visé : permis. Visée ou identifiant non lus : `target_unread`. Bloc interactif : `interactive_target`. Tout autre bloc (pupitre, chaudron, bloc de mod) : `support_refused`. Après l’appui, cette lecture n’est plus faite : la preuve n’en dépend pas.
+
 **Preuve.** Objet tenu changé **et** source disparue ou apparue, sur une même lecture. La règle tient dans une seule fonction, `bucket.judge`. F3 distingue une source (`minecraft:water`) d’une eau qui coule (`minecraft:flowing_water`) : c’est la source qui est jugée. Avec une pile de seaux vides, la quantité tenue baisse de un et un seau plein de plus apparaît dans une case libre de la barre rapide ; sans case libre lue, la demande est refusée.
 
 | Lectures après l’appui | Issue |
@@ -1029,6 +1152,10 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 | Bassin sans renouvellement connu : deux preuves | `bucket.py`, `renewal` | S `RenewingTests.test_the_ordinary_proof_is_kept_without_a_known_renewal` |
 | Lave et vidage : jamais l’exception | `bucket.py`, `renewal` | S `RenewingTests.test_lava_and_pouring_always_need_both_proofs` |
 | Source relue juste avant l’appui, entité, bloc interactif, objet tenu | `bucket.py`, `sight_refusal` | S `FillTests.test_refusals_press_nothing` (un cas par motif) |
+| Bloc plein ordinaire nommé par la lecture réduite : permis (C8) | `screen_bucket.py`, `bucket_sight` ; `screen_tracker.py`, `aimed_block` | S `EngineTests.test_filling_and_emptying_are_confirmed_by_the_engine`, `AimedBlockTests.test_the_real_readers_name_an_ordinary_block_together` |
+| Identifiant non lu, ou lu sur une autre case : `target_unread` (C8) | `screen_bucket.py`, `bucket_sight` | S `EngineTests.test_an_aim_that_is_unread_interactive_doubtful_or_an_entity_presses_nothing`, `test_a_full_reading_is_never_completed_by_a_guess` |
+| Bloc interactif ou douteux que la lecture complète ne nomme pas (C8) | `bucket.py`, `sight_refusal` ; `screen_bucket.py`, `bucket_sight` | S `EngineTests.test_an_aim_that_is_unread_interactive_doubtful_or_an_entity_presses_nothing` |
+| Urgence ou focus perdu pendant la lecture réduite : aucune entrée (C8) | `screen_tracker.py`, `aimed_block` | S `EngineTests.test_a_stop_or_a_lost_focus_while_the_block_is_named_presses_nothing` |
 | Case où verser libre, face d’appui prouvée | `bucket.py`, `sight_refusal` | S `EmptyTests.test_refusals_press_nothing` |
 | Eau dans le Nether | `bucket.py`, `site_refusal` ; `engine.py`, `plan_bucket` ; `bucket_run.py`, `BucketRun._start` | S `EmptyTests.test_water_is_never_poured_in_the_nether`, `EngineTests.test_the_engine_refuses_lava_without_a_request_the_nether_and_the_zone` ; G `test_water_in_the_nether_is_refused_before_any_input` |
 | Lave : demande explicite | `bucket_run.py`, `parse_bucket_goal` ; `engine.py`, `plan_bucket` ; `bucket.py`, `site_refusal` | G `ParseTests.test_everything_else_is_refused_with_its_reason` ; S `EngineTests` (même test), `LavaTests.test_only_on_an_explicit_request` |
@@ -1055,6 +1182,7 @@ Un effet incertain est relu sans aucune entrée. Des lectures concordantes, obje
 - Seuls des blocs `minecraft:` pleins servent d’appui. Une dimension de mod où l’eau s’évapore n’est pas reconnue d’avance.
 - Dans la carte, une lave ramassée reste de la lave tant qu’une lecture ne désigne pas sa case.
 - La clé `placing` ne régit pas le seau : elle ne porte que sur des blocs.
+- Chaque lecture complète qui précède l’appui est elle-même précédée d’une lecture réduite, étalonnage compris : durée ajoutée non mesurée en jeu. Un bloc remplacé sur la même case entre les deux lectures ne serait pas vu.
 
 **À qualifier**, aucune valeur mesurée : les constantes en tête de `bucket.py`, `BucketLimits` et les bornes en tête de `bucket_run.py`. `tests/bucket_sim.py` suit le jeu **de mémoire**.
 
@@ -1201,7 +1329,7 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 - Un second animal de la même espèce n’est pas toujours distingué du premier : le bateau est alors plein et l’embarquement échoue (`not_boarded`).
 - De mémoire, un animal descendu peut remonter après environ 3 s s’il touche encore le bateau. Il faut l’éloigner, ou reprendre le bateau aussitôt.
 - Un bateau à coffre n’a qu’une place : `one_seat`.
-- Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` n’en tient pas compte.
+- Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` les compte depuis [C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
 
 **À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
 
@@ -1267,6 +1395,207 @@ Une demande refusée par le backend porte aussi le champ `potion` : `status` `re
 
 **À qualifier**, aucune valeur mesurée : position et couleurs du panneau et des icônes (écrites de mémoire d’après 1.20.6), voile de F3, `ICON_MAX_AGE`, `DURATION_MAX_AGE`, `DRINK_SECONDS`, `DRINK_SETTLE`, coût de la bande relue à chaque lecture.
 
+<<<<<<< 98c9d151672d5579fc08f002beaf14085ab7063d
+## C2 : seau en trajet
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft.** Décisions et enchaînement dans `src/minecraftia/bucket_trip.py` (`BucketUse`), porté par `Crossing`. Aucune capacité nouvelle : chaque pas est un `hold_item`, `empty_bucket`, `fill_bucket`, `scan_area` ou `walk_segment` existant, avec sa preuve. `empty_bucket` et `fill_bucket` gagnent le paramètre interne `underfoot` : de l’eau seulement, dans la case du joueur. L’agent local ne verse jamais de lave de lui-même.
+
+### Neutraliser la lave (LAV-02)
+
+1. Un détour connu l’emporte toujours. Sinon, pour une même arrivée, le passage le moins long **en durée estimée** est choisi : blocs posés ou seau ; à égalité, les blocs. Le calcul est déterministe. Avec les durées supposées, les blocs l’emportent pour une ou deux cases de lave, le seau à partir de trois.
+2. Le seau d’eau est pris en main hors de la marge, puis le joueur recule à trois cases du dernier bloc de sol avant la lave.
+3. L’eau est versée sur ce bloc de sol. Le joueur attend qu’elle ait couvert la lave du passage (0,5 s et 0,25 s par case), puis la reprend, dans le même tour.
+4. Quatre secondes plus tard, les cases mouillées redeviennent **inconnues**, puis sont relues avec la lave. Une case de lave n’est un sol qu’après deux lectures concordantes du bloc qui l’a remplacée ; quatre balayages au plus.
+5. Le joueur revient au départ et suit les colonnes accroupi, comme sur un passage de blocs.
+
+Si le seau échoue, il est écarté pour la suite du but et les blocs restent possibles. Refus dans `detail`, à la suite de celui des blocs : `evaporates` (Nether), `dimension_unknown`, `no_water_bucket`, `bucket_unavailable`, `water_left`, `lava_not_neutralised`, `passage_unproven`, `passage_unseen`, `stand_missed`, ou le motif de C1. Une lave que le but demande (à puiser) n’est jamais à portée de l’eau versée.
+
+### Éteindre le joueur (LAV-03)
+
+Seulement quand `escape_fire` finit par `no_known_water` sur un sol **sûr** : c’est la preuve qu’aucune eau connue n’est accessible. Le joueur gagne au besoin une place calme (trois pas et 10 s au plus), verse l’eau dans la case de ses pieds, est relu dans cette eau, puis la reprend.
+
+**Exception à `fire_first`.** Elle ne vaut que pour deux demandes : tenir le seau d’eau, puis verser l’eau dans la case des pieds. Toutes ces conditions sont exigées :
+
+- la dernière réaction a fini par `no_known_water` sur un sol sûr ;
+- sur la lecture courante, le joueur est posé sur un sol sûr : ni contact avec la lave ou le feu, ni marge d’une lave connue ;
+- aucune eau connue n’est accessible depuis cette place.
+
+Tout autre `hold_item` ou `empty_bucket` suit la règle de B2. **Eau apprise entre-temps** : si elle est accessible, l’exception tombe, la demande est refusée sans entrée et la réaction y mène le joueur, car une eau connue éteint sans rien verser ni reprendre. Une eau vue mais inaccessible ne change rien.
+
+La règle de [B2](#b2--lave-marge-et-réaction-durgence) reste entière : tant que rien de nouveau n’est lu depuis l’abandon, `fire_first` cède sa priorité à **toute** action. Un contact relu ailleurs, ou après une lecture sans contact, la lui rend même si les cartes n’ont pas changé (B5) : le seau est alors retenu tant que le joueur n’est pas relu sur un sol sûr.
+
+Un refus (Nether, pas de seau) laisse le but continuer comme avant C2.
+
+### Place, distance et position accroupie
+
+Une eau qui coule pousse le joueur dans le sens du courant.
+
+- **Devant la lave**, la source est toujours entre le joueur et la lave : le courant l’en éloigne. À trois cases, la source reste à portée (4,25 blocs) et l’eau atteint la lave avant lui. Derrière lui, quatre cases sur trois de large sont connues, praticables et hors de la marge ; aucune lave, eau ni trou connus à quatre cases ne détourne le courant.
+- **Aux pieds**, les quatre côtés sont libres et aucun trou, eau ni lave n’est connu à cinq cases : l’eau s’étale pareillement de chaque côté, la poussée est nulle.
+- **Pas de maintien accroupi pendant le versement.** De mémoire, s’accroupir retient au bord d’un vide mais n’empêche pas le courant de pousser. Cela abaisserait aussi l’œil, dont F3 ne donne pas la hauteur, et fausserait la visée. La place et la distance protègent donc seules le joueur. La traversée, elle, reste accroupie.
+
+### Eau reprise ou signalée
+
+L’eau est comptée comme restée en place dès la demande de versement, jusqu’à preuve de sa reprise (preuve de C1 : seau tenu et case). Une reprise refusée **sans entrée** est redemandée, quatre fois au plus ; un clic parti ne l’est jamais. Sinon, `water_left` donne `{at, proven}` (`proven` faux : versement non prouvé) et rien autour n’est plus tenu pour sec. Le but s’arrête (`water_left`) si l’eau est aux pieds du joueur. `bucket_uses` donne chaque usage et son issue.
+
+### Joueur qui prend feu pendant le but `bucket`
+
+Une demande refusée par `fire_first` n’a rien pressé : la réaction est menée, puis le but reprend à l’approche. Un clic déjà parti n’est jamais refait : si son effet est prouvé, le joueur réagit au feu, puis le but finit réussi (`fire_reason` : la réaction n’a pas abouti).
+
+### Gardes et tests de C2
+
+Tests dans `tests/test_bucket_trip.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté. Sans autre mention, le code est dans `bucket_trip.py`.
+
+| Garde | Fonction | Test |
+| --- | --- | --- |
+| Lave relue neutralisée avant tout pas | `BucketUse._check`, `to_reread` | `WashTests.test_the_lava_is_neutralised_read_again_and_only_then_crossed`, `test_lava_still_there_is_never_walked` |
+| Lave revenue : retour, aucun bloc posé avec le seau | `travel_run.py`, `Crossing._cross_lava` | `WashTests.test_lava_known_again_on_the_way_turns_the_player_back` |
+| Attente de l’écoulement avant de reprendre | `BucketUse._splash`, `flow_seconds` | `WashTests.test_the_lava_is_neutralised_read_again_and_only_then_crossed` |
+| Case mouillée jamais dite sèche sans relecture | `forget_flow`, `doubt_flow` | `RuleTests.test_a_cell_wetted_by_the_water_is_never_said_dry_without_a_new_reading` |
+| Détour préféré ; choix par durée, déterministe | `Crossing.next` ; `Ways.passages` | `WashTests.test_a_way_round_is_preferred`, `test_the_estimated_time_decides_between_the_blocks_and_the_bucket` |
+| Blocs quand le seau échoue | `Crossing._close_passage` | `WashTests.test_blocks_take_over_when_the_bucket_did_not_do` |
+| Nether, dimension inconnue, pas de seau | `BucketUse.refusal` | `WashTests.test_a_refusal_carries_both_reasons`, `test_in_the_nether_the_blocks_serve` ; `DouseTests.test_known_water_nether_or_no_bucket_pour_nothing` |
+| Temps suffisant | `Crossing._bridge` | `WashTests.test_too_little_time_left_pours_nothing` |
+| Courant qui éloigne de la lave, terrain connu derrière | `push_refusal` | `RuleTests.test_the_current_must_find_known_ground_behind_the_player` |
+| Lave demandée, eau voisine, bloc fragile, portée | `wash_refusal` | `RuleTests.test_a_wash_keeps_the_lava_asked_for_and_what_water_breaks` |
+| Aux pieds : ni pente ni lave proche | `calm_refusal` | `RuleTests.test_pouring_underfoot_needs_free_sides_and_no_slope` ; `DouseTests.test_near_lava_the_player_first_goes_where_the_water_cannot_push_him_into_it` |
+| Seulement sans eau connue | `Crossing.escape` | `DouseTests.test_known_water_nether_or_no_bucket_pour_nothing` |
+| Extinction prouvée par la place relue | `BucketUse._put_out` | `DouseTests.test_a_player_not_read_in_the_water_is_not_said_put_out` |
+| Eau non reprise : signalée avec sa place | `BucketUse._pour`, `_take` | `TakeBackTests.test_water_that_cannot_be_taken_back_is_told_with_its_place` ; `DouseTests.test_water_left_underfoot_ends_the_goal_with_its_place` |
+| Reprise redemandée seulement sans entrée | `BucketUse._take` | `TakeBackTests.test_a_request_refused_without_any_input_is_made_again`, `test_a_press_without_the_effect_is_never_sent_again` |
+| Versement incertain : relu, jamais renvoyé | `BucketUse._act` | `TakeBackTests.test_an_uncertain_pour_is_read_again_never_sent_again` |
+| Urgence, focus : aucune entrée ensuite | `BucketUse._act` ; `wait` | `TakeBackTests.test_a_stop_or_a_lost_focus_during_a_request_sends_nothing_more`, `test_a_stop_or_a_lost_focus_while_the_water_flows_sends_nothing_more` ; `DouseTests.test_a_stop_or_a_lost_focus_sends_nothing_more` |
+| Case du joueur : eau seulement, et sur demande | `bucket.py`, `stand_refusal` ; `engine.py`, `plan_bucket` | `UnderfootTests.test_only_water_and_only_when_asked` |
+| Regard avant la butée verticale | `screen_bucket.py`, `ScreenBucketer._aim` | `UnderfootTests.test_one_press_each_with_the_gaze_short_of_the_vertical` |
+| Exception à `fire_first` : seulement après `no_known_water` sur un sol sûr | `douse_allowed` ; `screen_fire.py`, `fire_douses` ; `engine.py`, `Engine._propose` | `FirePriorityTests.test_the_bucket_passes_after_a_reaction_without_known_water`, `test_without_an_abandoned_reaction_nothing_passes`, `test_a_reaction_ended_without_safe_ground_does_not_open_the_way` |
+| Contact relu (lave, feu), marge d’une lave : exception levée | `douse_allowed` (`FireMap.standing_safe`) | `FirePriorityTests.test_a_contact_read_again_holds_the_bucket`, `test_the_margin_of_lava_holds_the_bucket` |
+| Nouveau contact, cartes inchangées (B5) : seau retenu, puis permis sur un sol sûr | `screen_fire.py`, `_gives_way`, `fire_douses` | `FirePriorityTests.test_a_new_contact_with_unchanged_maps_holds_the_bucket_until_the_player_is_safe_again` |
+| Seau d’eau tenu, puis eau versée aux pieds, et rien d’autre | `douse_allowed` | `FirePriorityTests.test_any_other_item_or_pour_is_held` |
+| Eau accessible apprise depuis : la réaction d’abord | `douse_allowed` (`FireMap.to_water`) | `FirePriorityTests.test_accessible_water_learnt_since_comes_before_the_bucket` |
+| But `bucket` : réagir, reprendre, aucun second clic | `bucket_run.py`, `BucketRun._pour`, `_grasp`, `_flee` | `BucketGoalFireTests` |
+| De `delegate` au monde simulé | `sub_missions.py`, `screen_goals.py` | `DelegatedBucketTests` |
+
+### Limites de C2
+
+- **Reprise à temps, à mesurer en premier.** Si le courant atteint le joueur avant la reprise, il peut le pousser hors de portée. L’eau est alors laissée et signalée : aucun trajet ne remonte le courant.
+- **Les durées supposées annoncent déjà ce cas.** `flow_seconds` donne 1,25 s pour que l’eau atteigne le joueur, à trois cases (`STAND`). La reprise n’est demandée qu’après 0,75 s (une case de lave) à 2 s (six cases), plus le regard et ses lectures. À partir de trois cases de lave, l’attente seule atteint 1,25 s. Le joueur doit donc rester à portée tout en étant poussé : seul l’[essai 10.136](execution-ecran.md#10136-seau-en-trajet--dérive-due-au-courant-sans-lave) le dira.
+- Le passage au seau exige une ligne droite, comme celui de blocs, et huit cases connues avant la lave.
+- Une lave qui coule n’est pas neutralisée, seulement des sources vues. Un joueur en feu dans la marge d’une lave n’emploie pas le seau.
+- L’extinction est déduite de la place du joueur, comme en B2.
+- L’eau peut durcir d’autres laves voisines et arracher des plantes. Seuls les blocs connus de la liste `FRAGILE` la font refuser.
+- Un joueur assis dans un bateau n’emploie pas le seau.
+
+**À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `bucket_trip.py`.
+
+## C6 : bateau fabriqué pendant un trajet, bateau à coffre repris
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (BAT-11, BAT-08, BUT-02). Décision et enchaînement de la fabrication dans `src/minecraftia/boat_build.py`, porté par `Crossing` ; coffre du bateau dans `Crossing._recover`. Aucune capacité nouvelle, aucun format de but changé, manageuse jamais sollicitée.
+
+### Fabriquer le bateau
+
+Le but `move_to` fabrique un bateau quand il n’en a aucun et que l’ensemble est estimé **strictement** plus court que le trajet sans bateau : marche vers l’établi, fabrication, puis trajet en bateau depuis l’établi. Même état, même réponse.
+
+- **Matériaux** : piles lues dans le dernier inventaire complet encore valable, sinon dans la barre rapide. Rien de lu, case non identifiée ou quantité insuffisante : pas de fabrication. Aucun menu n’est ouvert pour le savoir, rien n’est récolté ni pris dans un coffre.
+- **Établi** : déclaré dans la configuration, atteint à pied par des colonnes connues. Jamais posé, jamais rejoint à la nage.
+- **Bateau** : sans coffre ; le moins de recettes d’abord, puis l’ordre des noms.
+- **Conditions** : pas de nuit, mains non lues pleines, temps restant au moins égal à la durée estimée plus 30 s.
+
+La fabrication est le but `craft` existant, avec ses preuves, un pas par tour. Ses pas comptent dans le but.
+
+| Issue | Suite |
+| --- | --- |
+| Réussie | Trajet choisi de nouveau, avec le bateau |
+| Échec connu, ou temps restant sous 30 s | Établi refermé, trajet choisi sans bateau. **Aucun second essai pour ce but** |
+| Effet incertain | Le but s’arrête `uncertain`, rien n’est renvoyé |
+| Arrêt d’urgence, focus perdu | Aucune entrée ensuite |
+| Annulation par la manageuse | Établi refermé, puis la main est rendue |
+
+Seul `move_to` fabrique : les autres buts ont besoin des matériaux ou de la place d’inventaire.
+
+### Reprendre un bateau à coffre
+
+Après la descente, et dans un même tour : `open_boat_chest`, lecture, `close`, puis `recover_boat` si les 27 cases sont lues vides. Deux ouvertures au plus par but, pour une case non lue, un refus sans entrée ou une preuve périmée. Ce comportement remplace celui décrit en [C4](#c4--coffre-radeau-laisse), où ce bateau était toujours laissé.
+
+Occupé, non lu, joueur dans l’eau, ouverture non offerte ou refusée : le bateau est laissé, `boat_left` donne sa place et le trajet réussit. Un tel bateau n’est pas suivi à la nage : son coffre ne se lit que de la terre.
+
+**Menu.** Il est refermé quelle que soit l’issue de l’ouverture, sur une lecture qui le montre encore, par deux demandes de fermeture au plus. Toujours ouvert : le but s’arrête (`unexpected_screen`). Après un arrêt d’urgence ou une perte de focus, aucune entrée ne part.
+
+### Compte rendu
+
+| Champ additif | Contenu |
+| --- | --- |
+| `boat_built` | `{item, table, status, reason}` ; `status` : `built`, `failed`, `uncertain` ou `abandoned` |
+| `boat_chest` | `{state, reason}` ; `state` : `empty`, `occupied`, `unread` ou `null` ; `reason` : `chest_not_empty`, `chest_unread`, `chest_not_offered`, `not_ashore`, `budget`, ou le motif de l’ouverture |
+| `menu_left_open` | `{menu, reason}` : menu non refermé ; `proven` faux : l’appui a pu l’ouvrir, rien ne l’a relu |
+
+### Regards de C5 dans le choix du moyen
+
+`Pace.survey` compte les neuf regards de l’examen du bateau, à l’embarquement et à la reprise : 4,5 s en tout, avec `SURVEY_LOOK_SECONDS` = 0,25 s par regard. Le bateau coûte donc 26,5 s fixes au lieu des 22 s données en [A6](#a6--ce-qui-est-livré), et 27,1 s depuis C9, qui nomme le bloc visé avant la pose et l’embarquement (`NAMED_BLOCK_SECONDS`, environ deux cases de plus au seuil). Sur un lac droit, il l’emporte à partir d’une trentaine de cases de large, au lieu d’une vingtaine. Une fabrication d’une recette ajoute 7 s : le seuil passe à une cinquantaine de cases.
+
+**À mesurer en premier en jeu : `SURVEY_LOOK_SECONDS`.** 0,25 s est une estimation basse (lecture complète mesurée à 0,16 s, plus une petite rotation). À 0,8 s, estimation d’un regard de balayage, le seuil monterait à une soixantaine de cases et la fabrication ne servirait presque jamais.
+
+**Attendus de tests changés pour cette raison.** Le lac de `tests/test_travel_boat.py` passe de 28 à 34 cases, car à 28 la nage est devenue la plus rapide. Seules les places du bateau et des berges suivent, là et dans `test_screen_boat_chest.py` et `test_screen_boat_rider.py`. Issues, motifs et ordre des pas sont inchangés, aucune tolérance n’est élargie.
+
+### Gardes et tests de C6
+
+Tests dans `tests/test_travel_workshop.py`, sauf le dernier. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Fichier, fonction | Test |
+| --- | --- | --- |
+| Matériaux lus, en quantité suffisante | `boat_build.py`, `craftable` ; `screen_goals.py`, `boat_materials` | `MaterialTests`, `ScreenEnvTests.test_materials_come_only_from_what_was_read` |
+| Établi déclaré, présent, atteint à pied ; mains, nuit, durée | `boat_build.py`, `BoatBuilder.consider` ; `travel.py`, `walk_to` | `CraftTripTests.test_without_a_reason_to_build_the_trip_is_the_same_as_before` (un cas par motif) |
+| Échec : établi refermé, un seul essai | `boat_build.py`, `BoatBuilder._end` | `CraftTripTests.test_a_known_failure_closes_the_table_and_the_trip_goes_on_without_a_boat`, `test_a_boat_that_cannot_be_held_is_not_built_again` |
+| Effet incertain jamais renvoyé | `boat_build.py`, `BoatBuilder._end` | `CraftTripTests.test_an_uncertain_craft_ends_the_goal_and_is_never_sent_again` |
+| Temps épuisé, annulation : établi refermé | `boat_build.py`, `BoatBuilder.step`, `abort` | `CraftTripTests.test_too_little_time_left_gives_the_boat_up_and_closes_the_table`, `test_a_cancelled_goal_closes_the_table` |
+| Urgence, focus, fin du service : aucune entrée, établi signalé | `boat_build.py`, `BoatBuilder._left_open` | `CraftTripTests.test_an_emergency_stop_or_a_lost_focus_sends_nothing_more_and_tells_the_open_table`, `test_the_end_of_the_service_sends_nothing_and_tells_the_open_table` |
+| Coffre repris seulement s’il est lu vide | `travel_run.py`, `Crossing._chest_ready` | `ChestTripTests.test_an_empty_chest_is_opened_read_closed_then_the_boat_is_taken_back`, `test_an_occupied_or_unread_chest_leaves_the_boat` |
+| Conditions non réunies : bateau laissé, essais bornés | `travel_run.py`, `Crossing._chest_ready` | `ChestTripTests.test_conditions_that_are_not_met_leave_the_boat`, `test_a_player_in_the_water_never_opens_the_chest` |
+| Menu refermé après toute ouverture, sinon signalé | `travel_run.py`, `Crossing._leave_menu` | `ChestTripTests.test_a_menu_that_is_not_the_chest_is_closed_too`, `test_a_close_that_fails_is_tried_again_then_told` |
+| Ouverture incertaine : relue, jamais renvoyée | `travel_run.py`, `Crossing._open_chest` | `ChestTripTests.test_an_uncertain_opening_is_read_again_never_sent_again` |
+| Urgence, focus : aucune entrée, menu signalé | `travel_run.py`, `Crossing._open_chest`, `_leave_menu` | `ChestTripTests.test_an_emergency_stop_or_a_lost_focus_sends_nothing_more_and_tells_the_menu` |
+| Rien ne s’ouvre qui ne puisse être refermé | `screen_goals.py`, `_qualified` | `ScreenEnvTests.test_nothing_is_opened_that_the_session_cannot_close` |
+| Regards de C5 comptés | `travel.py`, `Pace.survey` | `test_travel_boat.py` : `ChoiceTests.test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering` |
+
+**Défaut de B3 corrigé.** Le lac élargi l’a révélé. Pour un joueur assis qui brûle, le calcul de la berge la plus proche gardait une estimation tournée vers le but : une berge plus lointaine, mais du côté du but, pouvait passer devant. `Crossing._sail` annule maintenant cette estimation. Test : `test_lava_travel.py`, `SeatedTests.test_the_bank_reached_is_the_nearest_wherever_the_goal_is` (six places, but toujours à l’est).
+
+### Limites de C6
+
+- Le trajet n’ouvre pas l’inventaire. Des matériaux rangés hors de la barre rapide et jamais lus par la session ne servent pas.
+- L’établi ne s’ouvre que mains vides, règle existante. Tenir un objet empêche donc la fabrication.
+- Deux essences possibles pour un même ingrédient demanderaient un choix : la fabrication est alors écartée ou échoue, et le trajet reprend sans bateau.
+- Un trajet se cherche à 64 colonnes au plus de son départ (`route.ROUTE_RADIUS`). Si l’établi est plus loin que cela de l’arrivée, rien n’est fabriqué, même si le joueur, lui, est assez près. Avec le seuil d’une cinquantaine de cases, la fabrication ne sert donc qu’entre ces deux bornes.
+- Sans aucun trajet connu à pied ou à la nage, un bateau n’est pas fabriqué pour en ouvrir un.
+- La comparaison ne sait pas si l’établi est réellement là avant de le viser : un établi disparu mais jamais revu coûte le détour.
+
+**À qualifier**, aucune valeur mesurée : `SURVEY_LOOK_SECONDS`, `Pace.chest`, `Pace.bench`, `Pace.craft`, `CRAFT_MARGIN`, `CRAFT_ACTIONS`, `CLOSE_RESERVE`, `MAX_OPENINGS`, `CHEST_SECONDS`, `MAX_CLOSES`.
+
+## C7 : documentation de la livraison C
+
+**Partiel : simulation seulement.** Aucune simulation citée dans ce document n’est un essai en jeu. La [procédure C](execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu) (10.130 à 10.146) est écrite, pas jouée.
+
+### Ce que la manageuse peut demander
+
+| Capacité de la livraison C | Accès |
+| --- | --- |
+| Remplir ou vider un seau à une case donnée | but `bucket` ([C1](#c1--seaux)) |
+| Pêcher | but `fish` ([C3](#c3--pêche)) |
+| Seau en trajet, bateau fabriqué, coffre lu avant la reprise | aucun but propre : le code en décide pendant un trajet ([C2](#c2--seau-en-trajet), [C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris)) |
+
+### Capacités sans sous-mission
+
+Écrites et testées en simulation, mais qu’aucun but ne permet de demander :
+
+- **Coffre d’un bateau.** `transfer_boat_chest` n’a aucun appelant : rien ne range ni ne prend un objet. `open_boat_chest` ne sert qu’à prouver un coffre vide avant la reprise.
+- **Passagers.** `load_rider` et `unload_rider` n’ont aucun appelant. `check_rider` n’est appelée que si la session a déjà un passager, ce qu’aucun but ne produit.
+- **Combat dans l’eau.** `fight_entity` accepte un joueur dans l’eau ([D2](#d2--combat-dans-leau)), sans qu’aucun but l’appelle.
+
+### Constats de la relecture
+
+- **Embarquement refusé en trajet** : corrigé par C10. Le second essai se fait d’une autre place connue, sinon le bateau est abandonné ; chaque motif de C9 a son test de trajet ([détail](#embarquement-refusé-pendant-un-trajet)).
+- **Bateau posé, puis plus aucun trajet** : corrigé par C10. Le but tente de le reprendre avant de s’arrêter, sinon il le signale (même section).
+- **Seau en trajet** : les durées supposées annoncent que le courant atteint le joueur avant ou pendant la reprise ([limites de C2](#limites-de-c2)).
+- **Corrigé dans la documentation** : l’accès à `open_boat_chest` et la reprise d’un bateau à coffre (C4), le seuil entre nage et bateau (A6), et la docstring de tête de `fish_run.py`, qui disait que le but ne tourne pas le regard.
+=======
 ## D3 : grottes noyées
 
 **Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-04). Décisions pures dans `src/minecraftia/cave.py`, exécution dans `runtime/screen_cave.py` (`ScreenCaver`, sous-classe de `ScreenRapids`). Une capacité **interne**, `swim_to_pocket {to: [x, y, z]}` : `to` est la case d’eau de surface d’une poche. Aucun but ne l’appelle encore. Issue réussie : `pocket`, tête sortie dans la poche et air relu plein.
@@ -1364,3 +1693,4 @@ Une poche n’est tenue pour de l’air qu’à trois endroits, tous après cett
 - L’appelant doit enchaîner `stay_afloat` ou un autre passage : à la fin, les touches sont relâchées.
 
 **À qualifier**, aucune valeur mesurée : `CaveLimits`, les bornes d’`AirProof` et la tenue de hauteur par brefs appuis de saut à la cadence réelle des lectures.
+>>>>>>> b53b432cbb815a441dd8a499c334f2790fbed357

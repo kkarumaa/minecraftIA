@@ -34,12 +34,13 @@ from .bucket import (
     stand_refusal,
     unknown_cells,
 )
-from .engine import WALK_ZONE_MARGIN
+from .engine import WALK_ZONE_MARGIN, Stopped
 from .goals import ACTION_SECONDS, ANNOUNCE_OVERHEAD, GoalRun, _Stop
 from .lava import body_cells, margin_refusal
 from .route import visible
 from .state import Uncertain
 from .travel import MAX_AIMS, SIGHT, aim_cells
+from .travel_run import OnFire, fire_first
 from .water_map import LAVA, WATER
 
 GOAL_KEYS = {"kind", "action", "fluid", "at", "pour_lava"}
@@ -123,6 +124,27 @@ class BucketRun(GoalRun):
                                                                       "count": self.held.count},
                               "bucket": self.bucket})
         return super()._finish(stop)
+
+    def _burns(self, stop):
+        """Clic déjà prouvé et joueur en feu : la réaction passe aussi avant de rendre la main."""
+        return super()._burns(_Stop("blocked", stop.reason, **stop.evidence) if stop.status == "succeeded" else stop)
+
+    def _flee(self, stop=None):
+        """Réaction au feu. Un but déjà réussi le reste, quelle que soit l'issue de la fuite (``fire_reason``) : le clic
+        n'est jamais refait."""
+        if stop is None or stop.status != "succeeded":
+            return super()._flee(stop)
+        try:
+            why = self.trip.escape()
+        except _Stop as other:
+            why = other.reason
+        except Uncertain as error:
+            code = "stopped" if isinstance(error, Stopped) else getattr(error, "code", "")
+            self.trip.cut = code if code in INTERRUPTIONS else False
+            why = self.trip.cut or "observation_unavailable"
+        if why is not None:
+            stop.evidence["fire_reason"] = why
+        return self._retain(stop) if self.trip.saving(stop) else self._finish(stop)
 
     def _refuse(self, code, **evidence):
         raise _Stop("blocked", code, detail=MESSAGES.get(code, code), **evidence)
@@ -241,7 +263,11 @@ class BucketRun(GoalRun):
 
     def _grasp(self):
         if not self._held_ready():
-            self.act("hold_item", {"item": self.request.item})
+            try:
+                self.act("hold_item", {"item": self.request.item})
+            except OnFire:  # la fuite déplace le joueur : la place est jugée de nouveau
+                self.phase = "reach"
+                raise
             if not self._held_ready() and callable(getattr(self.env, "bucket_held", None)):
                 raise _Stop("blocked", "held_unknown" if self.held is None else "held_mismatch",
                             detail=f"L'objet relu après hold_item n'est pas {self.request.item}.")
@@ -254,6 +280,9 @@ class BucketRun(GoalRun):
         args = {"at": list(request.at), "fluid": request.fluid, **({"explicit": True} if request.explicit else {})}
         outcome = self.env.propose(name, args)
         self._note(name, args, outcome)
+        if fire_first(outcome):  # aucun clic n'est parti : réagir au feu, puis juger de nouveau la place
+            self.phase = "reach"
+            raise OnFire
         if outcome.status == "uncertain" and not self._cut(outcome):
             reconcile = getattr(self.env, "reconcile", None)
             if callable(reconcile):  # lectures seules : la demande n'est jamais renvoyée

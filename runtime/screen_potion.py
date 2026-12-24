@@ -18,7 +18,7 @@ from runtime.screen_batch import Batch
 from runtime.screen_control import EatAbsent, InputAborted, InputStopped
 from runtime.screen_effects import effect_sprites, look_icons
 from runtime.screen_inventory import InventoryUncertain, _FullRead
-from runtime.screen_tracker import ScreenTracker
+from runtime.screen_tracker import ScreenTracker, aimed_block
 
 from minecraftia.bucket import interactive, plain
 from minecraftia.effects import DURATION_STYLE, read_panel
@@ -209,23 +209,16 @@ def _view(control):
 
 
 def _aimed_id(control, block):
-    """Identifiant du bloc visé ``block``, par une lecture réduite neuve, ou ``None`` s'il n'est pas lu. La lecture
-    complète ne le donne pas : ``target_type`` ne nomme que coffre, établi, four et lit, et vaut ``None`` ailleurs."""
-    if control._tracker is None:
-        control._tracker = ScreenTracker(control.observer)
-    control._tracker.layout = None
+    """Identifiant du bloc visé ``block``, par une lecture réduite neuve (``aimed_block``), ou ``None`` s'il n'est pas
+    lu."""
     try:
-        track = control._tracker.read()
+        seen = aimed_block(control)
     except Stopped as error:  # aucune entrée en cours : refus simple, avec le vrai motif
         raise InputStopped("stopped", str(error), emitted=False, completed=0,
                            ended_at=control.inputs.clock()) from error
     except FocusLost as error:
         raise InputRefused("focus_lost", f"focus_lost : {error}") from error
-    except Uncertain:
-        return None
-    seen, name = track.target_block, track.target_id
-    same = track.usable and seen.ok and seen.value is not None and tuple(seen.value) == tuple(block)
-    return name.value if same and name.ok and name.value else None
+    return seen[1] if seen is not None and seen[0] == tuple(block) else None
 
 
 def _aim_refusal(control, f3):

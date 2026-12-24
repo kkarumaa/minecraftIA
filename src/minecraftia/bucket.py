@@ -132,13 +132,15 @@ class BucketRefused(BoatRefused):
 
 @dataclass(frozen=True)
 class BucketRequest:
-    """``explicit`` : la manageuse a demandé elle-même de verser de la lave."""
+    """``explicit`` : la manageuse a demandé elle-même de verser de la lave. ``underfoot`` : eau versée ou reprise dans
+    la case même du joueur, pour l'éteindre (C2) ; sans effet pour la lave."""
 
     action: str
     fluid: str
     at: tuple
     explicit: bool = False
     dimension: str | None = None
+    underfoot: bool = False
 
     @property
     def capability(self):
@@ -393,7 +395,7 @@ def stand_refusal(terrain, fluids, position, request, limits=DEFAULT_BUCKET_LIMI
     middle = at[0] + 0.5, at[1] + 0.5, at[2] + 0.5
     if math.dist(eye_of(position), middle) > limits.reach + 1.0:
         return "out_of_reach"
-    if at in body:
+    if at in body and not (request.underfoot and request.fluid == WATER):
         return "player_in_target"
     code = margin_refusal(terrain, fluids, body)
     if code is not None:

@@ -90,11 +90,10 @@ class ScreenChestBoater(ScreenBoater):
         self._use_plan(CHEST_OPEN)  # raccourci inconnu : refus avant le regard
         start = self._sight().position
         aimed = self._find(boat, start, middle)
-        sight = self._sight(start)
+        sight = self._sight(start, named=True)
         if not sight.entity_known or sight.entity not in boat_entities(boat.item):
             raise BoatRefused("boat_not_found", "le bateau n'est plus visé.")
-        if sight.interactive:
-            raise BoatRefused("interactive_target", "le bloc visé derrière le bateau s'ouvrirait, ou n'est pas lu.")
+        self._clickable(sight)  # bloc derrière le bateau
         if sight.held is None or sight.held.item is not None:
             raise BoatRefused("hands_not_empty", "mains vides non prouvées : le clic agirait avec l'objet tenu.")
         self.boat = replace(boat, near=aimed, chest=None)  # ce qui était connu ne vaut plus

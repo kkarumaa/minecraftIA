@@ -263,6 +263,9 @@ class ChestObserver(boats.BoatObserver):
 class EngineTests(ChestCase):
     settle, propose = boats.EngineTests.settle, boats.EngineTests.propose
 
+    def test_a_block_behind_the_boat_that_forbids_a_click_presses_nothing(self):
+        self.held_back(lambda: self.start(lambda case: case.lake()), "open_boat_chest")
+
     def start(self, prepare):
         boats.EngineTests.start(self, prepare)
         control = self.control
@@ -412,7 +415,7 @@ class TripTests(unittest.TestCase):
                                                     code="precondition")]}
         found = ferries.move(env)
         self.assertEqual((found.status, env.names().count("recover_boat")), ("succeeded", 1), found.evidence)
-        self.assertEqual(found.evidence["boat_left"], {"item": OAK, "at": [115, LEVEL, 100]})
+        self.assertEqual(found.evidence["boat_left"], {"item": OAK, "at": [117, LEVEL, 100]})  # C6 : lac élargi
 
 
 assert ASHORE == (100.5, 65.0, 100.5)  # place du joueur dans ces tests

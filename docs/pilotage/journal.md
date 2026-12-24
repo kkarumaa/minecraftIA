@@ -18,6 +18,86 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+<<<<<<< 98c9d151672d5579fc08f002beaf14085ab7063d
+## 2026-12-24 — Eau et bateaux, tâche C10 : embarquement refusé et bateau posé sans autre trajet
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `fa5323c`.
+- **Objectif de la session** — Corriger les constats 1 à 3 de C7 dans `travel_run.py`.
+- **Réalisé** — Après `interactive_target` ou `target_doubtful`, le second embarquement se fait d'une autre place connue, sinon le bateau est abandonné aussitôt (`Crossing._launch`, `_give_boat_up` ; `BoatPlan.closed` dans `travel.py`). Sans autre trajet, le but reprend le bateau qu'il a posé avant de s'arrêter (`Crossing._salvage`), motif d'origine gardé. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#embarquement-refusé-pendant-un-trajet).
+- **Tests** — `test_travel_refused_boat.py`, nouveau. Dans `test_travel_boat.py`, la méthode `ends` passe dans une classe commune ; aucun attendu changé.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — `target_unread` : un seul nouvel essai, sur place, car une lecture peut manquer une fois. Joueur en feu à l'arrêt : le bateau est signalé, pas repris. Un bateau hors de portée n'est pas suivi à la nage quand le but s'arrête.
+- **Non terminé / blocages** — Une pose refusée pour le bloc visé est encore retentée de la même place. `MAX_BOARD_MOVES` est à qualifier.
+- **Passation** — En jeu, voir en 10.137 si une colonne voisine suffit à ne plus viser le bloc gênant.
+
+## 2026-12-24 — Eau et bateaux, tâche C7 : documentation et procédure d’essai, livraison C
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `69beeae`.
+- **Objectif de la session** — Mettre la documentation de la livraison C (C1 à C6, B5, C8, C9) en accord avec le code et écrire sa procédure d’essai en jeu.
+- **Réalisé** — [eau-et-bateaux.md](../eau-et-bateaux.md#c7--documentation-de-la-livraison-c) (statut, motifs, constantes, exigences, C7) ; [procédure C](../execution-ecran.md#10130-livraison-c--cadre-commun-des-essais-en-jeu), 10.130 à 10.146, dont les essais de A et B modifiés ; `manager.md` et `README.md` (buts `bucket` et `fish`, bateau fabriqué) ; `etat.md`. Dans le code, seule la docstring de tête de `fish_run.py` est corrigée. Aucun test modifié.
+- **Vérifications** — Relecture face au code. Suite non lancée par l'exécutant : le service l'exécute sur le commit candidat. **Partiel : simulation seulement** ; la procédure n’a pas été jouée.
+- **Écarts trouvés et corrigés dans la documentation** — C4 disait que rien n’appelait `open_boat_chest` et qu’un trajet laissait toujours un bateau à coffre : faux depuis C6. A6, 10.115, README et manager.md gardaient l’ancien seuil ou l’ancienne règle du bateau « déjà porté ».
+- **Constats sur le code, non corrigés** — 1. Un embarquement refusé en trajet est borné à deux essais, mais aucun test de trajet n’emploie `interactive_target`, `target_doubtful` ni `target_unread`. 2. Le second essai se fait de la même place, donc échoue en général de même. 3. Sans autre trajet que le bateau, le but s’arrête avant de reprendre le bateau posé ; il est signalé, sans test. 4. D’après les durées supposées du seau, le courant atteint le joueur (1,25 s) avant ou pendant la reprise de l’eau.
+- **Décisions** — Aucune.
+- **Non terminé / blocages** — Toutes les constantes de la livraison C restent à mesurer.
+- **Passation** — Demander l’accord du joueur ; après les sections exigées de A et de B, jouer 10.131, qui décide de l’utilité du bateau et de sa fabrication, puis 10.136 avant tout usage du seau près d’une lave.
+
+## 2026-12-24 — Eau et bateaux, tâche C9 : bloc interactif non reconnu en visant avec un bateau
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `7a774c1`.
+- **Objectif de la session** — Corriger le défaut signalé par C8 : `boat_sight` laissait passer un bloc interactif que la lecture complète ne nomme pas (tonneau, coffre piégé, porte).
+- **Réalisé** — Défaut confirmé à la pose et au coffre. L'embarquement et la descente d'un animal à la laisse ne regardaient pas le bloc visé du tout. Les quatre clics nomment maintenant ce bloc avec `aimed_block`, une fois, juste avant la dernière lecture complète (`runtime/screen_boat.py`, `screen_boat_chest.py`, `screen_boat_rider.py`). Règles et liste des clics : [eau-et-bateaux.md](../eau-et-bateaux.md#a5--ce-qui-est-livré).
+- **Tests** — Le montage de `test_screen_boat.py` rend le type vide de la vraie lecture ; il donnait à tort l'identifiant complet. `Pace` gagne 0,6 s pour un bateau porté (`NAMED_BLOCK_SECONDS`) : un seul attendu change, la durée avec fabrication de `test_travel_workshop.py` (59,4 à 60,0 s, même tolérance). Aucun monde de test changé.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Les plantes d'eau (varech, herbe marine) sont permises : F3 les désigne à travers l'eau visée. Tout autre bloc non plein est refusé (`target_doubtful`).
+- **Non terminé / blocages** — F3 désigne un bloc jusqu'à 20 blocs : un bloc interactif hors de portée du clic fait aussi refuser.
+- **Passation** — En jeu, mesurer `NAMED_BLOCK_SECONDS` et relever les blocs désignés derrière un bateau à quai.
+
+## 2026-12-24 — Eau et bateaux, tâche C6 : bateau fabriqué en trajet, bateau à coffre repris
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Fabriquer un bateau quand il ferait gagner du temps (BAT-11), reprendre un bateau à coffre lu vide (BAT-08), compter les regards de C5 dans le choix du moyen (BUT-02).
+- **Réalisé** — `boat_build.py` (décision, but `craft` mené pendant le trajet) ; raccordements dans `travel.py` (`Pace`, `walk_to`), `travel_run.py`, `move_run.py`, `screen_goals.py`. Tests : `test_travel_workshop.py`, deux ajouts dans `test_travel_boat.py`. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
+- **Attendus de tests changés** — Le lac de `test_travel_boat.py` passe de 28 à 34 cases : avec les regards de C5, la nage l'emporte désormais à 28. Seules les places suivent, là et dans `test_screen_boat_chest.py` et `test_screen_boat_rider.py`.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Premier candidat repris** — `fb7e6c63` : 4 663 tests réussis, 2 échecs. Le lac élargi a révélé un défaut de B3 : un joueur assis qui brûle pouvait dépasser la berge la plus proche pour une autre du côté du but, car l'estimation du calcul visait le but. Corrigé dans `Crossing._sail`, avec un test de six places. Second échec : l'arrivée d'un test de C6 était à 65 colonnes de l'établi, hors du rayon de recherche ; elle est rapprochée d'une case.
+- **Décisions** — Seul `move_to` fabrique un bateau, une fois au plus par but. Un effet incertain arrête le but. Un bateau à coffre n'est pas suivi à la nage.
+- **Non terminé / blocages** — Le trajet n'ouvre pas l'inventaire : seuls les matériaux déjà lus comptent.
+- **Passation** — À mesurer d'abord en jeu : la durée d'un regard sur le bateau (`SURVEY_LOOK_SECONDS`). Elle décide du seuil entre nage et bateau.
+
+## 2026-12-23 — Lave et eaux difficiles, tâche B5 : priorité rendue après un nouveau contact
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Corriger un défaut de B2 relevé pendant C2 : après une réaction au feu sans issue, un nouveau contact ne rendait pas sa priorité à `escape_fire` tant que les cartes n'avaient rien appris (LAV-03).
+- **Réalisé** — Défaut confirmé dans `fire_alert` : seule la taille des cartes était comparée. `screen_fire.py` retient maintenant les colonnes essayées et les sorties lues (`GivenUp`, `watch_fire`, `_gives_way`, `_note_end`) ; `screen_control.py` y passe ses lectures (`observe`, `proof_after`, `observe_parked`). Tests : `NewContactTests` dans `test_screen_fire.py`, un ajout dans `test_lava_engine.py` et un dans `test_bucket_trip.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#b2--lave-marge-et-réaction-durgence).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Premier candidat repris** — `14b80dcd` : tests verts (service), audit en refus. La lecture qui suit une ouverture ne passait pas par `watch_fire` : une sortie de la lave vue à ce moment était oubliée. `ScreenControl.observe` n'a plus qu'un point de sortie ; `observe_parked` y passe aussi.
+- **Décisions** — « Ailleurs » est une autre colonne `(x, z)`, celle d'où les trajets sont cherchés. Trois priorités rendues au plus par de nouveaux contacts, cartes inchangées et joueur toujours en feu.
+- **Non terminé / blocages** — Au-delà de cette borne, un contact vraiment nouveau ne rend plus la priorité avant que les cartes changent ou que le feu s'éteigne.
+- **Passation** — Voir en jeu si le courant d'une lave qui coule change souvent la colonne du joueur : `FIRE_RENEWALS` est à qualifier.
+
+## 2026-12-23 — Eau et bateaux, tâche C8 : bloc ordinaire pris pour une visée non lue
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ccbcf8b`.
+- **Objectif de la session** — Vérifier puis corriger le refus du seau devant un bloc ordinaire, et chercher la même confusion dans les autres capacités de l'eau.
+- **Réalisé** — Défaut confirmé : `F3Format.block_type` rend `None`, valide, pour tout bloc qui n'est ni coffre, ni établi, ni four, ni lit, et `bucket_sight` le disait non lu. Seau à terre et seau en trajet étaient donc toujours refusés (`target_unread`) devant de la pierre. L'identifiant vient maintenant de la lecture réduite de D1, partagée (`aimed_block`, `runtime/screen_tracker.py`) ; potions inchangées. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c1--seaux).
+- **Tests** — Le montage de `test_screen_bucket.py` rend désormais le type vide de la vraie lecture ; il donnait à tort l'identifiant complet. Une entrée de test est changée pour cette raison, aucun attendu.
+- **Vérifications** — Non lancées par l'exécutant : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Revue de `target_type`** — Pêche, combat, réaction au feu, passagers et navigation ne s'en servent pas. Bateau (`boat_sight`) et coffre de bateau : un bloc ordinaire y est bien permis, mais un bloc interactif hors stations (tonneau, coffre piégé, porte) n'y est **pas** reconnu.
+- **Non terminé / blocages** — Ce défaut de `boat_sight` est signalé et non corrigé : fichiers de C6. Le montage de `test_screen_boat.py` rend lui aussi un type que la vraie lecture ne donne pas.
+- **Passation** — Corriger `boat_sight` avec `aimed_block`. En jeu, mesurer la durée ajoutée avant l'appui par la lecture réduite et son étalonnage.
+
+## 2026-12-23 — Eau et bateaux, tâche C2 : seau en trajet
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `ebaff50`.
+- **Objectif de la session** — Éteindre un joueur en feu et neutraliser la lave avec un seau d'eau, puis reprendre l'eau (SEA-02, LAV-02).
+- **Réalisé** — `bucket_trip.py` (décisions et enchaînement). Raccordement de `travel_run.py`, `bucket.py`, `engine.py` (paramètre interne `underfoot`), `screen_bucket.py`, `screen_fire.py`, `screen_goals.py`. Corrigé dans `bucket_run.py` : un joueur qui prend feu pendant le but `bucket` réagit, puis reprend sans refaire un clic parti. Tests : `test_bucket_trip.py`. Aucun test existant modifié. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#c2--seau-en-trajet).
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Simulation seulement, aucun essai en jeu.
+- **Premier candidat repris** — `bcbf83c1` : tests verts (service), audit en refus. L'exception du seau à `fire_first` était trop large ; elle est resserrée (`douse_allowed`) et raccordée par `fire_douses` dans `screen_fire.py`, `screen_control.py` et `engine.py`.
+- **Décisions** — Eau versée entre le joueur et la lave, à trois cases, ou à ses pieds loin de toute pente. Pas de maintien accroupi pendant le versement : de mémoire, il n'arrête pas le courant.
+- **Non terminé / blocages** — Toutes les constantes sont à qualifier. Une eau hors de portée est laissée et signalée, aucun trajet ne remonte le courant.
+- **Passation** — À mesurer d'abord en jeu : le délai entre le versement et l'arrivée du courant sur un joueur à trois cases.
+=======
 ## 2026-12-24 — Eau et bateaux, tâche D3 : grottes noyées
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `f55497b`.
@@ -33,6 +113,7 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Décisions** — Une poche se prouve par l'air lu, pas par la position. Sous respiration aquatique, aucun départ (opérateur). `swim_under_ice` et `leave_ice` ne conviennent pas et restent sans appelant.
 - **Non terminé / blocages** — Aucun but n'appelle encore `swim_to_pocket`. Toutes les bornes sont à qualifier.
 - **Passation** — À mesurer d'abord en jeu : la vitesse sous l'eau, le délai de remontée des bulles dans une poche, la tenue de hauteur dans une galerie de deux blocs.
+>>>>>>> b53b432cbb815a441dd8a499c334f2790fbed357
 
 ## 2026-12-23 — Lave et eaux difficiles, tâche B4 : documentation et procédure d’essai, livraison B
 

@@ -6,9 +6,29 @@ entrée n'est envoyée. Une lecture non ``usable`` (ligne sortie de la bande, fe
 efface l'étalonnage : l'appelant refait une lecture complète, et le suiveur s'étalonne de nouveau au prochain appel.
 """
 
+from minecraftia.engine import Stopped
 from minecraftia.screen_f3 import f3_reader, scan_f3
 from minecraftia.screen_track import read_track, track_layout
-from minecraftia.state import Uncertain
+from minecraftia.state import FocusLost, Uncertain
+
+
+def aimed_block(control):
+    """``(bloc visé, identifiant)`` par une lecture réduite neuve, sans entrée, ou ``None`` si l'un des deux n'est pas
+    lu. La lecture complète ne le donne pas : ``target_type`` (``F3Format.block_type``) ne nomme que coffre, établi,
+    four et lit, et vaut ``None``, valide, pour tout autre bloc. Arrêt d'urgence et focus perdu remontent."""
+    if control._tracker is None:
+        control._tracker = ScreenTracker(control.observer)
+    control._tracker.layout = None  # le regard a pu changer : lignes de F3 à repérer de nouveau
+    try:
+        track = control._tracker.read()
+    except (Stopped, FocusLost):
+        raise
+    except Uncertain:
+        return None
+    seen, name = track.target_block, track.target_id
+    if not (track.usable and seen.ok and seen.value is not None and name.ok and name.value):
+        return None
+    return tuple(seen.value), name.value
 
 
 class ScreenTracker:

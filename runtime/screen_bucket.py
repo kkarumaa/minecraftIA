@@ -12,6 +12,7 @@ from dataclasses import replace
 
 from runtime.screen_boat import OPEN, ScreenBoater
 from runtime.screen_swim import feed_fluids
+from runtime.screen_tracker import aimed_block
 
 from minecraftia.block_place import angles_to, held_from_hotbar
 from minecraftia.boat import BoatRefused, eye_of
@@ -46,6 +47,7 @@ from minecraftia.bucket import (
     unknown_cells,
 )
 from minecraftia.screen_input import InputRefused
+from minecraftia.screen_target import STEEP_LIMIT
 from minecraftia.state import Uncertain
 
 BUCKET_CAPABILITIES = tuple(CAPABILITY.values())
@@ -104,7 +106,7 @@ class ScreenBucketer(ScreenBoater):
         if code is not None:
             raise BucketRefused(code)
         for aim in aims(self.terrain, start, request, limits):
-            self.look(*angles_to(eye_of(start), aim[2]))
+            self._aim(start, aim[2])
             sight = self._sight(start)
             code = sight_refusal(request, sight, aim, self.held, limits)
             if code is None:
@@ -113,6 +115,12 @@ class ScreenBucketer(ScreenBoater):
             raise BucketRefused(code)
         slots = sight.slots
         self._press_use(request.capability, lambda: self._prove(slots))
+
+    def _aim(self, position, point):
+        """Regard vers ``point``. Dans la case même du joueur (C2) il serait vertical : il s'arrête à ``STEEP_LIMIT``,
+        avant la butée du jeu, à moins de 0,06 bloc du point visé."""
+        yaw, pitch = angles_to(eye_of(position), point)
+        self.look(yaw, max(-STEEP_LIMIT, min(STEEP_LIMIT, pitch)))
 
     def _renewal(self):
         return renewal(self.terrain, self.fluids, self.request, self.beside)
@@ -153,7 +161,7 @@ class ScreenBucketer(ScreenBoater):
                 turned = True
                 x, y, z = request.at
                 try:
-                    self.look(*angles_to(eye_of(sight.position), (x + 0.5, y + AIM_HEIGHT, z + 0.5)))
+                    self._aim(sight.position, (x + 0.5, y + AIM_HEIGHT, z + 0.5))
                 except BoatRefused:
                     pass  # les lectures restantes gardent le regard de l'appui
         if (fresh and self._renewal() == DOUBTFUL and states[-1] in (HELD_ONLY, PARTIAL)
@@ -179,8 +187,10 @@ class ScreenBucketer(ScreenBoater):
 
 # -- raccordement à ``ScreenControl`` -------------------------------------------------------------------------
 
-def bucket_sight(control, read):
-    """``BucketSight`` d'une lecture complète (``ScreenRead``)."""
+def bucket_sight(control, read, aimed=None):
+    """``BucketSight`` d'une lecture complète (``ScreenRead``). ``aimed`` : ``(bloc, identifiant)`` de la lecture
+    réduite qui la précède (``aimed_block``). La lecture complète ne nomme que les stations : tout autre bloc visé sans
+    cet identifiant, ou lu ailleurs, reste non lu (``block_known`` faux)."""
     f3, hotbar = getattr(read, "f3", None), getattr(read, "hotbar", None)
 
     def value(name):
@@ -197,6 +207,8 @@ def bucket_sight(control, read):
     block_read, block = value("target_block")
     type_read, block_id = value("target_type")
     entity_known, entity = value("target_entity")
+    if block is not None and type_read and block_id is None and aimed is not None and aimed[0] == tuple(block):
+        block_id = aimed[1]
     known = block_read and type_read and (block is None) == (block_id is None)
     return BucketSight(
         read.observation.captured_at, control._game_view(read), None if position is None else tuple(position),
@@ -223,15 +235,17 @@ def run_bucket(control, action, before):
             raise BucketRefused(f"look_{found.status}", f"regard vers la case : {found.reason}.")
 
     def scan(since):
+        # Identifiant lu d'abord : la lecture complète reste la dernière avant l'appui. Après lui, il ne sert plus.
+        aimed = None if control.bucketer.pressed else aimed_block(control)
         read = control.observer.observe_report(not_before=max(0.0, since))
         if getattr(read, "f3", None) is not None:
             feed_fluids(control, read.f3, time.time())
-        return bucket_sight(control, read)
+        return bucket_sight(control, read, aimed)
 
     control.bucketer = ScreenBucketer(control.inputs, scan, look, control.observer.profile, control.terrain,
                                       control.fluids, zone_ok=control.zone.contains, limits=control.bucket_limits)
     request = BucketRequest(ACTION_OF[action.label], action.item, tuple(action.target), action.kind == "explicit",
-                            dimension)
+                            dimension, action.kind == "underfoot")
     _follow(control, action, lambda bucketer: bucketer.transfer(request))
 
 

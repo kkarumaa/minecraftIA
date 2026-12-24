@@ -14,11 +14,13 @@ regard tourne : chaque instant compte et le joueur y avance lentement. Au sol, l
 """
 
 import math
+from dataclasses import dataclass
 
 from runtime.screen_swim import ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker
 
 from minecraftia.boat import seat_height
+from minecraftia.bucket_trip import douse_allowed
 from minecraftia.engine import FIRE_BREATHES, Stopped
 from minecraftia.lava import (
     DEFAULT_FIRE_LIMITS,
@@ -33,7 +35,7 @@ from minecraftia.lava import (
 from minecraftia.screen_input import InputRefused, plan_smooth_look
 from minecraftia.screen_walk import heading
 from minecraftia.state import FocusLost, Uncertain
-from minecraftia.swim import HEAD_OUT, SwimRefused, center, column_ahead, flat
+from minecraftia.swim import HEAD_OUT, SwimRefused, center, column_ahead, column_of, flat
 from minecraftia.water_map import LAVA, WATER
 
 FIRE_CAPABILITIES = ("escape_fire",)
@@ -46,6 +48,7 @@ RISE_AFTER = frozenset({"error", "observation_failed", "plan_timeout"})
 # redemander aussitôt donnerait la même issue, et bloquerait la session.
 FIRE_GIVEN_UP = frozenset({"no_safe_ground", "margin_ground", "no_known_water", "path_refused", "legs_spent",
                            "out_of_zone", "unknown_binding"})
+FIRE_RENEWALS = 3  # priorités rendues au plus par de nouveaux contacts, cartes inchangées et joueur toujours en feu
 PROOF_DRIFT = 1.5  # blocs : écart admis entre la preuve de la réaction et la lecture suivante du moteur
 MISSING = {
     "margin_ground": "sorti de la lave sur un sol de la marge ; ni sol sûr ni eau connue à portée.",
@@ -363,16 +366,79 @@ def aboard(control, position):
     return bool(boat is not None and boat.aboard and seat_height(position[1], boat.at[1], boat.kind))
 
 
+@dataclass
+class GivenUp:
+    """Réaction restée sans issue (B5) : elle cède sa priorité tant que rien de nouveau n'est lu.
+
+    ``known`` : état des cartes. ``columns`` : colonnes ``(x, z)`` où elle a déjà échoué avec ces cartes ; « ailleurs »
+    est une autre colonne. C'est d'une colonne que ``FireMap`` cherche ses trajets : dans la même, la réponse serait la
+    même, et un joueur qui s'enfonce dans la lave n'a pas changé de place. ``outside`` : une lecture sans contact a
+    suivi. ``renewed`` : priorités rendues avec ces cartes. ``open`` : priorité rendue, jusqu'à la réaction suivante."""
+
+    known: tuple
+    columns: frozenset
+    outside: bool = False
+    renewed: int = 0
+    open: bool = False
+
+
+def _situated(control, reading):
+    """La lecture dit-elle si le joueur touche la lave ou le feu ? Sinon elle est manquée : ni contact ni absence."""
+    return (reading.screen == "jeu" and reading.position is not None
+            and control.fluids.dimension in (None, reading.dimension))
+
+
+def watch_fire(control, state):
+    """Rend ``state``, lecture du backend, après y avoir relevé que le joueur ne touche plus ni lave ni feu : même une
+    lecture qu'aucune demande ne suit compte comme une sortie."""
+    given = getattr(control, "fire_given_up", None)
+    if (given is not None and state is not None and _situated(control, state.reading)
+            and burning_contact(control.terrain, control.fluids, state.reading.position) is None):
+        given.outside = True
+    return state
+
+
+def _gives_way(control, position, contact, seated):
+    """La réaction cède-t-elle sa priorité ? Un contact relu dans une autre colonne, ou après une lecture sans contact,
+    la lui rend, ``FIRE_RENEWALS`` fois au plus avec les mêmes cartes. Pas à bord : elle y est impossible (B3)."""
+    given = control.fire_given_up
+    if given is None or given.known != _known(control):
+        return False
+    if contact is None:
+        given.outside = True
+    elif (not given.open and not seated and given.renewed < FIRE_RENEWALS
+            and (given.outside or column_of(position) not in given.columns)):
+        given.open, given.renewed = True, given.renewed + 1
+    return not given.open
+
+
+def _note_end(control, given_up, start, last, extinguished=False):
+    """Retient la fin d'une réaction, de la position ``start`` à ``last``. Sans issue : colonnes et nombre de priorités
+    rendues s'ajoutent à ceux des réactions précédentes, tant que les cartes n'ont pas changé. Une autre fin garde la
+    priorité, sans effacer ce compte ; l'extinction l'efface."""
+    given, known = control.fire_given_up, _known(control)
+    if given is not None and (given.known != known or extinguished):
+        given = None
+    if given_up:
+        columns = {column_of(position) for position in (start, last) if position is not None}
+        outside = last is not None and burning_contact(control.terrain, control.fluids, last) is None
+        given = GivenUp(known, frozenset(columns | (given.columns if given else set())), outside,
+                        given.renewed if given else 0)
+    elif given is not None:
+        given.open = True
+    control.fire_given_up = given
+
+
 def fire_alert(control, reading, name=None):
     """``lava`` ou ``fire`` si la réaction doit passer avant l'action ``name``, sinon ``None``. Elle cède sa priorité
-    après une issue de ``FIRE_GIVEN_UP`` tant que les cartes n'ont rien appris : chercher un sol ou de l'eau reste
-    possible. Un contact seulement **retenu** ne retient jamais une action de ``FIRE_BREATHES`` : l'eau où le joueur se
-    trouve peut n'avoir pas été vue. Dans une eau vue, rien ne les retient, pas même la lave touchée à côté.
+    après une issue de ``FIRE_GIVEN_UP`` tant que les cartes n'ont rien appris et qu'aucun nouveau contact n'est lu
+    (``_gives_way``) : chercher un sol ou de l'eau reste possible. Un contact seulement **retenu** ne retient jamais une
+    action de ``FIRE_BREATHES`` : l'eau où le joueur se trouve peut n'avoir pas été vue. Dans une eau vue, rien ne les
+    retient, pas même la lave touchée à côté.
 
     À bord du bateau de la session (B3), la réaction ne peut pas marcher : ``FROM_BOAT`` n'est jamais retenu, car
     naviguer puis descendre est la seule issue. ``recover_boat``, à terre, attend l'extinction."""
-    if ("escape_fire" not in control.internal or control.zone is None or reading.screen != "jeu"
-            or reading.position is None or control.fluids.dimension not in (None, reading.dimension)):
+    if "escape_fire" not in control.internal or control.zone is None or not _situated(control, reading):
         return None
     now, memory = control.inputs.clock(), control.fire_memory
     cause = burning_contact(control.terrain, control.fluids, reading.position)
@@ -386,12 +452,22 @@ def fire_alert(control, reading, name=None):
         memory.note(cause, now, reading.dimension)
     elif wet:
         memory.clear()
+    held = cause or memory.cause(now, reading.dimension)
+    if held is None:  # éteint : le prochain contact repart sans rien des réactions passées
+        control.fire_given_up = None
+    yields = _gives_way(control, reading.position, cause, seated)
     if name in FIRE_BREATHES and (wet or cause is None):
         return None
-    cause = cause or memory.cause(now, reading.dimension)
-    if cause is None:
-        control.fire_given_up = None
-    return None if control.fire_given_up == _known(control) else cause
+    return None if yields else held
+
+
+def fire_douses(control, reading, name, args):
+    """Seule exception à ``fire_alert`` (C2) : le seau d'eau, tenu puis versé aux pieds, quand la dernière réaction a
+    fini sans eau connue (``bucket_trip.douse_allowed``). Jugée sur la lecture courante, dans la même zone qu'elle."""
+    margin = control.swim_limits.zone_margin
+    view = FireMap(control.terrain, control.fluids, reading.position,
+                   lambda position: control.zone.contains(position, margin))
+    return douse_allowed(control.last_fire, view, name, args)
 
 
 def run_fire(control, before):
@@ -411,7 +487,7 @@ def run_fire(control, before):
     try:
         control.calibration()
     except InputRefused:  # réglages de souris inconnus, avant toute entrée : la réaction est impossible, elle cède
-        control.fire_given_up = _known(control)
+        _note_end(control, True, before.reading.position, before.reading.position)
         raise
     reader = control.swim_reader
     if reader is None:
@@ -436,7 +512,9 @@ def run_fire(control, before):
     finally:
         control.last_fire = runner.report()
         control.fire_final = None if runner.final is None else runner.final.position
-        control.fire_given_up = _known(control) if runner.reason in FIRE_GIVEN_UP else None
+        start = before.reading.position
+        _note_end(control, runner.reason in FIRE_GIVEN_UP, start,
+                  start if runner.last is None else runner.last.position, runner.extinguished)
         control._journal("verification", "escape_fire", runner.reason or runner.status,
                          f"escape_fire : {runner.status}, cause : {runner.cause}, {runner.legs} tronçons, "
                          f"{runner.readings} lectures.")

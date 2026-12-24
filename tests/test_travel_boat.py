@@ -13,21 +13,24 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from minecraftia.boat import SessionBoat, dock, place_refusal
+from minecraftia.boat_rider import GRID
 from minecraftia.engine import BOAT_ACTIONS
 from minecraftia.goals import Outcome
 from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.sail import dock_point, dock_shore, lane_refusal
 from minecraftia.state import Uncertain
 from minecraftia.swim import center, flat, known_banks
-from minecraftia.travel import BOAT, MODES, BoatPlan
+from minecraftia.travel import BOAT, MODES, NAMED_BLOCK_SECONDS, SURVEY_LOOK_SECONDS, BoatPlan, Pace
 from minecraftia.travel_run import MAX_RECOVERIES
 from test_move_to_goal import CONFIG
 from test_travel import plan
 from travel_sim import LEVEL, STONE, RiverEnv, river
 
 OAK, SEAT = "minecraft:oak_boat", LEVEL + 0.111
-WEST, EAST = (85.5, 65.0, 100.5), (118, 65, 100)
-LAKE, BROOK = river(88, 115), river(104, 108)
+# C6 : le lac passe de 28 à 34 cases de large. ``Pace`` compte désormais les dix-huit regards de C5 (4,5 s) :
+# à 28 cases, la nage est devenue la plus rapide. Seules les places changent ici, jamais les issues attendues.
+WEST, EAST = (82.5, 65.0, 100.5), (119, 65, 100)
+LAKE, BROOK = river(84, 117), river(104, 108)
 ALL = (*MODES, BOAT)
 
 
@@ -137,9 +140,38 @@ class ChoiceTests(unittest.TestCase):
     def test_placing_boarding_leaving_and_recovering_are_counted(self):
         env = FerryEnv(LAKE, position=WEST)
         boat = plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL)
-        berth = plan(env, EAST, WEST, boat=BoatPlan((90, LEVEL, 100)), modes=ALL)
+        berth = plan(env, EAST, WEST, boat=BoatPlan((86, LEVEL, 100)), modes=ALL)
         self.assertAlmostEqual(boat.seconds - berth.seconds, 6.0, delta=1.5)  # déjà posé
         self.assertGreater(boat.seconds, 22.0 + 20 * 0.4375)
+
+    def test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering(self):
+        """C5 examine neuf points de la coque à l'embarquement, puis à la reprise ; le seuil nage ou bateau en dépend."""
+        env = FerryEnv(LAKE, position=WEST)
+        counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
+            Pace(), Pace(survey=0.0)))
+        self.assertEqual(Pace().survey, len(GRID) * SURVEY_LOOK_SECONDS)
+        self.assertAlmostEqual(counted.seconds - before.seconds, 2 * 9 * SURVEY_LOOK_SECONDS)
+        narrow = FerryEnv(river(88, 115), position=(85.5, 65.0, 100.5))
+        for pace, moyen in ((Pace(survey=0.0), "boat"), (Pace(), "swim")):
+            with self.subTest(moyen):
+                found = plan(narrow, (118, 65, 100), (85.5, 65.0, 100.5), boat=BoatPlan(), modes=ALL, pace=pace)
+                self.assertEqual(found.modes, ("walk", moyen, "walk"))
+
+    def test_naming_the_block_before_a_click_is_counted(self):
+        """C9 : une lecture réduite à la pose, à l'embarquement (et une lecture complète de plus) et au coffre."""
+        env = FerryEnv(LAKE, position=WEST)
+        counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
+            Pace(), Pace(launch=6.0, board=3.0)))
+        self.assertEqual(counted.modes, before.modes)
+        self.assertAlmostEqual(counted.seconds - before.seconds, 3 * NAMED_BLOCK_SECONDS)
+        self.assertAlmostEqual(Pace().chest - 8.0, NAMED_BLOCK_SECONDS)
+
+    def test_the_reading_of_the_chest_is_counted(self):
+        env = FerryEnv(LAKE, position=WEST)
+        pace = Pace(swim=5.0)  # nage écartée : seul le coût du coffre change
+        plain, chest = (plan(env, EAST, WEST, boat=BoatPlan(chest=chest), modes=ALL, pace=pace)
+                        for chest in (False, True))
+        self.assertAlmostEqual(chest.seconds - plain.seconds, pace.chest)
 
     def test_a_boat_needs_seen_water_on_every_side(self):
         env = FerryEnv(LAKE, position=WEST)
@@ -149,7 +181,9 @@ class ChoiceTests(unittest.TestCase):
             plan(env, EAST, WEST, boat=BoatPlan(), modes=(BOAT, "walk"), guess=False)
 
 
-class FerryTests(unittest.TestCase):
+class FerryCase(unittest.TestCase):
+    """Commun à ``test_travel_refused_boat`` ; aucun test ici."""
+
     def ends(self, found, status, reason, **expected):
         evidence = found.evidence
         self.assertEqual((found.status, found.reason), (status, reason), evidence)
@@ -157,6 +191,8 @@ class FerryTests(unittest.TestCase):
             self.assertEqual(evidence[name], value, (name, evidence))
         return evidence
 
+
+class FerryTests(FerryCase):
     def test_a_long_crossing_places_boards_sails_leaves_and_recovers(self):
         env = FerryEnv(LAKE, position=WEST)
         evidence = self.ends(move(env), "succeeded", "arrived")
@@ -192,7 +228,7 @@ class FerryTests(unittest.TestCase):
         env = FerryEnv(LAKE, position=WEST)
         env.script = {"sail_segment": [lose], "recover_boat": [
             told("stopped", "boat_not_found", False, True) for _ in range(MAX_RECOVERIES)]}
-        evidence = self.ends(move(env), "succeeded", "arrived", boat_left={"item": OAK, "at": [90, LEVEL, 100]})
+        evidence = self.ends(move(env), "succeeded", "arrived", boat_left={"item": OAK, "at": [86, LEVEL, 100]})
         self.assertEqual(evidence["modes"], ["walk", "boat", "swim"])
         self.assertLessEqual(env.names().count("recover_boat"), MAX_RECOVERIES)
         self.assertEqual(env.names().count("place_boat"), 1)
@@ -200,14 +236,14 @@ class FerryTests(unittest.TestCase):
     def test_a_failed_recovery_leaves_the_boat_and_the_trip_succeeds(self):
         env = FerryEnv(LAKE, position=WEST)
         env.script = {"recover_boat": [told("stopped", "not_broken", False)]}
-        evidence = self.ends(move(env), "succeeded", "arrived", boat_left={"item": OAK, "at": [115, LEVEL, 100]})
+        evidence = self.ends(move(env), "succeeded", "arrived", boat_left={"item": OAK, "at": [117, LEVEL, 100]})
         self.assertEqual((env.names().count("recover_boat"), evidence["modes"]), (1, ["walk", "boat"]))
 
     def test_a_drifting_boat_is_followed_by_swimming(self):
         env = FerryEnv(LAKE, position=WEST)
 
         def away(env):
-            env.boat = replace(env.boat, near=(112.5, 100.5))
+            env.boat = replace(env.boat, near=(114.5, 100.5))
             return told("refused", "out_of_reach", False, outcome="refused", code="precondition")
         env.script = {"recover_boat": [away, away]}
         self.ends(move(env), "succeeded", "arrived", modes=["walk", "boat", "swim"])

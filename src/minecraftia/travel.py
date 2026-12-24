@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 
 from .approach import APPROACH_REACH
 from .boat import dock
+from .boat_rider import GRID
 from .bubbles import known_pulls
 from .dive import body_columns
 from .explore import LOOK_SECONDS
@@ -69,6 +70,12 @@ WALK, SWIM, BOAT = "walk", "swim", "boat"
 MODES = (WALK, SWIM)  # le bateau s'y ajoute seulement si la session en a un (``BoatPlan``)
 BOAT_REACH = 3.2  # blocs, à plat, entre le centre de la case du joueur et celui de la case de pose (à qualifier)
 SAIL_LEG = 16.0  # blocs d'un tronçon de navigation (``sail.SailLimits.max_distance``)
+# s par regard d'un examen de la place du passager (C5) : lecture complète (0,16 s mesurée) et rotation de quelques
+# degrés. Estimation basse, **à qualifier** : un regard de balayage, plus ample, est estimé à ``LOOK_SECONDS`` (0,8 s).
+SURVEY_LOOK_SECONDS = 0.25
+# s par lecture qui nomme le bloc visé avant un clic du bateau (C9) : étalonnage sur une trame entière (comparable à une
+# lecture complète, 0,16 s mesurée) et bande réduite (0,011 s mesurée). Leur somme avant un clic est **à qualifier**.
+NAMED_BLOCK_SECONDS = 0.2
 NO_ROUTE = "no_route: aucun itinéraire connu, à pied ni à la nage."
 
 
@@ -87,21 +94,29 @@ class Pace:
     leg: float = 3.0  # par tronçon de nage : tête sortie, dérive mesurée, arrêt
     doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
     unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
-    launch: float = 6.0  # tenir le bateau et le poser
-    board: float = 3.0
+    launch: float = 6.0 + NAMED_BLOCK_SECONDS  # tenir le bateau et le poser, bloc visé nommé (C9)
+    board: float = 3.0 + 2 * NAMED_BLOCK_SECONDS  # bloc visé nommé, puis une lecture complète de plus (C9)
+    survey: float = SURVEY_LOOK_SECONDS * len(GRID)  # place du passager examinée (C5), à l'embarquement et à la reprise
     sail: float = 0.25  # par bloc, corrections de cap comprises ; jamais sous ``walk``, qui borne l'estimation
     sail_leg: float = 3.0  # par tronçon de navigation : cap trouvé, arrêt
     unboard: float = 5.0  # accostage et descente
     recover: float = 8.0  # casser le bateau et le reprendre
+    chest: float = 8.0 + NAMED_BLOCK_SECONDS  # ouvrir, lire et refermer le coffre avant la reprise (C6, C9)
+    bench: float = 4.0  # viser, ouvrir, lire et refermer l'établi (C6)
+    craft: float = 3.0  # par recette fabriquée (C6) ; lots mesurés : 1 à 2,4 s
 
 
 @dataclass(frozen=True)
 class BoatPlan:
     """Bateau dont dispose le trajet. ``berth`` : case d'eau où flotte celui de la session, ``None`` s'il est encore
-    porté ; ``aboard`` : le joueur y est assis, le trajet part de là."""
+    porté ; ``aboard`` : le joueur y est assis, le trajet part de là ; ``chest`` : son coffre se lit avant la
+    reprise ; ``closed`` : colonnes d'où l'embarquement a été refusé pour le bloc visé (C10). S'il y en a, seule une
+    autre place **connue** praticable, hors danger, convient."""
 
     berth: tuple | None = None
     aboard: bool = False
+    chest: bool = False
+    closed: frozenset = frozenset()
 
 
 class OutOfTime(Uncertain):
@@ -399,10 +414,12 @@ class _Graph:
     def _launch(self, node):
         """Poser le bateau porté, puis y monter ; ou monter dans celui de la session, resté à portée."""
         pace, (x, y, z) = self.pace, node
+        if self.boat.closed and ((x, z) in self.boat.closed or self.ground.state(node) != "walkable"):
+            return
         if self.boat.berth is not None:
             cell = self.boat.berth
             if cell[1] == y - 1 and math.dist((x, z), cell[::2]) <= BOAT_REACH:
-                yield (*cell, 0, 1), pace.board
+                yield (*cell, 0, 1), pace.board + pace.survey
             return
         if self.water.kind((x, y - 1, z)) is not None or not any(
                 self.water.kind((x + dx, y - 1, z + dz)) == "sure" for dx, dz in SIDES):
@@ -411,7 +428,7 @@ class _Graph:
             for dz in range(-3, 4):
                 cell = (x + dx, y - 1, z + dz)
                 if math.hypot(dx, dz) <= BOAT_REACH and self._room(cell):
-                    yield (*cell, 0, 1), pace.launch + pace.board
+                    yield (*cell, 0, 1), pace.launch + pace.board + pace.survey
 
     def berths(self, cell):
         """``[(case d'eau du bord, case des pieds)]`` des berges au ras de l'eau où descendre depuis ``cell``."""
@@ -427,9 +444,12 @@ class _Graph:
 
     def _sail(self, node):
         pace, cell = self.pace, node[:3]
+        ashore = pace.unboard + pace.recover + pace.survey
+        if self.boat is not None and self.boat.chest:
+            ashore += pace.chest
         for _water, feet in self.berths(cell):
             if self.ground.allowed(feet) and self.ground.passable(feet):
-                yield feet, pace.unboard + pace.recover
+                yield feet, ashore
         for dx, dz in NEIGHBOURS:
             other = (cell[0] + dx, cell[1], cell[2] + dz)
             if self._room(other):
@@ -783,6 +803,22 @@ def plan_bridge(terrain, fluids, position, block, bridge, *, contains=None, reac
     return ground.first_move(position, path)
 
 
+def walk_to(terrain, fluids, position, block, *, contains=None, steps=True, pace=DEFAULT_PACE,
+            limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS, max_nodes=ROUTE_MAX_NODES):
+    """``(durée, case des pieds)`` de la marche jusqu'à une place d'où ``block`` est à portée et visible, ou ``None``.
+    Colonnes **connues** praticables seulement : ni eau, ni colonne inconnue, ni marge d'une lave."""
+    try:
+        origin, steps = standing_origin(position, steps)
+    except Uncertain:
+        return None
+    ground = Ground(DryTerrain(terrain, fluids, strict=True), origin, block, contains=contains, radius=radius,
+                    steps=steps)
+    path, seconds, _closest = _Graph(ground, None, pace, (WALK,), limits).search(origin, max_nodes)
+    if path is None or any(ground.state(node) != "walkable" for node in path[1:]):
+        return None
+    return seconds, path[-1]
+
+
 def blocked_by_hazard(terrain, fluids, position, block, **options):
     """Le trajet n'est-il fermé que par une lave ou un autre danger connu ? Faux s'il existe sans rien ignorer : il a
     alors été refusé pour une autre raison (nuit, par exemple)."""
@@ -798,4 +834,4 @@ def blocked_by_hazard(terrain, fluids, position, block, **options):
 
 __all__ = ["BOAT", "DEFAULT_PACE", "MODES", "RETURN_MARGIN", "SWIM", "WALK", "BoatPlan", "DryTerrain", "OutOfTime",
            "Pace", "Trip", "aim_cells", "blocked_by_hazard", "plan_bridge", "plan_trip",
-           "return_seconds", "sight", "walker_view"]
+           "return_seconds", "sight", "walk_to", "walker_view"]
