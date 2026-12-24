@@ -485,8 +485,8 @@ INTERNAL_RULES["swim_breathing"] = (
         "to": BLOCK, "seconds": {**integer(1, 100), "optional": True}})
 INTERNAL_EVIDENCE["swim_breathing"] = (
     "Vue de jeu, joueur à une surface d'eau vue ; respiration aquatique vue, durée lue dans l'inventaire ; chemin d'eau "
-    "entièrement vu ; aller, séjour, retour et marge dans la durée restante moins 10 s ; retour possible sur l'air "
-    "ordinaire si l'effet se perd ; air lu plein avant de partir.",
+    "entièrement vu ; aller, séjour, retour et marge dans la durée restante moins 10 s ; air lu plein avant de partir. "
+    "Effet perdu d'un coup au loin : l'air ordinaire peut ne pas suffire au retour (airless_over_ordinary).",
     "Case atteinte et séjour tenu, puis lecture distincte tête hors de l'eau au départ (champ « swim »). Tout autre "
     "arrêt : retour immédiat, rendu failed avec son motif.")
 GAME_VIEW_INTERNAL += tuple(BREATH_ACTIONS)

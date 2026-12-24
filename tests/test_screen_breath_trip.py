@@ -21,7 +21,7 @@ from runtime.screen_effects import Breath
 
 import screen_fixtures as fx
 from cave_sim import CaveWorld
-from minecraftia.breath_trip import Stay
+from minecraftia.breath_trip import Stay, TripLimits
 from minecraftia.effects import WATER_BREATHING, EffectBook
 from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
@@ -151,6 +151,81 @@ class VisitTests(TripCase):
         self.assertEqual(self.world.health, 20)
 
 
+class FarTests(TripCase):
+    """Au-delà de ce que l'air ordinaire couvre (D9, PR2) : seule la durée de l'effet compte."""
+
+    FAR = (118, FEET, 100)
+
+    def test_a_far_place_is_visited_and_the_accepted_risk_is_told(self):
+        for to, over in ((self.FAR, True), (PLACE, False)):
+            with self.subTest(to=to):
+                self.build(to[0])
+                self.current.visit(to, (linger(5),))
+                report = self.surfaced("visited", "visited", 100)
+                self.assertIs(report["airless_over_ordinary"], over)
+                self.assertIs(report["airless_max"] > ORDINARY, over)
+
+    def test_an_effect_lost_far_away_turns_back_at_once(self):
+        for x in (112.0, None):
+            with self.subTest(x=x):
+                self.build(118)
+                reached = []
+
+                def lose(world, reached=reached):
+                    self.where = world.position[0]
+                    self.lose(world)
+                    world.on_tick = lambda sim: reached.append(sim.position[0])
+
+                def run(trip, judge, lose=lose):
+                    lose(self.world)
+                    return trip.hover(5.0, judge)
+                if x is not None:
+                    self.past(x, lose)
+                self.current.visit(self.FAR, () if x is not None else ((Stay("étape", 5.0, blind=0.0), run),))
+                report = self.surfaced("stopped", "effect_absent", 100)
+                self.assertEqual((report["turned_back"], report["breathing"]), ("effect_absent", False))
+                self.assertLess(max(reached) - self.where, 0.8)
+                self.assertLessEqual(report["airless_seconds"], report["airless_max"])
+                if x is None:
+                    self.assertGreater(report["airless_seconds"], ORDINARY)
+
+    def test_a_long_stay_without_a_look_is_led_when_the_effect_covers_it(self):
+        def run(trip, judge):
+            self.clock.advance(19.0)
+        self.build(102)
+        self.current.visit((102, FEET, 100), ((Stay("coffre", 20.0), run),))
+        report = self.surfaced("visited", "visited", 100)
+        self.assertAlmostEqual(report["airless_max"], self.current.plan.back + 20.0, delta=0.01)
+        self.assertIs(report["airless_over_ordinary"], True)
+
+    def test_a_long_straight_way_renews_its_holds(self):
+        self.build(107)
+        self.current.trip_limits = TripLimits(slice_seconds=1.0)
+        self.current.visit((107, FEET, 100))
+        self.surfaced("visited", "visited", 100)
+        since, longest = None, 0.0
+        for at, name, down in self.keys:
+            if name == "forward":
+                longest = longest if down or since is None else max(longest, at - since)
+                since = at if down else None
+        self.assertGreater(longest, 0.5)
+        self.assertLess(longest, 1.3)
+
+    def test_a_far_return_that_closes_takes_a_detour_longer_than_the_one_of_the_caves(self):
+        cells = {(x, y, z) for x in range(100, 114) for y in (FEET, LEVEL) for z in (100, 102)}
+        cells |= {(x, y, 101) for x in (100, 113) for y in (FEET, LEVEL)}
+        self.build(113, cells=cells)
+
+        def close(world):
+            for y in (FEET, LEVEL):
+                self.terrain.placed((101, y, 100), STONE, 2.0)
+                world.blocks.add((101, y, 100))
+        self.past(112.4, close)
+        self.current.visit((113, FEET, 100))
+        report = self.surfaced("stopped", "return_closed", 100)
+        self.assertIsNone(report["exit"])
+
+
 class RefusalTests(TripCase):
     """Refus motivés : aucune touche pressée."""
 
@@ -177,10 +252,11 @@ class RefusalTests(TripCase):
             self.fail("étape menée malgré le refus")
         self.refused("stay_too_long", steps=(linger(70),))
         self.refused("stay_too_long", steps=(linger(35), linger(35)))
-        self.refused("stay_too_blind", steps=((Stay("coffre", 4.0), never),))
+        self.refused("stay_too_long", seconds=40.0, steps=((Stay("coffre", 20.0), never),))
 
     def test_a_place_too_far_unknown_or_out_of_the_zone(self):
-        self.refused("too_far", (108, FEET, 100), end=108)
+        self.refused("effect_too_short", (108, FEET, 100), end=108, seconds=30.0)
+        self.refused("search_bounded", change=lambda: setattr(self.current, "trip_limits", TripLimits(max_nodes=2)))
         self.refused("no_known_way", change=lambda: self.fluids.cells.pop((101, LEVEL, 100)))
         self.refused("already_there", (100, FEET, 100))
         self.refused("out_of_zone", zone_ok=lambda position: position[0] < 103)
