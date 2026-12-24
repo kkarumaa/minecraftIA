@@ -18,6 +18,17 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateaux, tâche D4 : épaves et ruines
+
+- **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `e10b0de`.
+- **Objectif de la session** — Chercher une épave ou une ruine, prendre un objet dans ses coffres autorisés et ressortir (SUB-05).
+- **Réalisé** — `wreck.py` (décisions pures), `wreck_run.py` (but `loot_wreck`), `runtime/screen_wreck.py` (capacité interne `loot_submerged`), nouveaux. Raccords dans `engine.py`, `screen_control.py`, `goals.py` et `screen_goals.py`. `sub_missions.py`, `mcp.py`, `breath_trip.py`, `cave.py` et `immersed_combat.py` inchangés. Règles : [eau-et-bateaux.md](../eau-et-bateaux.md#d4--épaves-et-ruines).
+- **Tests** — `test_wreck.py` et `test_screen_wreck.py`, nouveaux. Aucun attendu existant changé.
+- **Vérifications** — Non lancées par l'exécutant, tests déroulés à la main : le service les exécute sur le commit candidat. Aucun retrait effectif des gardes n'a été exécuté. Simulation seulement, aucun essai en jeu.
+- **Décisions** — Permission des coffres inchangée : un coffre non déclaré est signalé, sans visite. Le but est refusé à la manageuse, JSON et MCP. Après un clic sans preuve, l'attente du clic est levée une fois le menu quitté, sinon la sortie de l'eau serait refusée ; le clic n'est pas renvoyé et l'inventaire relu tranche.
+- **Non terminé / blocages** — Aucune lecture connue n'apprend l'eau sous la surface : en jeu, un trajet immergé peut finir en `chest_unreachable` faute de cases vues. Le format du but et la permission des coffres trouvés attendent l'opérateur.
+- **Passation** — En jeu, relever d'abord ce que montre la ligne de fluide de F3 tête sous l'eau : tout trajet de D3, D7 et D4 en dépend.
+
 ## 2026-12-24 — Eau et bateaux, tâche D9 : distance sous potion, durée restante moins 10 s
 
 - **Agent / modèle** — Claude Code, exécutant de l'Orchestrateur IA, depuis `1d203b3`.

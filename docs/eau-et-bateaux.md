@@ -1885,3 +1885,101 @@ Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appu
 - Après le repli, les touches sont relâchées : l’appelant enchaîne `stay_afloat` ou `leave_water`.
 
 **À qualifier**, aucune valeur mesurée : `ImmersedLimits`, les facteurs de ralentissement (× 5, × 25, × 370), la place et le clignotement de l’icône, `FATIGUE_EVERY`, la durée réelle de la bande de l’entité visée et la portée de « Targeted Entity » sous l’eau.
+
+## D4 : épaves et ruines
+
+**Partiel : simulation seulement, rien n’a été essayé dans Minecraft** (SUB-05). Décisions pures dans `src/minecraftia/wreck.py`, but dans `src/minecraftia/wreck_run.py`, coffre immergé dans `runtime/screen_wreck.py`.
+
+### But `loot_wreck`, hors du catalogue
+
+`{"kind": "loot_wreck", "item", "quantity", "structure"?, "radius"?, "seconds"?}`. `structure` : `any` (défaut), `shipwreck` ou `ocean_ruin`. `radius` et `seconds` : mêmes règles que `find`, 300 s par défaut. Les clés `item`, `quantity`, `radius` et `seconds` existent déjà dans le schéma MCP ; seule `structure` serait nouvelle.
+
+**Refusé à la manageuse** tant que l’opérateur n’a pas accepté ce format : `goals.run_goal` seul l’accepte. Absent de `GOAL_KINDS` et du schéma MCP, il est refusé par `parse_goal`, donc par `delegate`, en JSON comme en MCP.
+
+### Recherche et reconnaissance
+
+La recherche est celle de `find` : balayages, pas bornés, trajets communs, dans le rayon et la zone. Une structure n’est reconnue que par des blocs **lus pendant la recherche** (`WreckLimits`), tous ces critères étant réunis :
+
+- au moins 6 blocs, sans écart de plus de 4 blocs entre voisins ;
+- au moins 2 sortes de blocs ;
+- au moins 3 de ces blocs sous une eau vue, à 2 colonnes au plus ;
+- aucun bloc de monument contre le groupe.
+
+Épave : planches, escaliers, dalles, trappes, barrières, bûches et portes de bois. Ruine : briques de pierre et variantes, granite et diorite polis, grès taillé, ciselé ou lisse, sable et gravier suspects. Listes écrites de mémoire, identifiants vanilla seulement.
+
+| Issue | Sens |
+| --- | --- |
+| `not_found` | aucune structure reconnue ; couverture rendue |
+| `no_chest_seen` | structure reconnue, aucun coffre lu en elle |
+| `chest_not_authorized`, `chest_partner_not_authorized` | coffre lu, non déclaré, ou collé à un coffre non déclaré ; places dans `chests_refused`, aucune visite |
+
+**Permission inchangée** : seul un coffre déclaré dans `chests` s’ouvre. Une épave découverte par hasard n’a donc aucun coffre à ouvrir.
+
+### Accès au coffre
+
+Le premier accès admis est pris ; un refus connu passe au suivant.
+
+1. **`ashore`** : place sèche connue, d’où le coffre se voit. Trajets et gestes communs. `open` n’est demandé que sur une terre ferme prouvée, case de la tête prouvée sans fluide (`air_unproven` sinon).
+2. **`pocket`** (D3) : berge connue dans une poche d’air. `plan_cave` doit admettre l’aller **et** le retour avant l’entrée. Le coffre s’ouvre de la berge, jamais en flottant : un menu ouvert relâche le saut et la tête coulerait. Retour refusé deux fois : le joueur reste au sec dans la poche (`return_blocked`, `return_by`).
+3. **`breath`** (D7) : `read_effects`, une potion bue au besoin (D1), mains vidées, puis `loot_submerged`. Effet trop court et pas de potion : `submerged_needs_breathing`, **avant l’entrée dans l’eau**.
+
+Aucun accès : `chest_unreachable`. Le temps du but doit couvrir le trajet et 60 s de marge avant l’entrée ; ensuite, un budget épuisé n’interrompt plus le retour.
+
+### Coffre immergé : `loot_submerged`
+
+Capacité **interne** : `{to, chest, item, quantity}`, `to` étant la case des pieds. Étape unique de `run_breath_trip`. Chaque geste passe par `plan_observed`, `ScreenControl.execute` et `verify_observed`, donc par les règles des coffres.
+
+| Geste | Durée maximale comptée |
+| --- | --- |
+| Se poser, viser | 6 s, chaque lecture jugée par D7 |
+| Ouvrir | 4 s |
+| Lire | 3 s |
+| Prendre une pile, trois au plus | 4 s chacune |
+| Fermer | 3 s |
+| **Annoncé à D7** | **28 s, dont 22 s sans relire l’effet** |
+
+- **Temps réel** (`MenuClock`) : décompté après chaque lecture. Un geste ne commence que si sa durée et celle de la fermeture tiennent encore. Une lecture lente allonge tous les gestes à venir. Sinon `menu_time`, et le menu est fermé.
+- **Fermeture** : Échap seulement si une lecture montre un menu de coffre, deux fois au plus. `menu` vaut `closed` seulement si la vue de jeu a été relue, sinon `open` ou `maybe_open`. Le retour est tenté dans tous les cas.
+- **Clic sans preuve** : jamais renvoyé (`click: unproven`). L’attente du clic est levée après la tentative de fermeture : elle ferait refuser la sortie de l’eau.
+- **Compte rendu** : `swim.chest` donne piles prouvées, stock lu, menu, clic et motif.
+
+Autres motifs : `item_absent`, `quantity_not_reached`, `transfers_bounded`, `inventory_full`, `content_unreadable`, `chest_not_aimed`, `aim_timeout`, `not_opened`, `open_unproven`, `menu_left_open`.
+
+**Gain.** L’inventaire est lu avant de partir et après le retour. Seule la différence prouve le gain : `looted`, sinon le motif du coffre, ou `gain_unproven` (incertain).
+
+**Interruption.** Arrêt d’urgence, focus perdu : aucune entrée ne suit, pas même la fermeture. `in_water`, `menu_left_open` et `sheltered` disent où en est le joueur.
+
+### Gardes et tests de D4
+
+**W** = `tests/test_wreck.py`, **S** = `tests/test_screen_wreck.py`. Écrits pour échouer si la garde disparaît ; aucun retrait effectif n’a été exécuté.
+
+| Garde | Où | Test |
+| --- | --- | --- |
+| Critères de reconnaissance | `wreck.py`, `recognise` | W `RecogniseTests` |
+| Coffre non déclaré : signalé, jamais visité | `wreck.py`, `chest_refusal`, `plan_loot` ; `wreck_run.py`, `_check_found` | W `SearchTests.test_an_unauthorised_chest_is_told_and_never_visited` ; S `StepTests.test_refusals_press_nothing`, `GoalTests.test_an_unauthorised_chest_presses_no_key` |
+| Chemin, vue et fond connus | `wreck.py`, `breath_ways`, `pocket_ways` | W `AccessTests` |
+| Tête à un air prouvé avant `open` | `wreck_run.py`, `_head_in_air` | W `LandGoalTests.test_air_that_is_not_proven_forbids_the_opening` |
+| Air ordinaire seul : refus avant l’entrée | `wreck_run.py`, `_ready`, `_drink` ; `breath_trip.py` | W `BreathGoalTests.test_with_the_ordinary_air_alone_the_water_is_never_entered` ; S `GoalTests.test_without_the_effect_no_key_is_pressed` |
+| Réserve trop courte | `breath_trip.py`, `time_refusal` ; `wreck_run.py`, `_ready` | S `StepTests.test_refusals_press_nothing` ; W `BreathGoalTests.test_without_the_time_to_come_back_the_water_is_never_entered` |
+| Menu fermé avant la limite | `wreck.py`, `MenuClock` | W `MenuClockTests` ; S `StepTests.test_a_reading_longer_than_expected_closes_the_menu_before_the_limit` |
+| Effet perdu sous le menu | `screen_breath_trip.py`, `_reread` | S `StepTests.test_an_effect_lost_under_the_menu_is_seen_right_after_the_closing` |
+| Clic jamais renvoyé, sortie libérée | `screen_wreck.py`, `_transfer`, `_leave` ; `wreck_run.py`, `_loot` | S `StepTests.test_a_click_without_proof_is_never_sent_again_and_frees_the_exit` ; W `PocketGoalTests.test_an_unproven_click_is_never_sent_again` |
+| Échec connu : fermer, puis revenir | `screen_wreck.py`, `run` ; `wreck_run.py`, `_shut`, `_back` | S `StepTests.test_known_failures_close_the_menu_and_lead_back` ; W `PocketGoalTests` |
+| Menu resté ouvert signalé, Échap borné | `screen_wreck.py`, `_leave` | S `StepTests.test_a_menu_that_stays_open_is_told` |
+| Urgence, focus : rien ne suit | `screen_wreck.py`, `cuts` ; `wreck_run.py`, `_final` | S `StepTests`, `GoalTests` ; W `PocketGoalTests.test_an_emergency_stop_near_the_chest_sends_nothing_more` |
+| Gain prouvé par l’inventaire | `wreck_run.py`, `_prove` | W `LandGoalTests.test_a_gain_that_the_inventory_does_not_show_is_uncertain` |
+| Refusé à la manageuse | `goals.py`, `GOAL_KINDS`, `run_goal` | W `ManagerTests` ; S `StepTests.test_it_is_internal_only` |
+
+### Limites de D4
+
+- **Eau sous la surface.** D3, D7 et D4 n’empruntent que des cases d’eau **vues**. Or la ligne de fluide de F3 désigne la première case d’eau du regard : aucune lecture actuelle n’apprend l’eau profonde. En jeu, un coffre immergé finira donc souvent en `chest_unreachable`. Les tests donnent ces cases aux cartes.
+- **Seul un coffre lu compte.** De l’extérieur, un coffre au fond d’une cale ne se voit pas : `no_chest_seen`.
+- Un ponton à demi immergé ou une construction de joueur peut répondre aux critères ; la permission des coffres reste la seule protection.
+- Menu ouvert, ni la santé ni l’air ne se lisent. Un coup reçu n’est vu qu’à la fermeture.
+- Les 22 s sans relecture de l’effet s’ajoutent au pire temps sans air de D7 (`airless_max`).
+- Une lecture complète ne s’interrompt pas : une seule lecture très lente peut dépasser la limite. `stay_overrun` le dit, et le menu est fermé aussitôt après.
+- Menu réellement resté ouvert : les touches du retour n’agissent pas, et le joueur reste sous l’eau.
+- Fond d’une hauteur non entière (dalle, boue) : le joueur n’est jamais lu posé, donc pas d’ouverture.
+- Une annulation pendant une visite de poche ne mène pas le retour. À traiter avant d’offrir le but à la manageuse.
+
+**À qualifier**, aucune valeur mesurée : listes de blocs, `WreckLimits`, `COSTS`, `READS`, les bornes de `wreck_run.py` et `screen_wreck.py`, l’ouverture d’un coffre sous l’eau et la visée après la fermeture d’un menu.

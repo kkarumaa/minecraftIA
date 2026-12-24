@@ -497,6 +497,22 @@ INTERNAL_EVIDENCE["swim_breathing"] = (
 GAME_VIEW_INTERNAL += tuple(BREATH_ACTIONS)
 SWIM_ACTIONS |= BREATH_ACTIONS
 SWIM_SUCCESS |= {"visited"}
+# Coffre immergé (docs/eau-et-bateaux.md, D4) : interne, étape d'un trajet de D7, mêmes règles que tout coffre. Effet
+# d'inventaire : jamais clos par une fuite.
+WRECK_ACTIONS = frozenset({"loot_submerged"})
+INTERNAL_RULES["loot_submerged"] = (
+    "Aller sous l'eau devant un coffre autorisé, prendre des piles entières d'un objet, fermer et revenir.", {
+        "to": BLOCK, "chest": BLOCK, "item": {"type": "string", "pattern": f"^{ITEM.pattern}$"},
+        "quantity": integer(1, 2304)})
+INTERNAL_EVIDENCE["loot_submerged"] = (
+    "Celles de swim_breathing, la durée maximale du coffre comprise ; de plus, coffre déclaré dans la configuration, "
+    "de jour, mains vides, à portée de la case des pieds.",
+    "Coffre relu visé, menu du même coffre, variations opposées exactes des deux inventaires pour chaque pile, vue de "
+    "jeu relue, puis lecture distincte tête hors de l'eau (champ « swim », sa clé « chest »). Tout échec : fermeture, "
+    "retour, rendu failed avec son motif. Clic sans preuve : jamais renvoyé, signalé.")
+GAME_VIEW_INTERNAL += tuple(WRECK_ACTIONS)
+SWIM_ACTIONS |= WRECK_ACTIONS
+FIRE_KEEPS |= WRECK_ACTIONS
 
 
 def plan_rapids(config, reading, name, to=None):
@@ -1164,6 +1180,10 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
         return plan_rapids(config, reading, name, args.get("to"))
     if name in BREATH_ACTIONS:
         return replace(plan_rapids(config, reading, name, args["to"]), quantity=args.get("seconds"))
+    if name in WRECK_ACTIONS:
+        from .wreck import plan_loot
+
+        return plan_loot(config, state, args)
     if name in SWIM_ACTIONS:
         return plan_swim(config, reading, name, args.get("to"), args.get("seconds"))
     if name in BOAT_CHEST_ACTIONS:
@@ -1547,6 +1567,9 @@ class Engine:
         attach = getattr(backend, "attach_zone", None)
         if callable(attach):  # la nage surveille la zone à chaque lecture, pendant l'exécution
             attach(getattr(config, "zone", None))
+        attach = getattr(backend, "attach_config", None)
+        if callable(attach):  # D4 : mêmes règles pour un coffre ouvert pendant un trajet immergé
+            attach(config)
 
     def permits(self, name, *, internal=False):
         """Capacité offerte. ``internal`` : appel de sous-mission (``craft``, ``smelt``, ``collect``, ``smelt_status``

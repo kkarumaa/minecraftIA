@@ -1955,7 +1955,14 @@ def run_goal(env, goal, *, max_actions=DEFAULT_MAX_ACTIONS, max_seconds=DEFAULT_
              chooser=None, objective="", night=None):
     """Déroule ``goal`` (dictionnaire de but) dans ``env`` (``GoalEnv`` : ``config``, ``book``, ``version``, ``opened``,
     ``observe``, ``propose``, ``query``, ``inventory``, ``day``, ``now``, ``wait``) et rend un ``GoalReport``. Un but
-    invalide, ou des paramètres invalides, donnent un compte rendu ``blocked`` ``invalid_goal`` sans aucune lecture."""
+    invalide, ou des paramètres invalides, donnent un compte rendu ``blocked`` ``invalid_goal`` sans aucune lecture.
+
+    ``loot_wreck`` (docs/eau-et-bateaux.md, D4) n'est accepté qu'ici : absent de ``GOAL_KINDS``, donc refusé par
+    ``parse_goal`` à toute demande de la manageuse, tant que l'opérateur n'a pas accepté son format."""
+    if isinstance(goal, dict) and goal.get("kind") == "loot_wreck":  # import tardif, sans cycle
+        from .wreck_run import run_wreck_goal
+
+        return run_wreck_goal(env, goal, max_seconds=max_seconds, poll=poll)
     try:
         parsed = parse_goal(goal, env.config)
         if isinstance(parsed, CollectDropsGoal):  # ramassage (docs/monde-ramasser.md) : import tardif, sans cycle

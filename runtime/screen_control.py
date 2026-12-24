@@ -75,6 +75,7 @@ from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 from runtime.screen_water_combat import fights_in_water, refuse_unseen_water, run_water_fight, water_fight_proven
+from runtime.screen_wreck import WRECK_CAPABILITIES, run_loot
 
 from minecraftia.block_break import (
     DEFAULT_BREAK_LIMITS,
@@ -293,7 +294,9 @@ INTERNAL_QUALIFIED = ("craft", "smelt", "collect", "smelt_status", "walk_segment
 INTERNAL_QUALIFIED += RAPIDS_CAPABILITIES
 INTERNAL_QUALIFIED += CAVE_CAPABILITIES  # grottes noyées (D3) : simulation seulement ; de même
 INTERNAL_QUALIFIED += BREATH_CAPABILITIES  # trajet sous respiration aquatique (D7) : simulation seulement ; de même
-WATER_CAPABILITIES = SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES
+INTERNAL_QUALIFIED += WRECK_CAPABILITIES  # coffre immergé (D4) : simulation seulement ; étape d'un trajet de D7
+WATER_CAPABILITIES = (SWIM_CAPABILITIES + RAPIDS_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES
+                      + WRECK_CAPABILITIES)
 # Pilier (docs/monde-recolter.md) : simulation seulement ; offert avec les permissions ``placing`` et ``breaking``.
 PILLAR_CAPABILITIES = ("pillar_up", "pillar_down")
 # Tronçon de marche (docs/deplacement.md, N2) : regard tourné vers l'arrivée et baissé vers le sol (chaque lecture
@@ -308,7 +311,8 @@ SWEEP_PITCH = 12.0
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
-                               "inspect_block", "pillar_up", "pillar_down", *WATER_CAPABILITIES}) - ICE_BREAKERS
+                               "inspect_block", "pillar_up", "pillar_down",
+                               *WATER_CAPABILITIES}) - ICE_BREAKERS - frozenset(WRECK_CAPABILITIES)
 # Feu et lave (docs/eau-et-bateaux.md, B2) : simulation seulement ; interne, sans effet sur l'inventaire.
 INTERNAL_QUALIFIED += FIRE_CAPABILITIES
 INTERNAL_QUALIFIED += CHEST_CAPABILITIES  # coffre d'un bateau (C4) : simulation seulement
@@ -1256,6 +1260,7 @@ class ScreenControl:
         # Nage (docs/eau-et-bateaux.md, A2) : fluides vus et cases d'entrée de la session (jamais enregistrés), zone
         # donnée par ``Engine``, dernier compte rendu et sa position de preuve. ``swim_reader`` : lecteur de test.
         self.fluids, self.entry_banks, self.zone = FluidMap(), (), None
+        self.session_config = None  # configuration donnée par ``Engine`` (D4)
         self.swim_limits, self.swim_reader = DEFAULT_SWIM_LIMITS, None
         self.water_settings = DEFAULT_WATER  # clé ``water`` de la session (A3 : durée maximale d'une plongée)
         self.last_swim = self.swim_final = None
@@ -1411,6 +1416,11 @@ class ScreenControl:
     def attach_zone(self, zone):
         """Zone de la session, donnée par ``Engine`` : surveillée à chaque lecture pendant la nage."""
         self.zone = zone
+
+    def attach_config(self, config):
+        """Configuration de la session, donnée par ``Engine`` : règles d'un coffre ouvert pendant un trajet immergé
+        (``screen_wreck``), les mêmes que celles du moteur."""
+        self.session_config = config
 
     def fights_in_water(self, state):
         """Un ``fight_entity`` demandé sur ``state`` se mène-t-il dans l'eau (D2) ? Lu par ``Engine`` au plan."""
@@ -1690,6 +1700,10 @@ class ScreenControl:
         if getattr(action, "label", None) in BREATH_CAPABILITIES:
             self._internal_request(action)
             run_breath_trip(self, action, before)
+            return
+        if getattr(action, "label", None) in WRECK_CAPABILITIES:
+            self._internal_request(action)
+            run_loot(self, action, before)
             return
         if getattr(action, "label", None) in FIRE_CAPABILITIES:
             run_fire(self, before)
@@ -2177,7 +2191,7 @@ class ScreenControl:
         if action.label in RAPIDS_CAPABILITIES:
             rapids_proven(self, action, after)
             return
-        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES:
+        if action.label in SWIM_CAPABILITIES + CAVE_CAPABILITIES + BREATH_CAPABILITIES + WRECK_CAPABILITIES:
             swim_proven(self, action, after)
             return
         if action.label in BOAT_CAPABILITIES + RIDER_CAPABILITIES:

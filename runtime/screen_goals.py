@@ -19,6 +19,7 @@ from minecraftia.boat import boat_kind
 from minecraftia.boat_chest import item_may_hold
 from minecraftia.bucket import FILLED
 from minecraftia.crafting_actions import player_slots
+from minecraftia.effects import WATER_BREATHING
 from minecraftia.engine import WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
 from minecraftia.fishing import cast_cells
 from minecraftia.goals import Inventory, Outcome
@@ -431,6 +432,24 @@ class ScreenGoalEnv:
     def bucket_held(self, observation):
         """Objet tenu lu avec ``observation`` (``ScreenControl.held_item``), ou ``None``."""
         return self.control.held_item(observation)
+
+    # -- épaves et ruines (docs/eau-et-bateaux.md, D4) -----------------------------------------------
+
+    def dive_seconds(self):
+        """Durée admise sous l'eau à l'air ordinaire (``water.max_dive_seconds``)."""
+        return self.control.water_settings.max_dive_seconds
+
+    def breathing_left(self):
+        """Secondes de respiration aquatique d'après la dernière lecture de l'inventaire, ou ``None``. Sert à décider
+        d'une potion ; seul le trajet immergé, qui relit l'icône, prouve l'effet."""
+        found = self.control.effects.durations.get(WATER_BREATHING)
+        return None if found is None else max(0.0, found[0] - (self.now() - found[1]))
+
+    def empty_slot(self):
+        """Première case de la barre rapide **lue** vide, ou ``None``."""
+        hotbar = getattr(getattr(self.control.observer, "last_read", None), "hotbar", None)
+        return next((index for index, slot in enumerate(getattr(hotbar, "slots", ()))
+                     if slot.item.ok and slot.item.value is None), None)
 
     def pillar_offered(self, item):
         """Pilier offert au but avec ``item`` (docs/monde-recolter.md) : permissions ``placing`` et ``breaking``."""
