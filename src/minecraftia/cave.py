@@ -328,13 +328,14 @@ class AirProof:
     STEP = 2  # points : une bulle entière, à qualifier
     LAG = 0.3  # s : baisse encore due à l'immersion
     FLOOR = 4  # points : à 0, le jeu ne dessine plus de bulle et l'écran se lit plein
-    STEADY = DOUBT_SECONDS + 0.2  # s d'air plein qui excluent une immersion
+    STEADY = DOUBT_SECONDS + 0.2  # s d'air plein qui excluent une immersion, à la surface de départ seulement
     AGREE = 0.1  # s d'air plein concordant après une hausse
 
-    def __init__(self, started_at, before=None, *, dropped=True):
-        """``dropped`` : une baisse de l'air a été lue sous l'eau pendant ce passage. Sans elle, l'air du joueur ne
-        s'use peut-être pas (respiration aquatique non reconnue) : aucune hausse ne prouve alors rien."""
-        self.dropped = dropped
+    def __init__(self, started_at, *, pocket, before=None, dropped=False):
+        """``pocket`` : faux à la surface de départ, où un air resté plein ``STEADY`` s suffit ; vrai à une poche visée,
+        jamais prouvée sans une baisse **puis** une hausse lues pendant ce passage. ``dropped`` : cette baisse a été lue
+        sous l'eau. Sans elle, l'air du joueur ne s'use peut-être pas (respiration aquatique non reconnue)."""
+        self.pocket, self.dropped = pocket, dropped
         self.started_at, self.last, self.full_since, self.breathed = started_at, before, None, False
 
     def step(self, reading):
@@ -348,12 +349,14 @@ class AirProof:
             if reading.at - self.started_at > self.LAG:
                 self.breathed = False
                 return FALSE_POCKET
-        if self.dropped and before is not None and before >= self.FLOOR and before < air <= before + self.STEP:
-            self.breathed = True
+        if before is not None and before >= self.FLOOR and before < air <= before + self.STEP:
+            self.breathed = self.breathed or self.dropped or not self.pocket
         if air < FULL_AIR:
             self.full_since = None
             return None
         self.full_since = reading.at if self.full_since is None else self.full_since
+        if self.pocket and not self.breathed:
+            return None  # l'air plein seul ne prouve jamais une poche, si longtemps qu'il dure
         wait = self.AGREE if self.breathed else self.STEADY
         return PROVEN if reading.at - self.full_since >= wait else None
 

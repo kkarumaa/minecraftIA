@@ -159,9 +159,23 @@ class WayTests(CaveCase):
 
 
 class AirProofTests(unittest.TestCase):
-    def feed(self, *readings):
-        proof = AirProof(0.0)
+    def feed(self, *readings, **options):
+        """À la surface de départ, sauf ``pocket`` vrai."""
+        proof = AirProof(0.0, **{"pocket": False, **options})
         return proof, [proof.step(SwimReading(at, (0, 0, 0), 0.0, 20, air)) for at, air in readings]
+
+    def test_a_pocket_is_never_proven_by_air_that_stays_full(self):
+        steady = [(step / 10, 20) for step in range(1, 601)]
+        for before, dropped in ((20, False), (20, True), (None, False), (None, True), (16, True)):
+            with self.subTest(before=before, dropped=dropped):
+                proof, seen = self.feed(*steady, pocket=True, before=before, dropped=dropped)
+                self.assertEqual((set(seen), proof.breathed), ({None}, False))
+        self.assertIn(PROVEN, self.feed(*steady)[1])  # la surface de départ, elle, se prouve ainsi
+
+    def test_a_pocket_is_proven_by_a_drop_then_a_rise(self):
+        readings = (0.1, 17), (0.3, 18), (0.5, 20), (0.7, 20)
+        self.assertEqual(self.feed(*readings, pocket=True, before=17, dropped=True)[1][-1], PROVEN)
+        self.assertNotIn(PROVEN, self.feed(*readings, (9.0, 20), pocket=True, before=17)[1])
 
     def test_air_that_rises_to_full_is_proven(self):
         proof, seen = self.feed((0.1, 16), (0.3, 17), (0.9, 20), (1.1, 20))
@@ -184,7 +198,7 @@ class AirProofTests(unittest.TestCase):
     def test_the_rise_is_judged_from_the_last_air_read_under_water(self):
         for before, breathed in ((19, True), (18, True), (20, False), (16, False), (None, False)):
             with self.subTest(before=before):
-                proof = AirProof(0.0, before)
+                proof = AirProof(0.0, pocket=True, before=before, dropped=True)
                 self.assertIsNone(proof.step(SwimReading(0.1, (0, 0, 0), 0.0, 20, 20)))
                 self.assertEqual(proof.breathed, breathed)
                 self.assertEqual(proof.step(SwimReading(0.3, (0, 0, 0), 0.0, 20, 20)), PROVEN if breathed else None)
@@ -192,7 +206,7 @@ class AirProofTests(unittest.TestCase):
     def test_a_rise_without_a_drop_read_under_water_proves_nothing(self):
         for dropped in (True, False):
             with self.subTest(dropped=dropped):
-                proof = AirProof(0.0, 18, dropped=dropped)
+                proof = AirProof(0.0, pocket=True, before=18, dropped=dropped)
                 seen = [proof.step(SwimReading(at, (0, 0, 0), 0.0, 20, air)) for at, air in ((0.1, 19), (0.3, 20),
                                                                                              (0.5, 20))]
                 self.assertEqual((seen[-1], proof.breathed), (PROVEN if dropped else None, dropped))

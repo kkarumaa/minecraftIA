@@ -344,6 +344,25 @@ class BreathTests(CaveScreenCase):
                 self.explore(102)
                 self.assertIs(self.comes_back("air_unknown")["breathing"], False)
 
+    def test_the_shortest_passage_with_full_air_proves_no_pocket(self):
+        """Poche contre le départ, effet non reconnu. ``doubt`` : délai du doute sur l'air plein ; très long, il ne
+        protège plus, et seule la règle « baisse puis hausse » interdit la preuve."""
+        for flooded in ((101,), ()):
+            for doubt in (2.0, 60.0):
+                with self.subTest(flooded=flooded, doubt=doubt), unittest.mock.patch(
+                        "runtime.screen_cave.AirWatch", lambda at, doubt=doubt: AirWatch(at, doubt_seconds=doubt)):
+                    self.build(101, false=flooded)
+                    self.world.shown_air = lambda air: 20
+                    self.explore(101)
+                    report = self.comes_back("air_unknown" if doubt == 2.0 else "pocket_unproven")
+                    self.assertEqual((report["breathing"], report["air"]), (False, [100, LEVEL, 100]))
+
+    def test_a_surface_not_proven_yet_is_not_reported_as_air(self):
+        self.build(102)
+        self.world.shown_air = lambda air: 18
+        self.explore(102)
+        self.assertIsNone(self.surfaced("stopped", "air_not_full", 100)["air"])
+
     def test_a_rise_without_a_drop_read_under_water_proves_no_pocket(self):
         """Air lu plein sous l'eau, puis 19 et 20 à la hauteur où la tête serait sortie. ``at_home`` : 19 lu aussi à la
         surface de départ, qui n'est pas une baisse sous l'eau."""

@@ -117,11 +117,11 @@ class ScreenCaver(ScreenRapids):
         plein ; sinon retour au dernier air prouvé, motif rendu."""
         self._begin(hint)
         x, z = column_of(self.last.position)
-        self.home = x, self.level, z
+        here = x, self.level, z
         code = self._effect()
         if code is not None:
             raise SwimRefused(code, DETAILS[code])
-        route = plan_cave(self.terrain, self.fluids, self.home, to, self.water.max_dive_seconds, self.cave_limits,
+        route = plan_cave(self.terrain, self.fluids, here, to, self.water.max_dive_seconds, self.cave_limits,
                           self.limits, allowed=self._allowed)
         self._sneak_ready()
         self.watching = False  # sous un plafond, un saut sans montée est normal : ``Guide`` juge l'avance
@@ -149,7 +149,8 @@ class ScreenCaver(ScreenRapids):
             why = "drift"
         if why is None:
             why = self._prove_air(leg.home)
-            why = None if why == PROVEN else why
+            if why == PROVEN:
+                why, self.home = None, leg.home
         if why is None and self.band is not None and not self.band.pin():
             why = "unreadable"  # sans bande repérée, une lecture immergée demanderait un étalonnage
         if why is not None:
@@ -192,7 +193,7 @@ class ScreenCaver(ScreenRapids):
         self.found, goal = None, self.leg.goal
         if column_of(reading.position) == goal[::2] and head_out(reading.position, goal[1]):
             if self.proof is None:
-                self.proof = AirProof(reading.at, self.below, dropped=self.dropped)
+                self.proof = AirProof(reading.at, pocket=True, before=self.below, dropped=self.dropped)
             self.found = self.proof.step(reading)
             if self.proof.breathed:
                 self.air.step(reading.at, True)
@@ -295,7 +296,7 @@ class ScreenCaver(ScreenRapids):
         """Saut tenu à la surface de ``water`` : ``proven`` une fois l'air prouvé et relu plein, sinon le motif.
         ``guide`` : trajet de l'aller, dont le retour reste gardé tant que le joueur n'est pas prouvé respirer."""
         limits, began = self.cave_limits, self.clock()
-        safety, own = self._under_watch(self.last), AirProof(began) if guide is None else None
+        safety, own = self._under_watch(self.last), AirProof(began, pocket=False) if guide is None else None
         state = {"why": None, "under": None}
 
         def judge(reading, now):
