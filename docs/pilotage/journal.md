@@ -18,6 +18,28 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-24 — Eau et bateau en jeu, deuxième série, suspendue
+
+- **Agent / modèle :** Claude Code, session directe du joueur, depuis `c322ffe` (`main`).
+- **Objectif de la session :** reprendre les essais en jeu de l’eau et des bateaux, corriger, obtenir un résultat fluide.
+- **Réalisé (`7340921`) :** barre du bateau (élan de rotation, dérive de côté, arrivée après l’arrêt, petit dépassement admis) ; relecture d’une trame illisible ou incohérente ; case d’air prouvée par un regard rasant ; doute d’une diagonale signalé ; regard sur l’eau visé à sa surface ; reprise du bateau tout juste quitté sans ligne d’entité. Tests dans `tests/test_water_measured.py` et les fichiers voisins.
+- **Vérifications :** suite complète : 5118 réussis, 2 ignorés ; `ruff check`, `compileall` et `pip check` réussis. Minecraft 1.20.6 vanilla, solo, échelle 4, monde Nature : [résultats](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+- **Après les essais, sans jeu :** `dive_to` accepte l’eau déduite (`dive.py`, `screen_dive.py`) ; essayé en simulation seulement.
+- **Décisions :** le joueur autorise à frapper le bateau qu’il vient de quitter sans lire la ligne d’entité ; la plongée dans une eau déduite ; les essais risqués, dans les mondes de qualification seulement.
+- **Non terminé / blocages :** `dive_to` à rejouer et `open_boat_chest` refusé en jeu ; `move_to` en bateau pas rejoué depuis la dernière correction de la barre ; procédures B, C et D presque entièrement à jouer. Arrêt demandé par le joueur ; Minecraft fermé, monde Nature restauré et identique à la référence.
+- **Passation :** suivre « À faire ensuite » du [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+
+## 2026-12-24 — Premiers essais en jeu de l’eau et du bateau, suspendus
+
+- **Agent / modèle :** Claude Code, session directe du joueur, depuis `c322ffe` (`main`).
+- **Objectif de la session :** mesurer en jeu ce que « eau et bateaux » laisse à qualifier, corriger, obtenir un résultat fluide.
+- **Réalisé (non commité) :** air et armure du HUD lus sur l’eau ; bord d’un vide et marche jusqu’à la berge ; case vide jugée à tort par un regard rasant ou oscillant ; recherche dans l’eau sans aller-retour ; berge d’embarquement retenue ; absence d’entité jamais conclue quand la ligne F3 a pu sortir de l’écran ; pose et embarquement avec cette ligne masquée ; reprise du bateau prouvée par l’objet gagné ; effet d’une action sans entrée (`hold_item` déjà en main) ; calcul de trajet deux fois plus rapide ; regards pendant la nage (`_Scout`) et dérive nulle réemployée. Fichiers : `git diff --stat`.
+- **Vérifications :** Minecraft 1.20.6 vanilla, solo, échelle 4, monde Nature : [résultats et mesures](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24). Traversée de 32 blocs d’eau jamais vue encore en échec avec 120 s ; bateau jamais choisi par `move_to`. `ruff check`, `compileall` et `pip check` réussis ; suite complète, **52 échecs**. Seule la lecture de l’air et de l’armure a de nouveaux tests.
+- **Incident :** un script de mesure a laissé le joueur sous l’eau entre deux essais : noyade, dans le monde de qualification seulement. Faute du script, pas du moteur ; script corrigé.
+- **Décisions :** aucune. Question posée au joueur : reprendre le bateau tout juste quitté sans lire la ligne d’entité.
+- **Non terminé / blocages :** arrêt demandé par le joueur. Minecraft fermé, monde Nature restauré et identique à la référence.
+- **Passation :** suivre « À faire ensuite » du [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+
 ## 2026-12-24 — Correction des 39 constats de ruff
 
 - **Agent / modèle :** Claude Code, session directe du joueur, depuis `0a06e6d` (`main`).

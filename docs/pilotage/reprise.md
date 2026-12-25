@@ -1,6 +1,6 @@
 # Reprendre le développement
 
-Point d’entrée d’une nouvelle session, écrit le 2026-12-24 d’après le code de la branche au commit `9d1a46f`. Le développement continue directement dans ce dépôt, **sans l’orchestrateur** qui a produit le chantier « eau et bateaux ». En cas d’écart entre un document et le code, le code fait foi.
+Point d’entrée d’une nouvelle session, mis à jour le 2026-12-24 à la suspension des premiers essais de l’eau en jeu. Le développement continue directement dans ce dépôt, **sans l’orchestrateur** qui a produit le chantier « eau et bateaux ». En cas d’écart entre un document et le code, le code fait foi.
 
 Ensuite : [état du projet](etat.md) (exigences, décisions, dette), [journal](journal.md) (historique), [AGENTS.md](../../AGENTS.md) (règles).
 
@@ -15,6 +15,48 @@ Ensuite : [état du projet](etat.md) (exigences, décisions, dette), [journal](j
 ```powershell
 git switch main
 ```
+
+## Chantier en cours : essais de l’eau en jeu (suspendu le 2026-12-24)
+
+Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qualifier, corriger, et obtenir un résultat fluide. Corrections commitées sur `main` (`7340921`). Suite complète réussie. Minecraft est fermé et le monde Nature restauré (identique à la référence).
+
+**Joué** (vanilla 1.20.6, solo, échelle 4, monde Nature, bassin de sources à berges au ras de l’eau)
+
+| Sujet | Résultat |
+| --- | --- |
+| 10.105, 10.148 | Réussies pour la pierre et l’eau. Herbe, plante d’eau et eau qui coule : non essayées |
+| Entrer, nager, regarder, sortir, se maintenir (10.109, 10.110, 10.112, en partie) | Fonctionnent |
+| 10.111 | Glissade et sortie au ras : 3 sur 3. Berge un bloc plus haute, seule : non jouée |
+| `move_to`, 32 blocs, eau jamais vue, budget 120 s | **6 sur 6**, 53 à 68 s, 16 à 21 actes |
+| `move_to`, 32 blocs, eau déjà vue, à la nage | Réussi : 25 à 28 s |
+| `move_to` en bateau, aller et retour, eau déjà vue | **4 sur 4**, 20 à 21 s, 9 actes, bateau repris à chaque fois. Joué **avant** la dernière correction de la barre |
+| 10.113, 10.114 : demi-tour, accostage, descente | Après la dernière correction de la barre : 6 sur 6 (radeau de bambou et bateau à coffre). Radeau repris 2 fois sur 2 |
+| 10.138, coffre d’un bateau | **Échec** : `open_boat_chest` refusé `entity_unreadable`, 2 fois sur 2 |
+| 10.116, plongée | **Échec** : `dive_to` refusé `unseen_water`, 2 fois sur 2 ; troisième essai arrêté par un balayage « incertain ». Aucune plongée jouée. Corrigé depuis (eau déduite acceptée), **en simulation seulement** |
+| 10.149, bassin seul | 195 cases déduites, aucune hors de l’eau posée. Site avec surplomb, plante, eau qui coule et lave : non joué |
+
+Tout le reste de 10.107 à 10.160 n’est pas joué.
+
+**Mesures** : nage 2,34 blocs/s ; élan 0,5 bloc ; descente avec Maj 4 à 4,5 blocs/s (2 supposés) ; remontée 2,3 blocs/s ; entrée 1,3 s ; sortie 2,3 à 4,1 s ; flottaison 0,523, conforme ; bateau : pose 1,1 à 1,3 s, embarquement 1,7 s, 15 blocs en 3,8 s, demi-tour et retour 6 à 7,5 s, descente 1,1 à 1,7 s, reprise 5,3 s et 10 coups. Un appui bref tourne le bateau d’environ 10° ; il glisse encore d’un demi-bloc de côté après un virage. Les vitesses de plongée et la table des [constantes à qualifier](../eau-et-bateaux.md#constantes-à-qualifier) restent à mettre à jour.
+
+**Défauts connus, non corrigés**
+
+- `open_boat_chest` exige la ligne « Targeted Entity », poussée hors de l’écran à l’échelle 4 par les étiquettes du bloc vu sous l’eau. Le bateau à coffre n’est donc pas repris non plus (`chest_unproven`).
+- Après un tronçon en pleine eau, le bateau glisse encore : l’action suivante peut être refusée (« immobilité »).
+- Un regard non prouvé avant une marche laisse un « incertain » que `reconcile` ne lève pas.
+
+**À faire ensuite, dans l’ordre**
+
+1. Rejouer l’aller et retour de `move_to` en bateau avec la barre corrigée, puis les largeurs de 10.115.
+2. Jouer la plongée (10.116), depuis une colonne balayée avec ses voisines ; traiter le coffre du bateau (ci-dessus), puis le rejouer.
+3. Finir A (10.107, 10.108, berge haute de 10.111, 10.117), 10.149, puis B, C et D, essais risqués compris (accord ci-dessous).
+4. Écrire les tests manquants : regard rasant de `sight`, `_shore_unseen`, `entity_hidden`, `boarding_shore`, `WET_SIGHT`, `LOOK_AGAIN`, `_lean`.
+
+**Accords du joueur, 2026-12-24**
+
+- Le bateau qu’il vient de quitter peut être frappé sans lire la ligne d’entité, souvent hors de l’écran à l’échelle 4.
+- `dive_to` accepte l’eau déduite (D10) sous une surface vue.
+- Essais risqués permis **dans les mondes de qualification seulement** : lave ou feu sans protection, trajets sous potion de 6 puis 9 blocs (10.153, étape 7), grand gardien (10.159, étape 6).
 
 ## Lancement
 
@@ -38,7 +80,11 @@ Installation et configuration : [README](../../README.md#installation-et-observa
 & .\.venv\Scripts\python.exe -m pip check
 ```
 
-Résultats du 2026-12-24, sur `0a06e6d` plus la correction des constats de ruff, Python 3.12.3, sans jeu :
+**Sur `7340921`** (2026-12-24) : `ruff check`, `compileall` et `pip check` réussis ; suite complète : 5118 réussis, 2 ignorés, aucun échec, environ 2 min 30 s avec `pytest -n 20 --dist worksteal`.
+
+Ne pas adapter un test sans avoir vérifié qu’il ne révèle pas un vrai défaut.
+
+Référence avant ces corrections : résultats du 2026-12-24, sur `0a06e6d` plus la correction des constats de ruff, Python 3.12.3, sans jeu :
 
 | Commande | Résultat |
 | --- | --- |
@@ -87,7 +133,7 @@ Toute action passe par `Engine.propose`. Les capacités **internes** (`internal=
 | Marche, contournement, montée et descente d’un bloc, sur monde plat | vanilla 1.20.6 | 10.85 à 10.93 |
 | Casser, ramasser, récolter un arbre, poser | vanilla 1.20.6 | 10.96 à 10.100, 10.102, 10.103 |
 
-**Écrit, validé en simulation seulement, jamais essayé en jeu**
+**Écrit, validé en simulation seulement** (nage et bateau : essais commencés, voir le [chantier en cours](#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24))
 
 | Domaine | Accès de la manageuse | Procédure écrite |
 | --- | --- | --- |
@@ -99,7 +145,7 @@ Toute action passe par `Engine.propose`. Les capacités **internes** (`internal=
 | Seau, pêche, coffre de bateau, passagers, bateau fabriqué (C) | `bucket`, `fish`, trajets | 10.130 à 10.146 |
 | Potions, combat dans l’eau, grottes, épaves, monuments, eau déduite (D) | **Aucun** : `loot_wreck` et `monument` sont refusés | 10.147 à 10.160 |
 
-Aucune constante de l’eau (vitesses, délais, distances) n’est mesurée. Aucun serveur n’a été essayé, pour aucune capacité.
+Pour l’eau, seules les mesures du [chantier en cours](#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24) existent ; les autres constantes sont supposées. Aucun serveur n’a été essayé, pour aucune capacité.
 
 **Manquant dans le code**
 
@@ -110,16 +156,16 @@ Aucune constante de l’eau (vitesses, délais, distances) n’est mesurée. Auc
 
 ## Nage, plongée et bateau en bref
 
-Détail, gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md). Les valeurs sont celles du code, toutes supposées.
+Détail, gardes et tests : [eau-et-bateaux.md](../eau-et-bateaux.md). Les valeurs sont celles du code, supposées sauf mention d’une mesure.
 
 - **Nage** (`swim_segment`) : tronçons de 12 blocs au plus sur de l’eau de surface vue, tête hors de l’eau. Les trajets l’emploient.
 - **Plongée** (`dive_to`) : la remontée est prouvée avant de descendre, aller et retour en 8 s au plus (`water.max_dive_seconds`, de 1 à 10). Interne, sans appelant : `move_to` ne plonge jamais.
-- **Bateau** : poser, monter, naviguer par tronçons de 16 blocs, accoster, descendre, reprendre. Un trajet le choisit s’il est estimé plus rapide que la nage, à partir d’une trentaine de blocs d’eau, et peut en fabriquer un. Le bateau de la session n’est connu qu’en mémoire : après un redémarrage, il n’est plus repris.
+- **Bateau** : poser, monter, naviguer par tronçons de 16 blocs, accoster, descendre, reprendre. Un trajet le choisit s’il est estimé plus rapide que la nage, dès une vingtaine de blocs d’eau en simulation (seuil non mesuré en jeu), et peut en fabriquer un. Le bateau de la session n’est connu qu’en mémoire : après un redémarrage, il n’est plus repris.
 - **Eau déduite** (D10) : sous une surface vue, l’eau est supposée continue jusqu’au bloc visé. Hypothèse non vérifiée en jeu, réservée aux trajets immergés internes.
 
 ## Prochaines étapes
 
-1. Avec l’accord du joueur, commencer les essais de l’eau **sans plonger**. Départ proposé : [10.105](../execution-ecran.md#10105-lecture-seule--la-ligne--targeted-fluid-), [10.148](../execution-ecran.md#10148-lecture-seule--lignes--targeted-fluid--et--targeted-block--ensemble), [10.149](../execution-ecran.md#10149-eau-déduite-comparée-à-la-réalité). Conditions et arrêts : [premiers essais](../execution-ecran.md#premiers-essais-proposés-sans-plonger).
+1. Reprendre le [chantier en cours](#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24). Ordre proposé des premiers essais : [10.105](../execution-ecran.md#10105-lecture-seule--la-ligne--targeted-fluid-), [10.148](../execution-ecran.md#10148-lecture-seule--lignes--targeted-fluid--et--targeted-block--ensemble), [10.149](../execution-ecran.md#10149-eau-déduite-comparée-à-la-réalité). Conditions et arrêts : [premiers essais](../execution-ecran.md#premiers-essais-proposés-sans-plonger).
 2. Reporter les mesures dans les constantes et dans les simulateurs `tests/*_sim.py`, puis seulement passer aux essais où le joueur entre dans l’eau.
 3. Hors de l’eau : procédures 10.101 (terrain naturel) et survie, toujours à jouer.
 
@@ -141,6 +187,9 @@ Décisions du joueur sur l’eau : l’eau vue peut être traversée (DE1, rempl
 Le cahier des charges « Eau et bateaux » (version 2, 23 décembre 2026) n’est **pas dans ce dépôt** : il est resté dans celui de l’orchestrateur, sous `specifications/MinecraftIA_Eau_et_bateaux.md`. Ses 45 exigences sont reprises dans la [table des exigences](../eau-et-bateaux.md#exigences-modules-tâches-et-tests). Sa section 13, propre à l’orchestrateur (moteurs, audits, quotas), ne s’applique plus.
 
 ## Défauts du code consignés, non corrigés
+
+- **Session bloquée** : un regard non prouvé juste avant une marche laisse un effet « incertain » que `reconcile` ne lève jamais (`last_walk` vide). Vu en jeu une fois.
+- **`leave_water` refusé `not_in_water`** au contact de la berge, puis réussi au second appel. Vu en jeu une fois.
 
 - **Messages inexacts** : `breath_trip.py:11` et `68`, `cave.py:289`, `engine.py:480` et `494` parlent d’un chemin « entièrement vu », alors que l’eau déduite y est acceptée.
 - **SUB-02 et BAT-10** : voir « Manquant dans le code ».
