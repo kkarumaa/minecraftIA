@@ -152,7 +152,7 @@ class CurrentTests(SwimCase):
         self.assertLess(self.world.position[0], 105)
 
     def test_a_current_too_strong_never_ends_as_an_arrival(self):
-        self.build((106.5, 64.2, 100.5), current=(-1.7, 0.0)).swim((108, 100))
+        self.build((106.5, 64.2, 100.5), current=(-2.1, 0.0)).swim((108, 100))
         report = self.current.report()
         self.assertEqual((report["status"], report["in_water"], report["head_out"]), ("stopped", True, True), report)
         self.released()

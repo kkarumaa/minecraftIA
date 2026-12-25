@@ -5,7 +5,9 @@ dans ``minecraftia.sail`` ; le circuit (compte rendu, réconciliation, classemen
 - Navigation : maintiens courts et surveillés de ``key.forward``, ``key.left``, ``key.right``, entre lesquels tout est
   relâché. Le cap vient du déplacement lu, jamais du regard. Tout arrêt laisse le joueur assis, touches relâchées.
 - Reprise : seul le bateau que la session a posé et prouvé est frappé. **Chaque** coup suit une lecture qui le montre
-  à la place attendue. Bateau disparu : succès seulement si la barre rapide en montre un de plus.
+  à la place attendue. Exception (décision du joueur, 2026-12-24) : celui que le joueur vient de quitter, quand la
+  ligne d'entité est masquée ou sortie de l'écran (``_break_unseen``).
+  Bateau disparu : succès seulement si la barre rapide en montre un de plus.
 - Arrêt d'urgence, focus perdu, envoi en échec : tout est relâché, **aucune** entrée ne suit. La réconciliation relit
   où est le joueur (bateau, eau ou sol) et ce que contient la barre, sans rien presser.
 """
@@ -40,7 +42,7 @@ from minecraftia.boat_rider import (
     hull_top,
     rider_refusal,
 )
-from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, dock_point, dock_shore, gained, lane_refusal
+from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, dock_point, dock_shore, gained, lane_refusal, worn
 from minecraftia.screen_input import plan_smooth_look, resolve_binding
 from minecraftia.state import Uncertain
 from minecraftia.swim import (
@@ -68,6 +70,7 @@ class ScreenSailer(ScreenBoater):
         self.pitch_gain, self.sail_limits = pitch_gain or self.gain, sail_limits
         self.why = self.last = self.health = self.swimmer = None
         self.level, self.seen_at, self.hits, self.strokes = None, -math.inf, 0, 0
+        self.helm = None
         self.left = None  # bateau laissé (coffre non prouvé vide, place non prouvée libre) : objet et place
         self.clear = None  # C5 : ``(instant, place)`` du dernier examen qui montre le bateau sans passager
 
@@ -105,7 +108,8 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused(code, "le trajet n'est pas de l'eau vue avec sa marge de chaque côté.")
         self.last, self.seen_at = seat, self.clock()
         self.proof = lambda: self._reread(self.boat, level)
-        helm = Helm(end, level, shore=shore, limits=limits, boat_limits=dock_limits(boat, self.limits))
+        helm = self.helm = Helm(end, level, shore=shore, bow=boat.bow, limits=limits,
+                                boat_limits=dock_limits(boat, self.limits))
         self._see(helm)
         reason = self._steer(helm, keys)
         self._settle_seat(boat, level, "arrived" if reason == ARRIVED else "stopped", reason)
@@ -145,7 +149,12 @@ class ScreenSailer(ScreenBoater):
                     break
             before = flat(helm.position)
             self._stroke(helm, order, keys)
-            if order.turn:
+            if helm.tracked:  # le cap se lit : inutile d'attendre un déplacement
+                until = self.clock() + limits.damp
+                while order.wide and self.why is None and self.clock() < until \
+                        and abs(helm.pending(self.clock())) > limits.tolerance:
+                    self._coast(helm, limits.poll)
+            elif order.turn:
                 helm.forget()
                 self._coast(helm, limits.damp if order.wide else limits.settle)
                 if order.wide:
@@ -172,6 +181,9 @@ class ScreenSailer(ScreenBoater):
 
         self.strokes += 1
         self._press(codes, step, max(spans.values()) + 1.0, "sail_segment")
+        if order.turn:
+            helm.spin(self.clock(), order.turn)
+            self._see(helm)
         self.in_boat = None  # à relire à la fin (``_settle_seat``), même après une coupure entre deux maintiens
 
     def _coast(self, helm, seconds, slow=False):
@@ -180,7 +192,8 @@ class ScreenSailer(ScreenBoater):
         while self.why is None and self.clock() < until:
             self._wait(self.sail_limits.poll)
             self._see(helm)
-            if slow and helm.position is not None and len(helm.seen) > 2 and helm.speed < self.sail_limits.slow:
+            if slow and helm.position is not None and len(helm.seen) > 2 \
+                    and max(helm.speed, helm.pace) < self.sail_limits.slow:
                 return
 
     def _see(self, helm):
@@ -190,7 +203,7 @@ class ScreenSailer(ScreenBoater):
             self.why = self.why or ("unreadable" if now - self.seen_at > self.sail_limits.blind_max else None)
             return
         self.seen_at, self.last = reading.at, reading.position
-        helm.add(reading.at, reading.position)
+        helm.add(reading.at, reading.position, reading.yaw)
         hurt = reading.health is not None and self.health is not None and reading.health < self.health
         self.health = self.health if reading.health is None else reading.health
         if not self.zone_ok(reading.position):
@@ -230,6 +243,10 @@ class ScreenSailer(ScreenBoater):
         if state is None:
             return self._done("uncertain", "seat_unproven")
         self.in_boat, self.in_water = state == SEATED, state == IN_WATER
+        helm = self.helm
+        tracked = helm is not None and helm.tracked and status != "interrupted" and reason != "interrupted"
+        bow = helm.heading + helm.pending(helm.seen[-1][0]) if tracked else None
+        boat = replace(boat, bow=bow)
         if state == SEATED:
             self.boat = replace(boat, aboard=True, near=flat(self.last))
             return self._done(status, reason)
@@ -296,19 +313,82 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused(why or surfaced, "nage arrêtée pendant la reprise du bateau.")
 
     def _break(self, boat, code):
-        """Coups bornés. Vrai une fois le bateau disparu, là où il vient d'être frappé."""
+        """Vrai une fois le bateau disparu, là où il vient d'être frappé."""
+        try:
+            return self._break_seen(boat, code)
+        except BoatRefused as refusal:
+            if refusal.code != "entity_unreadable" or not self._just_left(self.boat):
+                raise
+            self.left = None
+            return self._break_unseen(code)
+
+    def _just_left(self, boat):
+        """Le joueur vient-il d'en descendre ? Jamais vrai d'un bateau qui a reçu un animal de la session."""
+        return (boat.left_at is not None and boat.rider is None
+                and 0 <= self.clock() - boat.left_at <= self.sail_limits.just_left)
+
+    def _break_unseen(self, code):
+        """Coups sur le bateau tout juste quitté, ligne d'entité masquée. Dès qu'elle se lit, elle fait foi : une
+        créature arrête tout. Le coffre reste exigé vide. Le bateau cassé ne se voit pas non plus :
+        il est tenu pour cassé un coup après l'usure qui le casse (``sail.worn``), et le succès reste à prouver par la
+        barre rapide."""
+        boat, limits = self.boat, self.sail_limits
+        point = boat.near[0], hull_top(boat.at[1], self.limits), boat.near[1]
+        struck, spent, leaned = [], False, False
+        while self.hits < limits.max_hits and not spent:
+            self._float()
+            reading = self._read()
+            if not reading.usable or math.dist(eye_of(reading.position), point) > limits.hit_reach:
+                raise BoatRefused("out_of_reach" if reading.usable else "unreadable", "bateau hors de portée.")
+            sight = self._aimed(point, masked=True)
+            if not boat.slots:
+                if not any(slot is not None for slot in sight.slots):
+                    raise BoatRefused("hotbar_unreadable", "barre rapide non lue : la reprise ne serait pas prouvable.")
+                self.boat = boat = replace(boat, slots=sight.slots)
+                self.proof = self._collected
+            if self.hits and gained(boat.slots, sight.slots, boat.item):
+                self.boat = replace(boat, broken=True)
+                return True
+            if sight.entity_known and sight.entity is None:
+                if not self.hits:
+                    raise BoatRefused("boat_not_found", "le bateau n'est plus à sa place : dérive possible.")
+                self.boat = replace(boat, broken=True)
+                return True
+            if sight.entity_known and sight.entity not in boat_entities(boat.item):
+                self._rider_guard("boat_occupied")
+            if not self._just_left(boat):
+                raise BoatRefused("entity_unreadable", "entité visée non lue, bateau quitté depuis trop longtemps.")
+            self._chest_guard(boat, (point[0], point[2]))
+            if not leaned:
+                leaned = True
+                self._lean(boat.near)
+                continue  # la vue a changé : le bateau est visé de nouveau
+            spent = worn(struck) > limits.strength
+            self._hit(code)
+            struck.append(self.clock())
+        if not spent:
+            self._done("stopped", "not_broken")
+            return False
+        self.boat = replace(boat, broken=True)
+        return True
+
+    def _break_seen(self, boat, code):
+        """Coups bornés, chacun après une lecture qui montre le bateau."""
         limits, entities = self.sail_limits, boat_entities(boat.item)
         point, sight = self._spot(boat)
         if not any(slot is not None for slot in sight.slots):
             raise BoatRefused("hotbar_unreadable", "barre rapide non lue : la reprise ne serait pas prouvable.")
         self.boat = boat = replace(boat, near=(point[0], point[2]), slots=sight.slots)
-        self.proof = self._collected
+        self.proof, leaned = self._collected, False
         for _ in range(2 * limits.max_hits):  # une dérive suivie coûte une visée, pas un coup
             if self.hits >= limits.max_hits:
                 break
             self._float()
             sight = self._aimed(point)
             if sight.entity not in entities:
+                if self.hits and gained(boat.slots, sight.slots, boat.item):
+                    self.boat = replace(boat, broken=True)
+                    return True
                 if sight.entity is not None:
                     self._rider_guard("other_entity")  # passager ou créature sur le rayon du coup
                 try:
@@ -325,6 +405,10 @@ class ScreenSailer(ScreenBoater):
                 continue
             self._chest_guard(boat, (point[0], point[2]))
             self._rider_guard(rider_refusal(boat))
+            if not leaned:
+                leaned = True
+                self._lean(boat.near)
+                continue  # la vue a changé : le bateau est visé de nouveau
             self._hit(code)
         self._done("stopped", "not_broken")
         return False
@@ -381,7 +465,7 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused("out_of_zone", "le bateau est hors de la zone autorisée.")
         # C5 : dessus de la coque visé en son centre. Le rayon traverse d'abord la place du passager : lire le bateau
         # prouve qu'aucune créature n'y est.
-        found, tried, top, creature = [], 0, hull_top(boat.at[1], self.limits), None
+        found, tried, top, creature, unread = [], 0, hull_top(boat.at[1], self.limits), None, None
         for dx, dz in ((0.0, 0.0), (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)):
             point = boat.near[0] + dx, top, boat.near[1] + dz
             self._float()
@@ -391,7 +475,13 @@ class ScreenSailer(ScreenBoater):
                     raise BoatRefused("out_of_reach" if reading.usable else "unreadable", "bateau hors de portée.")
                 continue
             tried += 1
-            sight = self._aimed(point)
+            try:
+                sight = self._aimed(point)
+            except BoatRefused as refusal:
+                if tried == 1 or refusal.code != "entity_unreadable":
+                    raise
+                unread = refusal  # à côté seulement : la berge, dont les étiquettes poussent la ligne hors de l'écran
+                continue
             if sight.entity in entities:
                 if tried == 1:
                     return point, sight
@@ -400,6 +490,9 @@ class ScreenSailer(ScreenBoater):
                 creature = sight.entity
         if creature is not None and (found or self._hull_seen(boat, (boat.near[0], top, boat.near[1]))):
             self._rider_guard("boat_occupied")
+        # Après un coup, sa place relue vide suffit : un bateau ne dérive pas d'un bloc entre deux lectures.
+        if unread is not None and (found or not self.hits):
+            raise unread
         if len(found) > 1:
             raise BoatRefused("ambiguous_boat", "plusieurs places montrent un bateau.")
         if not found:
@@ -413,7 +506,7 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused("unreadable", "position illisible.")
         return hull_before(self._aimed, eye_of(reading.position), boat, point) is not None
 
-    def _aimed(self, point, tolerance=None):
+    def _aimed(self, point, tolerance=None, *, masked=False):
         """Regard prouvé vers ``point`` (un nageur ne s'immobilise pas), puis lecture complète neuve."""
         tolerance = tolerance or self.sail_limits.aim_tolerance
         for _ in range(self.limits.max_turns + 1):
@@ -434,9 +527,41 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused("look_unaligned", "regard vers le bateau non obtenu.")
         self.since = self.clock()
         sight = self._read_sight()
-        if not sight.usable or not sight.entity_known or sight.at < self.since:
+        named = sight.entity_known or masked and sight.entity_hidden
+        if not sight.usable or not named or sight.at < self.since:
             raise BoatRefused("entity_unreadable", "entité visée non lue : aucun coup.")
         return sight
+
+    def _lean(self, spot):
+        """Avant le premier coup, avance accroupi jusqu'au bord de la berge, contre le bateau. L'objet jaillit puis
+        coule : il n'est à portée qu'un quart de seconde environ, et du milieu du bloc il échappait une fois sur deux
+        (vu en jeu). Les pieds dépassent d'``overhang`` au plus : la berge porte encore le joueur une fois le bateau
+        disparu. Sans effet ailleurs que debout sur un sol, ou si « s'accroupir » bascule."""
+        mode, limits, start = self.profile.sneak_toggle, self.sail_limits, self._read()
+        if not mode.ok or mode.value or not start.usable or start.yaw is None \
+                or start.position[1] < self.boat.at[1] + 0.99:
+            return
+        yaw = angles_to(eye_of(start.position), (spot[0], start.position[1], spot[1]))[0]
+        if abs((yaw - start.yaw + 180.0) % 360.0 - 180.0) > 20.0:
+            return  # avancer mènerait ailleurs
+        column = column_of(start.position)
+        sneak, forward = (resolve_binding(self.profile, f"key.{name}") for name in ("sneak", "forward"))
+        begun, ending = self.clock(), []
+
+        def over(position):
+            return max(max(low - at, at - low - 1.0) for at, low in zip(flat(position), column, strict=True))
+
+        def step():
+            now, reading = self.clock(), self._read()
+            if not ending and (not reading.usable or now - begun >= limits.lean
+                               or over(reading.position) >= limits.overhang
+                               or math.dist(flat(reading.position), spot) <= limits.lean_near):
+                ending.append(now)
+            if ending:  # l'élan s'éteint avant de se relever
+                return {sneak} if now - ending[0] < 0.15 else None
+            return {sneak, forward}
+        if over(start.position) < limits.overhang and math.dist(flat(start.position), spot) > limits.lean_near:
+            self._press((sneak, forward), step, limits.lean + 1.0, "recover_boat")
 
     def _collected(self):
         """Un bateau de plus dans la barre rapide, par des lectures seules (et la remontée, dans l'eau)."""

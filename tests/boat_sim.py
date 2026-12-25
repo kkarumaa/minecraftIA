@@ -67,6 +67,13 @@ class SimBoat:
                 self.position[axis] = there[axis]
 
 
+class StiffBoat(SimBoat):
+    """Ne répond pas à la barre."""
+
+    def tick(self, world, keys):
+        super().tick(world, set(keys) - {"left", "right"})
+
+
 class SimCreature:
     """Créature (C5) : avance à ``velocity`` (blocs/s) tant qu'elle n'est pas dans un bateau (``boat``). ``hurt`` :
     coups reçus ; ``cooldown`` : pas avant de pouvoir remonter après une descente."""
@@ -100,6 +107,7 @@ class BoatWorld(WaterWorld):
         self.place, self.boards, self.dismount = place, boards, dismount
         self.pitch, self.riding, self.stood, self.uses = 0.0, None, None, 0
         self.entity_read = self.fluid_read = True
+        self.entity_hidden = False  # ligne d'entité sortie de l'écran (vu en jeu à l'échelle 4)
         self.interactive = False
         self.ids, self.opened = {}, 0  # C9 : blocs autres que la pierre, ``{case: identifiant}`` ; blocs actionnés
         self.drops, self.strikes, self.unbreakable = [], [], False  # A6 : objets tombés, entités frappées
@@ -115,7 +123,10 @@ class BoatWorld(WaterWorld):
 
     def _tick(self):
         for boat in self.boats:
+            before = boat.yaw
             boat.tick(self, self.keys if boat is self.riding else ())
+            if boat is self.riding:  # le regard du passager tourne avec son bateau (vu en jeu)
+                self.yaw = (self.yaw + boat.yaw - before + 180.0) % 360.0 - 180.0
             boat.damage = max(0.0, boat.damage - 1.0)
         for creature in self.creatures:
             self._tick_creature(creature)
@@ -133,6 +144,17 @@ class BoatWorld(WaterWorld):
         x, z = self.along(carrier, 0.2 if self.riding is not None and self.riders(carrier) else 0.0)
         self.position = [x, carrier.seat if self.riding is not None else carrier.top, z]
         self.velocity, self.on_ground = [0.0, 0.0, 0.0], self.riding is None
+
+    def _move(self):
+        """À pied, accroupi : 0,3 fois la vitesse, et le bord d'un bloc retient le joueur."""
+        if "sneak" in self.keys and self.on_ground:
+            for axis in (0, 2):
+                self.velocity[axis] *= 0.5  # avec le frottement de 0,546 par pas
+                there = list(self.position)
+                there[axis] += self.velocity[axis]
+                if not self.collides(there[0], there[1] - 0.6, there[2]):
+                    self.velocity[axis] = 0.0
+        super()._move()
 
     # -- passagers (C5), de mémoire et à qualifier -----------------------------------------------------------------
 
@@ -320,10 +342,11 @@ class BoatWorld(WaterWorld):
         if self.blind(at):
             return BoatSight(at)
         boat, hit = self.aimed(), self.fluid_hit()
-        return BoatSight(at, True, tuple(self.position), self.entity_read,
-                         boat.entity if boat is not None and self.entity_read else None,
+        named = self.entity_read and not self.entity_hidden
+        return BoatSight(at, True, tuple(self.position), named,
+                         boat.entity if boat is not None and named else None,
                          hit[0] if hit is not None and self.fluid_read else None, self.interactive,
-                         Held(*self.held, 0), (tuple(self.held), *((None, 0),) * 8))
+                         Held(*self.held, 0), (tuple(self.held), *((None, 0),) * 8), self.entity_hidden)
 
     def scan(self, since=0.0):
         self.clock.advance(2 * self.read_seconds)

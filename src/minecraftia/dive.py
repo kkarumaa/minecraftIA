@@ -2,7 +2,8 @@
 ``runtime.screen_dive`` lit et tient les touches.
 
 Une plongée est **verticale** : le joueur nage d'abord en surface jusqu'au-dessus de la case visée, descend, puis
-remonte par la même colonne. Le chemin de remontée est donc cette colonne d'eau, entièrement vue et découverte.
+remonte par la même colonne. Le chemin de remontée est donc cette colonne d'eau, découverte, sous une surface **vue** ;
+sous elle, l'eau peut n'être que **déduite** (D10 ; décision du joueur, 2026-12-24) : F3 ne nomme jamais l'eau profonde.
 
 - ``plan_dive`` refuse avant toute entrée : case non vue, remontée inconnue ou couverte, lave, budget trop court ;
 - ``return_time`` est le **seul** calcul du temps à garder pour ressortir la tête : le plan et la surveillance s'en
@@ -14,16 +15,17 @@ remonte par la même colonne. Le chemin de remontée est donc cette colonne d'ea
 import math
 from dataclasses import dataclass, replace
 
+from .screen_walk import body_columns
 from .state import Uncertain
 from .swim import DEFAULT_SWIM_LIMITS, HEAD_PROOF, SURFACE, SwimRefused, column_of, flat, head_out
-from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE, is_hazard
-from .water_map import REFUSED, USABLE, WATER, in_lava_margin, is_ground, near_lava, surface
+from .terrain import SOLID, STANDING_EYE, is_hazard
+from .water_map import REFUSED, USABLE, in_lava_margin, is_ground, near_lava, surface, water_known
 
 REACHED = "reached"
 REFUSALS = {
-    "unseen_water": "la case visée n'est pas une eau vue.",
+    "unseen_water": "la case visée n'est pas une eau vue ou déduite.",
     "target_at_surface": "la case visée est à la surface : la nage suffit.",
-    "ascent_unknown": "le chemin de remontée n'est pas entièrement vu.",
+    "ascent_unknown": "le chemin de remontée n'est pas entièrement connu.",
     "ascent_covered": "le chemin de remontée est couvert.",
     "hazard_on_path": "danger connu au contact de la colonne.",
 }
@@ -57,16 +59,10 @@ class DiveLimits:
 DEFAULT_DIVE_LIMITS = DiveLimits()
 
 
-def body_columns(position):
-    """Colonnes que le corps du joueur touche."""
-    x, z = flat(position)
-    half = PLAYER_HALF_WIDTH - 1e-6
-    return {(math.floor(cx), math.floor(cz)) for cx in (x - half, x + half) for cz in (z - half, z + half)}
-
-
-def ascent_refusal(terrain, fluids, columns, low, level):
+def ascent_refusal(terrain, fluids, columns, low, level, deduced=()):
     """Motif qui interdit de remonter droit de la case ``low`` à la surface ``level`` par ``columns``, ou ``None`` :
-    ``hazard_on_path``, ``ascent_covered`` ou ``ascent_unknown``. Chaque case doit être de l'eau **vue**."""
+    ``hazard_on_path``, ``ascent_covered`` ou ``ascent_unknown``. Chaque case doit être de l'eau **vue** ;
+    ``deduced`` : comme ``water_map.water_known``, sous la surface seulement."""
     found = set()
     for x, z in columns:
         state = surface(terrain, fluids, (x, level, z))[0]
@@ -81,12 +77,12 @@ def ascent_refusal(terrain, fluids, columns, low, level):
                 continue
             if near_lava(fluids, cell) or in_lava_margin(terrain, fluids, (cell,)):
                 found.add("hazard_on_path")
-            if fluids.state(cell) != WATER:
+            if not water_known(fluids, cell, deduced):
                 found.add("ascent_unknown")
     return next((code for code in ("hazard_on_path", "ascent_covered", "ascent_unknown") if code in found), None)
 
 
-def swept_refusal(terrain, fluids, position, drift, seconds, low, level):
+def swept_refusal(terrain, fluids, position, drift, seconds, low, level, deduced=()):
     """``ascent_refusal`` de toutes les colonnes où ``drift`` (blocs/s) peut porter le joueur en ``seconds``."""
     x, z = flat(position)
     steps = max(1, math.ceil(math.hypot(*drift) * seconds / 0.1))
@@ -94,7 +90,7 @@ def swept_refusal(terrain, fluids, position, drift, seconds, low, level):
     for i in range(steps + 1):
         share = seconds * i / steps
         columns |= body_columns((x + drift[0] * share, z + drift[1] * share))
-    return ascent_refusal(terrain, fluids, columns, low, level)
+    return ascent_refusal(terrain, fluids, columns, low, level, deduced)
 
 
 @dataclass(frozen=True)
@@ -129,17 +125,21 @@ def return_time(y, level, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
 
 
 def plan_dive(terrain, fluids, to, level, max_seconds, limits=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS):
-    """``DivePlan``, ou ``SwimRefused`` avec son motif : rien n'a été pressé."""
+    """``DivePlan``, ou ``SwimRefused`` avec son motif : rien n'a été pressé. Eau déduite acceptée sous la surface."""
+    from .bubbles import PULLS, column_kind  # import tardif : ``bubbles`` passe par ce module
+
     x, y, z = to
-    if y > level or fluids.state(to) != WATER:
+    if y > level or not water_known(fluids, to, deduced=True):
         code = "unseen_water"
     elif y == level:
         code = "target_at_surface"
     else:
-        code = ascent_refusal(terrain, fluids, {(x, z)}, y, level)
+        code = ascent_refusal(terrain, fluids, {(x, z)}, y, level, deduced=True)
         below = terrain.get((x, y - 1, z))
         if below is not None and is_hazard(below.block):  # un bloc de magma aspire vers le fond
             code = "hazard_on_path"
+        if code is None and column_kind(terrain, fluids, (x, z), level, deduced=True) == PULLS:
+            code = "hazard_on_path"  # id. d'un fond plus bas : toute la colonne aspire
     if code is not None:
         raise SwimRefused(code, REFUSALS[code])
     climb = climb_time(y, level, limits, swim)

@@ -57,6 +57,8 @@ class BreakConfirmHandsTests(unittest.TestCase):
 
     def test_another_action_never_reads_the_hand_again(self):
         target, calls = fake([HANDS, "lecture"])
+        self.assertEqual(Engine._observe_after(target, action("swim_segment")), "lecture")  # fond sombre dans l'eau
+        target, calls = fake([HANDS, "lecture"])
         with self.assertRaises(ScreenUncertain):
             Engine._observe_after(target, action("place_block"))
         self.assertEqual(len(calls), 1)

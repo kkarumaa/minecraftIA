@@ -15,8 +15,9 @@ from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted
 from runtime.screen_sail import SAIL_CAPABILITIES, ScreenSailer
 
 import test_screen_boat as boats
-from boat_sim import SimBoat
+from boat_sim import SimBoat, StiffBoat
 from minecraftia.boat import dock
+from minecraftia.boat_rider import ABOARD, RiderSeen
 from minecraftia.engine import RULES
 from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, Order, dock_point, dock_shore, gained, lane_refusal
 from minecraftia.screen_input import DEFAULT_LIMITS
@@ -140,13 +141,6 @@ class HelmTests(unittest.TestCase):
         self.assertFalse(gained(((OAK, 1),), ((OAK, 1),), OAK))
         self.assertFalse(gained((EMPTY,), (("minecraft:spruce_boat", 1),), OAK))
         self.assertFalse(gained((), ((OAK, 1),), OAK))
-
-
-class StiffBoat(SimBoat):
-    """Ne répond pas à la barre."""
-
-    def tick(self, world, keys):
-        super().tick(world, set(keys) - {"left", "right"})
 
 
 class SailTests(SailCase):
@@ -291,6 +285,44 @@ class RecoverTests(SailCase):
                     change()
                 self.refused(code, self.recover)
                 self.assertEqual(self.world.strikes, [])
+
+    def hidden(self, age=1.0, **changes):
+        """Bateau quitté il y a ``age`` s, ligne d'entité sortie de l'écran."""
+        self.beside()
+        self.world.entity_hidden = True
+        self.current.boat = replace(self.current.boat, left_at=self.clock() - age, **changes)
+
+    def test_the_boat_just_left_is_taken_back_with_its_line_hidden(self):
+        self.hidden()
+        self.recover()
+        report = self.ended("recovered", "recovered", in_boat=False)
+        self.assertEqual((self.current.boat, self.world.held, self.world.boats), (None, (OAK, 1), []))
+        self.assertLessEqual(report["hits"], DEFAULT_SAIL_LIMITS.max_hits)
+
+    def test_a_hidden_line_allows_no_strike_on_another_boat(self):
+        limit = DEFAULT_SAIL_LIMITS.just_left
+        rider = RiderSeen("minecraft:pig", ABOARD, 0.0, (0.0, 0.0))
+        for name, options in (("late", {"age": limit + 1}), ("never_left", {"left_at": None}),
+                              ("rider_aboard", {"rider": rider})):
+            with self.subTest(name):
+                if "left_at" in options:
+                    self.hidden()
+                    self.current.boat = replace(self.current.boat, left_at=None)
+                else:
+                    self.hidden(**options)
+                self.refused(name if name == "rider_aboard" else "entity_unreadable", self.recover)
+                self.assertEqual(self.world.strikes, [])
+
+    def test_a_creature_read_after_a_hit_stops_the_strikes(self):
+        self.hidden()
+
+        def show(world):
+            world.boats[0].entity = "minecraft:pig"
+            world.entity_hidden = False
+        self.when(lambda world: len(world.strikes) == 1, show)
+        self.recover()
+        self.ended("stopped", "boat_occupied", in_boat=False)
+        self.assertEqual(len(self.world.strikes), 1)
 
     def test_a_hotbar_not_read_allows_no_strike(self):
         self.beside()

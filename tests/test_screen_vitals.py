@@ -198,16 +198,32 @@ class VariantTests(unittest.TestCase):
 
 
 class AbsenceTests(unittest.TestCase):
-    def test_f3_ink_near_the_upper_row_prevents_concluding_absence(self):
+    @staticmethod
+    def line_over(air, first, last, bottom):
+        """Encre d'une ligne de F3 de 7 px, dernière rangée ``bottom`` px au-dessus du haut des cœurs, de ``first`` à
+        ``last`` px d'interface depuis la gauche de la barre d'objets."""
         def ink(pixels, left, right, top):
-            pixels[(top - 14) * 2:(top - 14) * 2 + 2, (left + 4) * 2:(left + 4) * 2 + 2] = INK
-            pixels[(top - 14) * 2:(top - 14) * 2 + 2, (right - 4) * 2:(right - 4) * 2 + 2] = INK
-        frame = edit(2, ink)
+            pixels[(top - bottom - 6) * 2:(top - bottom + 1) * 2, (left + first) * 2:(left + last) * 2] = INK
+        return edit(2, ink, air=air)
+
+    def test_f3_ink_over_the_upper_row_prevents_concluding_absence(self):
+        frame = self.line_over(20, 0, 182, 5)
         reading = read(2, frame=frame, ink=(INK,))
         self.assertEqual((reading.health.value, reading.food.value), (20, 20))
         self.assertEqual((reading.armor.value, reading.air.value), (None, None))
         self.assertEqual((reading.armor.quality, reading.air.quality), (Quality.MASKED, Quality.MASKED))
         self.assertEqual(values(read(2, frame=frame)), (20, 20, 20, 0))  # sans encre déclarée : conclut
+
+    def test_f3_line_just_above_the_upper_row_hides_nothing(self):
+        # Mesuré en 1.20.6 (2752 x 1104, échelle 4) : la dernière ligne d'aide de F3 finit 2 px au-dessus des bulles.
+        for air in (20, 12):
+            reading = read(2, frame=self.line_over(air, 0, 182, 12), ink=(INK,))
+            self.assertEqual((reading.air.value, reading.armor.value), (air, 0))
+
+    def test_f3_line_over_the_first_bubbles_lost_only(self):
+        # Le texte couvre la gauche de la rangée : la première place vide depuis la droite reste visible, ou non.
+        self.assertEqual(read(2, frame=self.line_over(10, 0, 110, 5), ink=(INK,)).air.value, 10)
+        self.assertIsNone(read(2, frame=self.line_over(18, 0, 110, 5), ink=(INK,)).air.value)
 
     def test_f3_text_over_the_hearts_makes_them_unreadable(self):
         def text(pixels, left, right, top):

@@ -38,11 +38,14 @@ class ScreenTracker:
     def __init__(self, observer, lead=False):
         self.observer, self.lead = observer, lead  # ``lead`` : lire aussi la première propriété du bloc visé
         self.layout = None
+        self.sighted = None  # dernier étalonnage où un bloc était visé : lui seul sait prouver que plus rien ne l'est
         self.reader = None
         self.calibrations = 0
 
     def calibrate(self):
-        """Bande déduite d'une trame entière. ``Uncertain`` si F3 ne montre pas les lignes de position."""
+        """Bande déduite d'une trame entière. ``Uncertain`` si F3 ne montre pas les lignes de position. Sans ligne de
+        bloc visé (regard vers le ciel), l'étalonnage précédent qui en avait une est repris : la lecture vérifie alors
+        son ancre et la rangée vide (``nothing_targeted``) ; une trame seule ne prouve pas cette absence."""
         observer = self.observer
         profile, config = observer.profile, observer.config
         if not profile.gui_scale.ok:
@@ -56,6 +59,10 @@ class ScreenTracker:
         scan = scan_f3(captured.frame, reader, config.f3_geometry, captured.captured_at)
         self.layout = track_layout(scan.texts, size, scale, fmt=config.f3_format, geometry=config.f3_geometry,
                                    lead=self.lead)
+        if self.layout.target_row is not None:
+            self.sighted = self.layout
+        elif self.sighted is not None and (self.sighted.size, self.sighted.scale) == (self.layout.size, scale):
+            self.layout = self.sighted
         self.reader = reader
         self.calibrations += 1
         return self.layout
@@ -72,5 +79,7 @@ class ScreenTracker:
                              font=config.font, style=config.f3_style, fmt=config.f3_format,
                              checks=config.f3_checks, seq=captured.seq, reader=self.reader)
         if not reading.usable:
+            if layout is self.sighted:
+                self.sighted = None
             self.layout = None
         return reading

@@ -288,6 +288,24 @@ class _Scan:
         x0, x1 = (width - span, width) if side == "right" else (0, span)
         return (x0, 0, x1, y1)
 
+    def may_hide_header(self, side):
+        """Une ligne illisible de cette colonne peut-elle être l'en-tête d'une section de cible ? Non entre une ligne
+        lue et une étiquette lue (``#…``) : un en-tête suit une rangée vide et précède un identifiant. Vu en jeu
+        (1.20.6, échelle 4) : la longue ligne « NoiseRouter » touche une étiquette du bloc visé."""
+        slots = [(column, slot) for column, slot in self.unreadable_slots if side in (column, "any")]
+        return (len(slots) != self.unreadable_on(side)
+                or any((column, slot - 1) not in self.texts
+                       or not self.texts.get((column, slot + 1), "").startswith("#") for column, slot in slots))
+
+    def overflows(self, side):
+        """La colonne descend-elle jusqu'au bas de l'écran ? Une section de cible commence par une ligne vide : deux
+        rangées libres en bas sont nécessaires pour dire que rien n'est sorti de l'écran. Trame inconnue : faux."""
+        if self.layout is None:
+            return False
+        _, height, scale, first, pitch = self.layout
+        last = (height // scale - first) // pitch - 1
+        return any(slot >= last - 1 for (column, slot) in self.texts if side in (column, "any"))
+
 
 def read_f3(frame, profile: ClientProfile, *, captured_at, font: GlyphFont, format: F3Format = DEFAULT_FORMAT,
             geometry: F3Geometry = DEFAULT_GEOMETRY, checks: F3Checks = DEFAULT_CHECKS,
@@ -857,6 +875,9 @@ def _fluid(one, scan, captured_at, fmt, state, position, yaw, pitch, checks):
                        "ligne de fluide visé de F3, recoupée par le rayon du regard")
 
 
+ENTITY_CUT = "entité visée présente, son identifiant est sous le bas de l'écran"
+
+
 def _target_entity(scan, captured_at, fmt, state):
     """Entité visée (S8) : identifiant de la ligne qui suit « Targeted Entity » dans la colonne ``target_side``.
     Jamais devinée : F3 réduit, ligne en double, identifiant illisible, menu par-dessus ou zone recouverte donnent un
@@ -881,8 +902,10 @@ def _target_entity(scan, captured_at, fmt, state):
                                "identifiant de l'entité visée")
         if (side, slot + 1) in scan.clipped:
             return _covered(captured_at)
+        if following is None and scan.overflows(side) and (side, slot + 1) not in scan.unreadable_slots:
+            return unknown(Quality.MASKED, ENTITY_CUT)
         return unknown(Quality.UNREADABLE, "identifiant de l'entité visée absent ou illisible")
-    if scan.unreadable_on(fmt.target_side):
+    if scan.may_hide_header(fmt.target_side):
         return unknown(Quality.UNREADABLE, "ligne absente, une ligne illisible pourrait être celle-ci")
     if scan.clipped_on(fmt.target_side):
         return _covered(captured_at)
@@ -891,6 +914,8 @@ def _target_entity(scan, captured_at, fmt, state):
     hidden = _absence_hidden(scan, fmt)
     if hidden is not None:
         return unknown(Quality.UNREADABLE, hidden.replace("« rien n'est visé »", "« aucune entité visée »"))
+    if scan.overflows(fmt.target_side):  # vu en jeu (1.20.6) : pierre visée sous l'eau
+        return unknown(Quality.MASKED, "colonne pleine : la ligne d'entité visée a pu sortir de l'écran")
     return Field.valid(None, Source.SCREEN, ABSENCE_CONFIDENCE, captured_at, "aucune ligne d'entité visée")
 
 

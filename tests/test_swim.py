@@ -257,8 +257,8 @@ class DriftTests(unittest.TestCase):
         self.assertAlmostEqual(ground, LIMITS.speed)
 
     def test_a_drift_that_swimming_cannot_beat_is_refused(self):
-        self.assertIsNone(compensate((0.0, 0.0), (5.0, 0.0), (0.0, 1.8)))  # de côté
-        self.assertIsNone(compensate((0.0, 0.0), (5.0, 0.0), (-1.6, 0.0)))  # de face
+        self.assertIsNone(compensate((0.0, 0.0), (5.0, 0.0), (0.0, 2.2)))  # de côté
+        self.assertIsNone(compensate((0.0, 0.0), (5.0, 0.0), (-2.0, 0.0)))  # de face
         self.assertIsNotNone(compensate((0.0, 0.0), (5.0, 0.0), (1.6, 0.0)))
 
     def test_too_short_a_measure_is_not_a_drift(self):

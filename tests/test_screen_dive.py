@@ -121,6 +121,38 @@ class DiveTests(DiveCase):
         self.surfaced("dived", "reached")
 
 
+class DeducedTests(DiveCase):
+    """Eau vue en surface seulement ; dessous, déduite."""
+
+    def deep(self, **options):
+        self.build(**options)
+        for cell in [cell for cell in self.fluids.cells if cell[1] < LEVEL]:
+            del self.fluids.cells[cell]
+            self.fluids._deduce(cell, 1.0)
+        return self.diver()
+
+    def test_a_dive_through_deduced_water_reaches_the_cell(self):
+        self.deep().dive(DEEP)
+        self.surfaced("dived", "reached")
+
+    def test_a_blocked_cell_is_not_deduced_again(self):
+        self.deep(hidden={(104, 60, 100)}).dive(DEEP)
+        self.surfaced("stopped", "path_blocked")
+        self.assertEqual(self.fluids.rejected, {(104, 60, 100)})
+        self.keys.clear()
+        with self.assertRaises(SwimRefused) as caught:
+            self.diver().dive(DEEP)
+        self.assertEqual((caught.exception.code, self.keys), ("ascent_unknown", []))
+
+    def test_a_hurt_condemns_the_rest_of_the_way_once_back(self):
+        self.deep()
+        self.below(62.0, lambda world: setattr(world, "health", world.health - 4))
+        self.current.dive(DEEP)
+        self.surfaced("stopped", "damage")
+        self.assertIn(DEEP, self.fluids.rejected)
+        self.assertNotIn((104, 63, 100), self.fluids.rejected)
+
+
 class DeadlineTests(DiveCase):
     """Durée totale : tenue dans le pire cas prévu ; dépassée, jamais réussie, sans jamais abréger la remontée."""
 

@@ -121,6 +121,8 @@ CHOICE_CONTEXT_ITEMS = 40
 CHOICE_ALLOWANCE = 30.0  # s ajoutées au délai annoncé quand un décideur est branché
 MAX_CHOICE_OBJECTIVE = 2000
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
+READ_AGAIN = 2  # nouvelles lectures après une trame illisible
+READ_WAIT = 0.2  # s entre deux
 # Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
 # Garde-fous de survie (docs/monde-survie.md S5) : en vue de jeu (seule source des constantes vitales), aucun menu à
 # fermer ; le but rend la main aussitôt. ``vitals_unknown`` (QS2, interrupteur ``require_vitals``) : même chemin, aucune
@@ -1022,8 +1024,16 @@ class GoalRun:
         raise _Stop("blocked", reason, step=name, engine_reason=outcome.reason, code=outcome.code, batch=batch)
 
     def read(self, what):
-        self.reads += 1
-        return what()
+        """Une lecture. Une trame illisible ou incohérente (fond sombre, F3 en retard) ne prouve rien : elle est
+        refaite sans aucune entrée, ``READ_AGAIN`` fois au plus. Vu en jeu : une seule trame arrêtait une traversée."""
+        for again in range(READ_AGAIN, -1, -1):
+            self.reads += 1
+            try:
+                return what()
+            except Uncertain as error:
+                if not again or getattr(error, "code", None) not in ("unreadable", "inconsistent"):
+                    raise
+            self.env.wait(READ_WAIT)
 
     def _engine(self):
         return getattr(self.env, "engine", None)

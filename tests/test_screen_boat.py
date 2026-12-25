@@ -19,7 +19,7 @@ from runtime.screen_tracker import aimed_block
 
 import screen_fixtures as fx
 import test_screen_track as tracks
-from boat_sim import FLOAT, BoatWorld, SimBoat
+from boat_sim import FLOAT, BoatWorld, SimBoat, StiffBoat
 from minecraftia.boat import DEFAULT_BOAT_LIMITS, SessionBoat
 from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.screen_f3 import DEFAULT_FORMAT, read_f3
@@ -194,7 +194,7 @@ class PlaceTests(BoatCase):
         self.place()
         report = self.ended("placed", "placed", in_boat=False)
         self.assertEqual((report["count"], self.world.uses, len(self.pressed("use"))), ([1, 0], 1, 1))
-        self.assertEqual(self.current.boat, SessionBoat(OAK, ENTITY, AT, (102.5, 100.5), DIMENSION))
+        self.assertEqual(self.current.boat, SessionBoat(OAK, ENTITY, AT, (102.5, 100.5), DIMENSION, bow=-90.0))
 
     def test_rafts_chests_and_other_namespaces(self):
         for item, entity in (("minecraft:bamboo_raft", "minecraft:bamboo_raft"), ("minecraft:bamboo_raft", ENTITY),
@@ -345,13 +345,25 @@ class LeaveTests(BoatCase):
         report = self.ended("stopped", "on_boat", in_boat=False)
         self.assertEqual((report["in_water"], report["bank"]), (False, None))
 
+    def test_a_boat_with_its_back_to_the_bank_is_swung_before_leaving(self):
+        self.docked(boats=[boat_at(DOCKED, yaw=-90.0)])  # berge derrière : le cap du bateau borne le regard
+        self.leave()
+        self.ended("landed", "landed", in_boat=False)
+        self.assertEqual(len(self.pressed("left") + self.pressed("right")), 1)
+
+    def test_a_boat_that_does_not_swing_keeps_its_player_seated(self):
+        self.docked(boats=[StiffBoat(DOCKED, LEVEL + FLOAT, 100.5, yaw=-90.0)])
+        self.leave()
+        self.ended("stopped", "look_unaligned", in_boat=True)
+        self.assertEqual(len(self.pressed("left") + self.pressed("right")), 1)
+        self.assertFalse(self.pressed("sneak"))
+
     def test_refusals_never_press_sneak(self):
         cases = (("bank_too_far", {"x": 102.5}), ("sneak_toggled", {"crouch": "toggleCrouch:true\n"}),
                  ("sneak_mode_unknown", {"crouch": ""}), ("not_aboard", {"session": None}),
                  ("not_aboard", {"session": self.record(DOCKED)}),
                  ("seat_unproven", {"aboard": False}),
-                 ("out_of_zone", {"zone_ok": lambda position: position[0] > 101}),
-                 ("look_unaligned", {"boats": [boat_at(DOCKED, yaw=-90.0)]}))  # berge derrière : regard borné
+                 ("out_of_zone", {"zone_ok": lambda position: position[0] > 101}))
         for code, options in cases:
             with self.subTest(code):
                 self.docked(**options)
@@ -909,7 +921,7 @@ class EngineTests(BoatCase):
                     result = self.propose(name, **args)
                     self.assertEqual((result["status"], result["boat"]["status"]), ("confirmed", status), result)
                     self.assertEqual((self.world.uses, self.world.opened), (1, 0))
-                    self.assertEqual(self.aims, [0])  # nommé une seule fois, avant l'appui, jamais après
+                    self.assertEqual(set(self.aims), {0})  # nommé avant l'appui, jamais après
 
     def test_a_proven_placement_stays_proven_and_another_issue_is_read_again(self):
         self.start()

@@ -64,6 +64,28 @@ class PlanTests(MapCase):
         self.assertEqual(self.code((4, 65, 1)), "unseen_water")
         self.assertEqual(self.code((4, 54, 1)), "unseen_water")
 
+    def deduce(self, *cells):
+        for cell in cells:
+            self.fluids.cells.pop(cell, None)
+            self.assertTrue(self.fluids._deduce(cell, 2.0))
+
+    def test_the_water_under_a_seen_surface_may_be_only_deduced(self):
+        cells = [(4, y, 1) for y in range(59, 64)]
+        self.deduce(*cells)
+        self.assertEqual(plan_dive(self.terrain, self.fluids, (4, 59, 1), LEVEL, 8).to, (4, 59, 1))
+        self.assertEqual(ascent_refusal(self.terrain, self.fluids, {(4, 1)}, 59, LEVEL), "ascent_unknown")  # autres
+        self.terrain.placed((4, 61, 1), STONE, 2.0)
+        self.assertEqual(self.code((4, 59, 1)), "ascent_covered")
+
+    def test_the_surface_itself_must_be_seen(self):
+        self.deduce((4, LEVEL, 1))
+        self.assertEqual(self.code((4, 59, 1)), "ascent_unknown")
+
+    def test_a_deep_bottom_that_pulls_is_refused(self):
+        self.deduce(*[(4, y, 1) for y in range(57, 64)])
+        self.terrain.placed((4, 56, 1), MAGMA, 2.0)
+        self.assertEqual(self.code((4, 60, 1)), "hazard_on_path")
+
     def test_an_unknown_covered_or_dangerous_way_up_is_refused(self):
         cases = (("ascent_unknown", lambda: self.fluids.cells.pop((4, 61, 1))),
                  ("ascent_unknown", lambda: self.fluids.cells.pop((4, 65, 1))),

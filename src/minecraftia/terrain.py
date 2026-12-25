@@ -121,10 +121,12 @@ class Cell:
 
 
 def _key(cell):
-    if (not isinstance(cell, (tuple, list)) or len(cell) != 3 or not all(type(c) is int for c in cell)
-            or any(abs(c) > MAX_COORD for c in cell)):
-        raise Uncertain("Coordonnées de case invalides.")
-    return tuple(cell)
+    if isinstance(cell, (tuple, list)) and len(cell) == 3:
+        x, y, z = cell  # sans générateur : appelée des centaines de milliers de fois par choix de trajet
+        if (type(x) is int and type(y) is int and type(z) is int and -MAX_COORD <= x <= MAX_COORD
+                and -MAX_COORD <= y <= MAX_COORD and -MAX_COORD <= z <= MAX_COORD):
+            return tuple(cell)
+    raise Uncertain("Coordonnées de case invalides.")
 
 
 def direction(yaw, pitch):
@@ -175,6 +177,16 @@ def traversed(origin, ray, end):
             break
         cell[axis] += step[axis]
         t_next[axis] += t_delta[axis]
+    return out
+
+
+def _empties(eye, ray, end, bob):
+    """Cases traversées sur au moins ``MIN_SEGMENT``. ``bob`` : écart possible entre la hauteur lue et celle du rayon
+    (nageur qui oscille) ; seules restent alors les cases traversées aussi de plus haut et de plus bas d'autant."""
+    out = [cell for cell, length in traversed(eye, ray, end) if length >= MIN_SEGMENT]
+    for shift in (bob, -bob) if bob else ():
+        kept = {cell for cell, length in traversed((eye[0], eye[1] + shift, eye[2]), ray, end) if length >= MIN_SEGMENT}
+        out = [cell for cell in out if cell in kept]
     return out
 
 
@@ -240,10 +252,10 @@ class TerrainMap:
         self.cells[key] = Cell(SOLID, block, at, "probe")
         self._changed.add(key)
 
-    def probe(self, eye, yaw, pitch, hit, block_id, at):
+    def probe(self, eye, yaw, pitch, hit, block_id, at, *, bob=0.0):
         """Une sonde : l'œil ``eye`` (position F3 + hauteur des yeux), le regard, le bloc visé ``hit`` et son
         identifiant. Le bloc visé doit être sur le rayon et dans la portée de F3 ; les cases traversées avant lui
-        (sur au moins ``MIN_SEGMENT``) sont vides. Rend ``{case: issue}``."""
+        (sur au moins ``MIN_SEGMENT``) sont vides. ``bob`` : voir ``_empties``. Rend ``{case: issue}``."""
         hit = _key(hit)
         if not isinstance(block_id, str) or not block_id:
             raise Uncertain("Sonde sans identifiant de bloc visé.")
@@ -252,16 +264,16 @@ class TerrainMap:
         if entry is None or entry > PROBE_RANGE + 1e-9:
             raise Uncertain("Le bloc visé n'est pas sur le rayon du regard dans la portée de F3.")
         outcomes = {}
-        for cell, length in traversed(eye, ray, entry):
-            if cell != hit and length >= MIN_SEGMENT:
+        for cell in _empties(eye, ray, entry, bob):
+            if cell != hit:
                 outcomes[cell] = self.observe(cell, EMPTY, None, at, "probe")
         outcomes[hit] = self.observe(hit, SOLID, block_id, at, "probe")
         return outcomes
 
-    def clear_ray(self, eye, yaw, pitch, at):
+    def clear_ray(self, eye, yaw, pitch, at, *, bob=0.0):
         """Regard **prouvé sans bloc visé** : les cases traversées jusqu'à la portée de F3 sont vides."""
         return {cell: self.observe(cell, EMPTY, None, at, "probe")
-                for cell, length in traversed(eye, direction(yaw, pitch), PROBE_RANGE) if length >= MIN_SEGMENT}
+                for cell in _empties(eye, direction(yaw, pitch), PROBE_RANGE, bob)}
 
     def near_ray(self, eye, yaw, pitch, hit, at):
         """Bloc visé **lointain** que ``probe`` refuse parce que l'arrondi des angles fait passer le rayon à côté (sol

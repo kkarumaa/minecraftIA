@@ -16,7 +16,7 @@ import math
 from .approach import APPROACH_REACH, SEGMENT_MAX, SEGMENT_MIN
 from .footing import landing_refusal, slide_refusal
 from .interactions import near
-from .screen_walk import swept_columns
+from .screen_walk import SNEAKING, STANDING, choose_mode, longest, swept_columns
 from .state import Uncertain
 from .terrain import EMPTY, MAX_DROP, SOLID, STANDING_EYE, floor_level, same_floor, traversed
 
@@ -146,7 +146,7 @@ class Ground:
                 yield up, STEP_COST
             for drop in range(1, MAX_DROP + 1):
                 down = (nx, level - drop, nz)
-                if self.allowed(down) and drop_clear(terrain, node, down) is None:
+                if self.allowed(down) and self.state(down) == "walkable" and drop_clear(terrain, node, down) is None:
                     if landing_refusal(terrain, node, down) is None:  # une glace connue exige sa distance d'arrêt
                         yield down, STEP_COST + DROP_COST * (drop - 1)
                     break  # la première hauteur praticable porte le joueur : il ne tombe pas plus bas
@@ -179,9 +179,19 @@ class Ground:
             if not SEGMENT_MIN <= length <= max_length:
                 continue
             if (all(self.passable((cx, feet, cz)) for cx, cz in swept_columns(position, end))
-                    and slide_refusal(self.terrain, position, end) is None):
+                    and slide_refusal(self.terrain, position, end) is None and self._in_time(position, end, length)):
                 return "walk_segment", [node[0], node[2]]
         raise Uncertain("no_clear_segment: aucun tronçon dégagé vers le premier point de l'itinéraire.")
+
+    def _in_time(self, position, end, length):
+        """Le marcheur accepte-t-il cette longueur ? Accroupi (sol inconnu sous le tronçon ou juste après), il est trois
+        fois plus lent : un tronçon admis debout dépasserait sa borne de durée et serait toujours refusé."""
+        if length <= longest(SNEAKING):
+            return True
+        try:
+            return choose_mode(self.terrain, position, end) == STANDING and length <= longest(STANDING)
+        except Uncertain:  # sol inconnu : la marche se fera accroupie
+            return False
 
 
 def standing_origin(position, steps=True):

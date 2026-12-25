@@ -2039,7 +2039,7 @@ Après la procédure : reporter les valeurs mesurées dans le code (tâche disti
 | I | Bassin couvert de glace : deux trous distants de 3 blocs, puis un seul trou |
 | V | Sol de pierre plat avec une lave de source dans une fosse, au niveau du sol, sans rien d’inflammable à 8 blocs, et une eau peu profonde à côté |
 
-**Protection.** Lave et feu : la première série d’une section se joue avec un joueur protégé (survie avec `/effect give @s minecraft:fire_resistance 600 0 true`, santé et faim pleines) ou en créatif. En créatif, les barres de santé et d’air ne sont pas affichées (supposé, à constater) : les capacités qui les exigent devraient alors refuser. Une série sans protection demande un accord distinct du joueur, et seulement après une série protégée sans écart. N’utiliser `water_breathing` pour aucune mesure : un air qui reste plein après 2 s d’immersion est jugé inconnu et arrête la demande.
+**Protection.** Lave et feu : la première série d’une section se joue avec un joueur protégé (survie avec `/effect give @s minecraft:fire_resistance 600 0 true`, santé et faim pleines) ou en créatif. En créatif, les barres de santé et d’air ne sont pas affichées (supposé, à constater) : les capacités qui les exigent devraient alors refuser. Une série sans protection ne se joue qu’après une série protégée sans écart ; accord donné par le joueur le 2026-12-24, pour les mondes de qualification seulement. N’utiliser `water_breathing` pour aucune mesure : un air qui reste plein après 2 s d’immersion est jugé inconnu et arrête la demande.
 
 **Demande.** Comme en 10.104 : chaque capacité interne est demandée par `Engine.propose(nom, args, observation, internal=True)` depuis un script d’opérateur local non versionné, toute la série dans **un seul processus** (cartes, contact retenu et bateau de la session ne vivent qu’en mémoire). Les cases sont d’abord visées par `scan_area {targets: [...], water: true}`, eau, lave, glace, fonds et air compris. Les buts `move_to` passent par `mc.py json --screen` (`delegate`).
 
@@ -2133,7 +2133,7 @@ Joueur protégé, survie : en créatif la quantité ne baisse pas.
 
 ### 10.127 Feu puis eau
 
-Joueur protégé d’abord ; sans protection seulement avec un accord distinct, pour un seul bloc de feu au bord de l’eau, jamais dans la lave.
+Joueur protégé d’abord ; sans protection ensuite (accord du 2026-12-24, monde de qualification seulement), pour un seul bloc de feu au bord de l’eau, jamais dans la lave.
 
 - **Préparation :** site V : un bloc de feu sur pierre, une lave peu profonde d’un bloc avec un sol sûr à côté, eau connue à quelques blocs, tout balayé.
 - **Demande :** à la main, protégé : toucher le feu puis la lave et observer l’effet. Puis, le joueur placé dans le feu ou la lave à la main, `escape_fire {}` ; témoins sans eau (`no_known_water`), sans contact (`not_burning`).

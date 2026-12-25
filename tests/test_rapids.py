@@ -31,10 +31,10 @@ class ArrivalTests(unittest.TestCase):
         return choose_arrival(self.terrain, self.fluids, self.position, self.columns, 64, drift, avoid)
 
     def test_a_current_that_forbids_the_straight_line_is_crossed_downstream(self):
-        drift = (0.0, 1.8)
+        drift = (0.0, 2.2)
         self.assertIsNone(compensate((102.5, 95.5), center(self.goal), drift))
         self.assertGreater(self.choose(drift)[1], self.goal[1])
-        self.assertLess(self.choose((0.0, -1.8))[1], self.goal[1])
+        self.assertLess(self.choose((0.0, -2.2))[1], self.goal[1])
 
     def test_no_arrival_is_invented_against_a_stronger_current(self):
         self.assertIsNone(self.choose((0.0, 6.0)))

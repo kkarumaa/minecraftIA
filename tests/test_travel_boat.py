@@ -141,8 +141,10 @@ class ChoiceTests(unittest.TestCase):
         env = FerryEnv(LAKE, position=WEST)
         boat = plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL)
         berth = plan(env, EAST, WEST, boat=BoatPlan((86, LEVEL, 100)), modes=ALL)
-        self.assertAlmostEqual(boat.seconds - berth.seconds, 6.0, delta=1.5)  # déjà posé
-        self.assertGreater(boat.seconds, 22.0 + 20 * 0.4375)
+        self.assertAlmostEqual(boat.seconds - berth.seconds, Pace().launch, delta=0.5)  # déjà posé
+        pace = Pace()
+        fixed = pace.launch + pace.board + pace.unboard + pace.recover + 2 * pace.survey
+        self.assertGreater(boat.seconds, fixed + 20 * pace.sail)
 
     def test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering(self):
         """C5 examine neuf points de la coque à l'embarquement, puis à la reprise ; le seuil nage/bateau en dépend."""
@@ -151,7 +153,7 @@ class ChoiceTests(unittest.TestCase):
             Pace(), Pace(survey=0.0)))
         self.assertEqual(Pace().survey, len(GRID) * SURVEY_LOOK_SECONDS)
         self.assertAlmostEqual(counted.seconds - before.seconds, 2 * 9 * SURVEY_LOOK_SECONDS)
-        narrow = FerryEnv(river(88, 115), position=(85.5, 65.0, 100.5))
+        narrow = FerryEnv(river(88, 102), position=(85.5, 65.0, 100.5))
         for pace, moyen in ((Pace(survey=0.0), "boat"), (Pace(), "swim")):
             with self.subTest(moyen):
                 found = plan(narrow, (118, 65, 100), (85.5, 65.0, 100.5), boat=BoatPlan(), modes=ALL, pace=pace)
@@ -161,7 +163,7 @@ class ChoiceTests(unittest.TestCase):
         """C9 : une lecture réduite à la pose, à l'embarquement (et une lecture complète de plus) et au coffre."""
         env = FerryEnv(LAKE, position=WEST)
         counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
-            Pace(), Pace(launch=6.0, board=3.0)))
+            Pace(), Pace(launch=1.4, board=1.4)))
         self.assertEqual(counted.modes, before.modes)
         self.assertAlmostEqual(counted.seconds - before.seconds, 3 * NAMED_BLOCK_SECONDS)
         self.assertAlmostEqual(Pace().chest - 8.0, NAMED_BLOCK_SECONDS)
@@ -303,6 +305,28 @@ class FerryTests(FerryCase):
         env.script = {"sail_segment": [told("stopped", "heading_lost", True) for _ in range(9)]}
         self.ends(move(env), "blocked", "drift", in_boat=True)
         self.assertEqual(env.names().count("sail_segment"), 3)
+
+    def test_a_leg_cut_after_a_real_advance_is_not_a_failure(self):
+        def cut(env):
+            env.position = (env.position[0] + 3.0, SEAT, env.position[2])
+            env.boat = replace(env.boat, near=flat(env.position))
+            return told("stopped", "off_lane", True)
+        env = FerryEnv(LAKE, position=WEST)
+        env.script = {"sail_segment": [cut] * 4}
+        self.ends(move(env), "succeeded", "arrived", modes=["walk", "boat"])
+
+    def test_a_boat_that_drifted_from_the_bank_docks_there_again(self):
+        def slide(env):
+            env.position = (env.position[0] - 2.0, SEAT, env.position[2])
+            env.boat = replace(env.boat, near=flat(env.position))
+            return told("refused", "bank_too_far", True, outcome="refused", code="precondition")
+        env = FerryEnv(LAKE, position=WEST)
+        env.script = {"leave_boat": [slide]}
+        self.ends(move(env), "succeeded", "arrived", modes=["walk", "boat"])
+        names = env.names()
+        first = names.index("leave_boat")
+        self.assertEqual(names[first:first + 3], ["leave_boat", "sail_segment", "leave_boat"])
+        self.assertEqual(env.carried, OAK)
 
 
 if __name__ == "__main__":

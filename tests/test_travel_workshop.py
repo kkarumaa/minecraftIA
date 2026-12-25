@@ -172,17 +172,16 @@ class CraftTripTests(TripCase):
         self.assertEqual(env.names()[:2], ["walk_segment", "target"])
 
     def test_the_way_to_the_table_and_the_craft_are_counted(self):
-        """Durées estimées, établi à quelques pas. Nage : marche 0,2, entrée 9, 59 cases 45,8, sortie 6 = 61,0 s.
-        Bateau : marche 0,7, établi 4, recette 3, retour à la rive 0,8, pose et embarquement 11,85, 56 cases 24,5,
-        descente et reprise 15,25 = 60,0 s (59,4 avant C9, qui compte 0,6 s pour nommer le bloc visé)."""
+        """Durées estimées avec les mesures de décembre 2026, établi à quelques pas : 40,3 s avec le bateau à fabriquer
+        (dont 8,5 s d'établi, de recette et de marche), 41,3 s à la nage."""
         table = (82, 65, 104)
         env = WorkshopEnv(table=table)
         run = goal(env)
         run.trip.request = THERE, run._options()
         builder, reading = run.trip.builder, env.observe().reading
         built, swum = builder._seconds(env, reading, table, 1), run.trip._plan(HERE).seconds
-        self.assertAlmostEqual(built, 60.0, delta=0.5)
-        self.assertAlmostEqual(swum, 61.0, delta=0.5)
+        self.assertAlmostEqual(built, 40.3, delta=0.5)
+        self.assertAlmostEqual(swum, 41.3, delta=0.5)
         beside = WorkshopEnv()
         self.assertLess(builder._seconds(beside, beside.observe().reading, TABLE, 1), built)  # sans détour
         self.assertGreater(builder._seconds(env, reading, table, 2), swum)  # une recette de plus : la nage l'emporte

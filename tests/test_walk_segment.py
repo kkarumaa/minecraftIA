@@ -19,6 +19,7 @@ from runtime.screen_control import INTERNAL_QUALIFIED, WALK_PITCH, LookResult
 
 from minecraftia.engine import RULES, Engine
 from minecraftia.navigation import Action
+from minecraftia.screen_target import aim_angles
 from minecraftia.screen_walk import SNEAKING, STANDING, SegmentResult
 from minecraftia.simulation import Simulation
 from minecraftia.state import Config, Uncertain
@@ -227,7 +228,7 @@ class FakeTracker:
 class SweepTests(ScreenWalkTests):
     def test_a_blocked_stop_sweeps_both_sides_and_feeds_the_map(self):
         self.control._tracker = tracker = FakeTracker()
-        FakeWalker.result = self.result(status="stopped", reason="path_blocked")
+        FakeWalker.result = self.result(status="stopped", reason="path_blocked", mode=STANDING)
         self.control.execute(Action("walk_segment", target=(100.5, 65.0, 103.5)), self.engine.observe())
         self.assertEqual(len(self.looks), 1 + len(screen_control.SWEEP_OFFSETS))
         yaws = [yaw for yaw, _ in self.looks[1:]]
@@ -236,6 +237,31 @@ class SweepTests(ScreenWalkTests):
         self.assertEqual(tracker.reads, len(screen_control.SWEEP_OFFSETS))
         self.assertEqual(self.control.last_sweep["looks"], len(screen_control.SWEEP_OFFSETS))
         self.assertGreater(self.control.last_sweep["cells"], 0)
+
+    def stopped_at_an_edge(self):
+        """Arrêt accroupi au bord de la case (100, 103) : le jeu retient le joueur, la suite est inconnue."""
+        self.control._tracker = FakeTracker()
+        self.control.terrain.observe((100, 64, 103), SOLID, "minecraft:stone", 1.0, "probe")
+        for y in (65, 66):
+            self.control.terrain.observe((100, y, 103), EMPTY, None, 1.0, "probe")
+        FakeWalker.result = self.result(status="stopped", reason="path_blocked")
+        self.control.execute(Action("walk_segment", target=(100.5, 65.0, 105.5)), self.engine.observe())
+
+    def test_a_sneaking_stop_looks_at_the_unseen_floor_ahead_first(self):
+        self.stopped_at_an_edge()
+        self.assertEqual(self.looks[1], aim_angles((100.5, 65.0, 103.2), (100, 64, 104)))
+        self.assertEqual(len(self.looks), 2 + len(screen_control.SWEEP_OFFSETS))  # rien d'appris : balayage
+
+    def test_a_floor_seen_missing_ahead_needs_no_sweep(self):
+        def look(to):
+            self.looks.append(to)
+            if len(self.looks) == 2:
+                self.control.fluids.observe((100, 64, 104), "minecraft:water", 2.0)
+            return LookResult("aligned", "", 1, to)
+        self.control.look_by = look
+        self.stopped_at_an_edge()
+        self.assertEqual(len(self.looks), 2)
+        self.assertIsNone(self.control.last_sweep)
 
     def test_an_arrival_does_not_sweep(self):
         self.control._tracker = FakeTracker()
@@ -248,7 +274,7 @@ class SweepTests(ScreenWalkTests):
         self.control._tracker = tracker = FakeTracker()
         looks = iter([LookResult("aligned", "", 1, (0.0, 35.0)), LookResult("unverified", "f3", 1)])
         self.control.look_by = lambda to: next(looks)
-        FakeWalker.result = self.result(status="stopped", reason="path_blocked")
+        FakeWalker.result = self.result(status="stopped", reason="path_blocked", mode=STANDING)
         self.control.execute(Action("walk_segment", target=(100.5, 65.0, 103.5)), self.engine.observe())
         self.assertEqual((tracker.reads, self.control.last_sweep["reason"]), (0, "look_unverified"))
 

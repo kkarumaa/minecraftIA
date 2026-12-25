@@ -19,7 +19,7 @@ import math
 from collections import deque
 from dataclasses import dataclass
 
-from .screen_walk import angle_gap, heading, swept_columns
+from .screen_walk import angle_gap, body_columns, heading, swept_columns
 from .state import Uncertain
 from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE
 from .water_map import (
@@ -28,6 +28,7 @@ from .water_map import (
     SIDES,
     USABLE,
     WATER,
+    column_state,
     find_banks,
     in_lava_margin,
     is_ground,
@@ -59,7 +60,7 @@ class SwimRefused(Uncertain):
 class SwimLimits:
     """Bornes de la nage, toutes **à qualifier** en jeu : aucune n'a été mesurée."""
 
-    speed: float = 1.9  # blocs/s dans une eau immobile
+    speed: float = 2.3  # blocs/s dans une eau immobile : 2,34 mesurés (1.20.6, solo)
     max_distance: float = 12.0  # longueur d'un tronçon droit
     corridor: float = 0.6  # écart latéral à la ligne
     end_tolerance: float = 0.9  # écart horizontal à l'arrivée, après l'arrêt des touches de déplacement
@@ -334,6 +335,8 @@ def locate(terrain, fluids, position, still, entries=()):
             if shore.feet == (x, feet, z):
                 return False, shore
     level = surface_level(terrain, fluids, position)
+    if posed and ledge(terrain, fluids, position) is not None and (level is None or feet == level + 1):
+        return False, None  # au-dessus d'une eau vue, mais porté par le bloc voisin : la nage n'est jamais immobile
     body = {fluids.state((x, math.floor(height), z)) for height in (y, y + STANDING_EYE)}
     if WATER in body or level is not None and y <= level + SURFACE + 0.6:
         return True, None
@@ -342,6 +345,23 @@ def locate(terrain, fluids, position, still, entries=()):
             and is_ground(ground.block) and fluids.state((x, feet, z)) == DRY):
         return False, None
     return None, None
+
+
+def ledge(terrain, fluids, position):
+    """Colonne ``(x, z)`` du bloc qui porte un joueur retenu au bord (accroupi, le centre du corps passe au-dessus du
+    vide ou de l'eau), ou ``None`` : son propre sol le porte, est inconnu, ou aucun bloc plein connu n'est sous lui."""
+    x, z = column_of(position)
+    feet = round(position[1])
+    if abs(position[1] - feet) > 0.002 or column_state(terrain, fluids, (x, feet, z)) not in ("hole", WATER):
+        return None
+
+    def solid(column):
+        ground = terrain.get((column[0], feet - 1, column[1]))
+        return (ground is not None and ground.state == SOLID and not ground.contradictions
+                and (ground.block is None or is_ground(ground.block))  # sans identifiant : prouvé en marchant dessus
+                and column_state(terrain, fluids, (column[0], feet, column[1])) == "walkable")
+    return min((column for column in body_columns(position) if solid(column)),
+               key=lambda column: math.dist(center(column), flat(position)), default=None)
 
 
 def off_water(fluids, level, position):

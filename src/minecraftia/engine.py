@@ -18,7 +18,7 @@ MAX_AGE = 1.5
 # **sans aucune exécution depuis**, sert directement de lecture de départ d'un pas **interne** de sous-mission (au lieu
 # d'une relecture identique) ; une proposition du protocole est toujours relue. ``MAX_AGE`` borne toujours l'envoi.
 REUSE_AGE = 0.35
-HANDS_RETRIES = 4  # relectures de la main après un cassage (objet ramassé pendant l'appui)
+HANDS_RETRIES = 4  # relectures de la main après une action (objet ramassé pendant l'appui, fond sombre dans l'eau)
 HANDS_RETRY_DELAY = 0.25
 # Essai 10.102 (2026-12-18) : une bulle (recette débloquée au premier ramassage, succès) recouvre quelques secondes la
 # ligne du bloc visé ; la lecture de confirmation de la cible est relue sans entrée, jusqu'à ~10 s (une bulle : 5 s).
@@ -1767,7 +1767,7 @@ class Engine:
         return {"observation": self.observe().public(), "suspended": self.pending is not None}
 
     def confirm(self, before, action, *, recoil=False):
-        after = self._observe_after(action)
+        after = self._observe_after(action, before)
         if after.tick <= before.tick or after.captured_at < before.captured_at:
             raise Uncertain("Aucune observation distincte après l’action.")
         verify_observed(self.config, before, after, action, recoil=recoil,
@@ -1786,22 +1786,25 @@ class Engine:
             proof(action, before, after)  # ``Uncertain`` si le lot n'est pas prouvé par sa lecture complète
         return after.public()
 
-    def _observe_after(self, action):
-        """Lecture de confirmation. Après ``break_block`` seulement (essai en jeu 10.98) : l'objet ramassé pendant
-        l'appui change la main, dont la case peut être illisible un instant. Une lecture refusée **pour ce seul
-        champ** (``empty_hands`` illisible ou masqué) est relue, au plus ``HANDS_RETRIES`` fois espacées de
+    def _observe_after(self, action, before=None):
+        """Lecture de confirmation. L'objet ramassé pendant l'appui change la main, dont la case peut être illisible un
+        instant (essai en jeu 10.98) ; après un pas dans l'eau (``SWIM_ACTIONS``), un fond sombre passe derrière la
+        barre (2026-12-24). Dans ces deux cas, une lecture refusée **pour ce seul champ**
+        (``empty_hands`` illisible ou masqué) est relue, au plus ``HANDS_RETRIES`` fois espacées de
         ``HANDS_RETRY_DELAY`` s, sans aucune entrée. Après toute action (essai 10.102), un refus portant **seulement**
         sur les champs du bloc visé (``TARGET_FIELDS`` illisibles ou masqués : une bulle recouvre la ligne) est relu de
         même, au plus ``TARGET_RETRIES`` fois espacées de ``TARGET_RETRY_DELAY`` s. Tout autre refus, ou le même
-        après la dernière relecture, est rendu inchangé (``effect_unverified``)."""
-        allowed = TARGET_FIELDS | ({"empty_hands"} if action.label == "break_block" else set())
+        après la dernière relecture, est rendu inchangé (``effect_unverified``). Dans l'eau, le corps monte et
+        descend : un bloc visé incohérent avec la position est relu aussi."""
+        allowed = TARGET_FIELDS | ({"empty_hands"} if action.label in SWIM_ACTIONS | {"break_block"} else set())
         # Lecture complète déjà prise par le backend **après sa dernière entrée** (visée relue, cassage prouvé) : elle
         # est la lecture distincte de confirmation, sans nouvelle capture (récolte en 20 s, 2026-12-18).
         proof = getattr(self.backend, "proof_after", None)
         if callable(proof):
             try:
                 state = proof()
-                if state is not None:
+                # Action sans entrée (objet déjà en main) : cette lecture peut être ``before`` lui-même, donc relire.
+                if state is not None and (before is None or state.tick > before.tick):
                     return self._accept(state)
             except Stopped:
                 raise
@@ -1813,7 +1816,8 @@ class Engine:
                 return self.observe()
             except Uncertain as error:
                 names = set(getattr(error, "names", None) or ())
-                retry = names and names <= allowed and getattr(error, "code", None) in ("unreadable", "masked")
+                codes = ("unreadable", "masked", *(("inconsistent",) if action.label in SWIM_ACTIONS else ()))
+                retry = names and names <= allowed and getattr(error, "code", None) in codes
                 limit = TARGET_RETRIES if names & TARGET_FIELDS else HANDS_RETRIES
                 if not retry or attempt >= limit:
                     raise

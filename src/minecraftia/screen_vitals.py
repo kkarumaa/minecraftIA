@@ -57,7 +57,10 @@ UPPER_ROW = 10  # armure et air : 10 px d'interface au-dessus
 OFFSETS = (-2, -1, 0, 1)  # décalages verticaux candidats d'une icône (px d'interface), à qualifier
 SECOND_ROW_OFFSETS = (-3, -2, -1, 0, 1, 2)  # recherche d'une 2e rangée de cœurs autour de haut - 10
 COLOR_TOLERANCE = 4  # écart maximal par canal entre un texel lu et le gabarit, à qualifier
-INK_MARGIN = 8  # px d'interface autour d'une zone où l'encre de F3 interdit de conclure à une absence
+INK_MARGIN = 8  # px d'interface de part et d'autre d'une icône où l'encre de F3 interdit de conclure à son absence
+# Le fond d'une ligne de F3 dépasse son encre d'un px vers le bas et de trois au plus vers le haut (minuscules) : une
+# ligne plus éloignée ne cache rien. Mesuré en 1.20.6 : la dernière ligne d'aide passe 2 px au-dessus des bulles.
+INK_ABOVE, INK_BELOW = 1, 3
 CONFIDENCE = 0.9
 DERIVED_CONFIDENCE = 0.85
 MAX_TEXTURE_BYTES = 1 << 16
@@ -373,12 +376,12 @@ def _ordered(values):
 
 
 def _inked(pixels, x0, x1, y0, y1, scale, ink):
-    """Vrai si une couleur d'``ink`` apparaît à moins de ``INK_MARGIN`` px d'interface de la zone (px d'interface)."""
+    """Vrai si une couleur d'``ink`` peut recouvrir la zone (px d'interface) : ``INK_MARGIN`` px de part et d'autre,
+    ``INK_ABOVE`` au-dessus, ``INK_BELOW`` au-dessous."""
     if not ink:
         return False
-    margin = INK_MARGIN
-    ys = slice(max((y0 - margin) * scale, 0), max((y1 + margin) * scale, 0))
-    xs = slice(max((x0 - margin) * scale, 0), max((x1 + margin) * scale, 0))
+    ys = slice(max((y0 - INK_ABOVE) * scale, 0), max((y1 + INK_BELOW) * scale, 0))
+    xs = slice(max((x0 - INK_MARGIN) * scale, 0), max((x1 + INK_MARGIN) * scale, 0))
     window = pixels[ys, xs]
     if window.size == 0:
         return False
@@ -519,7 +522,8 @@ def _read_air(bar, icons, base_ok, inked, hurt):
     count = next((i for i, icon in enumerate(icons) if icon is None), len(icons))
     if any(icon is not None for icon in icons[count:]):
         return bar.fail("bulles non contiguës depuis la droite")
-    if count < len(icons) and (not base_ok or inked):
+    # Les bulles se suivent depuis la droite : la première place vide suffit à conclure, si F3 ne la recouvre pas.
+    if count < len(icons) and (not base_ok or inked(count)):
         return bar.fail("air non concluant (HUD non prouvé ou zone recouverte par F3)", Quality.MASKED)
     if count == 0:
         if hurt:
@@ -571,15 +575,14 @@ def read_vitals(frame, scale, *, captured_at, sprites, ink=(), tolerance=COLOR_T
         food.fail("sprites de la faim indisponibles", Quality.MASKED)
     base_ok = health.field.ok and food.field.ok
     if len(sprites.armor):
-        inked = _inked(pixels, left, left + PITCH * ICONS_PER_ROW + 1, upper + min(OFFSETS),
-                       upper + ICON + max(OFFSETS), scale, ink)
+        # Le jeu dessine les dix plastrons dès le premier point : une seule place vide non recouverte suffit.
+        inked = all(_inked(pixels, x, x + ICON, upper, upper + ICON, scale, ink) for x in lefts)
         _read_armor(armor, _row(pixels, scale, lefts, upper, (sprites.armor,), OFFSETS, tolerance), base_ok, inked)
     else:
         armor.fail("sprites de l'armure indisponibles", Quality.MASKED)
     if len(sprites.air):
-        inked = _inked(pixels, right - PITCH * ICONS_PER_ROW - 1, right, upper + min(OFFSETS),
-                       upper + ICON + max(OFFSETS), scale, ink)
-        _read_air(air, _row(pixels, scale, rights, upper, (sprites.air,), OFFSETS, tolerance), base_ok, inked,
+        _read_air(air, _row(pixels, scale, rights, upper, (sprites.air,), OFFSETS, tolerance), base_ok,
+                  lambda i: _inked(pixels, rights[i], rights[i] + ICON, upper, upper + ICON, scale, ink),
                   "blinking" in health.states)
     else:
         air.fail("sprites de l'air indisponibles", Quality.MASKED)

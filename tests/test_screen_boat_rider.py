@@ -113,9 +113,10 @@ class RiderCase(sails.SailCase):
         creature.boat, creature.cooldown, creature.position = None, NEVER, [120.0, 65.0, 120.0]
 
     @staticmethod
-    def in_front(creature):
-        """Debout sur la berge, entre le joueur et le bateau."""
-        creature.boat, creature.cooldown, creature.position = None, NEVER, [100.95, 65.0, 100.5]
+    def in_front(creature, player=0.0):
+        """Debout entre le joueur, qui a pu avancer jusqu'au bord (``player`` : son x), et le bateau."""
+        creature.boat, creature.cooldown = None, NEVER
+        creature.position = [max(100.95, player + 0.3), 65.0, 100.5]
 
     def rider(self, request):
         self.current = ScreenRider(
@@ -180,7 +181,7 @@ class StrikeTests(RiderCase):
         creature = self.animal()
 
         def step_in(world):
-            self.in_front(creature)
+            self.in_front(creature, world.position[0])
             world.creatures.append(creature)
         self.when(lambda world: world.strikes, step_in)
         self.recover()

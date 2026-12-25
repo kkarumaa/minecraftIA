@@ -37,7 +37,7 @@ class SwimBody:
         """Accélération par pas selon le milieu ; nulle sans ``forward``."""
         if "forward" not in world.keys:
             return 0.0
-        return 0.0196 if world.in_water else 0.098 if world.on_ground else 0.0196
+        return 0.0234 if world.in_water else 0.098 if world.on_ground else 0.0196  # nage : 2,34 blocs/s mesurés
 
 
 class WaterWorld:

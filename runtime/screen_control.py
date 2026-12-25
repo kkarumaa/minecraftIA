@@ -234,7 +234,7 @@ from minecraftia.survival import (
     vitals_of,
 )
 from minecraftia.swim import DEFAULT_SWIM_LIMITS, head_out, surface_level
-from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap
+from minecraftia.terrain import SOLID, STANDING_EYE, TerrainMap, floor_level
 from minecraftia.travel import walker_view
 from minecraftia.water_config import DEFAULT_WATER
 from minecraftia.water_map import EMPTY_FLUID, LAVA, WATER, FluidMap, water_known
@@ -310,6 +310,7 @@ WALK_PITCH = 35.0
 # coûtent 7 s au lieu de 4,7 s par balayage.
 SWEEP_OFFSETS = (-30.0, -55.0, -80.0, 30.0, 55.0, 80.0)
 SWEEP_PITCH = 12.0
+LEDGE_REACH = (0.3, 0.6, 0.9, 1.2)  # blocs devant les pieds, le long du tronçon : colonne où le bord retient
 # Capacités qui ne changent pas les quantités de l'inventaire : la référence d'une série de ramassages survit.
 INVENTORY_NEUTRAL = frozenset({"walk", "look", "navigate", "target", "open", "close", "sleep", "walk_segment",
                                "step_segment", "select_hotbar", "hold_item", "break_block", "scan_area",
@@ -3667,7 +3668,8 @@ class ScreenControl:
         if result.status == "uncertain":
             raise Uncertain(f"Tronçon non prouvé ({result.reason}) : relire sans renvoyer.")
         if result.reason == "path_blocked" and action.kind != "edge":  # retenu au bord : aucun obstacle à chercher
-            self._sweep(heading((position[0], position[2]), end))
+            if not (result.mode == SNEAKING and self._look_ahead(position, end)):
+                self._sweep(heading((position[0], position[2]), end))
 
     def _ground_view(self, reading):
         """Carte que la marche suit : celle du terrain, avec la marge de LAV-01 dès qu'une lave est connue dans cette
@@ -3725,6 +3727,46 @@ class ScreenControl:
                       f"({result.released}), {result.readings} lectures.")
         if result.status == "uncertain":
             raise Uncertain(f"Marche d'un bloc non prouvée ({result.reason}) : relire sans renvoyer.")
+
+    def _look_ahead(self, start, end):
+        """Après un arrêt accroupi : le jeu retient peut-être le joueur au bord d'une eau ou d'un vide que la carte
+        ignore, et le même tronçon serait redemandé. Un regard vers le sol de la première colonne non portée devant les
+        pieds, lu en entier : bloc et fluide entrent dans les cartes. Vrai si ce sol manque (aucun obstacle à chercher).
+        Aucune touche de marche ; un regard ou une lecture manqués n'apprennent rien."""
+        try:
+            place = self._tracker.read()
+        except Uncertain:
+            return False
+        if not place.usable:
+            return False
+        x, y, z = place.position.value
+        feet, yaw = floor_level(y), math.radians(heading((start[0], start[2]), end))
+        ahead = next((cell for cell in ((math.floor(x - math.sin(yaw) * far), feet - 1,
+                                         math.floor(z + math.cos(yaw) * far)) for far in LEDGE_REACH)
+                      if self.terrain.classify((cell[0], feet, cell[2])) != "walkable"), None)
+        if ahead is None:
+            return False
+        try:
+            look = self.look_by(to=aim_angles((x, y, z), ahead))
+        except InputAborted:
+            raise
+        except (InputRefused, Uncertain):
+            return False
+        self._tracker.layout = None  # le regard a changé : lignes de F3 à repérer de nouveau
+        if look.status != "aligned":
+            return False
+        feed_fluids(self, getattr(getattr(self.observer, "last_read", None), "f3", None), time.time())
+        try:
+            reading = self._tracker.read()
+            if reading.usable:
+                self.terrain.record(reading, time.time(), eye_height=STANDING_EYE)
+        except Uncertain:
+            pass  # une sonde illisible ou incohérente n'apprend rien
+        missing = (self.fluids.state(ahead) in (WATER, LAVA)
+                   or self.terrain.classify((ahead[0], feet, ahead[2])) == "hole")
+        self._journal("verification", "walk_segment", "look_ahead",
+                      f"Arrêt accroupi : sol devant {'absent ou fluide' if missing else 'non prouvé absent'}.")
+        return missing
 
     def _sweep(self, yaw):
         """Après un arrêt contre un obstacle : regard tourné de part et d'autre du tronçon (``SWEEP_OFFSETS``), une

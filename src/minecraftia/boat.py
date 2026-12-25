@@ -64,6 +64,9 @@ class BoatLimits:
     aim_tolerance: float = 2.0  # degrés, regard vers la berge
     max_turns: int = 8
     max_turn: float = 60.0  # degrés par mouvement
+    swing_rate: float = 200.0  # degrés tournés au total par seconde de ``key.left`` ou ``key.right``
+    swing_margin: float = 30.0  # degrés de plus que l'écart, pour sortir de la butée du regard
+    swing_wait: float = 1.0  # s : fin de la rotation
 
     def __post_init__(self):
         if not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in vars(self).values()):
@@ -97,6 +100,8 @@ class BoatSight:
     interactive: bool = True
     held: Held | None = None
     slots: tuple = ()  # barre rapide (A6) : ``(objet, quantité)`` par case, ``None`` si elle n'est pas lue
+    entity_hidden: bool = False  # ligne d'entité masquée ou sortie de l'écran : ni lue, ni prouvée absente
+    entity_unnamed: bool = False  # id., mais une entité est visée : seul son identifiant manque
     aim: str | None = None  # C9 : ``target_unread``, ``interactive_target`` ou ``target_doubtful``
 
     @property
@@ -111,7 +116,7 @@ class SessionBoat:
     ``chest`` : dernière lecture de son coffre (``boat_chest.ChestSeen``, C4), ``None`` : contenu inconnu."""
 
     item: str
-    entity: str
+    entity: str | None  # ``None`` : ligne masquée à la pose
     at: tuple
     near: tuple
     dimension: str | None = None
@@ -120,6 +125,8 @@ class SessionBoat:
     slots: tuple = ()
     chest: object = None
     rider: object = None  # animal que la session y a fait monter (``boat_rider.RiderSeen``, C5)
+    bow: float | None = None  # cap du bateau (lacet) : celui du joueur à la pose, puis suivi en navigant
+    left_at: float | None = None  # instant de la dernière descente prouvée (reprise sans ligne d'entité)
 
     @property
     def kind(self):
@@ -191,12 +198,13 @@ def one_used(before, after):
 
 
 def place_effect(before, sight, at):
-    """Ce que prouve une lecture après l'appui. ``placed`` : bateau visé **et** quantité réduite de un. ``absent`` :
+    """Ce que prouve une lecture après l'appui. ``placed`` : quantité réduite de un **et** bateau visé, ou ligne
+    d'entité masquée (le jeu ne retire l'objet qu'en posant le bateau, sur l'eau visée avant l'appui). ``absent`` :
     aucune entité, quantité inchangée, regard encore sur l'eau de ``at``. Toute preuve seule est ``partial``."""
     if not sight.usable:
         return PARTIAL
     used = one_used(before, sight.held)
-    if used is True and sight.entity_known and sight.entity in boat_entities(before.item):
+    if used is True and (sight.entity_hidden or sight.entity_known and sight.entity in boat_entities(before.item)):
         return PLACED
     if used is False and sight.entity_known and sight.entity is None and sight.water == tuple(at):
         return ABSENT
@@ -265,6 +273,14 @@ def dock(shores, position, level, limits=DEFAULT_BOAT_LIMITS):
     return None
 
 
+def lands_on(shore, position, yaw, limits=DEFAULT_BOAT_LIMITS):
+    """Une descente avec ce lacet mène-t-elle sur ``shore`` ? Le jeu écarte le joueur du centre du bateau le long du
+    regard, jusqu'au bord d'un carré : un regard oblique garde la distance et glisse seulement de côté."""
+    x, z = -math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
+    longest = max(abs(x), abs(z))
+    return column_of(landing(position, (x / longest, z / longest), limits)) == shore.column
+
+
 class LeaveWatch:
     """Où est le joueur après ``key.sneak`` ? ``seat`` : position assise lue avant l'appui ; ``shores`` : berges
     connues ; ``wet(colonne)`` : eau de surface vue ; ``since`` : relâchement de la touche. ``seated`` n'est pas une
@@ -314,5 +330,5 @@ class LeaveWatch:
 
 __all__ = ["ABSENT", "BOAT", "DEFAULT_BOAT_LIMITS", "IN_WATER", "LANDED", "ON_BOAT", "PARTIAL", "PLACED", "RAFT",
            "SEATED", "BoatLimits", "BoatRefused", "BoatSight", "LeaveWatch", "SeatWatch", "SessionBoat",
-           "boat_entities", "boat_kind", "dock", "eye_of", "in_reach", "landing", "one_used", "place_effect",
-           "place_point", "place_refusal", "seat_height"]
+           "boat_entities", "boat_kind", "dock", "eye_of", "in_reach", "landing", "lands_on", "one_used",
+           "place_effect", "place_point", "place_refusal", "seat_height"]

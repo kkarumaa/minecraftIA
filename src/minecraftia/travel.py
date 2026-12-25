@@ -25,7 +25,6 @@ from .boat import dock
 from .boat_rider import GRID
 from .bubbles import known_pulls
 from .dive import body_columns
-from .explore import LOOK_SECONDS
 from .lava import lava_reach, margin_refusal
 from .rapids import DEFAULT_RAPIDS_LIMITS, plan_fall
 from .route import NEIGHBOURS, ROUTE_MAX_NODES, ROUTE_RADIUS, Ground, next_move, standing_origin
@@ -71,36 +70,42 @@ MODES = (WALK, SWIM)  # le bateau s'y ajoute seulement si la session en a un (``
 BOAT_REACH = 3.2  # blocs, à plat, entre le centre de la case du joueur et celui de la case de pose (à qualifier)
 SAIL_LEG = 16.0  # blocs d'un tronçon de navigation (``sail.SailLimits.max_distance``)
 # s par regard d'un examen de la place du passager (C5) : lecture complète (0,16 s mesurée) et rotation de quelques
-# degrés. Estimation basse, **à qualifier** : un regard de balayage, plus ample, est estimé à ``LOOK_SECONDS`` (0,8 s).
+# degrés. Estimation basse, **à qualifier** : un regard de balayage, plus ample, est estimé à
+# ``explore.LOOK_SECONDS`` (0,8 s).
 SURVEY_LOOK_SECONDS = 0.25
 # s par lecture qui nomme le bloc visé avant un clic du bateau (C9) : étalonnage sur une trame entière (comparable à une
 # lecture complète, 0,16 s mesurée) et bande réduite (0,011 s mesurée). Leur somme avant un clic est **à qualifier**.
 NAMED_BLOCK_SECONDS = 0.2
+# s par case visée (``scan_area`` de cases voisines, ``look_afloat``) : 0,18 s mesurée, 15 cases en 2,7 s (1.20.6).
+AIM_SECONDS = 0.2
+# Une colonne jamais vue, à la hauteur d'une eau vue à ``LAKE_REACH`` colonnes au plus, est sans doute encore de l'eau.
+# Sans ce surcoût, le trajet longeait la rive case par case, un regard et un pas à la fois, au lieu de nager (mesuré).
+LAKE_REACH, LAKE_DOUBT = 3, 1.0  # colonnes ; s par bloc
 NO_ROUTE = "no_route: aucun itinéraire connu, à pied ni à la nage."
 
 
 @dataclass(frozen=True)
 class Pace:
-    """Durées servant au choix, en secondes. Toutes **à qualifier** en jeu, sauf la marche (``screen_walk``, mesurée)
-    ; les autres sont supposées d'après les bornes de la nage."""
+    """Durées servant au choix, en secondes. Mesurées en jeu : la marche (``screen_walk``) et la nage en eau calme
+    (1.20.6, solo) ; les autres sont supposées, **à qualifier**."""
 
     walk: float = 1 / 4.31  # par bloc, sol connu
     crouch: float = 1 / 1.30  # par bloc, sol inconnu
     step: float = 1.5  # montée ou descente d'un bloc
     drop: float = 0.3  # par bloc de chute en plus
-    enter: float = 6.0  # entrée, remontée comprise
-    leave: float = 6.0  # sortie, joueur posé
-    swim: float = 1 / 1.9  # par bloc
-    leg: float = 3.0  # par tronçon de nage : tête sortie, dérive mesurée, arrêt
+    enter: float = 2.0  # entrée, remontée comprise (1,3 s mesurée depuis une berge au ras de l'eau)
+    leave: float = 5.0  # sortie, joueur posé (4,0 s mesurée)
+    swim: float = 1 / 2.34  # par bloc, mesurée
+    leg: float = 1.5  # par tronçon de nage : départ, dérive mesurée, arrêt
     doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
     unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
-    launch: float = 6.0 + NAMED_BLOCK_SECONDS  # tenir le bateau et le poser, bloc visé nommé (C9)
-    board: float = 3.0 + 2 * NAMED_BLOCK_SECONDS  # bloc visé nommé, puis une lecture complète de plus (C9)
+    launch: float = 1.4 + NAMED_BLOCK_SECONDS  # tenir le bateau et le poser (1,4 s mesurée, bateau déjà en barre)
+    board: float = 1.4 + 2 * NAMED_BLOCK_SECONDS  # 1,7 s mesurée, bloc visé nommé et relu (C9)
     survey: float = SURVEY_LOOK_SECONDS * len(GRID)  # place du passager examinée (C5), à l'embarquement et à la reprise
-    sail: float = 0.25  # par bloc, corrections de cap comprises ; jamais sous ``walk``, qui borne l'estimation
-    sail_leg: float = 3.0  # par tronçon de navigation : cap trouvé, arrêt
-    unboard: float = 5.0  # accostage et descente
-    recover: float = 8.0  # casser le bateau et le reprendre
+    sail: float = 0.235  # par bloc ; 0,17 s mesurée, mais jamais sous ``walk``, qui borne l'estimation
+    sail_leg: float = 1.5  # par tronçon de navigation : cap trouvé, arrêt (15 blocs en 4,7 s, 4 en 2,8 s mesurés)
+    unboard: float = 2.0  # accostage et descente (1,2 à 3,1 s mesurées)
+    recover: float = 3.5  # casser le bateau et le reprendre (5,1 à 5,5 s mesurées, ``survey`` compris)
     chest: float = 8.0 + NAMED_BLOCK_SECONDS  # ouvrir, lire et refermer le coffre avant la reprise (C6, C9)
     bench: float = 4.0  # viser, ouvrir, lire et refermer l'établi (C6)
     craft: float = 3.0  # par recette fabriquée (C6) ; lots mesurés : 1 à 2,4 s
@@ -124,15 +129,20 @@ class OutOfTime(Uncertain):
 
 
 DEFAULT_PACE = Pace()
-SIGHT = 15.0  # blocs entre l'œil et une case visée (à qualifier : arrondi des angles de F3)
+SIGHT = 15.0  # blocs entre l'œil et une case visée ; eau lue avec la bonne case à 14 blocs (1.20.6)
+# Un nageur a l'œil à 1,0-1,9 bloc de la surface et oscille : plus loin, le regard tombe à côté (vu en jeu). La suite
+# se voit en nageant (``screen_swim._Scout``).
+WET_SIGHT = 7.0
 MAX_AIMS = 16  # cases visées au plus par balayage (``engine.MAX_AFLOAT_CELLS`` en admet autant)
 RETURN_MARGIN = 15.0  # s gardées en plus du retour estimé pendant une recherche à la nage
 DOUBT_COST = 0.02  # s par case douteuse : à durée égale, le trajet reste dans l'eau vue
 # Blocs : pieds d'un nageur, saut tenu, au-dessus du bas de la case d'eau de surface. Milieu du balancement simulé
 # (0,7 à 1,25) ; à mesurer en jeu.
 FLOAT_HEIGHT = 1.0
-NEAR_EDGE = 3  # cases d'eau vue devant le nageur au-delà desquelles il avance avant de regarder
+NEAR_EDGE = 2  # cases d'eau vue devant le nageur au-delà desquelles il avance avant de regarder
+FAR_DOUBT = 5.0  # blocs : depuis la berge, un doute plus lointain se lève mieux en avançant dans l'eau vue
 SEARCH_GAIN = 3.0  # blocs gagnés au moins pour aller chercher de plus près
+GRAZING_EDGE = 0.08  # bloc : même marge pour un regard rasant, où l'arrondi des angles se voit davantage
 EDGE = 0.06  # bloc : marge aux bords d'une colonne visée (``water_map.RAY_EDGE`` et un peu plus)
 
 
@@ -179,8 +189,10 @@ class DryTerrain:
             return "walkable" if state == "hazard" else state
         if state in ("walkable", "unknown") and self._margin(feet):
             return "hazard"
-        if state in ("walkable", "unknown") and (self.strict or (feet[0], feet[1] - 1, feet[2]) in self.closed) \
-                and _wades(self.fluids, feet):
+        tried = (feet[0], feet[1] - 1, feet[2]) in self.closed
+        if state in ("walkable", "unknown") and (self.strict or tried) and _wades(self.fluids, feet):
+            return "hole"
+        if state == "unknown" and tried and _shore_unseen(self.terrain, self.fluids, feet):
             return "hole"
         return state
 
@@ -190,6 +202,14 @@ def _wades(fluids, feet):
     x, y, z = feet
     return fluids.state(feet) == UNKNOWN and any(
         fluids.state((x + dx, level, z + dz)) == WATER for dx, dz in NEIGHBOURS for level in (y, y + 1))
+
+
+def _shore_unseen(terrain, fluids, feet):
+    """Le sol jamais vu d'une colonne touche-t-il une eau vue à la même hauteur ? C'est sans doute encore de l'eau : la
+    viser coûte un regard, la longer accroupi, retenu au bord, des dizaines de secondes."""
+    x, y, z = feet[0], feet[1] - 1, feet[2]
+    return (fluids.state((x, y, z)) == UNKNOWN and _state(terrain, (x, y, z)) is None
+            and any(fluids.state((x + dx, y, z + dz)) == WATER for dx, dz in NEIGHBOURS))
 
 
 def _state(terrain, cell):
@@ -293,6 +313,10 @@ class _Graph:
         self.doubts = {}  # ``(nœud, suivant)`` -> case à viser
         self.attempts = set()  # ``(nœud, suivant)`` : sortie à essayer, au seul doute de la case des pieds
         self.banks = set()  # cases à viser qui sont le sol d'une berge
+        near = range(-LAKE_REACH, LAKE_REACH + 1)
+        self.lake = frozenset() if water is None else frozenset(
+            (x + dx, y + 1, z + dz) for (x, y, z), seen in water.fluids.cells.items() if seen.kind == WATER
+            for dx in near for dz in near)  # cases des pieds
 
     def neighbours(self, node):
         if len(node) == 4:
@@ -312,7 +336,8 @@ class _Graph:
                 yield other, pace.step + pace.drop * max(0, fall - 1)
             else:
                 unknown = self.ground.state(other) == "unknown"
-                yield other, math.dist(node[::2], other[::2]) * (pace.crouch if unknown else pace.walk)
+                rate = pace.crouch + (LAKE_DOUBT if other in self.lake else 0.0) if unknown else pace.walk
+                yield other, math.dist(node[::2], other[::2]) * rate
         if SWIM not in self.modes:
             return
         x, y, z = node
@@ -348,12 +373,16 @@ class _Graph:
             kind = self.water.kind(cell)
             if kind is None or not self.ground.inside(cell):
                 continue
-            if dx and dz and not (self.water.kind((x + dx, y, z)) and self.water.kind((x, y, z + dz))):
+            corners = ((x + dx, y, z), (x, y, z + dz)) if dx and dz else ()
+            if not all(map(self.water.kind, corners)):
                 continue
-            self._note(node, (*cell, rise), cell if kind == "guess" else None)
+            # Une diagonale frôle les deux cases de son angle : leur doute est aussi celui du pas. Vu en jeu : tu, il
+            # laissait un trajet sans rien à regarder, et le nageur repartait à un bloc de la berge.
+            doubts = [other for other in (cell, *corners) if self.water.kind(other) == "guess"]
+            self._note(node, (*cell, rise), doubts[0] if doubts else None)
             # À distance égale, l'eau vue passe devant l'eau peut-être : sinon le trajet la quitterait sans fin.
             seconds = math.hypot(dx, dz) * (pace.swim + pace.leg / self.limits.max_distance)
-            yield (*cell, rise), seconds + (DOUBT_COST if kind == "guess" else 0.0)
+            yield (*cell, rise), seconds + DOUBT_COST * len(doubts)
         if self.max_fall_seconds is not None:
             yield from self._fall_edges(node)
 
@@ -496,8 +525,17 @@ class _Graph:
 # -- viser une case ---------------------------------------------------------------------------------------------------
 
 def sight(position, cell, height):
+    """Cible de ``_sight`` qui prouve aussi la case du dessus sans fluide ; à défaut, de loin, une cible qui perce la
+    surface dans la colonne : le regard rasant entre alors par le côté de la case, et c'est le regard vers la case
+    suivante qui prouve celle du dessus. Sans ce second choix, la vue s'arrêtait à 8 blocs, contre 15 lus en jeu."""
+    return _sight(position, cell, height) or _sight(position, cell, height, grazing=True)
+
+
+def _sight(position, cell, height, grazing=False):
     """Case dont le centre se vise pour que le regard perce le plan ``height`` dans la colonne de ``cell`` : viser
     ``cell`` elle-même toucherait, de loin, la surface d'une eau plus proche. ``None`` hors de portée ou impossible."""
+    planes = (height - 0.05,) if grazing else (height + 0.06, height - 0.06)
+    margin = GRAZING_EDGE if grazing else EDGE
     eye = (position[0], position[1] + STANDING_EYE, position[2])
     point = (cell[0] + 0.5, height, cell[2] + 0.5)
     if eye[1] - height < 0.5 or math.dist(eye, point) > SIGHT:
@@ -516,10 +554,11 @@ def sight(position, cell, height):
             if (math.dist(eye, (end[0], level + 0.5, end[1])) >= 19.5
                     or math.dist((eye[0], eye[2]), end) < 0.05 * depth):  # trop loin, ou à la butée du regard
                 continue
-            if (all(EDGE <= eye[axis] + (end[side] - eye[axis]) * (eye[1] - plane) / depth - cell[axis] <= 1 - EDGE
-                    for plane in (height + 0.06, height - 0.06) for side, axis in ((0, 0), (1, 2)))
-                    and (cell[0], cell[1] + 1, cell[2]) in crossed_down(eye, *aim_angles(position, target), cell)):
-                return target  # le même regard prouve aussi la case du dessus sans fluide
+            if (all(margin <= eye[axis] + (end[side] - eye[axis]) * (eye[1] - plane) / depth - cell[axis] <= 1 - margin
+                    for plane in planes for side, axis in ((0, 0), (1, 2)))
+                    and (grazing or (cell[0], cell[1] + 1, cell[2])
+                         in crossed_down(eye, *aim_angles(position, target), cell))):
+                return target
     return None
 
 
@@ -685,8 +724,11 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
         action, leaving = _first_sail(graph, position, level, path, avoid - {column})
         return Trip(action, seconds, _modes(path), exit=leaving)
     back = return_seconds(terrain, fluids, position, entries, pace, limits) if wet and explore is not None else None
+    # Trajet qui traverse lui-même des colonnes jamais vues : regarder n'est pas un temps de plus, et la nage vers l'eau
+    # vue vaut autant que lui. Sans cela, un nageur ressortait aussitôt pour contourner le lac à l'aveugle (mesuré).
+    blind = path is not None and any(len(node) == 3 and graph.ground.state(node) == "unknown" for node in path[1:])
     if wet:  # chercher à la nage : seulement avec une berge de retour, et si le trajet connu ne suffit pas
-        looking = back is not None and (path is None or any(
+        looking = back is not None and (path is None or blind or any(
             pair in graph.attempts for pair in zip(path, path[1:], strict=False)))
         place = position[0], level + FLOAT_HEIGHT, position[2]
     else:
@@ -695,6 +737,33 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
     def late(cost, home):
         return explore is None or cost + home + RETURN_MARGIN > explore
 
+    def advance(other, found, quick, ahead, lead):
+        """Pas sur ce qui est vu de ``found``, avant de regarder de plus près."""
+        blocks = max(0, sum(len(node) == 4 for node in ahead) - 1)
+        there = blocks * pace.swim + pace.leg + (0.0 if wet else pace.enter)
+        if late(there, back + blocks * pace.swim if wet else _swim_seconds(blocks, pace, limits) + pace.leave):
+            raise OutOfTime("budget: le temps restant ne permet pas de chercher une berge et de revenir.")
+        if not wet and len(lead) > 1:  # la rive d'abord
+            return Trip(other.ground.first_move(position, lead[:len(ahead)]), quick, _modes(found))
+        trip = Trip(("enter_water", None), quick, _modes(found), search=True)
+        if not wet:
+            return replace(trip, action=("enter_water", [ahead[1][0], ahead[1][2]]))
+        action, leaving = _first_swim(terrain, fluids, position, level, ahead, avoid, limits, other.falls)
+        return replace(trip, action=action, exit=leaving)
+
+    def shore(found):
+        return [] if wet else found[:next(i for i, node in enumerate(found) if len(node) == 4)]
+
+    if guess and looking and SWIM in modes and closed and not wet and explore is not None:
+        # Une case lointaine regardée en vain n'est pas fermée : elle est trop loin. Sans ceci, chaque rangée voisine
+        # était balayée à son tour depuis la rive (mesuré : cinq balayages) au lieu d'avancer sur l'eau vue.
+        other, found, quick, _place = solve(True, frozenset())
+        doubts = () if found is None else other.aims(found)
+        ahead = _ahead(other, found) if doubts else []
+        if (doubts and (path is None or blind) and quick < seconds and doubts[0] in closed
+                and sum(len(node) == 4 for node in ahead) > NEAR_EDGE
+                and math.dist(center(doubts[0][::2]), flat(position)) > FAR_DOUBT):
+            return advance(other, found, quick, ahead, shore(found))
     if guess and looking and SWIM in modes:
         shut = closed
         for _ in range(3):  # une case douteuse invisible d'ici est écartée, puis le trajet est recalculé
@@ -702,11 +771,13 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
             doubts = () if found is None else other.aims(found)
             if not doubts:
                 break
-            ahead = _ahead(other, found) if path is None and explore is not None else []
-            targets, covered = aim_cells(terrain, place, doubts)
+            ahead = _ahead(other, found) if (path is None or blind) and explore is not None else []
+            close = [cell for cell in doubts if math.dist(center(cell[::2]), flat(place)) <= WET_SIGHT] if wet else ()
+            targets, covered = aim_cells(terrain, place, close or doubts)
             targets = [*targets, *_head_cells(terrain, other, covered)][:MAX_AIMS]
-            cost = len(targets) * LOOK_SECONDS
-            if targets and quick + cost < seconds and not (wet and len(ahead) > NEAR_EDGE):
+            cost = len(targets) * AIM_SECONDS
+            far = wet or math.dist(center(doubts[0][::2]), flat(position)) > FAR_DOUBT
+            if targets and quick + (0.0 if blind else cost) < seconds and not (far and len(ahead) > NEAR_EDGE):
                 if wet and late(cost, back):
                     if path is not None:
                         break  # le trajet connu reste, sans regarder
@@ -714,21 +785,13 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
                 cells = targets if wet else [*_footing(fluids, position, origin), *targets]
                 return Trip(("look_afloat" if wet else "scan_area", [list(cell) for cell in cells]), quick,
                             _modes(found), aims=covered)
-            lead = [] if wet else found[:next(i for i, node in enumerate(found) if len(node) == 4)]
+            lead = shore(found)
             first = center(doubts[0][::2])
             if (not targets and quick < seconds and len(lead) > 1  # trop loin pour viser : s'approcher d'abord
                     and math.dist(center(lead[-1][::2]), first) <= math.dist(flat(position), first) - 1.0):
                 return Trip(other.ground.first_move(position, lead), quick, _modes(found))
-            if len(ahead) > 1:  # l'eau vue mène vers les cases douteuses : avancer, puis regarder de plus près
-                blocks = sum(len(node) == 4 for node in ahead) - 1
-                there = blocks * pace.swim + pace.leg + (0.0 if wet else pace.enter)
-                if late(there, back + blocks * pace.swim if wet else _swim_seconds(blocks, pace, limits) + pace.leave):
-                    raise OutOfTime("budget: le temps restant ne permet pas de chercher une berge et de revenir.")
-                trip = Trip(("enter_water", None), quick, _modes(found), search=True)
-                if not wet:
-                    return replace(trip, action=("enter_water", [ahead[1][0], ahead[1][2]]))
-                action, leaving = _first_swim(terrain, fluids, position, level, ahead, avoid, limits, other.falls)
-                return replace(trip, action=action, exit=leaving)
+            if len(ahead) > 1 and quick < seconds:  # avancer sur l'eau vue, puis regarder de plus près
+                return advance(other, found, quick, ahead, lead)
             if targets:
                 break  # le trajet sûr est plus rapide
             shut = shut | set(doubts)
@@ -737,7 +800,10 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
         gain = graph.ground.estimate(base) - closest[0]
         landing = next((node for node, other in zip(closest[2], closest[2][1:], strict=False)
                         if len(node) == 4 and len(other) == 3), None)
-        if gain >= SEARCH_GAIN and (landing is None or exit_search(terrain, fluids, landing[:3]).allowed):
+        # Dans l'eau, il faut sortir : une berge devant soi, même proche, vaut mieux que le retour à celle d'entrée (vu
+        # en jeu : le lac traversé cinq fois de suite).
+        if gain >= (1.0 if wet else SEARCH_GAIN) and (
+                landing is None or exit_search(terrain, fluids, landing[:3]).allowed):
             path, seconds, searching = closest[2], closest[1], True
     if path is None:
         raise Uncertain(NO_ROUTE)
@@ -762,7 +828,8 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
     columns, feet = ({(to[0], to[2])}, to[1]) if name == "step_segment" else (
         swept_columns(position, center(to)) - {(base[0], base[2])}, base[1])
     # Sans regard possible (``guess`` faux), ces colonnes sont déjà fermées par ``DryTerrain``.
-    wading = [(x, feet - 1, z) for x, z in sorted(columns) if guess and not brave and _wades(fluids, (x, feet, z))]
+    wading = [(x, feet - 1, z) for x, z in sorted(columns) if guess and not brave and (
+        _wades(fluids, (x, feet, z)) or _shore_unseen(terrain, fluids, (x, feet, z)))]
     if not wading:
         return replace(trip, action=action)
     targets, covered = aim_cells(terrain, position, wading)

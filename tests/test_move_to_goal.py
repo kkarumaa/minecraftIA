@@ -16,6 +16,7 @@ from minecraftia.engine import RULES
 from minecraftia.goals import Outcome, parse_goal, run_goal
 from minecraftia.mcp import GOAL
 from minecraftia.move_run import MoveRun, parse_move_goal
+from minecraftia.screen_observation import ScreenUncertain
 from minecraftia.state import Uncertain
 from minecraftia.travel_run import (
     LEAVE_SLICE,
@@ -114,6 +115,22 @@ class TripTests(MoveCase):
         self.assertIn("scan_area", names[:names.index("enter_water")])
         self.assertEqual([args["to"] for name, args in env.log if name == "leave_water"], [[109, 100]])
 
+    def test_one_unreadable_frame_is_read_again_without_stopping_the_trip(self):
+        for bad, status in ((2, "succeeded"), (3, "blocked")):
+            with self.subTest(bad=bad):
+                env, left = RiverEnv(RIVER), []
+                observe = env.observe
+
+                def flaky(env=env, observe=observe, left=left, bad=bad):
+                    if env.names()[-1:] == ["enter_water"] and len(left) < bad:
+                        left.append(1)
+                        raise ScreenUncertain("unreadable", "Champs non validés (unreadable) : empty_hands.")
+                    return observe()
+
+                env.observe = flaky
+                found = move(env)
+                self.assertEqual((found.status, len(left)), (status, bad), found.evidence)
+
     def test_a_lake_wider_than_the_sight_is_crossed_by_looking_from_the_water(self):
         env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
         found = move(env, seconds=600)
@@ -124,7 +141,7 @@ class TripTests(MoveCase):
         env = RiverEnv(river(90, 108), position=(87.5, 65.0, 100.5), fluids=False)
         env.look_afloat_offered = lambda: False
         self.ends(move(env, seconds=600), "blocked", "no_route")  # sol sous le joueur regardé : au sec, prouvé
-        self.assertEqual(env.fluids.state((89, 65, 100)), DRY)
+        self.assertEqual(env.fluids.state((87, 65, 100)), DRY)
         self.assertNotIn("enter_water", env.names())
 
     def test_an_obstacle_met_in_the_water_changes_the_trip(self):

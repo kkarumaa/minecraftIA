@@ -38,6 +38,7 @@ WATER_SOURCE = "minecraft:water"  # source ; l'eau qui coule a un autre identifi
 EMPTY_FLUID = "minecraft:empty"
 # Blocs : écart d'un rayon aux bords d'une case en dessous duquel l'arrondi de F3 (0,1° d'angle, soit 0,02 bloc à
 # 20 blocs) ne permet pas de dire par quelle face il passe.
+SKIM_HEIGHT = 0.5  # bloc : hauteur au plus d'un regard rasant qui écarte un fluide (``skimmed``)
 RAY_EDGE = 0.05
 SOURCE_TOP = 8 / 9  # hauteur de l'eau d'une source dans sa case, sous une case sans eau
 # Hauteur maximale d'une berge, en blocs au-dessus du haut de la case d'eau de surface (0 : sol au ras de l'eau). La
@@ -138,6 +139,16 @@ def crossed_down(eye, yaw, pitch, hit):
     return tuple(out)
 
 
+def skimmed(eye, yaw, pitch, hit):
+    """Cases franchement traversées avant ``hit`` à mi-hauteur ou plus bas (``SKIM_HEIGHT``) : un fluide qui atteindrait
+    cette hauteur aurait été désigné. Une nappe plus mince reste possible : ne vaut donc qu'au-dessus d'une eau vue
+    (``FluidMap.state``), jamais pour une berge."""
+    ray = direction(yaw, pitch)
+    return tuple(cell for cell, start, end in _path_to(eye, ray, hit) or ()
+                 if min(eye[1] + ray[1] * start, eye[1] + ray[1] * end) - cell[1] <= SKIM_HEIGHT
+                 and _clearly(eye, ray, cell))
+
+
 class FluidMap:
     """Fluides vus pendant une session, dans **une** dimension (par défaut celle de la première lecture)."""
 
@@ -147,6 +158,7 @@ class FluidMap:
         # Eau **déduite** (``deduced_water``, D10), hors de ``cells`` : ni ``state`` ni ``get`` ne la montrent. Seul
         # ``water_known`` la lit, pour l'appelant qui la demande. ``rejected`` : cases où l'avance a manqué.
         self.deduced, self.rejected = {}, set()
+        self.skims = {}  # case traversée bas par un regard (``skimmed``) -> date
 
     def __len__(self):
         return len(self.cells)
@@ -156,8 +168,14 @@ class FluidMap:
         return self.cells.get(_key(cell))
 
     def state(self, cell):
-        """``water``, ``lava``, ``dry`` ou ``unknown`` (jamais vue, douteuse ou fluide non reconnu)."""
-        found = self.cells.get(_key(cell))
+        """``water``, ``lava``, ``dry`` ou ``unknown`` (jamais vue, douteuse ou fluide non reconnu). Au-dessus d'une eau
+        vue, un regard rasant (``skimmed``) suffit à dire la case sèche : vu en jeu, une seule case jamais traversée de
+        haut en bas faisait rebrousser chemin devant la berge."""
+        cell = _key(cell)
+        found = self.cells.get(cell)
+        if found is None and cell in self.skims:
+            below = self.cells.get((cell[0], cell[1] - 1, cell[2]))
+            return DRY if below is not None and below.kind == WATER and not below.doubtful else UNKNOWN
         return UNKNOWN if found is None or found.doubtful or found.kind == OTHER else found.kind
 
     def observe(self, cell, identifier, at):
@@ -215,6 +233,7 @@ class FluidMap:
             eye, yaw, pitch = (x, y + eye_height, z), reading.yaw.value, reading.pitch.value
             for cell in crossed_down(eye, yaw, pitch, hit):
                 outcomes[cell] = self.crossed(cell, at)
+            self.skims.update(dict.fromkeys(skimmed(eye, yaw, pitch, hit), at))
             ray = direction(yaw, pitch)  # la ligne de fluide aurait nommé une eau franchement traversée avant ``hit``
             self.drop_deduced(cell for cell, _, _ in _path_to(eye, ray, hit) or () if _clearly(eye, ray, cell))
             if block is not None:
@@ -267,13 +286,14 @@ class FluidMap:
                       if seen.kind == LAVA or now - seen.seen_at <= max_age}
         copy.deduced = {cell: seen for cell, seen in self.deduced.items() if now - seen.seen_at <= max_age}
         copy.rejected = set(self.rejected)
+        copy.skims = {cell: at for cell, at in self.skims.items() if now - at <= max_age}
         return copy
 
 
 def water_known(fluids, cell, deduced=()):
     """La case est-elle de l'eau **vue** ? ``deduced`` : eau déduite acceptée en plus (D10), ``True`` pour toutes, ou
-    les seules cases de cet ensemble. Réservé aux trajets immergés de D3 et D7 et à leurs préparatifs (D4, D5) ; sans
-    cet argument, une case déduite est refusée."""
+    les seules cases de cet ensemble. Réservé aux trajets immergés de D3 et D7, à leurs préparatifs (D4, D5) et à la
+    plongée (``dive_to``) ; sans cet argument, une case déduite est refusée."""
     if fluids.state(cell) == WATER:
         return True
     return cell in fluids.deduced and (deduced is True or deduced is not False and cell in deduced)

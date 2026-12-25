@@ -13,7 +13,7 @@ import math
 from dataclasses import replace
 
 from runtime.screen_dive import RISE_AFTER, ScreenDiver
-from runtime.screen_swim import ScreenSwimmer, WaterReader
+from runtime.screen_swim import ENTRY_KEPT, ScreenSwimmer, WaterReader
 from runtime.screen_tracker import ScreenTracker, aimed_block
 
 from minecraftia.block_place import angles_to, held_from_hotbar
@@ -35,6 +35,7 @@ from minecraftia.boat import (
     dock,
     eye_of,
     in_reach,
+    lands_on,
     place_effect,
     place_point,
     place_refusal,
@@ -44,12 +45,24 @@ from minecraftia.boat_rider import board_point, dock_limits, unverified
 from minecraftia.bucket import interactive, plain
 from minecraftia.engine import Stopped
 from minecraftia.navigation import POSITION_ERROR
+from minecraftia.screen_f3 import ENTITY_CUT
 from minecraftia.screen_input import InputRefused, plan_keytap, plan_smooth_look, resolve_binding
+from minecraftia.screen_observation import Quality
 from minecraftia.screen_walk import angle_gap
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.survival import DEFAULT_SURVIVAL, SurvivalLimits
-from minecraftia.swim import DEFAULT_SWIM_LIMITS, SwimReading, center, flat, known_banks, surface_level, swimmable
-from minecraftia.water_map import WATER, fluid_kind
+from minecraftia.swim import (
+    DEFAULT_SWIM_LIMITS,
+    Shore,
+    SwimReading,
+    center,
+    entry_open,
+    flat,
+    known_banks,
+    surface_level,
+    swimmable,
+)
+from minecraftia.water_map import SIDES, WATER, fluid_kind
 
 BOAT_CAPABILITIES = ("place_boat", "board_boat", "leave_boat")
 # Plantes d'une eau ordinaire que F3 désigne à travers elle : ni la main nue, ni un bateau, ni une laisse n'y agissent
@@ -152,10 +165,10 @@ class ScreenBoater:
         self._use_plan("place_boat")  # raccourci inconnu : refus avant le regard
         self.look(*angles_to(eye_of(start), point))
         sight = self._sight(start, named=True)
-        if not sight.entity_known:
+        if not sight.entity_known and not sight.entity_hidden:
             raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue : la pose ne serait pas prouvable.")
-        if sight.entity is not None:
-            raise BoatRefused("entity_in_the_way", f"{sight.entity} est visé : le clic agirait sur lui.")
+        if sight.entity is not None or sight.entity_unnamed:
+            raise BoatRefused("entity_in_the_way", f"{sight.entity or 'entité'} visée : le clic agirait sur elle.")
         self._clickable(sight)  # bloc sous l'eau visée
         if sight.water != at:
             raise BoatRefused("water_unconfirmed", "la lecture ne montre pas l'eau de la case visée.")
@@ -171,7 +184,9 @@ class ScreenBoater:
             states.append(place_effect(held, sight, at) if sight.at > self.since else None)
             self.counts = [held.count, None if sight.held is None else sight.held.count]
             if states[-1] == PLACED:
-                self.boat = SessionBoat(held.item, sight.entity, at, center((at[0], at[2])), self.dimension)
+                facing = self._read()  # le jeu donne au bateau posé le lacet du joueur
+                self.boat = SessionBoat(held.item, sight.entity, at, center((at[0], at[2])), self.dimension,
+                                        bow=facing.yaw if facing.usable else None)
                 return self._done("placed", "placed")
         if set(states) == {ABSENT}:
             return self._done("stopped", "place_absent")
@@ -194,6 +209,9 @@ class ScreenBoater:
             raise BoatRefused("out_of_zone", "le bateau est hors de la zone autorisée.")
         self._use_plan("board_boat")
         start = self._sight().position
+        if boat.rider is None and self._masked(start, (boat.near[0], middle, boat.near[1])):
+            self._press_use("board_boat", lambda: self._prove_board(boat, start, boat.near, level))
+            return
         if boat.rider is None:
             aimed = self._find(boat, start, middle)
         elif in_reach(start, (boat.near[0], middle, boat.near[1]), limits):
@@ -215,6 +233,20 @@ class ScreenBoater:
         if math.dist(reference.position, start) > POSITION_ERROR:
             raise BoatRefused("moved", "la position a changé avant l'appui.")
         self._press_use("board_boat", lambda: self._prove_board(boat, reference.position, aimed, level))
+
+    def _masked(self, start, point):
+        """Vrai si la ligne d'entité est masquée quand le regard est sur ``point``, place du bateau : l'appui est alors
+        permis **main vide** seulement (il ne pose ni n'emploie rien), et la hauteur assise prouve l'embarquement."""
+        if not in_reach(start, point, self.limits):
+            return False
+        self.look(*angles_to(eye_of(start), point))
+        sight = self._sight(start, named=True)
+        if not sight.entity_hidden:
+            return False
+        if sight.held is None or sight.held.item is not None:
+            raise BoatRefused("entity_unreadable", "entité visée masquée : monter exige la main vide.")
+        self._clickable(sight)
+        return True
 
     def _find(self, boat, start, middle):
         """Point visé ``(x, z)`` où la lecture montre le bateau : sa place connue, puis un bloc de chaque côté."""
@@ -284,10 +316,17 @@ class ScreenBoater:
         x, z = center(shore.column)
         if not self.zone_ok((x, shore.feet[1], z)):
             raise BoatRefused("out_of_zone", "la berge sort de la zone autorisée.")
-        self._turn(yaw)
-        seat = self._seated(boat)
-        if dock((shore,), seat, level, reach) is None:
-            raise BoatRefused("drift", "le bateau s'est éloigné de la berge pendant le regard.")
+
+        def aligned():
+            """Regard vers la berge, ou assez proche pour y descendre : le cap du bateau le borne (vu en jeu)."""
+            try:
+                self._turn(yaw)
+            except BoatRefused as refusal:
+                got = self._read()
+                if refusal.code != "look_unaligned" or not got.usable:
+                    raise
+                return lands_on(shore, got.position, got.yaw, reach)
+            return True
 
         def wet(column):
             return swimmable(self.terrain, self.fluids, column, level)
@@ -297,6 +336,17 @@ class ScreenBoater:
 
         self.proof = lambda: self._prove_leave(boat, seat, shores, watching(), ends)
         self.rise = lambda: self._rise(boat, seat, level, watching().where)
+        if not aligned():
+            self._swing(yaw)  # le bateau tourne le dos à la berge
+            if not aligned():
+                self._done("stopped", "look_unaligned")
+                return
+        seat = self._seated(boat)
+        if dock((shore,), seat, level, reach) is None:
+            if self.pressed:
+                self._done("stopped", "drift")
+                return
+            raise BoatRefused("drift", "le bateau s'est éloigné de la berge pendant le regard.")
         try:
             self._sneak(code, seat)
             self.proof()
@@ -332,7 +382,7 @@ class ScreenBoater:
     def _turn(self, yaw):
         """Tourne le regard sans exiger l'immobilité, qu'un bateau n'offre pas ; prouvé par une lecture postérieure. Le
         jeu borne l'angle entre le regard d'un passager et le cap du bateau : bloqué d'un côté, on passe par l'autre."""
-        limits, before, turn, way = self.limits, None, 0.0, 0.0
+        limits, before, turn, way, stuck = self.limits, None, 0.0, 0.0, 0
         for _ in range(limits.max_turns + 1):
             reading = self._read()
             if not reading.usable:
@@ -341,7 +391,11 @@ class ScreenBoater:
             if abs(gap) <= limits.aim_tolerance:
                 return
             if before is not None and angle_gap(reading.yaw, before) < abs(turn) / 2:
-                way = -math.copysign(1.0, turn)
+                way, stuck = -math.copysign(1.0, turn), stuck + 1
+                if stuck > 1 and abs(gap) <= 90.0:
+                    break  # butée des deux essais, et pas d'autre côté par où passer
+            else:
+                stuck = 0
             if abs(gap) > 90.0 and gap * way < 0:
                 gap += 360.0 * way
             before, turn = reading.yaw, max(-limits.max_turn, min(limits.max_turn, gap))
@@ -350,6 +404,22 @@ class ScreenBoater:
                 self.inputs.run(plan_smooth_look(counts, 0, profile=self.profile, limits=self.look_limits))
             self._wait(self.swim_limits.look_settle)
         raise BoatRefused("look_unaligned", "regard vers la berge non obtenu.")
+
+    def _swing(self, yaw):
+        """Pivote le bateau d'un seul appui borné, assez pour que le regard atteigne ``yaw``."""
+        limits, reading = self.limits, self._read()
+        if not reading.usable:
+            raise BoatRefused("unreadable", "lacet illisible.")
+        gap = (yaw - reading.yaw + 180.0) % 360.0 - 180.0
+        code = resolve_binding(self.profile, "key.right" if gap > 0 else "key.left")
+        self.boat = replace(self.boat, bow=None)
+        until = self.clock() + min(180.0, abs(gap) + limits.swing_margin) / limits.swing_rate
+
+        def step():
+            self._wait(min(limits.read_interval, max(0.0, until - self.clock())))
+            return {code} if self.clock() < until else None
+        self._emit(lambda: self.inputs.hold_during((code,), step, max_seconds=2.0, label="leave_boat"))
+        self._wait(limits.swing_wait)
 
     def _sneak(self, code, seat):
         limits, state = self.limits, {"began": None, "seen": None}
@@ -389,7 +459,7 @@ class ScreenBoater:
                 self.rise()
             return self._done("stopped" if self.in_water else "uncertain", "leave_unproven")
         self.in_boat, self.in_water = False, False
-        self.boat = replace(boat, aboard=False, near=flat(seat))
+        self.boat = replace(boat, aboard=False, near=flat(seat), left_at=self.clock())
         if state == LANDED:
             self.shore = next(shore for shore in shores
                               if shore.column == (math.floor(last.position[0]), math.floor(last.position[2])))
@@ -547,9 +617,12 @@ def boat_sight(control, read, aimed=None):
     fluid_known, fluid = value("target_fluid")
     why = _click_refusal(value("target_block"), value("target_type"), aimed)
     water = tuple(fluid[0]) if fluid_known and fluid is not None and fluid_kind(fluid[1]) == WATER else None
+    line = getattr(f3, "target_entity", None)
+    masked = getattr(line, "quality", None) is Quality.MASKED
     return BoatSight(read.observation.captured_at, control._game_view(read), tuple(position) if known else None,
                      entity_known, entity, water, why is not None,
-                     held_from_hotbar(getattr(read, "hotbar", None)), _slots(getattr(read, "hotbar", None)), why)
+                     held_from_hotbar(getattr(read, "hotbar", None)), _slots(getattr(read, "hotbar", None)),
+                     masked, masked and line.evidence == ENTITY_CUT, why)
 
 
 def _slots(hotbar):
@@ -603,6 +676,24 @@ def run_boat(control, action, before, *, make=ScreenBoater, request=None, **opti
     requests = {"place_boat": lambda found: found.place(action.target), "board_boat": ScreenBoater.board,
                 "leave_boat": lambda found: found.leave(action.quantity)}
     _follow(control, action, request or requests[action.label])
+    if action.label == "board_boat" and control.boat is not None and control.boat.aboard:
+        shore = boarding_shore(control.terrain, control.fluids, before.reading, control.boat)
+        if shore is not None:
+            kept = [known for known in control.entry_banks if known.feet != shore.feet]
+            control.entry_banks = (shore, *kept)[:ENTRY_KEPT]
+
+
+def boarding_shore(terrain, fluids, reading, boat):
+    """Berge d'où le joueur vient d'embarquer, retenue comme une case d'entrée à la nage : il y était posé, son sol n'a
+    pas à être vu. ``None`` : il n'était pas posé contre une eau de surface vue."""
+    position, level = reading.position, boat.at[1]
+    if reading.stationary is not True or position is None or abs(position[1] - round(position[1])) > 0.05:
+        return None
+    feet = math.floor(position[0]), round(position[1]), math.floor(position[2])
+    waters = [(feet[0] + dx, level, feet[2] + dz) for dx, dz in SIDES]
+    found = [Shore(water, feet, "entry") for water in waters if swimmable(terrain, fluids, water[::2], level)]
+    return min((shore for shore in found if entry_open(terrain, fluids, shore)), default=None,
+               key=lambda shore: math.dist(center(shore.water_column), boat.near))
 
 
 def _follow(control, action, request):

@@ -7,8 +7,8 @@ ne regarde que la colonne de droite de F3, depuis la première ligne de cible ju
   entité) se suivent et changent de place, mais la première commence toujours au même rang, sous une ligne fixe :
   l'**ancre**.
 - ``read_entity`` rend l'entité si son en-tête et son identifiant sont lus. « Aucune entité » exige en plus : ancre
-  relue identique à son rang, aucune ligne illisible, dernière rangée vide (rien n'est sorti de la fenêtre), et aucun
-  trait noir de bulle. Tout autre cas est **inconnu**.
+  relue identique à son rang, aucune ligne illisible, deux dernières rangées vides (rien n'est sorti de la fenêtre : une
+  ligne vide précède l'en-tête), et aucun trait noir de bulle. Tout autre cas est **inconnu**.
 """
 
 from dataclasses import dataclass
@@ -58,7 +58,7 @@ def read_entity(frame, band, reader, *, captured_at, fmt=DEFAULT_FORMAT):
         return True, found.value
     if (any(fmt.target_entity.fullmatch(text) for text in scan.texts.values()) or scan.unreadable_on(side)
             or scan.texts.get((side, track.first_slot)) != band.anchor or (side, track.last_slot) in scan.texts
-            or _covered(frame, track, side, scan)):
+            or (side, track.last_slot - 1) in scan.texts or _covered(frame, track, side, scan)):
         return False, None
     return True, None
 

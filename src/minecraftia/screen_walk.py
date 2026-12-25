@@ -120,6 +120,24 @@ def beyond_columns(start, end, distance):
     return _sweep(x0, z0, ux, uz, length, length + distance)
 
 
+def body_columns(position):
+    """Colonnes que le corps du joueur touche."""
+    x, z = position[0], position[-1]
+    half = PLAYER_HALF_WIDTH - 1e-6
+    return {(math.floor(cx), math.floor(cz)) for cx in (x - half, x + half) for cz in (z - half, z + half)}
+
+
+def _leaves_edge(states, start, end):
+    """Colonnes vides que le corps surplombe déjà, retenu au bord, si le tronçon s'en éloigne vers le bloc praticable
+    qui le porte (arrivée voisine) : revenir n'y fait pas tomber. Vide sinon."""
+    here, there = (math.floor(start[0]), math.floor(start[2])), (math.floor(end[0]), math.floor(end[1]))
+    if (states.get(here) != "hole" or states.get(there) != "walkable"
+            or max(abs(here[0] - there[0]), abs(here[1] - there[1])) != 1):
+        return frozenset()
+    body = body_columns(start)
+    return frozenset(column for column in body if states.get(column) == "hole") if there in body else frozenset()
+
+
 def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=0.5):
     """Mode de marche du tronçon (DP3) d'après la carte : chaque case que le corps couvre le long de la ligne doit être
     praticable (sinon ``Uncertain`` : ``hazard_on_path``, ``hole_on_path``, ``blocked_on_path`` ou ``unknown_ground``).
@@ -142,6 +160,8 @@ def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=
     length = math.dist((x0, z0), end)
     ux, uz = (end[0] - x0) / length, (end[1] - z0) / length
     states = {(cx, cz): terrain.classify((cx, feet, cz)) for cx, cz in sorted(swept_columns(start, end))}
+    held = _leaves_edge(states, start, end)
+    states = {column: state for column, state in states.items() if column not in held}
     for wanted, reason in (("hazard", "hazard_on_path"), ("hole", "hole_on_path"), ("blocked", "blocked_on_path"),
                            ("unknown", "unknown_ground")):
         for (cx, cz), state in states.items():  # un danger, puis un trou connu, l'emportent sur une case inconnue
@@ -149,7 +169,7 @@ def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=
                 raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
     beyond = _sweep(x0, z0, ux, uz, length, length + calibration.glide + margin)
     # au-delà de l'arrivée, un mur connu arrête la glissade aussi sûrement qu'un sol praticable la porte
-    if all(terrain.classify((cx, feet, cz)) in ("walkable", "blocked") for cx, cz in beyond):
+    if not held and all(terrain.classify((cx, feet, cz)) in ("walkable", "blocked") for cx, cz in beyond):
         return STANDING
     return SNEAKING
 
@@ -187,6 +207,12 @@ def make_segment(reading, end, mode, calibration=DEFAULT_CALIBRATION, limits=DEF
     if angle_gap(reading.yaw.value, segment.yaw) > limits.heading_tolerance:
         raise Uncertain("heading_mismatch: regard non aligné sur le tronçon.")
     return segment
+
+
+def longest(mode, calibration=DEFAULT_CALIBRATION, limits=DEFAULT_WALK_LIMITS):
+    """Longueur (blocs) au-delà de laquelle ``max_seconds`` refuse un tronçon dans ce mode."""
+    speed, _ = calibration.for_mode(mode)
+    return (limits.move_max_seconds - calibration.start_delay - 0.5) * speed / 1.5
 
 
 def max_seconds(segment, calibration=DEFAULT_CALIBRATION, limits=DEFAULT_WALK_LIMITS):

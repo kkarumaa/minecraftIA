@@ -146,8 +146,8 @@ class ExploreTests(unittest.TestCase):
 
     def test_the_water_is_entered_only_with_an_observation_and_the_time_to_return(self):
         shore = (89.5, 65.0, 100.5)
-        env = self.lake(shore, seen=97)  # 98 est à neuf blocs : plus aucun regard d'ici ne prouve une eau
-        self.assertIsNone(sight(shore, (98, 64, 100), 64.94))
+        env = self.lake(shore, seen=104)  # 105 est à plus de quinze blocs : aucun regard d'ici ne prouve une eau
+        self.assertIsNone(sight(shore, (105, 64, 100), 64.94))
         trip = plan(env, position=shore, explore=100.0)
         self.assertEqual((trip.action, trip.search), (("enter_water", [90, 100]), True))
         with self.assertRaises(OutOfTime):
@@ -191,6 +191,18 @@ class ExploreTests(unittest.TestCase):
                 with self.assertRaises(OutOfTime):  # le retour et sa marge, sans le pas suivant
                     plan(env, position=position, wet=True, explore=home + RETURN_MARGIN)
         self.assertEqual(plan(env, position=(91.5, 64.2, 100.5), wet=True, explore=100.0).action[1], [97, 100])
+
+    def test_a_diagonal_past_a_doubtful_cell_is_looked_at_instead_of_turning_back(self):
+        """Vu en jeu : la berge d'en face prouvée à une diagonale, le nageur repartait vers celle d'entrée."""
+        afloat = (107.5, 64.2, 100.5)
+        env = RiverEnv(river(90, 108), position=afloat, fluids=False)
+        for x, z in [*((x, 100) for x in range(85, 108)), (108, 101), (109, 101), (110, 101)]:
+            wet = (x, z) in env.water
+            env.fluids.observe((x, 64, z), WATER_ID if wet else EMPTY_FLUID, 1.0)
+            env.fluids.observe((x, 65, z), EMPTY_FLUID, 1.0)
+        action, targets = plan(env, (112, 65, 101), afloat, wet=True, explore=100.0).action
+        self.assertEqual(action, "look_afloat")
+        self.assertTrue({(107, 101), (108, 100)} & {(x, z) for x, _, z in targets}, targets)
 
     def test_without_a_return_bank_nothing_is_searched_from_the_water(self):
         env = self.lake((97.5, 64.2, 100.5), seen=97)

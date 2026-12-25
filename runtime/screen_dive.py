@@ -80,12 +80,23 @@ class ScreenDiver(ScreenSwimmer):
         try:
             why = self._descend(plan, began + self.water.max_dive_seconds)
             surfaced = self._surface(self.limits.settle)
+            self._reject(plan, why)
             if why == REACHED and surfaced != HEAD_OUT:
                 why = surfaced
             self._done("dived" if why == REACHED else "stopped", why)
         finally:
             self._judge_time(began)
         return self
+
+    def _reject(self, plan, why):
+        """Descente manquée là où l'eau n'était que déduite (D10), une fois remonté : la case devant (``path_blocked``),
+        ou celle du joueur et tout le reste (``damage``), ne le seront plus de la session."""
+        if why not in ("path_blocked", "damage") or self.deepest is None:
+            return
+        here = math.floor(self.deepest + 0.1)
+        x, bottom, z = plan.to
+        rows = (here - 1,) if why == "path_blocked" else range(bottom, here + 1)
+        self.fluids.reject([(x, y, z) for y in rows])
 
     def _admitted(self, began):
         """Durée admise, en secondes, d'une plongée commencée à ``began``, jugée sur la dernière lecture de l'effet."""
@@ -136,9 +147,10 @@ class ScreenDiver(ScreenSwimmer):
         start, low = self.final, plan.to[1]
         here = body_columns(start.position)
         if (column_of(start.position) != plan.column
-                or ascent_refusal(self.terrain, self.fluids, here, low, self.level) is not None):
+                or ascent_refusal(self.terrain, self.fluids, here, low, self.level, deduced=True) is not None):
             return "off_column"
-        if swept_refusal(self.terrain, self.fluids, start.position, self.drift, plan.seconds, low, self.level):
+        if swept_refusal(self.terrain, self.fluids, start.position, self.drift, plan.seconds, low, self.level,
+                         deduced=True):
             return "drift"
         if start.health is None:
             return "health_unknown"
@@ -154,7 +166,8 @@ class ScreenDiver(ScreenSwimmer):
         self.safety.health = start.health
 
         def clear(position, low):
-            return ascent_refusal(self.terrain, self.fluids, body_columns(position), low, self.level)
+            return ascent_refusal(self.terrain, self.fluids, body_columns(position), low, self.level,
+                                  deduced=True)
 
         monitor = DiveMonitor(plan, deadline, self.safety, air, clear, self.dive_limits, self.limits,
                               None if self.breath is None else self.breath.deadline)

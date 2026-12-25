@@ -25,14 +25,14 @@ from .navigation import bed_distance
 from .rapids import plan_crossing
 from .route import next_move
 from .state import Uncertain
-from .swim import center, column_ahead, column_of, line_refusal, locate, surface_level, swimmable
+from .swim import center, column_ahead, column_of, ledge, line_refusal, locate, surface_level, swimmable
 from .travel import BOAT, MODES, SWIM, WALK, BoatPlan, OutOfTime, plan_bridge, plan_trip, walker_view
-from .water_map import LAVA
+from .water_map import LAVA, WATER
 
 # Bornes, toutes **à qualifier**.
 MAX_LOOKS = 8  # balayages de cases douteuses par but
 MAX_SURFACE_LOOKS = 12  # observations depuis la surface par but
-SURFACE_TRIES = 3  # regards d'un nageur vers une même case, de la même place, avant de l'écarter
+SURFACE_TRIES = 2  # regards d'un nageur vers une même case, de la même place, avant de l'écarter
 SAME_PLACE = 2.0  # blocs : plus loin, une case restée douteuse peut être visée de nouveau
 MAX_FAILURES = 3  # tronçons ou sorties manqués avant de renoncer à la traversée
 MAX_CROSSINGS = 6  # entrées dans l'eau par but
@@ -58,6 +58,8 @@ BOAT_DONE = ("placed", "boarded", "arrived", "landed", "recovered", "opened")
 MAX_OPENINGS = 2  # ouvertures du coffre d'un bateau par but (C6)
 CHEST_SECONDS = 15.0  # s de but gardées en plus pour ouvrir, lire et refermer ce coffre
 MAX_CLOSES = 2  # demandes de fermeture d'un menu ouvert par le trajet
+ADRIFT = ("drift", "bank_too_far")  # le bateau a glissé de la berge : il accoste de nouveau
+SAILED = 2.0  # blocs parcourus par un tronçon arrêté en route sans compter comme un échec
 FOLLOWED = ("out_of_reach", "boat_not_found", "item_missing", "not_in_water")
 
 # Lave et eaux difficiles (B3).
@@ -569,10 +571,12 @@ class Crossing:
             self.recovering = True
         if done:
             return
-        self.sail_failures += 1
+        here = self._reading().position if self.aboard else None
+        if here is None or math.dist(here, position) < SAILED:  # arrêt en route après une vraie avance : rien de perdu
+            self.sail_failures += 1
         if not self.aboard:
             return
-        if name == "leave_boat" and self.exit is not None:
+        if name == "leave_boat" and self.exit is not None and found.get("reason") not in ADRIFT:
             self.barred.add(tuple(self.exit))
         elif found.get("reason") in ("no_progress", "path_blocked"):
             self.avoid.add(column_ahead(position, center(to)))
@@ -757,6 +761,13 @@ class Crossing:
         trajet, comme ``next_move``."""
         env = self.run.env
         self.request = block, {**options, "search": search}
+        fluids = getattr(env, "fluids", None)  # sans eau vue, le trajet reste celui de la marche seule
+        near = (not self.wet and fluids is not None and getattr(env, "terrain", None) is not None
+                and any(cell.kind == WATER for cell in fluids.cells.values()))
+        held = ledge(env.terrain, fluids, position) if near else None
+        if held is not None:  # retenu au bord : revenir au centre du bloc qui porte
+            self.note(WALK)
+            return "walk_segment", list(held)
         if not self.offered():
             try:
                 move = next_move(walker_view(env.terrain, getattr(env, "fluids", None)), position, block, **options)
