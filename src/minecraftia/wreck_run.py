@@ -63,6 +63,7 @@ from .wreck import (
     part_of,
     pocket_ways,
     recognise,
+    same_sheet,
     water_doubts,
 )
 
@@ -714,10 +715,14 @@ class WreckRun(FindRun):
 
     def _homeward(self, swim):
         """À la surface de départ, la suite est la berge ; ailleurs, le passage de retour reste dû."""
-        air = swim.get("air")
-        away = air is not None and tuple(air) != self.access.home
+        away = swim.get("air") is not None and not self._at_home(swim)
         self.phase = "home" if away else "settle"
         self.trip.held = away
+
+    def _at_home(self, swim):
+        """Dernier air prouvé sur la nappe de départ : la berge se rejoint en nageant, sans autre passage."""
+        air = swim.get("air")
+        return air is not None and same_sheet(self.env.terrain, self.env.fluids, tuple(air), self.access.home)
 
     def _land(self):
         """Sortie sur la berge de la poche, d'où le coffre se voit."""
@@ -741,8 +746,8 @@ class WreckRun(FindRun):
     def _home(self):
         """Passage de retour. Refusé ou manqué à chaque essai : le joueur reste à l'air de la poche, au sec."""
         self.returns += 1
-        done, swim = self._swim("swim_to_pocket", {"to": list(self.access.home)})
-        if done or tuple(swim.get("air") or ()) == self.access.home:
+        done, swim = self._swim("swim_to_pocket", {"to": list(self.access.exit or self.access.home)})
+        if done or self._at_home(swim):
             self.trip.held, self.phase = False, "settle"
         elif self.returns > RETURN_TRIES:
             self.trip.held = False

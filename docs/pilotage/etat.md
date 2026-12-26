@@ -10,7 +10,7 @@ Dernière mise à jour : 2026-12-26. **Pour reprendre, lire d’abord le [point 
 
 **Dernière vérification automatisée** : 2026-12-26, sur `35c9089` plus les corrections commitées avec cette page, Python 3.12.3. Ruff, compileall, pip check et suite complète : réussis, aucun échec. Lancer pytest avec `PYTEST_DEBUG_TEMPROOT` déplacé ([pourquoi](reprise.md#tests)).
 
-**Dernier essai en jeu** : 2026-12-26, avec ces corrections (1.20.6 vanilla, solo, échelle 4, monde Nature) : 10.140, 10.141, 10.146 et 10.149 à 10.157 conformes ; 10.158 conforme sauf l’accès par une poche d’air ; 10.159 et 10.160 à jouer. [Résultats et suite](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+**Dernier essai en jeu** : 2026-12-26, avec ces corrections (1.20.6 vanilla, solo, échelle 4, monde Nature) : 10.140, 10.141, 10.146 et 10.149 à 10.158 conformes ; 10.159 et 10.160 à jouer. [Résultats et suite](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
 
 Vérifications et essais antérieurs : [journal](journal.md), [execution-ecran.md](../execution-ecran.md) et historique Git de ce fichier.
 
@@ -43,7 +43,7 @@ Exigences issues du mandat du joueur et de [AGENTS.md](../../AGENTS.md).
 
 ## Prochaines étapes recommandées
 
-**Eau et bateaux** : reprendre le [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24) (report des mesures, poche de 10.158, 10.159, 10.160, restes), puis la suite des procédures. Les points ci-dessous concernent le reste du projet.
+**Eau et bateaux** : reprendre le [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24) (report des mesures, 10.159, 10.160, restes), puis la suite des procédures. Les points ci-dessous concernent le reste du projet.
 
 0. **Poser des blocs (E6.P, E6.B)** : [10.103](../execution-ecran.md#10103-procédure-à-jouer-sur-main--refaire-la-pose-10100-avec-le-dessin-des-icônes) jouée le 2026-12-18 (vanilla 1.20.6, solo) : dessin appris puis reconnu, aucune fausse identification, pose, pose accroupie contre un établi, plan de 3 poses, six formes partielles de QP2b. Restent : portes, portillon, boutons et leviers muraux ou au plafond, tête de lit ; boutons et leviers au sol refusés `support_obstructed` (à analyser) ; le dessus d'un établi depuis 2,5 blocs est refusé `support_obstructed` alors que la procédure attendait `face_ambiguous`.
 0. **Casser, outils et récolte (E10)** : [10.102](../execution-ecran.md#10102-procédure-à-jouer-sur-main--outils-blocs-de-début-de-partie-et-récolte-dun-arbre) jouée en entier le 2026-12-18. Récolte d'un arbre de 6 bûches et d'un tas relié de 4 bûches (dont une cachée par une autre) prouvée. Ramassage étendu aux autres colonnes de chute de la série et relecture de la cible masquée par une bulle **prouvés en jeu** (rangée de 5 bûches : 5 sur 5, gain 5 appris). **Critère de 20 s par arbre atteint de justesse** le 2026-12-19 (1.20.6 vanilla, solo) : 19,85 s et 19,89 s pour 6 bûches, 6 ramassées ; marge de 0,1 s, à confirmer sur un arbre naturel. Restent : bûche roulée au-delà des 8 colonnes voisines (arbre : 5 sur 6), feuille gênante et bûche hors de portée à jouer, ramassage dont la case reçue reste non lue (`drops_missing`), dessin d'un outil déplacé par le chemin de partage jamais appris (`held_item_unknown`).

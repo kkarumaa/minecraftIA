@@ -44,14 +44,14 @@ Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qu
 | 10.155 | Poche d’air à 3 blocs : aller 8,7 s, retour 8,5 s (borne d’essai 10 s) ; refus et demi-tours conformes |
 | 10.156 | Casse et combat immergés conformes ; `gone` ne prouve pas la mort (gardien reparti vivant) |
 | 10.157 | Combat en surface conforme : aucun coup tête sous l’eau, santé basse et trident ramènent à la berge |
-| 10.158 | Épave : coffre immergé vidé en 44 s, avec potion en 50 s, coffre à terre en 42 s ; refus, objet absent, F8 et focus conformes. **Accès par une poche d’air non réussi** : dernier essai arrêté sur `air_unknown`, cause non établie |
+| 10.158 | Épave : coffre immergé vidé en 44 s, avec potion en 50 s, coffre à terre en 42 s ; par une poche d’air en 62 s ; refus, objet absent, F8 et focus conformes. Aller vers la poche : 96 réussis sur 97 après correction, un arrêt au fond (`path_blocked`) inexpliqué, joueur laissé sous l’eau |
 
 **Non joué** : 10.107, 10.108, 10.159, 10.160, et les restes cités dans la table.
 
 **À faire ensuite, dans l’ordre**
 
 1. Reporter les mesures dans la table des [constantes à qualifier](../eau-et-bateaux.md#constantes-à-qualifier) et dans les procédures de [execution-ecran.md](../execution-ecran.md) : ces deux documents ne sont que partiellement à jour. Le relevé détaillé est local (`captures/eau/notes25.md`, ignoré par Git).
-2. Finir l’accès par la poche de 10.158, puis jouer 10.159 et 10.160.
+2. Jouer 10.159, puis 10.160.
 3. Jouer les restes de la table.
 4. Écrire les tests manquants : regard rasant de `sight`, `_shore_unseen`, `entity_hidden`, `boarding_shore`, `WET_SIGHT`, `LOOK_AGAIN`, `_lean`, `chase`, `give_up_detours`, `result_unnamed` au backend, `read_again`, `moved` pendant `unload_rider`.
 

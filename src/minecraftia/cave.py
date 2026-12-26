@@ -66,6 +66,7 @@ class CaveLimits:
     block_window: float = 0.8  # s d'avance jugée
     block_min: float = 0.3  # blocs gagnés au moins pendant cette fenêtre
     fill_seconds: float = 10.0  # s au plus pour relire l'air plein
+    min_hop: int = 2  # cases d'un passage trop court pour que l'air baisse : rien n'y prouverait l'air (vu en jeu)
     max_passages: int = 4  # passages au plus par demande
     max_bases: int = 40  # poches examinées au plus par plan
     max_nodes: int = 6000  # états examinés au plus par recherche
@@ -274,7 +275,7 @@ def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS
                 break
             paths = search(terrain, fluids, under(base), max_seconds, limits, allowed=allowed, deduced=True)
             for water, cells in pockets_near(terrain, fluids, paths, deduced=True).items():
-                if water in routes:
+                if water in routes or len(cells) <= limits.min_hop:
                     continue
                 passage = make_passage(base, water, cells, limits, swim)
                 if passage.seconds > max_seconds:
@@ -286,6 +287,9 @@ def plan_cave(terrain, fluids, home, to, max_seconds, limits=DEFAULT_CAVE_LIMITS
         if to in routes:
             return routes[to]
         level = sorted(following, key=lambda water: (math.dist(water, to), water))
+    if math.dist(home, to) < limits.min_hop:
+        raise SwimRefused("pocket_too_close", "la surface visée touche celle du départ : le trajet est trop court pour "
+                                              "que l'air baisse, donc pour le prouver.")
     if under(to) in search(terrain, fluids, under(home), math.inf, limits, allowed=allowed, deduced=True):
         raise SwimRefused("dive_too_long", f"aucune suite de poches connues ne garde l'aller et le retour dans "
                                            f"{max_seconds:g} s.")
@@ -339,12 +343,16 @@ class AirProof:
 
     ``before`` : dernier air lu tête encore sous l'eau. La hausse se juge depuis lui : après une courte immersion, l'air
     peut être déjà plein quand l'examen commence, et la hausse aurait été manquée. Un saut de plus de ``STEP`` points
-    entre deux lectures n'est pas une hausse : l'air ne revient que peu à peu."""
+    entre deux lectures n'est pas une hausse : l'air ne revient que peu à peu.
+
+    Pendant la remontée, l'air lu peut reculer d'un point le temps d'une lecture (vu en jeu : 19, 20, 19, 20). Après une
+    hausse lue, un recul d'un point ne dément donc la poche que s'il dure ``DIP`` s ; sous l'eau, il dure."""
 
     STEP = 2  # points : une bulle entière, à qualifier
     LAG = 0.3  # s : baisse encore due à l'immersion
     FLOOR = 4  # points : à 0, le jeu ne dessine plus de bulle et l'écran se lit plein
     STEADY = DOUBT_SECONDS + 0.2  # s d'air plein qui excluent une immersion, à la surface de départ seulement
+    DIP = 0.25  # s : recul d'un point admis pendant la remontée
     AGREE = 0.1  # s d'air plein concordant après une hausse
 
     def __init__(self, started_at, *, pocket, before=None, dropped=False, steady=None):
@@ -353,6 +361,7 @@ class AirProof:
         sous l'eau. Sans elle, l'air du joueur ne s'use peut-être pas (respiration aquatique non reconnue)."""
         self.pocket, self.dropped, self.steady = pocket, dropped, self.STEADY if steady is None else steady
         self.started_at, self.last, self.full_since, self.breathed = started_at, before, None, False
+        self.dip = None  # (air avant le recul, heure du recul)
 
     def step(self, reading):
         air, before = reading.air, self.last
@@ -360,8 +369,14 @@ class AirProof:
             self.full_since = None
             return None
         self.last = air
-        if before is not None and air < before:
+        if self.dip is not None and air >= self.dip[0]:
+            self.dip = None
+        if before is not None and air < before or self.dip is not None:
             self.full_since = None
+            if self.breathed:
+                self.dip = self.dip or (before, reading.at)
+                if air >= self.dip[0] - 1 and reading.at - self.dip[1] < self.DIP:
+                    return None
             if reading.at - self.started_at > self.LAG:
                 self.breathed = False
                 return FALSE_POCKET

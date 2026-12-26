@@ -23,7 +23,7 @@ from .breath_trip import (
     hoped_refusal,
     way_doubts,
 )
-from .cave import DEFAULT_CAVE_LIMITS, cell_refusal, plan_cave, travel_time, under
+from .cave import DEFAULT_CAVE_LIMITS, cell_refusal, plan_cave, pocket_refusal, travel_time, under
 from .effects import DIVE_MARGIN
 from .engine import plan_rapids
 from .explore import in_radius
@@ -68,6 +68,7 @@ class WreckLimits:
     reach: float = 4.2  # blocs, des pieds et de l'œil au centre du coffre (moins que ``interactions.near``)
     max_stands: int = 4  # places examinées près du coffre
     max_homes: int = 6  # surfaces de départ examinées par place
+    exit_radius: float = 6.0  # blocs autour de la surface de départ où ressortir d'une poche
     max_nodes: int = 6000  # états par recherche de chemin immergé
     way_seconds: float = 60.0  # s d'aller au plus
     rest: float = 0.02  # blocs : écart au fond d'un joueur posé
@@ -232,8 +233,9 @@ def chest_refusal(terrain, chest, declared):
 @dataclass(frozen=True)
 class Access:
     """D'où ouvrir le coffre. ``stand`` : case des pieds devant lui ; ``home`` : case d'eau de surface du départ et du
-    retour ; ``bank`` : berge de cette surface ; ``pocket`` : case d'eau de surface de la poche ; ``need`` : durée
-    d'effet à lire dans l'inventaire (mode ``breath``)."""
+    retour ; ``exit`` : surface de la même nappe que ``home`` où ressortir d'une poche ; ``bank`` : berge
+    de ``home`` ; ``pocket`` : case d'eau de surface de la poche ; ``need`` : durée d'effet à lire dans l'inventaire
+    (mode ``breath``)."""
 
     mode: str
     stand: tuple
@@ -241,6 +243,7 @@ class Access:
     bank: tuple | None = None
     pocket: tuple | None = None
     need: float = 0.0
+    exit: tuple | None = None
 
 
 def clear_view(terrain, fluids, feet, chest):
@@ -307,6 +310,28 @@ def _banks(terrain, fluids, refusal=None):
     return tuple(found.values())
 
 
+def same_sheet(terrain, fluids, water, other):
+    """Les deux surfaces se rejoignent-elles à l'air libre, sans plonger ?"""
+    return tuple(water) == tuple(other) or not _apart(terrain, fluids, water, other)
+
+
+def _exit(terrain, fluids, pocket, home, max_seconds, limits, allowed):
+    """``(durée, surface)`` du retour le plus court de la poche à la nappe de ``home``, ou ``None``. Ressortir au plus
+    près de la poche suffit : le reste se nage à l'air libre."""
+    around = [cell for cell in fluids.cells if cell[1] == home[1] and math.dist(cell, home) <= limits.exit_radius
+              and pocket_refusal(terrain, fluids, cell, deduced=True) is None]
+    best = None
+    for water in sorted({*around, home}, key=lambda cell: (math.dist(cell, pocket), cell))[:limits.max_homes]:
+        try:
+            back = plan_cave(terrain, fluids, pocket, water, max_seconds, allowed=allowed)
+        except SwimRefused:
+            continue
+        found = sum(passage.seconds for passage in back), water
+        if (best is None or found < best) and same_sheet(terrain, fluids, water, home):
+            best = found
+    return best
+
+
 def _apart(terrain, fluids, water, pocket):
     """Faux sur la même nappe à l'air libre que ``pocket`` : aucun passage immergé à faire."""
     return water[1] != pocket[1] or water_path(
@@ -326,12 +351,14 @@ def pocket_ways(terrain, fluids, chest, max_seconds, limits=DEFAULT_WRECK_LIMITS
         for home in _near([bank for bank in every if _apart(terrain, fluids, bank.water, pocket)], pocket,
                           limits.max_homes):
             try:
-                out_, back = (plan_cave(terrain, fluids, *ends, max_seconds, allowed=allowed)
-                              for ends in ((home.water, pocket), (pocket, home.water)))
+                there = plan_cave(terrain, fluids, home.water, pocket, max_seconds, allowed=allowed)
             except SwimRefused:
                 continue
-            seconds = sum(passage.seconds for passage in (*out_, *back))
-            out.append((seconds, Access(POCKET, inside.feet, home.water, home.feet, pocket)))
+            back = _exit(terrain, fluids, pocket, home.water, max_seconds, limits, allowed)
+            if back is None:
+                continue
+            seconds = sum(passage.seconds for passage in there) + back[0]
+            out.append((seconds, Access(POCKET, inside.feet, home.water, home.feet, pocket, exit=back[1])))
     return tuple(access for _, access in sorted(out, key=lambda entry: (entry[0], entry[1].stand, entry[1].home)))
 
 

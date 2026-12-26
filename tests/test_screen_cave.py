@@ -4,6 +4,7 @@
 import sys
 import unittest
 import unittest.mock
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +20,7 @@ from runtime.screen_tracker import ScreenTracker
 import screen_fixtures as fx
 from cave_sim import CaveWorld
 from minecraftia.air_watch import AirWatch
-from minecraftia.cave import PROVEN, Guide
+from minecraftia.cave import PROVEN, Guide, plan_cave
 from minecraftia.effects import CONDUIT_POWER, NIGHT_VISION, WATER_BREATHING
 from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
@@ -363,11 +364,15 @@ class BreathTests(CaveScreenCase):
 
     def test_the_shortest_passage_with_full_air_proves_no_pocket(self):
         """Poche contre le départ, effet non reconnu. ``doubt`` : délai du doute sur l'air plein ; très long, il ne
-        protège plus, et seule la règle « baisse puis hausse » interdit la preuve."""
+        protège plus, et seule la règle « baisse puis hausse » interdit la preuve. Le plan refuse désormais un trajet
+        si court (``min_hop``) : la garde est levée ici pour juger la preuve seule."""
+        def plan(terrain, fluids, home, to, seconds, limits, *args, **options):
+            return plan_cave(terrain, fluids, home, to, seconds, replace(limits, min_hop=1), *args, **options)
         for flooded in ((101,), ()):
             for doubt in (2.0, 60.0):
                 with self.subTest(flooded=flooded, doubt=doubt), unittest.mock.patch(
-                        "runtime.screen_cave.AirWatch", lambda at, doubt=doubt: AirWatch(at, doubt_seconds=doubt)):
+                        "runtime.screen_cave.AirWatch", lambda at, doubt=doubt: AirWatch(at, doubt_seconds=doubt)), \
+                        unittest.mock.patch("runtime.screen_cave.plan_cave", plan):
                     self.build(101, false=flooded)
                     self.world.shown_air = lambda air: 20
                     self.explore(101)

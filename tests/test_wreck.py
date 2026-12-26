@@ -41,6 +41,7 @@ from minecraftia.wreck import (
     choose,
     pocket_ways,
     recognise,
+    same_sheet,
 )
 from minecraftia.wreck_run import parse_wreck_goal
 from test_sub_missions import Fixture, delegate
@@ -61,8 +62,11 @@ def shore():
     return wet, air
 
 
-def maps(chest, *, pocket=False):
+def maps(chest, *, pocket=False, wide=False):
+    """``wide`` : le bassin de départ s'ouvre à l'air jusqu'en x = 101."""
     wet, air = shore()
+    if wide:
+        air |= {(101, y, 100) for y in range(65, 69)}
     if pocket:
         air |= {(x, y, 100) for x in (103, 104, 105) for y in (65, 66)}
     terrain, fluids = CaveWorld(lambda: 0.0, wet, air, (99.5, 65.0, 100.5)).maps()
@@ -123,6 +127,14 @@ class AccessTests(unittest.TestCase):
         way = pocket_ways(terrain, fluids, IN_POCKET, 8)[0]
         self.assertEqual((way.mode, way.stand, way.home, way.pocket), (POCKET, INNER, HOME, POCKET_AT))
         self.assertEqual(pocket_ways(terrain, fluids, IN_POCKET, 5), ())  # aller et retour trop longs
+
+    def test_the_way_out_of_a_pocket_ends_at_the_nearest_open_water(self):
+        """Vu en jeu : viser la berge de départ faisait un passage plus long, coupé par une surface trop proche."""
+        terrain, fluids = maps(IN_POCKET, pocket=True, wide=True)
+        way = pocket_ways(terrain, fluids, IN_POCKET, 8)[0]
+        self.assertEqual((way.home, way.exit), (HOME, (101, 64, 100)))
+        self.assertTrue(same_sheet(terrain, fluids, way.exit, HOME))
+        self.assertFalse(same_sheet(terrain, fluids, POCKET_AT, HOME))
 
     def test_an_unseen_cell_closes_the_view_or_the_way(self):
         for cell in ((103, 64, 100), (101, 64, 100)):

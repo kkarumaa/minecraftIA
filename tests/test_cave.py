@@ -68,6 +68,13 @@ class PlanTests(CaveCase):
         self.assertEqual(route[1].home, route[0].goal)
         self.assertEqual(route[0].cells, line(100, 102))
 
+    def test_the_surface_next_to_the_start_is_not_a_stop_on_the_way(self):
+        """Vu en jeu : un bloc de trajet ne fait pas baisser l'air, donc rien n'y prouverait l'air."""
+        self.maps(101, 105)
+        self.refused("dive_too_long", 105)
+        self.assertEqual([leg.goal[0] for leg in self.plan(105, 10)], [105])
+        self.refused("pocket_too_close", 101)
+
     def test_out_check_and_back_fit_in_the_time_admitted(self):
         for pocket, seconds, fits in ((104, 8, True), (105, 8, False), (105, 10, True), (106, 10, False)):
             with self.subTest(pocket=pocket, seconds=seconds):
@@ -196,6 +203,16 @@ class AirProofTests(unittest.TestCase):
         proof, seen = self.feed((0.1, 17), (0.8, 16))
         self.assertEqual(seen[-1], FALSE_POCKET)
         self.assertFalse(proof.breathed)
+
+    def test_a_single_step_back_while_the_air_rises_is_not_a_false_pocket(self):
+        """Vu en jeu : 19, 20, 19, 20 en 0,1 s dans une vraie poche. Un recul qui dure ou grandit la dément."""
+        rise = (0.1, 16), (0.4, 18), (0.7, 19), (0.74, 20), (0.78, 19)
+        seen = self.feed(*rise, (0.82, 20), (0.95, 20), pocket=True, before=16, dropped=True)[1]
+        self.assertEqual(seen, [None] * 6 + [PROVEN])
+        for after in ((0.9, 18),), ((0.9, 19), (1.05, 19)):
+            with self.subTest(after=after):
+                proof, seen = self.feed(*rise, *after, pocket=True, before=16, dropped=True)
+                self.assertEqual((seen[-1], proof.breathed), (FALSE_POCKET, False))
 
     def test_full_air_must_last_longer_than_a_dive_without_bubbles(self):
         self.assertEqual(self.feed((0.1, 20), (2.0, 20))[1], [None, None])

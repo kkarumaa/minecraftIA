@@ -22,10 +22,10 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 
 - **Agent / modèle :** Claude Code, session directe du joueur, depuis `35c9089` (`main`).
 - **Objectif de la session :** jouer la série D, corriger, obtenir un résultat fluide.
-- **Réalisé :** corrections des troisième et quatrième séries, commitées ensemble. Aujourd’hui : `CaveLimits` mesurées, eau de l’œil retenue à chaque lecture, recherche d’une cible perdue, épave regardée de plus près après un balayage, air prouvé à hauteur de tête avant d’ouvrir un coffre, pas d’exploration sans avance jamais répété, mains vides lues en scène sombre, 23 tailles de pile qualifiées.
+- **Réalisé :** corrections des troisième et quatrième séries, commitées ensemble. Aujourd’hui : `CaveLimits` mesurées, eau de l’œil retenue à chaque lecture, recherche d’une cible perdue, épave regardée de plus près après un balayage, air prouvé à hauteur de tête avant d’ouvrir un coffre, pas d’exploration sans avance jamais répété, mains vides lues en scène sombre, 23 tailles de pile qualifiées, accès à un coffre par une poche d’air (surface trop proche refusée, retour à l’eau libre la plus proche, recul d’air d’une lecture admis).
 - **Vérifications :** suite complète, `ruff check`, `compileall` et `pip check` réussis. En jeu : [résultats](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
 - **Décisions :** accord du joueur pour commiter et pousser.
-- **Non terminé / blocages :** accès par une poche d’air de 10.158 (`air_unknown`), 10.159, 10.160 ; les mesures du 26 ne sont pas encore reportées dans `eau-et-bateaux.md` ni `execution-ecran.md`.
+- **Non terminé / blocages :** 10.159, 10.160, un arrêt au fond inexpliqué sur 97 allers vers une poche ; les mesures du 26 ne sont pas encore reportées dans `eau-et-bateaux.md` ni `execution-ecran.md`.
 - **Passation :** suivre « À faire ensuite » du [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
 
 ## 2026-12-25 — Eau et bateau en jeu, troisième série, suspendue
