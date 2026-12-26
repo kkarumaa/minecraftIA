@@ -26,11 +26,14 @@ from minecraftia.breath_trip import DEFAULT_TRIP_LIMITS
 from minecraftia.collect_drops import PLAYER_SLOTS, PlayerReading
 from minecraftia.effects import WATER_BREATHING
 from minecraftia.engine import RULES, Engine
+from minecraftia.monument import push_doubts
 from minecraftia.monument_run import MonumentRun, parse_monument_goal, run_monument_goal
 from minecraftia.screen_input import InputRefused, resolve_binding
+from minecraftia.screen_target import aim_angles, eye_position
 from minecraftia.state import Uncertain
 from minecraftia.survival import parse_fighting
-from minecraftia.water_map import DEDUCED, FluidCell
+from minecraftia.terrain import TerrainMap
+from minecraftia.water_map import DEDUCED, FluidCell, FluidMap, crossed_to
 from monument_sim import BRICKS, LOW, PICKAXE, PRISMARINE, STAND, TOP, MonumentWorld, SiteObserver, SiteTracker, chart
 from test_monument import MONUMENT
 from test_screen_dive import HELD
@@ -52,7 +55,8 @@ class RaidCase(SwimCase):
         self.clock = clock = fx.FakeClock()
         text = (ROOT / "tests" / "data" / "options_default_qwerty.txt").read_text(encoding="utf-8")
         profile = fx.options_profile(None, text=text + HELD)
-        codes = {resolve_binding(profile, f"key.{name}"): name for name in ("jump", "forward", "sneak")}
+        codes = {resolve_binding(profile, f"key.{name}"): name
+                 for name in ("jump", "forward", "sneak", "left", "right", "back")}
         attack = resolve_binding(profile, "key.attack")
         names = {**codes, attack: "attack"}
         self.world = world = MonumentWorld(clock, (99.5, 65.0, 100.5), codes=codes, attack=attack, **options)
@@ -281,12 +285,51 @@ class GuardianTests(RaidCase):
                                fluids=self.fluids, trip_limits=DEFAULT_TRIP_LIMITS)
         retreat, here = KnownReturn(trip), (103.5, 63.0, 100.5)
         self.assertEqual(retreat.seconds(here, 0.0), 5.0 + DEFAULT_TRIP_LIMITS.margin_seconds)
-        # Poussé d'une case par les épines d'un gardien (vu en jeu) : le retour à la place s'ajoute.
+        # Poussé par les épines d'un gardien (vu en jeu) : le retour à la place s'ajoute.
         self.assertEqual(retreat.seconds((102.5, 63.0, 100.5), 0.0), 6.0 + DEFAULT_TRIP_LIMITS.margin_seconds)
-        self.assertIsNone(retreat.seconds((101.5, 63.0, 100.5), 0.0))  # deux cases : trop loin
+        self.assertEqual(retreat.seconds((101.5, 63.0, 100.5), 0.0), 7.0 + DEFAULT_TRIP_LIMITS.margin_seconds)
+        self.assertIsNone(retreat.seconds((100.5, 63.0, 100.5), 0.0))  # trois cases : trop loin
         self.assertIsNone(retreat.seconds((103.5, 63.0, 99.5), 0.0))  # case pleine ou inconnue
         self.terrain.placed((101, 64, 100), STONE, 2.0)
         self.assertIsNone(retreat.seconds(here, 0.0))  # retour fermé
+
+
+class PushTests(RaidCase):
+    def test_the_water_where_a_guardian_can_push_is_looked_at_once_in_full(self):
+        """Vu en jeu : poussé d'un bloc et demi vers le haut et deux cases en arrière, tête dans une eau inconnue."""
+        terrain, fluids = TerrainMap(), FluidMap()
+        aims = push_doubts(terrain, fluids, (5, 60, 0), (0.5, 64.0, 0.5), 16)
+        self.assertTrue(0 < len(aims) <= 16)
+        eye, known = eye_position((0.5, 64.0, 0.5)), set()
+        for cell in aims:
+            known.update(crossed_to(eye, *aim_angles((0.5, 64.0, 0.5), cell, 0.0), cell))
+        for dy in range(3):  # la colonne de la place d'abord
+            self.assertIn((5, 60 + dy, 0), known)
+
+    def test_a_wall_hides_the_cells_behind_it(self):
+        terrain, fluids = TerrainMap(), FluidMap()
+        for y in range(55, 70):
+            for z in range(-9, 10):
+                terrain.placed((2, y, z), STONE, 1.0)
+        self.assertEqual(push_doubts(terrain, fluids, (5, 60, 0), (0.5, 64.0, 0.5), 16), ())
+
+
+    def test_a_pushed_player_comes_back_to_the_place_before_looking_for_the_guardian(self):
+        """Vu en jeu : les épines reculent le joueur de deux blocs, la cible est alors hors de portée."""
+        guardian = Creature(GUARDIAN, yaw=AWAY)
+        self.start(seconds=400.0, creatures=[guardian])
+
+        def spines(world):
+            if len(world.strikes) == 1:
+                world.position = [world.position[0] - 1.6, *world.position[1:]]
+        self.world.on_strike = spines
+        seen = type(self.world).seen
+
+        def near(world=self.world):
+            return seen(world) if world.position[0] > STAND[0] - 0.2 else None
+        self.world.seen = near
+        fight, = self.ends_with("succeeded", "collected", MONUMENT)["fights"]
+        self.assertEqual((fight["status"], fight["hits"]), ("gone", 2))
 
 
 class BreakTests(RaidCase):

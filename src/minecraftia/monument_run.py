@@ -1,5 +1,5 @@
 """But ``monument`` (SUB-06, docs/eau-et-bateaux.md, tâche D5) : récupérer des blocs d'un monument sous-marin.
-Essayé en jeu (10.159), sans gardien vaincu.
+Essayé en jeu (10.159) ; gardien actif non qualifié.
 
 **Hors du catalogue de la manageuse** : ``goals.parse_goal`` ne le connaît pas, donc ``delegate`` le refuse, tant que
 l'opérateur n'a pas accepté son format. ``run_monument_goal`` le mène directement.
@@ -23,7 +23,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from .block_break import permits
-from .breath_trip import MAX_WATER_LOOKS, NO_WAY, landing_doubt, sights, surface_sight
+from .breath_trip import MAX_SIGHTS, MAX_WATER_LOOKS, NO_WAY, landing_doubt, sights, surface_sight
 from .collect_drops import CollectDropsGoal, judge
 from .effects import DIVE_MARGIN, WATER_BREATHING
 from .engine import WALK_ZONE_MARGIN, block_center
@@ -41,6 +41,7 @@ from .monument import (
     entry_water,
     ordered,
     plan_raid,
+    push_doubts,
     recognize,
     site_refusal,
 )
@@ -146,6 +147,7 @@ class MonumentRun(GoalRun):
         self.known = self.stock = None  # reconnaissance ; inventaire d'avant le premier trajet
         self.broken, self.doubt = set(), set()  # cases prouvées cassées ; cassages restés sans preuve
         self.fights, self.ended, self.drunk, self.last_plan = [], None, 0, None
+        self.around = False  # eau où un gardien peut pousser le joueur, regardée une fois
         self.gain, self.skimmed, self.lost = {}, False, 0  # une seule passe en surface par but ; objets manquants
 
     # -- fin -----------------------------------------------------------------------------------------------------------
@@ -344,6 +346,13 @@ class MonumentRun(GoalRun):
         if plan is None:
             return
         self.last_plan = plan
+        if self.goal.guardians and not self.around:
+            self.around = True
+            cells = push_doubts(self.env.terrain, self.env.fluids, self.goal.stand, reading.position, MAX_SIGHTS)
+            offered = getattr(self.env, "scan_offered", None)
+            if cells and callable(offered) and offered():
+                self.act("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
+                return
         if self.time_left() < plan.seconds + SAFE_MARGIN:
             raise _Stop("blocked", "budget_exhausted", seconds_budget=self.goal.seconds, needed=plan.seconds)
         if self.stock is None:

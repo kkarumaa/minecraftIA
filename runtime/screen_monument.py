@@ -34,6 +34,7 @@ from minecraftia.monument import (
     GUARDIANS,
     MESSAGES,
     PRESS_SECONDS,
+    PUSH_REACH,
     RETREATED,
     SWEEP_SECONDS,
     UNPROVEN,
@@ -43,15 +44,19 @@ from minecraftia.monument import (
     ordered,
     sweep,
 )
-from minecraftia.navigation import Action
+from minecraftia.navigation import Action, angle_difference
 from minecraftia.screen_input import InputRefused, plan_smooth_look
 from minecraftia.screen_target import reachable_angles
+from minecraftia.screen_walk import heading
 from minecraftia.slow_break import TIRED
 from minecraftia.state import FocusLost, Uncertain
-from minecraftia.swim import rests
+from minecraftia.swim import flat, rests
 
 MONUMENT_CAPABILITIES = ("raid_monument",)
 PUSHED_SECONDS = 1.0  # par case, pour revenir à la place après un recul, élan contraire compris
+# Retour après un recul : écart au centre de la place à corriger, écart admis à l'arrivée, avec l'élan, et de côté
+# (blocs), durée au plus (s).
+PUSHED, REGAINED, OFF_LINE, REGAIN_SECONDS = 0.6, 0.35, 0.1, 2.5
 PAUSE = 0.01  # s entre deux lectures, sans touche tenue
 MAX_TURNS = 6  # mouvements du regard par direction
 LEAN, LEAN_SECONDS = 0.14, 0.8  # blocs du centre de la place vers le bloc à casser (contact à 0,2) ; s d'appui au plus
@@ -68,17 +73,17 @@ class KnownReturn:
 
     def seconds(self, position, now):
         """Durée au pire : celle que le plan de D7 garde pour revenir de la place (``far_back``, jamais plus courte que
-        celle de sa surveillance), plus sa marge. ``None`` dès que le joueur est à plus d'une case de sa place ou
-        qu'une case du retour n'est plus connue et libre. Joueur à sa place : tout le chemin de l'aller est parcouru,
-        cases déduites (D10) comprises. Poussé d'une case dans une eau connue (épines d'un gardien, vu en jeu au
-        premier coup), il y revient d'abord : ce temps s'ajoute."""
+        celle de sa surveillance), plus sa marge. ``None`` dès que le joueur est à plus de ``PUSH_REACH`` cases de sa
+        place ou qu'une case du retour n'est plus connue et libre. Joueur à sa place : tout le chemin de l'aller est
+        parcouru, cases déduites (D10) comprises. Poussé dans une eau connue (épines d'un gardien, vu en jeu au premier
+        coup), il y revient d'abord : ce temps s'ajoute."""
         trip, extra = self.trip, 0.0
         if strayed(trip.plan.to, position, trip.trip_limits):
             here = tuple(math.floor(value) for value in (position[0], position[1] + 0.1, position[2]))
             steps = [abs(a - b) for a, b in zip(here, trip.plan.to, strict=True)]
-            between = product(*(sorted({a, b}) for a, b in zip(here, trip.plan.to, strict=True)))
-            if max(steps) > 1 or any(cell_refusal(trip.terrain, trip.fluids, cell, deduced=True) is not None
-                                     for cell in between):
+            between = product(*(range(min(pair), max(pair) + 1) for pair in zip(here, trip.plan.to, strict=True)))
+            if max(steps) > PUSH_REACH or any(
+                    cell_refusal(trip.terrain, trip.fluids, cell, deduced=True) is not None for cell in between):
                 return None
             extra = PUSHED_SECONDS * sum(steps)
         if way_refusal(trip.terrain, trip.fluids, trip.plan.cells, deduced=True) is not None:
@@ -98,6 +103,40 @@ class ReturnFighter(ImmersedFighter):
 
     def _way(self, position, drift, now):
         return caller_way(self.offer.retreat, position, now, swim=self.limits)
+
+    def _regain(self):
+        """Repoussé par les épines, le joueur est hors de portée de la cible (vu en jeu : 2 blocs) : il revient vers sa
+        place, sans tourner le regard. L'écart de côté se corrige en même temps, sinon il bute sur le coin du bloc à
+        casser (vu en jeu). Chaque lecture est jugée ; l'eau entre les deux est connue, sans quoi la retraite ne serait
+        plus chiffrée et le combat finirait."""
+        home, began = self.offer.retreat.trip.plan.to, self.clock()
+        home = home[0] + 0.5, home[2] + 0.5
+
+        def gaps(reading):
+            """Chemin restant ``(devant, à droite)`` par rapport au regard, en blocs."""
+            here = flat(reading.position)
+            turn = math.radians(angle_difference(heading(here, home), reading.yaw))
+            return math.dist(here, home) * math.cos(turn), math.dist(here, home) * math.sin(turn)
+
+        if self.last is None or not self.last.usable or math.dist(flat(self.last.position), home) <= PUSHED:
+            return
+        held = {}
+        for left, (ahead, behind) in zip(gaps(self.last), (("forward", "back"), ("right", "left")), strict=True):
+            if abs(left) > OFF_LINE:
+                held[ahead if left > 0 else behind] = REGAINED if abs(left) > PUSHED else OFF_LINE
+
+        def step(reading, now):
+            self._judge(reading, now)
+            if self.machine.status is not None or not reading.usable or now - began >= REGAIN_SECONDS:
+                return None
+            ahead, right = gaps(reading)
+            left = {"forward": ahead, "back": -ahead, "right": right, "left": -right}
+            for name in [name for name, admitted in held.items() if left[name] <= admitted]:
+                del held[name]
+            return set(held) or None
+
+        self._hold(tuple(held), step, REGAIN_SECONDS + 0.5, "regain")
+        self.floor = self.clock()
 
 
 class Raid:

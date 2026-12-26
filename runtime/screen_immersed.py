@@ -202,11 +202,17 @@ class ImmersedFighter(ScreenWaterFighter):
         self._judge(reading, self.clock())
         if self.machine.status is not None or self.clock() < self.ready_at:
             return
+        lost = self.search
         if self._seek(reading) != ATTACK:
+            if lost is None and self.search is not None:
+                self._regain()
             return
         self._judge(self._reading(), self.clock())  # la lecture de la cible n'a gardé ni l'air, ni la santé
         if self.machine.status is None and self.clock() - self.sight_at <= self.water.sight_age:
             self._blow()
+
+    def _regain(self):
+        """Cible tout juste perdue de vue : l'appelant qui connaît sa place y ramène d'abord le joueur."""
 
     def _blow(self):
         """Un appui court ; chaque lecture pendant l'appui est jugée et un motif d'arrêt le coupe."""

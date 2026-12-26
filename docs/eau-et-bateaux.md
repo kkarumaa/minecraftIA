@@ -1935,7 +1935,7 @@ Au-delà de la borne : refus `mining_fatigue` ou `break_too_long` avant l’appu
 
 ## D5 : monuments sous-marins
 
-**Partiel : essayé en jeu le 2026-12-26 ([10.159](execution-ecran.md#10159-monument-d5)), sans gardien vaincu** (SUB-06, SUB-02). Décisions pures dans `src/minecraftia/monument.py`, but dans `src/minecraftia/monument_run.py` (`MonumentRun`), exécution dans `runtime/screen_monument.py`. Une capacité **interne** nouvelle, `raid_monument`. `breath_trip.py`, `screen_breath_trip.py` et `immersed_combat.py` sont inchangés.
+**Partiel : essayé en jeu le 2026-12-26 ([10.159](execution-ecran.md#10159-monument-d5)), gardien immobile vaincu, gardien actif non qualifié** (SUB-06, SUB-02). Décisions pures dans `src/minecraftia/monument.py`, but dans `src/minecraftia/monument_run.py` (`MonumentRun`), exécution dans `runtime/screen_monument.py`. Une capacité **interne** nouvelle, `raid_monument`. `breath_trip.py`, `screen_breath_trip.py` et `immersed_combat.py` sont inchangés.
 
 ### Format proposé, à accepter par l’opérateur
 
@@ -1990,7 +1990,7 @@ D7 garde le retour et sa marge avant chaque étape, puis relit l’effet, l’ai
 
 Chaque direction doit être lue **sans** gardien avant de casser. Une seule direction illisible : `guardians_unknown`, aucun cassage et retour.
 
-La retraite donnée à D8 (`KnownReturn`) est le retour du plan de D7 plus sa marge de 2 s, jamais plus court que celui que D7 surveille. Elle vaut `None`, donc combat refusé ou arrêté (`no_retreat`), dès que le joueur est à plus d’une case de sa place (`PUSHED_SECONDS`, 1 s par case de recul, supposée) ou qu’une case du retour n’est plus connue et libre. Elle passe avant la remontée droite, qui laisserait le joueur loin de son départ ; celle-ci reste essayée si le retour échoue.
+La retraite donnée à D8 (`KnownReturn`) est le retour du plan de D7 plus sa marge de 2 s, jamais plus court que celui que D7 surveille. Elle vaut `None`, donc combat refusé ou arrêté (`no_retreat`), dès que le joueur est à plus de deux cases de sa place (`PUSH_REACH`, recul mesuré : 2 blocs ; `PUSHED_SECONDS`, 1 s par case, contre 1,2 s mesurée pour 1,6 bloc) ou qu’une case du retour n’est plus connue et libre. Elle passe avant la remontée droite, qui laisserait le joueur loin de son départ ; celle-ci reste essayée si le retour échoue. Avant le trajet, un balayage de plus (`push_doubts`, 5 s environ) fait connaître l’eau autour de la place. Cible perdue après un recul : le joueur revient d’abord à sa place (`_regain`), écart de côté compris.
 
 **Après un combat, le trajet s’arrête toujours**, victoire comprise : le repli a ramené le joueur à son départ (`retreated`). Le but le met au sec, puis repart pour un trajet entier, effet relu. Il ne repart pas si le combat a fini par un danger : santé basse, effet perdu, retraite perdue.
 

@@ -139,6 +139,12 @@ def crossed_down(eye, yaw, pitch, hit):
     return tuple(out)
 
 
+def crossed_to(eye, yaw, pitch, hit):
+    """Cases franchement traversées jusqu'à ``hit`` compris : ce qu'un regard visant ``hit`` peut faire connaître."""
+    ray = direction(yaw, pitch)
+    return (*(cell for cell, _, _ in _path_to(eye, ray, hit) or () if _clearly(eye, ray, cell)), hit)
+
+
 def skimmed(eye, yaw, pitch, hit):
     """Cases franchement traversées avant ``hit`` à mi-hauteur ou plus bas (``SKIM_HEIGHT``) : un fluide qui atteindrait
     cette hauteur aurait été désigné. Une nappe plus mince reste possible : ne vaut donc qu'au-dessus d'une eau vue

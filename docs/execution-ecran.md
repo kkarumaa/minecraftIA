@@ -2554,11 +2554,11 @@ Le joueur remonte d’abord, sans effet : la créature peut le suivre et le noye
 | 1, 2 | Témoins conformes. Un bloc : `collected` en 29 à 38 s. L’objet remonte environ une fois sur deux : passe en surface réussie 4 fois sur 4, 59 à 73 s au total. Deux blocs voisins : 3 fois sur 3 en 35 s environ, après deux essais où un objet sur deux avait été perdu |
 | 3 | Sans créature : `collected` en 38 s, tour de 8 s |
 | 4 | Fatigue avant le trajet : `mining_fatigue`, sans plongée |
-| 5, gardien immobile | **Échec.** Un seul coup, puis `no_retreat` : les épines poussent le joueur jusqu’à deux cases, hors de l’eau connue. Retour et mise au sec corrects, bloc non cassé. Recommencer le trajet ne suffit pas : six trajets, un coup chacun, 3 points de santé perdus |
-| 5, gardien actif | **Échec.** Le joueur est touché près de la berge ou dès l’entrée : `uncertain damage_taken`, aucun combat |
+| 5, gardien immobile | Conforme après corrections, 2 fois sur 2 : 6 coups en 15 s, retour à la place après chaque recul, puis second trajet, bloc cassé, `collected` en 82 s ; 3 points de santé perdus. Avant : un seul coup, puis `no_retreat`, ou cible hors de portée (`not_reacquired`) |
+| 5, gardien actif | **Non qualifié.** Il tire sur le joueur dès la berge, ou dès l’entrée s’il est caché : `uncertain damage_taken`, aucun combat, 2 points de santé perdus |
 | 6 | Grand gardien à distance : fatigue réelle lue, retour sans casser, `mining_fatigue`. Appelé juste avant le but : bloc cassé et `collected` en 30 s, fatigue présente à la relecture après l’essai |
 
-**Reste :** vaincre un gardien, immobile puis actif ; `not_ashore` au départ, environ 4 fois sur 30, inexpliqué.
+**Reste :** vaincre un gardien actif, ce qui suppose d’accepter des dégâts à terre et pendant l’aller (décision du joueur) ; `not_ashore` au départ, environ 4 fois sur 30, inexpliqué.
 
 ### 10.160 Interruptions en action
 

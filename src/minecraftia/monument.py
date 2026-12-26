@@ -26,9 +26,10 @@ from .breath_trip import (
 from .cave import pocket_refusal, under
 from .closer import around
 from .effects import DIVE_MARGIN, DURATION_MAX_AGE
+from .screen_target import aim_angles, eye_position
 from .swim import SwimRefused
-from .terrain import SOLID
-from .water_map import SIDES, USABLE, is_ground, surface
+from .terrain import PROBE_RANGE, SOLID
+from .water_map import SIDES, USABLE, crossed_to, is_ground, surface, water_known
 
 GUARDIANS = ("minecraft:guardian", "minecraft:elder_guardian")
 # Reconnaissance : blocs que le jeu ne pose que dans un monument (de mémoire). Une construction de joueur l'imite.
@@ -156,6 +157,36 @@ def entry_doubts(terrain, fluids, entry, stand, tried=(), *, allowed=lambda cell
         if cells is not None and found:
             return tuple(dict.fromkeys(found))
     return ()
+
+
+PUSH_REACH = 2  # cases : recul du joueur au premier coup donné à un gardien, dont les épines le repoussent (en jeu)
+
+
+def push_doubts(terrain, fluids, stand, position, most):
+    """Cases à viser de ``position``, ``most`` au plus, pour connaître l'eau où un gardien peut pousser le joueur autour
+    de ``stand``, tête comprise et une case plus haut. Chaque regard retenu en traverse le plus d'encore inconnues, les
+    proches comptant davantage ; un bloc connu sur le trajet l'écarte."""
+    (x, y, z), reach, eye = stand, range(-PUSH_REACH, PUSH_REACH + 1), eye_position(position)
+    left = {(x + dx, y + dy, z + dz) for dx in reach for dy in range(3) for dz in reach
+            if not water_known(fluids, (x + dx, y + dy, z + dz), True)}
+
+    def solid(cell):
+        return (known := terrain.get(cell)) is not None and known.state == SOLID
+    left = {cell for cell in left if not solid(cell)}
+    seen = {}
+    for cell in left:
+        way = crossed_to(eye, *aim_angles(position, cell, 0.0), cell)
+        if not any(map(solid, way)) and math.dist(eye, [value + 0.5 for value in cell]) <= PROBE_RANGE:
+            seen[cell] = left.intersection(way)
+    out = []
+    while seen and len(out) < most:
+        best = max(seen, key=lambda cell: (
+            sum(1 / (1 + math.dist(part, stand)) for part in seen[cell] & left), cell))
+        if not seen[best] & left:
+            break
+        out.append(best)
+        left -= seen.pop(best)
+    return tuple(out)
 
 
 def sweep(yaw):
