@@ -8,7 +8,7 @@ Statuts : `livré` (implémenté, vérifié, documenté), `partiel`, `à faire`,
 
 Dernière mise à jour : 2026-12-26. **Pour reprendre, lire d’abord le [point de reprise](reprise.md)** : branche, lancement, tests, état exact, prochaines étapes. Le développement continue sans l’orchestrateur.
 
-**Dernière vérification automatisée** : 2026-12-26, sur `4fc31c9` plus les corrections commitées avec cette page, Python 3.12.3. Ruff, compileall et pip check réussis ; suite complète : 5202 réussis, 2 ignorés. Lancer pytest avec `PYTEST_DEBUG_TEMPROOT` déplacé ([pourquoi](reprise.md#tests)).
+**Dernière vérification automatisée** : 2026-12-26, sur `8b2cb11` plus les corrections commitées avec cette page, Python 3.12.3. Ruff, compileall et pip check réussis ; suite complète : 5207 réussis, 2 ignorés. Lancer pytest avec `PYTEST_DEBUG_TEMPROOT` déplacé ([pourquoi](reprise.md#tests)).
 
 **Dernier essai en jeu** : 2026-12-26, avec ces corrections (1.20.6 vanilla, solo, échelle 4, monde Nature) : 10.140, 10.141, 10.146 et 10.149 à 10.158 et 10.160 conformes ; 10.159 partielle, gardien actif non qualifié. [Résultats et suite](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
 

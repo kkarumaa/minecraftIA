@@ -48,6 +48,7 @@ from .monument import (
 from .potions import sky_cell
 from .screen_target import eye_position
 from .state import Uncertain
+from .survival import DEFAULT_SURVIVAL, HURT_HEALTH, points, vitals_of
 from .swim import SwimRefused, swimmable, water_route
 from .travel_run import SAFETY_REASONS
 
@@ -64,6 +65,8 @@ LOOK_RANGE = 20.0  # blocs : portée de F3
 SKIM = ((0, -2), (2, -2), (2, 2), (-2, 2), (-2, -2))  # tour en surface autour des blocs cassés
 MAX_SPOTS = 12  # regards au plus par balayage
 SAFE_MARGIN = 60.0  # s de but gardées en plus du trajet, pour la mise au sec
+MAX_HURT = 12  # coups reçus hors du trajet immergé avant d'arrêter le but
+SETTLE_TRIES, SETTLE_WAIT = 4, 0.3  # relectures après un coup, et s entre deux
 INTERRUPTIONS = ("stopped", "focus_lost")
 UNSEEN_WAY = (NO_WAY, "unseen_on_path")  # refus du trajet qu'un regard vers l'eau peut lever (D10)
 # Combats finis dont le repli ne dit aucun danger propre au joueur : un autre trajet peut partir.
@@ -147,6 +150,7 @@ class MonumentRun(GoalRun):
         self.known = self.stock = None  # reconnaissance ; inventaire d'avant le premier trajet
         self.broken, self.doubt = set(), set()  # cases prouvées cassées ; cassages restés sans preuve
         self.fights, self.ended, self.drunk, self.last_plan = [], None, 0, None
+        self.hurt = 0  # coups reçus malgré lesquels le but a continué
         self.around = False  # eau où un gardien peut pousser le joueur, regardée une fois
         self.gain, self.skimmed, self.lost = {}, False, 0  # une seule passe en surface par but ; objets manquants
 
@@ -173,8 +177,40 @@ class MonumentRun(GoalRun):
             "stand": list(goal.stand), "monument": self.known, "trips": self.trips, "potions": self.drunk,
             "broken": [list(at) for at in sorted(self.broken)], "unproven": [list(at) for at in sorted(self.doubt)],
             "left": [list(at) for at, _, _ in goal.blocks if at not in self.broken | self.doubt],
-            "fights": list(self.fights), "trip_end": self.ended, "gain": dict(self.gain)})
+            "fights": list(self.fights), "trip_end": self.ended, "hurt": self.hurt, "gain": dict(self.gain)})
         return super()._finish(stop)
+
+    def _bears(self, stop):
+        """Coup reçu près d'un monument à gardiens : le but continue, ``MAX_HURT`` fois au plus, tant que la santé lue
+        tient ``HURT_HEALTH`` (décision du joueur). L'effet incertain est d'abord prouvé par une relecture, sans
+        entrée ; dans l'eau, le trajet ramène d'abord à la berge."""
+        swim = stop.evidence.get("swim")
+        hurt = stop.reason == "damage_taken" or isinstance(swim, dict) and swim.get("reason") == "damage"
+        if not self.goal.guardians or not hurt or self.trip.cut or self.hurt >= MAX_HURT:
+            return False
+        engine = self._engine()
+        for tries in range(SETTLE_TRIES):  # encore en mouvement après le recul (vu en jeu) : attendre, sans entrée
+            if not self.trip.pending and getattr(engine, "pending", None) is None or self.trip._settle():
+                break
+            if tries == SETTLE_TRIES - 1 or not callable(getattr(self.env, "wait", None)):
+                return False
+            self.env.wait(SETTLE_WAIT)
+        try:
+            health = points(vitals_of(self.read(lambda: self.env.observe(-1))), "health")  # jamais réutilisée
+        except Uncertain:
+            return False
+        session = getattr(engine, "survival", None) or DEFAULT_SURVIVAL
+        if health is None or health < max(HURT_HEALTH, session.min_health):
+            return False
+        self.hurt += 1
+        self.steps.append({"n": self.actions, "name": "hurt", "health": health})
+        if stop.evidence.get("step") == "scan_area":  # balayage coupé (vu en jeu) : ses cases restent à regarder
+            self.aimed.clear()
+            self.landings.clear()
+            self.water_looks, self.around = max(0, self.water_looks - 1), False
+        if self.phase in ("survey", "prepare"):
+            self.phase = "approach"
+        return True
 
     def _refuse(self, code, **evidence):
         raise _Stop("blocked", code, **{"detail": MESSAGES.get(code, code), **evidence})

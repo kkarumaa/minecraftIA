@@ -819,6 +819,8 @@ class GoalRun:
         except _Stop as stop:
             if self._burns(stop):
                 return self._flee(stop)
+            if self._bears(stop):
+                return None
             if self._crossing().saving(stop):
                 return self._retain(stop)
             return self._finish(self._close_on_block(stop))
@@ -835,6 +837,10 @@ class GoalRun:
                 raise
             return self._retain(stop)
         return None
+
+    def _bears(self, stop):
+        """Vrai si le but continue malgré ``stop``, sa phase déjà remise à jour. Aucun, sauf le monument."""
+        return False
 
     def _burns(self, stop):
         """Le but s'arrête alors qu'un contact avec la lave ou le feu est prouvé : la réaction passe d'abord (LAV-03),

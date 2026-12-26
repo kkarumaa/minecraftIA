@@ -45,6 +45,7 @@ from minecraftia.engine import Stopped
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_walk import heading
 from minecraftia.state import FocusLost, Uncertain
+from minecraftia.survival import HURT_HEALTH
 from minecraftia.swim import ARRIVED, HEAD_OUT, SwimRefused, center, column_of, flat
 
 BREATH_CAPABILITIES = ("swim_breathing",)
@@ -319,14 +320,17 @@ class ScreenBreather(ScreenCaver):
 
 # -- raccordement à ``ScreenControl`` ---------------------------------------------------------------------------------
 
-def run_breath_trip(control, action, before, steps=None):
+def run_breath_trip(control, action, before, steps=None, *, hurt_ok=False):
     """Exécute ``swim_breathing`` par le circuit de la nage : refus, compte rendu et preuve communs. ``steps`` : étapes
-    d'une autre capacité du backend ; sinon ``action.quantity`` secondes sur place, s'il est donné."""
+    d'une autre capacité du backend ; sinon ``action.quantity`` secondes sur place, s'il est donné. ``hurt_ok`` : un
+    coup reçu n'arrête pas le trajet tant que la santé tient le seuil (``HURT_HEALTH`` au moins)."""
     to = tuple(math.floor(value) for value in action.target)
     if steps is None:
         steps = () if action.quantity is None else (linger(action.quantity),)
 
     def request(trip):
+        if hurt_ok:
+            trip.hurt_ok, trip.min_health = True, max(trip.min_health, HURT_HEALTH)
         reader = trip.icons.inner.inner  # sous les relectures de l'icône (``IconReader``, ``Breath``)
         if getattr(reader, "tracker", None) is not None:
             trip.band = reader.tracker = BandTracker(reader.tracker)

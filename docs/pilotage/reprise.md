@@ -52,7 +52,7 @@ Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qu
 **À faire ensuite, dans l’ordre**
 
 1. Reporter les mesures dans la table des [constantes à qualifier](../eau-et-bateaux.md#constantes-à-qualifier) et dans les procédures de [execution-ecran.md](../execution-ecran.md) : ces deux documents ne sont que partiellement à jour. Le relevé détaillé est local (`captures/eau/notes25.md`, ignoré par Git).
-2. Gardien actif de 10.159 : il tire dès la berge et le but s’arrête (`damage_taken`). Demander au joueur s’il accepte de poursuivre malgré des dégâts, et jusqu’à quelle santé.
+2. Gardien actif de 10.159. Le but continue désormais sous les tirs jusqu’à 12 points de vie (décision du joueur). Reste à corriger : un tir pendant `leave_water` laisse le joueur à terre sans que le trajet le reconnaisse (`not_in_water` répété, puis `drift`).
 3. Jouer les restes de la table.
 4. Écrire les tests manquants : regard rasant de `sight`, `_shore_unseen`, `entity_hidden`, `boarding_shore`, `WET_SIGHT`, `LOOK_AGAIN`, `_lean`, `chase`, `give_up_detours`, `result_unnamed` au backend, `read_again`, `moved` pendant `unload_rider`.
 
@@ -64,6 +64,7 @@ Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qu
 - `board_boat` et les coups : si le dessus de la coque est hors de portée, la coque lue sur le regard suffit. La recherche d’un passager n’a alors pas lieu.
 - Passagers : un animal debout sur la coque n’est plus dit à bord. Sur un **radeau**, rien ne distingue les deux cas : `load_rider` y est refusé, `raft_unproven`. Un jeune debout échappe encore à cette preuve.
 - Un bateau laissé à flot est contourné par le nageur.
+- `leave_water` n’est plus refusé quand la santé est déjà sous le seuil.
 - Monument : passe en surface après un objet manquant ; fatigue affichée refusée avant la plongée ; combat accepté depuis une eau déduite ; recul de deux cases toléré, puis retour à la place avant de chercher la cible.
 - Une case devenue illisible dans le menu du joueur est nommée par survol, sans clic.
 - Barre rapide : un objet jamais appris est aussi cherché parmi les gabarits ; main secondaire dite vide dans une scène très sombre.
@@ -104,7 +105,7 @@ Installation et configuration : [README](../../README.md#installation-et-observa
 & .\.venv\Scripts\python.exe -m pip check
 ```
 
-**Sur `4fc31c9` plus les corrections commitées avec cette page** (2026-12-26) : `ruff check`, `compileall` et `pip check` réussis ; suite complète : 5202 réussis, 2 ignorés, aucun échec.
+**Sur `8b2cb11` plus les corrections commitées avec cette page** (2026-12-26) : `ruff check`, `compileall` et `pip check` réussis ; suite complète : 5207 réussis, 2 ignorés, aucun échec.
 
 **Sur `35c9089` plus les corrections commitées le 2026-12-26** : `ruff check`, `compileall` et `pip check` réussis ; suite complète réussie, aucun échec.
 

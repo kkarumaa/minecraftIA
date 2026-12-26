@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-26 — Gardien actif, essai arrêté à la demande du joueur
+
+- **Agent / modèle :** Claude Code, session directe du joueur, depuis `8b2cb11` (`main`).
+- **Objectif de la session :** poursuivre 10.159 sous les tirs d’un gardien.
+- **Réalisé :** coups admis jusqu’à 12 points de vie pour un but à gardiens ; balayage coupé par un tir refait ; `leave_water` permis quand la santé est déjà basse.
+- **Vérifications :** suite complète : 5207 réussis, 2 ignorés ; `ruff check`, `compileall`, `pip check` réussis. En jeu (vanilla 1.20.6, solo, échelle 4) : [gardien actif non réussi](../execution-ecran.md#10159-monument-d5).
+- **Décisions :** seuil de 12 points de vie, par le joueur.
+- **Non terminé / blocages :** sortie de l’eau interrompue par un tir ; combat contre un gardien actif jamais atteint.
+- **Passation :** monde Nature restauré : reconstruire la plateforme du banc local avant tout essai, sinon le joueur tombe.
+
 ## 2026-12-26 — Monument et interruptions en jeu, cinquième série
 
 - **Agent / modèle :** Claude Code, session directe du joueur, depuis `bf81589` (`main`).

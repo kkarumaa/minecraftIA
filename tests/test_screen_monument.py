@@ -26,6 +26,7 @@ from minecraftia.breath_trip import DEFAULT_TRIP_LIMITS
 from minecraftia.collect_drops import PLAYER_SLOTS, PlayerReading
 from minecraftia.effects import WATER_BREATHING
 from minecraftia.engine import RULES, Engine
+from minecraftia.goals import _Stop
 from minecraftia.monument import push_doubts
 from minecraftia.monument_run import MonumentRun, parse_monument_goal, run_monument_goal
 from minecraftia.screen_input import InputRefused, resolve_binding
@@ -292,6 +293,61 @@ class GuardianTests(RaidCase):
         self.assertIsNone(retreat.seconds((103.5, 63.0, 99.5), 0.0))  # case pleine ou inconnue
         self.terrain.placed((101, 64, 100), STONE, 2.0)
         self.assertIsNone(retreat.seconds(here, 0.0))  # retour fermé
+
+
+class HurtTests(RaidCase):
+    """Décision du joueur (2026-12-26) : un but à gardiens continue sous les coups tant que la santé tient 12 points."""
+
+    def shot(self, health, times=1, when=lambda world: True):
+        """Un tir de gardien pendant un pas : la santé lue baisse et le pas reste incertain."""
+        left, tick = [times], self.world._tick
+
+        def hurt():
+            tick()
+            if left[0] and when(self.world):
+                left[0] -= 1
+                self.world.health = health
+        self.world._tick = hurt
+
+    def test_a_shot_under_water_does_not_end_the_trip(self):
+        self.start(seconds=400.0)
+        self.shot(14, when=lambda world: world.head_under)
+        found = self.ends_with("succeeded", "collected", MONUMENT)
+        self.assertEqual(found["trips"], 1)
+        self.ashore()
+
+    def test_the_same_shot_ends_the_trip_when_no_guardian_is_expected(self):
+        self.start(seconds=400.0)
+        self.shot(14, when=lambda world: world.head_under)
+        self.assertGreater(self.ends_with("succeeded", "collected")["trips"], 1)
+
+    def test_a_shot_that_leaves_less_than_twelve_points_ends_the_goal(self):
+        self.start(seconds=400.0)
+        self.shot(11, when=lambda world: world.head_under)
+        report = run_monument_goal(self.env, MONUMENT)
+        self.assertEqual((report.status, self.pressed("attack")), ("blocked", []), report.evidence)
+        self.ashore()
+
+    def test_a_shot_at_the_entry_is_reread_then_the_goal_goes_on(self):
+        self.start(seconds=400.0)
+        self.shot(15, when=lambda world: world.in_water and not world.head_under)
+        found = self.ends_with("succeeded", "collected", MONUMENT)
+        self.assertEqual(found["hurt"], 1)
+        self.ashore()
+
+    def test_a_look_cut_by_a_shot_is_done_again(self):
+        """Vu en jeu : les cases du balayage coupé passaient pour regardées, le but s'arrêtait ``unseen_on_path``."""
+        self.start(seconds=400.0)
+        run = MonumentRun(parse_monument_goal(MONUMENT, CONFIG), self.env)
+        run.aimed.add(STAND)
+        run.water_looks, run.around, run.phase = 1, True, "prepare"
+        run.trip.wet = False
+        stop = _Stop("uncertain", "damage_taken", step="scan_area")
+        self.assertTrue(run._bears(stop))
+        self.assertEqual((run.aimed, run.water_looks, run.around, run.phase, run.hurt),
+                         (set(), 0, False, "approach", 1))
+        self.world.health = 11
+        self.assertFalse(run._bears(stop))
 
 
 class PushTests(RaidCase):

@@ -2555,10 +2555,10 @@ Le joueur remonte d’abord, sans effet : la créature peut le suivre et le noye
 | 3 | Sans créature : `collected` en 38 s, tour de 8 s |
 | 4 | Fatigue avant le trajet : `mining_fatigue`, sans plongée |
 | 5, gardien immobile | Conforme après corrections, 2 fois sur 2 : 6 coups en 15 s, retour à la place après chaque recul, puis second trajet, bloc cassé, `collected` en 82 s ; 3 points de santé perdus. Avant : un seul coup, puis `no_retreat`, ou cible hors de portée (`not_reacquired`) |
-| 5, gardien actif | **Non qualifié.** Il tire sur le joueur dès la berge, ou dès l’entrée s’il est caché : `uncertain damage_taken`, aucun combat, 2 points de santé perdus |
+| 5, gardien actif | **Non réussi.** Il tire dès la berge. Avec le seuil de 12 points, le but encaisse trois tirs (20 à 15 points) et entre dans l’eau, puis s’arrête `drift` : touché pendant `leave_water`, le joueur est à terre mais le trajet ne le reconnaît plus (`not_in_water` répété, 20 s perdues). Aucun combat |
 | 6 | Grand gardien à distance : fatigue réelle lue, retour sans casser, `mining_fatigue`. Appelé juste avant le but : bloc cassé et `collected` en 30 s, fatigue présente à la relecture après l’essai |
 
-**Reste :** vaincre un gardien actif, ce qui suppose d’accepter des dégâts à terre et pendant l’aller (décision du joueur) ; `not_ashore` au départ, environ 4 fois sur 30, inexpliqué.
+**Reste :** vaincre un gardien actif, en commençant par la sortie de l’eau interrompue par un tir ; `not_ashore` au départ, environ 4 fois sur 30, inexpliqué.
 
 ### 10.160 Interruptions en action
 

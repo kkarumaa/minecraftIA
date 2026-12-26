@@ -171,7 +171,7 @@ class ImmersedFighter(ScreenWaterFighter):
         self.watch = ImmersedWatch(zone_ok=self.zone_ok, min_health=self.min_health, max_dive=self.dive_seconds,
                                    ways=self._way, out_at=out_at,
                                    breath=None if self.breath is None else self.breath.deadline, swim=self.limits,
-                                   limits=self.immersed)
+                                   limits=self.immersed, hurt_ok=self.hurt_ok)
         while self.watch.drift is None:
             verdict = self.watch.step(self._reading(), self.clock())
             if verdict != "fight":

@@ -22,6 +22,9 @@ from dataclasses import dataclass
 from .state import Uncertain
 
 GAME_VIEW = "jeu"
+# Points de vie sous lesquels un but qui affronte des gardiens s'arrête (décision du joueur, 2026-12-26). Le seuil de la
+# session l'emporte s'il est plus haut.
+HURT_HEALTH = 12
 SURVIVAL_KEYS = ("min_health", "min_food", "on_damage", "require_vitals", "difficulty", "vitals_max_age")
 ON_DAMAGE = ("stop",)
 DIFFICULTIES = ("peaceful", "easy", "normal", "hard")

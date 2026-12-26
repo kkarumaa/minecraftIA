@@ -50,6 +50,7 @@ from minecraftia.screen_target import reachable_angles
 from minecraftia.screen_walk import heading
 from minecraftia.slow_break import TIRED
 from minecraftia.state import FocusLost, Uncertain
+from minecraftia.survival import HURT_HEALTH
 from minecraftia.swim import flat, rests
 
 MONUMENT_CAPABILITIES = ("raid_monument",)
@@ -100,6 +101,12 @@ class KnownReturn:
 class ReturnFighter(ImmersedFighter):
     """Combat immergé dont le seul repli **garanti** est la retraite du trajet : une remontée droite au-dessus du
     monument laisserait le joueur loin de son départ. Elle reste essayée si cette retraite échoue."""
+
+    hurt_ok = True  # un autre gardien peut tirer pendant la recherche de la cible
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.min_health = max(self.min_health, HURT_HEALTH)
 
     def _way(self, position, drift, now):
         return caller_way(self.offer.retreat, position, now, swim=self.limits)
@@ -359,7 +366,7 @@ def run_monument(control, action, before):
         raise InputRefused(code, f"{code} : {MESSAGES[code]}")
     raid = Raid(control, before, action.prefer, guarded)
     try:
-        run_breath_trip(control, action, before, raid.steps())
+        run_breath_trip(control, action, before, raid.steps(), hurt_ok=guarded)
     finally:
         if control.last_swim is not None:
             control.last_swim = {**control.last_swim, "work": raid.report}

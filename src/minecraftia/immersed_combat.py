@@ -100,7 +100,8 @@ class ImmersedWatch:
     breaths = 0  # champ du compte rendu de D2 : ici, le combat ne se suspend jamais pour respirer
 
     def __init__(self, *, zone_ok, min_health, max_dive, ways, out_at=None, breath=None, swim=DEFAULT_SWIM_LIMITS,
-                 limits=DEFAULT_IMMERSED):
+                 limits=DEFAULT_IMMERSED, hurt_ok=False):
+        self.hurt_ok = hurt_ok  # coup d'une autre créature admis : seul le seuil de santé arrête
         self.zone_ok, self.min_health, self.max_dive, self.ways = zone_ok, min_health, max_dive, ways
         self.breath, self.swim = breath or (lambda now: None), swim
         self.air, self.aimed, self.health, self.breathing = AirWatch(out_at), True, None, False
@@ -161,7 +162,7 @@ class ImmersedWatch:
             return "health_unknown"
         if reading.health < self.min_health:
             return "low_health"
-        return "hurt_unseen" if hurt and not self.aimed else None
+        return "hurt_unseen" if hurt and not self.aimed and not self.hurt_ok else None
 
 
 __all__ = ["CALLER", "DEFAULT_IMMERSED", "SURFACE", "ImmersedLimits", "ImmersedOffer", "ImmersedWatch", "Way",

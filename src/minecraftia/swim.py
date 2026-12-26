@@ -457,8 +457,9 @@ def compensate(start, end, drift, limits=DEFAULT_SWIM_LIMITS):
 class SafetyWatch:
     """Contrôles communs à toute la demande : ``None`` ou un motif de ``SAFETY``."""
 
-    def __init__(self, now, *, zone_ok, min_health, limits=DEFAULT_SWIM_LIMITS):
+    def __init__(self, now, *, zone_ok, min_health, limits=DEFAULT_SWIM_LIMITS, hurt_ok=False):
         self.zone_ok, self.min_health, self.limits = zone_ok, min_health, limits
+        self.hurt_ok = hurt_ok  # coups admis (gardiens d'un monument) : seul le seuil de santé arrête
         self.seen_at = self.health_at = self.air_at = now
         self.health = self.level = self.under_since = None
 
@@ -478,7 +479,7 @@ class SafetyWatch:
         if reading.health is not None:
             hurt = self.health is not None and reading.health < self.health
             self.health, self.health_at = reading.health, reading.at
-            if hurt:
+            if hurt and not self.hurt_ok:
                 return "damage"
             if reading.health < self.min_health:
                 return "low_health"

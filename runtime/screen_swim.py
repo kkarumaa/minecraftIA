@@ -130,6 +130,8 @@ class ScreenSwimmer:
     """Une demande de nage. ``reader.read()`` rend un ``SwimReading`` ; ``gain()`` : degrés de lacet par count de
     souris ; ``face(lacet)`` : regard prouvé à terre ; ``entries`` : cases d'entrée de la session."""
 
+    hurt_ok = False  # un coup reçu arrête la demande
+
     def __init__(self, inputs, reader, profile, terrain, fluids, *, zone_ok, gain, look_limits, face=None, entries=(),
                  min_health=DEFAULT_SURVIVAL.min_health, limits=DEFAULT_SWIM_LIMITS, pitch_gain=None):
         self.pitch_gain, self.looks = pitch_gain or gain, 0  # degrés de tangage par count ; regards lus
@@ -260,6 +262,9 @@ class ScreenSwimmer:
         autre colonne : ``landed`` avec la berge réelle si le sol est prouvé, sinon arrêt (``_ground``)."""
         began = self.clock()
         self._begin(hint)
+        if self.last.health is not None and self.last.health < self.min_health:
+            # Santé déjà basse : sortir reste le plus sûr. Sans cela, le joueur était tenu à flot, sous les coups.
+            self.safety.min_health, self.safety.hurt_ok = 0, True
         limits, reason = self.limits, "no_known_bank"
         shores = exit_banks(self.terrain, self.fluids, self.last.position, self.level, self.entries, first)
         for shore in shores[:limits.max_banks]:
@@ -383,7 +388,8 @@ class ScreenSwimmer:
         self.in_water, self.safety = True, self._watch()
 
     def _watch(self):
-        return SafetyWatch(self.clock(), zone_ok=self.zone_ok, min_health=self.min_health, limits=self.limits)
+        return SafetyWatch(self.clock(), zone_ok=self.zone_ok, min_health=self.min_health, limits=self.limits,
+                           hurt_ok=self.hurt_ok)
 
     def _refusal(self, column, *, started=True, avoid=()):
         end = center(column)
