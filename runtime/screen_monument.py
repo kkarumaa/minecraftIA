@@ -51,6 +51,7 @@ from minecraftia.swim import rests
 MONUMENT_CAPABILITIES = ("raid_monument",)
 PAUSE = 0.01  # s entre deux lectures, sans touche tenue
 MAX_TURNS = 6  # mouvements du regard par direction
+LEAN, LEAN_SECONDS = 0.14, 0.8  # blocs du centre de la place vers le bloc à casser (contact à 0,2) ; s d'appui au plus
 UNALIGNED = "look_unaligned"
 # Refus d'un combat sans entrée parce que le gardien n'est plus sous le regard : le tour continue.
 MOVED = frozenset({"entity_not_targeted", "entity_mismatch"})
@@ -235,8 +236,10 @@ class Raid:
         entry = {"at": list(at), "block": name, "status": "not_tried", "reason": None}
         self.report["blocks"].append(entry)
         until = trip.clock() + AIM_SECONDS
-        why = (self._look(trip, judge, lambda reading: reachable_angles(reading.position, at, reading.yaw), until)
-               or self._still(trip, judge, until))
+
+        def aim():
+            return self._look(trip, judge, lambda reading: reachable_angles(reading.position, at, reading.yaw), until)
+        why = aim() or self._lean(trip, judge, at) or aim() or self._still(trip, judge, until)
         if why is not None:
             entry["reason"] = why
             return why
@@ -261,6 +264,27 @@ class Raid:
             return result.released
         entry.update(status="uncertain", reason=result.reason)
         return UNPROVEN
+
+    def _lean(self, trip, judge, at):
+        """S'approche du bloc à casser, sans quitter la case : ``None``, ou le motif. Vu en jeu : sous l'eau, l'objet
+        dérive au bord de sa case et remonte d'un bloc par seconde ; du centre de la place, il restait hors de portée
+        et montait à la surface."""
+        x, _, z = trip.plan.to
+        way, began, found = ((at[0] - x, 0), (at[2] - z, 2)), trip.clock(), []
+
+        def near(position):
+            return max((position[axis] - (x, 0, z)[axis] - 0.5) * side for side, axis in way if side) >= LEAN
+
+        def step(reading, now):
+            why = judge(reading, now)
+            if why is not None:
+                found.append(why)
+            if why is not None or now - began >= LEAN_SECONDS or not reading.usable or near(reading.position):
+                return None
+            return {"forward"}
+        if not near(self._reading(trip).position):
+            trip._released(partial(trip._hold, ("forward",), step, LEAN_SECONDS + 0.5, "lean"))
+        return found[0] if found else None
 
     def _gather(self, trip, judge):
         """Reste sur place le temps du ramassage, chaque lecture jugée. Le gain se prouve à terre, en inventaire."""

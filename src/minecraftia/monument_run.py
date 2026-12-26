@@ -36,6 +36,7 @@ from .monument import (
     UNPROVEN,
     ZONE_MARGIN,
     adjacent,
+    closer_looks,
     entry_doubts,
     entry_water,
     ordered,
@@ -46,7 +47,8 @@ from .monument import (
 from .potions import sky_cell
 from .screen_target import eye_position
 from .state import Uncertain
-from .swim import SwimRefused
+from .swim import SwimRefused, swimmable, water_route
+from .travel_run import SAFETY_REASONS
 
 GOAL_KEYS = {"kind", "entry", "stand", "blocks", "guardians", "tool", "seconds"}
 BLOCK_KEYS = {"at", "block", "item"}
@@ -55,8 +57,11 @@ DEFAULT_SECONDS, MIN_SECONDS, MAX_SECONDS = 900, 180, 1800
 MAX_MONUMENT_ACTIONS = 120
 MAX_MOVES = 60  # pas d'approche
 MAX_LOOKS = 2  # regards vers les blocs demandés
+MAX_NEAR_LOOKS = 4  # balayages de 12 regards au plus pour reconnaître le monument
 MAX_TRIPS = 6
 LOOK_RANGE = 20.0  # blocs : portée de F3
+SKIM = ((0, -2), (2, -2), (2, 2), (-2, 2), (-2, -2))  # tour en surface autour des blocs cassés
+MAX_SPOTS = 12  # regards au plus par balayage
 SAFE_MARGIN = 60.0  # s de but gardées en plus du trajet, pour la mise au sec
 INTERRUPTIONS = ("stopped", "focus_lost")
 UNSEEN_WAY = (NO_WAY, "unseen_on_path")  # refus du trajet qu'un regard vers l'eau peut lever (D10)
@@ -135,12 +140,13 @@ class MonumentRun(GoalRun):
         super().__init__(goal, env, max_actions=max_actions, max_seconds=max_seconds, poll=poll)
         self.moves = self.looks = self.trips = self.water_looks = 0
         self.aimed = set()  # cases d'eau du trajet déjà visées de la terre ferme (D10)
+        self.near_looks, self.near_aimed = 0, set()  # regards autour des blocs du monument déjà lus
         self.landings = set()  # doutes déjà regardés sur la surface où l'élan de l'entrée peut porter le joueur
-        self.grounded = False  # balayage du sol déjà fait pour prouver le joueur au sec
+        self.grounded = 0  # regards déjà faits pour prouver le joueur au sec : son sol, puis tout le tour
         self.known = self.stock = None  # reconnaissance ; inventaire d'avant le premier trajet
         self.broken, self.doubt = set(), set()  # cases prouvées cassées ; cassages restés sans preuve
         self.fights, self.ended, self.drunk, self.last_plan = [], None, 0, None
-        self.gain = {}
+        self.gain, self.skimmed = {}, False  # passe en surface après les objets remontés : une seule par but
 
     # -- fin -----------------------------------------------------------------------------------------------------------
 
@@ -215,7 +221,7 @@ class MonumentRun(GoalRun):
     def _approach(self):
         position = tuple(self._reading().position)
         if self._arrived(position):
-            self.phase = "survey"
+            self.phase = "count" if self.skimmed else "survey"
             return
         if self.moves >= MAX_MOVES:
             raise _Stop("blocked", "path_blocked", detail="Trop de pas d'approche.")
@@ -232,10 +238,18 @@ class MonumentRun(GoalRun):
     def _survey(self):
         env, goal = self.env, self.goal
         reading = self._reading()
-        if self.trip.locate(reading) is not False:  # ni potion, ni inventaire, tant que rien ne prouve la terre ferme
-            if self.grounded:
+        dry = self.trip.locate(reading) is False
+        if not self.grounded and not (dry and self._ground_named(reading.position)):
+            # Un regard droit au sol lit la ligne de fluide jusqu'à ses pieds et nomme le bloc qui le porte, sans quoi
+            # sa berge ne serait pas admise au retour. Le tour du sol, vu en jeu, ne prouvait ni l'un ni l'autre.
+            self.grounded = 1
+            x, y, z = reading.position
+            self.act("scan_area", {"targets": [[math.floor(x), round(y) - 1, math.floor(z)]], "water": True})
+            return
+        if not dry:  # ni potion, ni inventaire, tant que rien ne prouve la terre ferme
+            if self.grounded > 1:
                 self._refuse("not_ashore")
-            self.grounded = True
+            self.grounded = 2
             self.act("scan_area", {"band": "ground"})
             return
         x, y, z = goal.stand
@@ -251,11 +265,22 @@ class MonumentRun(GoalRun):
         if self.known is None or not self.known["ok"]:  # les blocs cassés ensuite ne la remettent pas en cause
             self.known = recognize(env.terrain, goal.stand)
         if not self.known["ok"]:
+            # Les seuls blocs demandés ne suffisent jamais à le reconnaître : regarder autour de ceux qui sont lus.
+            cells = closer_looks(env.terrain, goal.stand, reading.position, self.near_aimed)
+            if cells and self.near_looks < MAX_NEAR_LOOKS and callable(offered) and offered():
+                self.near_looks += 1
+                self.near_aimed.update(cells)
+                self.act("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
+                return
             self._refuse("monument_unrecognized")
         code = site_refusal(env.terrain, goal.stand, self._remaining())
         if code is not None:
             self._refuse(code)
         self.phase = "prepare"
+
+    def _ground_named(self, position):
+        ground = self.env.terrain.get((math.floor(position[0]), round(position[1]) - 1, math.floor(position[2])))
+        return ground is not None and ground.block is not None
 
     def _allowed(self, cell):
         zone = getattr(self.env.config, "zone", None)
@@ -415,6 +440,9 @@ class MonumentRun(GoalRun):
         if self.doubt:
             raise _Stop("uncertain", UNPROVEN, produced=produced, missing=missing, detail=MESSAGES[UNPROVEN])
         if not self._remaining():
+            if missing and self.ended == "visited" and not self.skimmed:
+                self.phase, self.skimmed = "skim", True
+                return
             if missing:
                 raise _Stop("blocked", "gain_unproven", produced=produced, missing=missing,
                             detail=MESSAGES["gain_unproven"])
@@ -423,6 +451,64 @@ class MonumentRun(GoalRun):
             raise _Stop("blocked", self.ended if self.ended not in AGAIN else "too_many_trips", produced=produced,
                         missing=missing, detail=MESSAGES.get(self.ended, self.ended))
         self.phase = "approach"
+
+    def _surface_seen(self, spot, level):
+        """Colonne déjà jugée : rien à y regarder."""
+        x, z = spot
+        return (swimmable(self.env.terrain, self.env.fluids, spot, level)
+                or any((cell := self.env.terrain.get((x, y, z))) is not None and cell.block is not None
+                       for y in (level, level + 1)))
+
+    def _caught(self):
+        """La barre rapide montre un objet de plus, même non identifié : la passe a servi. L'inventaire en décide."""
+        try:
+            bar = self.read(lambda: self.env.read_player("hotbar"))
+        except Uncertain as error:
+            if getattr(error, "code", "") in INTERRUPTIONS or type(error).__name__ == "Stopped":
+                raise
+            return False
+        return any(old is None and new is not None for old, new in zip(self.stock.slots[:9], bar.slots[:9], strict=True)
+                   ) or bool(judge(self.stock, bar, CollectDropsGoal(self.goal.stand)).gain)
+
+    def _skim(self):
+        """Passe en surface au-dessus des blocs cassés, puis autour. Mesuré en jeu : un objet cassé sous l'eau sur deux
+        environ part vers le haut avant d'être ramassable et flotte à moins de 3 blocs. L'eau refusée (toit, mur) est
+        sautée ; un danger arrête le but ; ``_approach`` remet au sec et l'inventaire tranche."""
+        self.phase = "approach"
+        trip, goal = self.trip, self.goal
+        trip.request = goal.entry, {**self._options(), "search": False}
+        water = entry_water(self.env.terrain, self.env.fluids, goal.entry, goal.stand)
+        if water is None:
+            return
+        columns = sorted({(at[0], at[2]) for at in self.broken})
+        x, z = columns[len(columns) // 2]
+        columns += [(x + dx, z + dz) for dx, dz in SKIM]
+        # De la terre ferme, la surface du chantier : le trajet immergé ne l'a pas lue, et la nage refuse l'inconnu.
+        position = self._reading().position
+        spots = {(x + dx, z + dz) for dx in range(-2, 3) for dz in range(-2, 3) if 2 in (abs(dx), abs(dz))}
+        spots |= {(x, z - 1)} | {(water[0] + round((x - water[0]) * n / 8), water[2] + round((z - water[2]) * n / 8))
+                                 for n in range(9)}
+        for aim in (lambda x, z: surface_sight(position, (x, 0, z), water[1]), lambda x, z: (x, water[1], z)):
+            unseen = sorted((spot for spot in spots if not self._surface_seen(spot, water[1])),
+                            key=lambda spot: math.atan2(spot[1] + 0.5 - position[2], spot[0] + 0.5 - position[0]))
+            for start in range(0, len(unseen), MAX_SPOTS):
+                self.act("scan_area", {"water": True, "targets": [
+                    list(aim(*spot)) for spot in unseen[start:start + MAX_SPOTS]]})
+        outcome, swim = trip._propose("enter_water", {"to": [water[0], water[2]]})
+        if outcome.status != "confirmed":
+            trip._missed("enter_water", outcome, swim)
+            return
+        for column in columns:
+            route = water_route(self.env.terrain, self.env.fluids, self._reading().position, column, water[1])
+            for leg in route or ():
+                outcome, swim = trip._propose("swim_segment", {"to": list(leg)})
+                if outcome.status == "uncertain" or trip.cut or swim.get("reason") in SAFETY_REASONS:
+                    trip._missed("swim_segment", outcome, swim)
+                    return
+                if self._caught():
+                    return
+                if outcome.status != "confirmed":
+                    break
 
 
 def run_monument_goal(env, goal, **options):

@@ -347,7 +347,7 @@ class GoalTests(ChestCase):
         env = ScreenGoalEnv(self.engine, control)
         with unittest.mock.patch("runtime.screen_potion.run_potion", potion), unittest.mock.patch(
                 "runtime.screen_goals.read_player",
-                lambda control, source: PlayerReading("full", tuple(self.world.pack), at=self.clock())):
+                lambda control, source, since=None: PlayerReading("full", tuple(self.world.pack), at=self.clock())):
             return run_goal(env, GOAL_DICT)
 
     def ashore(self, found):

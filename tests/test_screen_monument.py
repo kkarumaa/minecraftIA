@@ -20,12 +20,13 @@ from runtime.screen_monument import MONUMENT_CAPABILITIES, KnownReturn
 from runtime.screen_swim import SWIM_CAPABILITIES
 
 import screen_fixtures as fx
+from cave_sim import CaveWorld
 from minecraftia.block_break import parse_breaking
 from minecraftia.breath_trip import DEFAULT_TRIP_LIMITS
 from minecraftia.collect_drops import PLAYER_SLOTS, PlayerReading
 from minecraftia.effects import WATER_BREATHING
 from minecraftia.engine import RULES, Engine
-from minecraftia.monument_run import run_monument_goal
+from minecraftia.monument_run import MonumentRun, parse_monument_goal, run_monument_goal
 from minecraftia.screen_input import InputRefused, resolve_binding
 from minecraftia.state import Uncertain
 from minecraftia.survival import parse_fighting
@@ -120,7 +121,7 @@ class RaidCase(SwimCase):
     def look(self):
         return frozenset(self.icons if self.clock() < self.until else ()), self.clock()
 
-    def read_player(self, control, source):
+    def read_player(self, control, source, since=None):
         self.assertFalse(self.world.in_water, "inventaire ouvert dans l'eau")
         cells = [(PICKAXE, 1), *sorted(self.world.gained.items())]
         return PlayerReading("full", tuple(cells) + (None,) * (PLAYER_SLOTS - len(cells)), session_id="eau")
@@ -161,6 +162,15 @@ class SuccessTests(RaidCase):
         self.assertLess(self.clock(), self.until - 10)
         self.assertEqual(self.world.health, 20)
         self.ashore()
+
+    def test_the_player_leans_on_the_block_before_breaking_it(self):
+        """Vu en jeu : l'objet dérive au bord de sa case et remonte ; du centre de la place, il était perdu."""
+        self.start()
+        places = []
+        self.world.on_press = lambda world: places.append(world.position[0])
+        self.ends_with("succeeded", "collected", MONUMENT)
+        self.assertEqual(len(places), 2)
+        self.assertTrue(all(103.62 <= x < 103.75 for x in places), places)
 
     def test_the_tool_asked_for_is_held_before_the_water(self):
         self.start()
@@ -333,6 +343,56 @@ class BreakTests(RaidCase):
         self.ends_with("blocked", "gain_unproven")
         self.assertEqual(self.report.missing, ({"item": PRISMARINE, "count": 2},))
         self.ashore()
+
+
+class SkimTests(unittest.TestCase):
+    """Passe en surface après un objet remonté, eau entièrement vue."""
+
+    def run_of(self, hidden=(), caught_at=None):
+        world = CaveWorld(fx.FakeClock(), {(x, y, z) for x in range(100, 109) for y in (62, 63, 64)
+                                           for z in range(96, 105)},
+                          {(x, y, z) for x in range(97, 109) for y in range(65, 69) for z in range(96, 105)},
+                          (99.5, 65.0, 100.5), codes={})
+        terrain, fluids = world.maps()
+        for x, z in hidden:
+            fluids.cells.pop((x, 64, z))
+        self.at, self.legs, self.scans = [99.5, 65.0, 100.5], [], []
+        empty = PlayerReading("full", (None,) * PLAYER_SLOTS)
+
+        def bar(source):
+            found = (False,) if caught_at is not None and len(self.legs) >= caught_at else (None,)
+            return PlayerReading("hotbar", found + (None,) * 8 + (False,) * 27)
+        env = SimpleNamespace(terrain=terrain, fluids=fluids, config=CONFIG, read_player=bar, now=lambda: 0.0)
+        run = MonumentRun(parse_monument_goal(QUIET, CONFIG), env)
+        run.read, run.stock, run.broken = lambda what: what(), empty, {(104, 63, 100)}
+        run._reading = lambda: SimpleNamespace(position=tuple(self.at))
+        run.act = lambda name, args: self.scans.append(args["targets"])
+
+        def propose(name, args):
+            x, z = args["to"]
+            self.at[:] = x + 0.5, 64.2, z + 0.5
+            if name == "swim_segment":
+                self.legs.append((x, z))
+            return SimpleNamespace(status="confirmed"), {}
+        run.trip = SimpleNamespace(_propose=propose, cut=False, _missed=self.fail)
+        run._skim()
+        self.assertEqual(run.phase, "approach")
+
+    def test_it_swims_over_the_broken_block_then_all_around(self):
+        self.run_of()
+        self.assertEqual(self.scans, [])
+        self.assertEqual(self.legs, [(104, 100), (104, 98), (106, 98), (106, 102), (102, 102), (102, 98)])
+
+    def test_it_stops_as_soon_as_the_hotbar_shows_something_new(self):
+        self.run_of(caught_at=2)
+        self.assertEqual(self.legs, [(104, 100), (104, 98)])
+
+    def test_unseen_water_is_looked_at_from_the_bank_and_never_swum(self):
+        self.run_of(hidden=((105, 98),))
+        self.assertEqual([len(targets) for targets in self.scans], [1, 1])
+        self.assertEqual(self.scans[1], [[105, 64, 98]])
+        self.assertIn((106, 98), self.legs)  # rejoint par l'eau vue
+        self.assertNotIn((105, 98), self.legs)
 
 
 class InterruptionTests(RaidCase):

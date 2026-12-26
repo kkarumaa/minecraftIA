@@ -24,6 +24,7 @@ from minecraftia.screen_vitals import (
     VitalsReading,
     VitalsSprites,
     build_vitals,
+    hotbar_texture,
     read_vitals,
     sprite_path,
     vitals_dict,
@@ -331,6 +332,14 @@ class BuildTests(unittest.TestCase):
 
 
 @unittest.skipUnless(JAR.is_file(), "jar du client 1.20.6 absent")
+class HotbarTextureTests(unittest.TestCase):
+    def test_only_a_readable_rgba_texture_is_kept(self):
+        sheet = PixelSheet(182, 22, 4, bytes(range(182)) * 22 * 4)
+        self.assertEqual(hotbar_texture(lambda path: b"png", lambda raw: sheet).shape, (22, 182, 4))
+        self.assertIsNone(hotbar_texture(lambda path: None, lambda raw: sheet))
+        self.assertIsNone(hotbar_texture(lambda path: b"png", lambda raw: PixelSheet(182, 22, 3, bytes(182 * 22 * 3))))
+
+
 class RealSpritesTests(unittest.TestCase):
     """Sprites réels du jar 1.20.6 (lecture seule) recomposés en trames synthétiques : la forme des gabarits et les
     recouvrements entre icônes voisines sont ceux du client ; le rendu en jeu reste à qualifier."""

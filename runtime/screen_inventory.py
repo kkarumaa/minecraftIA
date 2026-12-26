@@ -21,6 +21,8 @@ ouvert) et suspend l'entretien. Niveau de preuve : simulation."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from runtime.minecraft_control import ControlError
 from runtime.screen_batch import Batch
 from runtime.screen_control import NOT_BEFORE_MARGIN, InputAborted
@@ -36,6 +38,7 @@ from minecraftia.state import FocusLost, Uncertain
 
 LABEL = "read_player"
 OPEN_BINDING = "key.inventory"
+MAX_NAMED = 4  # cases nommées par survol au plus par lecture complète
 CLOSE_TRIES = 2  # la seconde tentative n'existe que si la première n'a émis aucune entrée
 
 
@@ -81,13 +84,14 @@ def _cell(slot):
     return (item, count) if isinstance(item, str) and type(count) is int and count > 0 else False
 
 
-def read_player(control, source):
-    """``PlayerInventoryReader.read_player`` du backend écran : ``PlayerReading`` ou ``Uncertain`` (voir le module)."""
+def read_player(control, source, since=None):
+    """``PlayerInventoryReader.read_player`` du backend écran : ``PlayerReading`` ou ``Uncertain`` (voir le module).
+    ``since`` : lecture complète précédente ; les cases devenues illisibles depuis sont nommées par leur infobulle."""
     if source == "hotbar":
         return hotbar_reading(control)
     if source != "full":
         raise InventoryUncertain("unknown_source", f"Source d'inventaire inconnue : {source!r} (« full » attendu).")
-    return _FullRead(control).run()
+    return _FullRead(control, since).run()
 
 
 def hotbar_cells(hotbar):
@@ -123,8 +127,8 @@ def hotbar_reading(control):
 
 
 class _FullRead:
-    def __init__(self, control):
-        self.control = control
+    def __init__(self, control, since=None):
+        self.control, self.since = control, since
         self.touched = False  # une entrée a été émise : le menu peut être ouvert
 
     # -- journal, arrêt, lecture ----------------------------------------------------------------------
@@ -296,7 +300,37 @@ class _FullRead:
             return None, "menu lu autre que le menu du joueur"
         if view.cursor_empty is not True:
             self._journal("verification", "cursor_not_proven_empty", "Curseur non prouvé vide (informatif).")
-        return menu_reading(read, view), None
+        return self._named(read, menu_reading(read, view)), None
+
+    def _named(self, read, reading):
+        """Cases occupées, non identifiées et qui ne l'étaient pas avant (``since``) : au plus ``MAX_NAMED`` survols,
+        sans clic, lisent leur nom. Vu en jeu : la texture animée de la prismarine n'a pas de gabarit, et le gain d'un
+        cassage restait sans preuve. Un nom illisible ou ambigu laisse la case inconnue."""
+        if self.since is None:
+            return reading
+        indices = (*slot_indices(Interface.INVENTORY, "player_hotbar"),
+                   *slot_indices(Interface.INVENTORY, "player_main"))
+        cells = list(reading.slots)
+        fresh = [n for n, cell in enumerate(cells) if cell is False and self.since.slots[n] is not False]
+        for n in fresh[:MAX_NAMED]:
+            count = read.observation.menu.slots[indices[n]].count
+            if not count.ok or type(count.value) is not int or count.value <= 0:
+                continue
+            try:
+                names = self.control._item_names()
+            except Uncertain:
+                break
+            result = self.control.hover_slot(indices[n], read=read)
+            if result.status != "done":
+                break  # menu ou pointeur douteux : aucune autre case
+            read = result.read
+            again = read.observation.menu.slots[indices[n]].count
+            if not again.ok or again.value != count.value:
+                continue  # la case a changé pendant le survol
+            ids = names.ids(result.tooltip.value) if result.tooltip.ok and result.tooltip.value else ()
+            if len(ids) == 1:
+                cells[n] = (ids[0], count.value)
+        return replace(reading, slots=tuple(cells))
 
     def _close(self):
         """Une fermeture par Échap prouvée par une lecture distincte de la vue de jeu. Vrai si la vue de jeu est

@@ -4802,7 +4802,7 @@ class ScreenControl:
         after = self._read_for_maintenance(not_before=frame.captured_at + NOT_BEFORE_MARGIN)
         if after is None:
             raise InputRefused("read_failed", "Lecture complète curseur garé impossible après le survol.")
-        check = verify_parked(expectation, after)
+        check = verify_parked(expectation, after, before.interface.value)
         if check.effect is not Effect.EXPECTED:
             raise InputRefused(check.code, check.detail)
         now = after.observation

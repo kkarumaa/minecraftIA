@@ -315,8 +315,9 @@ class RealColouredFrameReplayTests(unittest.TestCase):
                 continue
             cell = Rect(cursor[0] - 8 * scale, cursor[1] - 8 * scale, 16 * scale, 16 * scale)
             read = SimpleNamespace(
-                observation=SimpleNamespace(window=window, menu=SimpleNamespace(
-                    fingerprint="coffre", slots=[SimpleNamespace(center=(0, 0))])),
+                observation=SimpleNamespace(
+                    window=window, interface=SimpleNamespace(value=Interface.CHEST),
+                    menu=SimpleNamespace(fingerprint="coffre", slots=[SimpleNamespace(center=(0, 0))])),
                 interface=SimpleNamespace(layout=SimpleNamespace(slots=[cell], scale=scale)))
             captured = CapturedFrame(1, frame, window, CursorState(True, cursor), 1.0, 1.0)
 

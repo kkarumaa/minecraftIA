@@ -305,6 +305,20 @@ def build_vitals(read, decode):
     return VitalsSprites(found)
 
 
+def hotbar_texture(read, decode):
+    """``hotbar.png`` en RGBA (lignes, colonnes, 4), ou ``None`` si elle manque, ne se lit pas ou n'est pas RGBA."""
+    try:
+        raw = read(sprite_path("hotbar"))
+        if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_TEXTURE_BYTES:
+            return None
+        sheet = decode(bytes(raw))
+        if sheet.channels != 4:
+            return None
+        return np.frombuffer(sheet.data, dtype=np.uint8).reshape(sheet.height, sheet.width, 4)
+    except (Uncertain, OSError, ValueError):
+        return None
+
+
 # ---------------------------------------------------------------------------------------------------
 # Lecture
 # ---------------------------------------------------------------------------------------------------
@@ -607,4 +621,4 @@ def vitals_dict(reading):
 
 
 __all__ = ["COLOR_TOLERANCE", "HUD_SPRITES", "OFFSETS", "SPRITE_NAMES", "VitalsReading", "VitalsSprites",
-           "build_vitals", "read_vitals", "sprite_path", "vitals_dict"]
+           "build_vitals", "hotbar_texture", "read_vitals", "sprite_path", "vitals_dict"]

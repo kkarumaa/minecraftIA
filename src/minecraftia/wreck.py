@@ -24,6 +24,7 @@ from .breath_trip import (
     way_doubts,
 )
 from .cave import DEFAULT_CAVE_LIMITS, cell_refusal, plan_cave, pocket_refusal, travel_time, under
+from .closer import around
 from .effects import DIVE_MARGIN
 from .engine import plan_rapids
 from .explore import in_radius
@@ -31,7 +32,7 @@ from .goals import pick_stacks
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
 from .swim import DEFAULT_SWIM_LIMITS, SwimRefused, water_path
-from .terrain import EMPTY, PROBE_RANGE, SOLID, is_hazard, partial_height, traversed
+from .terrain import EMPTY, SOLID, is_hazard, partial_height, traversed
 from .water_map import DRY, WATER, find_banks, in_lava_margin, is_ground
 
 SHIPWRECK, OCEAN_RUIN, ANY = "shipwreck", "ocean_ruin", "any"
@@ -187,32 +188,9 @@ def closer_looks(terrain, fluids, keys, position, declared=(), aimed=(), limits=
     quelques-uns de ses blocs. Les coffres ``declared`` que la recherche n'a pas lus d'abord, puis des cases
     inconnues, écartées entre elles, autour des blocs lus sous l'eau. Rien au-delà de la portée
     de F3, ni derrière un bloc connu."""
-    eye = eye_position(position)
-
-    def seen(cell):
-        end = tuple(value + 0.5 for value in cell)
-        length = math.dist(eye, end)
-        if cell in aimed or not 0 < length <= PROBE_RANGE:
-            return False
-        ray = tuple((b - a) / length for a, b in zip(eye, end, strict=True))
-        return not any(other != cell and (known := terrain.get(other)) is not None and known.state == SOLID
-                       for other, part in traversed(eye, ray, length) if part >= 0.05)
-    out = [chest for chest in sorted(declared) if chest not in keys and seen(chest)][:most]
     marks = [cell for cell in keys if part_of(_block(terrain, cell)) and _under_water(fluids, cell, limits)]
-    side = range(-limits.closer, limits.closer + 1)
-    rings = {}
-    for x, y, z in marks:
-        for dx in side:
-            for dy in side:
-                for dz in side:
-                    ring, cell = max(abs(dx), abs(dy), abs(dz)), (x + dx, y + dy, z + dz)
-                    rings[cell] = min(ring, rings.get(cell, ring))
-    for cell in sorted(rings, key=lambda cell: (rings[cell], cell)):
-        if len(out) >= most:
-            break
-        if terrain.get(cell) is None and seen(cell) and not any(_close(cell, other, 1) for other in out):
-            out.append(cell)
-    return tuple(out)
+    return around(terrain, position, marks, limits.closer, aimed=aimed, most=most,
+                  first=[chest for chest in sorted(declared) if chest not in keys])
 
 
 def chest_refusal(terrain, chest, declared):

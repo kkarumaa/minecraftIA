@@ -444,7 +444,7 @@ def _near(first, second):
             and max(abs(first[0] - second[0]), abs(first[1] - second[1])) <= PARK_TOLERANCE)
 
 
-def verify_parked(expectation, report):
+def verify_parked(expectation, report, interface=Interface.CHEST):
     """Effet du stationnement : cases lisibles (``cursor_not_parked`` absent), curseur lu sur le point visé, même
     menu. Aucun effet sur le monde : toute issue non attendue conduit à relire."""
     observation = report.observation
@@ -455,7 +455,7 @@ def verify_parked(expectation, report):
         return EffectCheck(Effect.AMBIGUOUS, "unreadable", "Lecture périmée, incohérente ou fenêtre réduite.",
                            Next.REREAD)
     menu = observation.menu
-    if _interface(observation) is not Interface.CHEST or menu is None or menu.fingerprint != expectation.fingerprint:
+    if _interface(observation) is not interface or menu is None or menu.fingerprint != expectation.fingerprint:
         return EffectCheck(Effect.AMBIGUOUS, "menu_changed", "Le menu lu avant le déplacement n'est plus celui-ci.",
                            Next.REREAD)
     cursor = report.cursor

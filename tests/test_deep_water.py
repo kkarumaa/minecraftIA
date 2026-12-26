@@ -439,7 +439,7 @@ class DeepWreckTests(ChestCase):
         control.look_by, control._scan_area = look_by, scan
         with unittest.mock.patch("runtime.screen_potion.run_potion", potion), unittest.mock.patch(
                 "runtime.screen_goals.read_player",
-                lambda control, source: PlayerReading("full", tuple(world.pack), at=self.clock())):
+                lambda control, source, since=None: PlayerReading("full", tuple(world.pack), at=self.clock())):
             found = run_goal(ScreenGoalEnv(self.engine, control), GOAL_DICT)
         world.run()
         self.assertEqual((world.on_ground, world.position[1], found.evidence["in_water"]), (True, 65.0, False),

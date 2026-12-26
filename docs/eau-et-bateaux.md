@@ -1965,6 +1965,9 @@ Pour l’offrir : l’ajouter à `GOAL_KINDS`, à `parse_goal`, `run_goal`, `del
 3. **Effet.** L’inventaire est ouvert (`read_effects`). Effet absent ou trop court : `minecraft:potion` est tenue, puis `drink_potion`. Toujours trop court : refus (`effect_absent`, `effect_too_short`), sans entrer dans l’eau. Rien de tout cela n’est fait tant que le joueur n’est pas **prouvé** au sec (`not_ashore`).
 4. **Trajet.** Outil en main, entrée dans l’eau, puis **un** `raid_monument`, qui rejuge effet, chemin et temps avant de descendre.
 5. **Retour à terre**, inventaire relu, puis un autre trajet s’il reste des blocs et si le motif le permet : 6 au plus.
+6. **Passe en surface**, une par but : si tout est cassé et qu’un gain manque, la surface est regardée depuis la berge, puis nagée au-dessus des blocs cassés et à 2 cases autour (`SKIM`), jusqu’à ce que la barre rapide montre un objet de plus. L’inventaire est ensuite relu à terre.
+
+L’inventaire complet nomme par survol, sans clic, au plus 4 cases devenues illisibles depuis la lecture précédente : la prismarine, à texture animée, n’a pas de gabarit.
 
 `collected` exige chaque bloc prouvé cassé **et** le gain lu en inventaire depuis le premier trajet. Sinon `gain_unproven`.
 
@@ -2029,10 +2032,10 @@ Le champ additif `work` de `swim` donne `sweep`, `fights` et `blocks` (`broken`,
 - **Un appui ne surveille pas la santé**, 8 s au plus. Le tour des gardiens réduit ce risque sans l’annuler : F3 ne montre qu’une entité à portée de coup, alors qu’un gardien tire de plus loin.
 - Un grand gardien donne la fatigue : tant qu’il vit, le but ne casse en pratique rien, et ne va pas le chercher ailleurs que devant `stand`.
 - La durée réelle rendue pour l’étape des gardiens comprend le repli ; il est couvert par le retour gardé, pas par l’annonce.
-- L’objet tombé peut être emporté hors de portée : le but finit alors `gain_unproven`, bloc cassé.
+- **L’objet remonte.** Mesuré (1.20.6, solo) : environ une fois sur deux, il part vers le haut avant d’être ramassable et flotte à moins de 3 blocs. La passe en surface l’a repris 4 fois sur 4 avec des objets posés à la surface ; elle ajoute 30 à 45 s. Sous un toit, elle ne trouve pas d’eau libre et le but finit `gain_unproven`, bloc cassé.
 - Une seule place par but. Un effet perdu d’un coup au loin peut noyer le joueur : risque accepté en D9.
 
-**À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `monument.py` et de `monument_run.py`, l’immobilité d’un joueur posé sous l’eau, et le ramassage d’un objet qui flotte.
+**À qualifier**, aucune valeur mesurée : toutes les constantes en tête de `monument.py` et de `monument_run.py`, et l’immobilité d’un joueur posé sous l’eau.
 
 ## D4 : épaves et ruines
 

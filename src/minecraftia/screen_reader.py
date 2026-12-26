@@ -154,6 +154,7 @@ class HudStyle:
     offhand_gray: tuple = (138, 172)
     offhand_inner: tuple = (86, 100)  # colonne 20 du même sprite, relevée dans le jar 1.20.6
     overlay_margin: int = 8
+    texture: object = field(default=None, compare=False, repr=False)  # ``hotbar.png`` du client (22, 182, 4), ou rien
 
     def __post_init__(self):
         ints = (self.width, self.height, self.pitch, self.slots, self.selection_dx, self.selection_dy,
@@ -353,13 +354,36 @@ def _has_aligned_edges(core, scale):
     flat = (blocks == colors[:, None, :, None, :]).all(axis=(1, 3, 4))
     colors = colors.astype(np.int16)
     # Sur cinq vues 1.20.6 à l'échelle 4 (trois vides, deux avec l'objet sombre), un écart de 16
-    # séparait ces échantillons. On exige au moins deux transitions par axe pour ignorer un bord isolé.
+    # séparait ces échantillons. On exige au moins deux transitions par axe pour ignorer un bord isolé. Le grain du fond
+    # (``hotbar.png``) atteint 19 : une neige unie peut rendre une case vide ambiguë. ``_against_texture`` l'évite.
     contrast = 16
     across_columns = np.abs(np.diff(colors, axis=1)).max(axis=2)
     across_rows = np.abs(np.diff(colors, axis=0)).max(axis=2)
     horizontal = (across_columns >= contrast) & flat[:, 1:] & flat[:, :-1]
     vertical = (across_rows >= contrast) & flat[1:, :] & flat[:-1, :]
     return bool(horizontal.sum() >= 2 and vertical.sum() >= 2)
+
+
+def _against_texture(core, scale, texture, column, row):
+    """``(texels impossibles, contours)`` d'une case comparée à la texture de la barre, ou ``None`` sans texture
+    utilisable. Une case vide vaut ``opacité x texture + reste x monde`` : au-delà de l'apport du monde, un texel
+    est un objet. Le grain de la texture, retiré, ne compte plus comme un contour.
+
+    Mesuré (1.20.6, échelle 4, neige et ciel) : 0 texel et 0 contour sur 9 vues vides, 7 à 180 texels sur 22 objets
+    sombres. **Limite** : un bloc de verre teinté peut encore passer pour une case vide."""
+    rows, columns = core.shape[0] // scale, core.shape[1] // scale
+    if getattr(texture, "shape", None) != (22, 182, 4):
+        return None
+    sprite = texture[row:row + rows, column:column + columns].astype(np.float64)
+    alpha = sprite[..., 3:]
+    blocks = core.reshape(rows, scale, columns, scale, 3).astype(np.float64)
+    ground = alpha * sprite[..., :3] / 255
+    low, high = blocks.min(axis=(1, 3)) - ground, blocks.max(axis=(1, 3)) - ground
+    outside = ((low < -2) | (high > 255 - alpha + 2)).any(axis=2)
+    flat = (blocks == blocks[:, :1, :, :1]).all(axis=(1, 3, 4))
+    across = (np.abs(np.diff(low, axis=1)).max(axis=2) >= 12) & flat[:, 1:] & flat[:, :-1]
+    down = (np.abs(np.diff(low, axis=0)).max(axis=2) >= 12) & flat[1:] & flat[:-1]
+    return int(outside.sum()), bool(across.sum() >= 2 and down.sum() >= 2)
 
 
 def _main_hand(pixels, left, top, scale, style, index, ink):
@@ -377,7 +401,11 @@ def _main_hand(pixels, left, top, scale, style, index, ink):
         return None
     if off_band:
         return "occupied"
-    if scale == 1 or _has_aligned_edges(core, scale):
+    compared = _against_texture(core, scale, style.texture, style.pitch * index + style.interior + 1,
+                                style.interior + 1)
+    if compared is not None and compared[0] >= 3:
+        return "occupied"
+    if scale == 1 or (_has_aligned_edges(core, scale) if compared is None else compared[1]):
         return None  # à 1×, aucun agrandissement du sprite à distinguer du fond
     return "empty"
 
@@ -582,7 +610,8 @@ class ScreenRead:
     parking_point: tuple | None
     epoch_break: str | None = None
     problems: tuple = field(default_factory=tuple)  # copie de observation.problems, pour le diagnostic
-    reference: FrameLike | None = field(default=None, repr=False, compare=False)  # preuve visuelle interne de coffre
+    # Preuve visuelle interne : coffre et menu du joueur.
+    reference: FrameLike | None = field(default=None, repr=False, compare=False)
     hotbar: "HotbarReading | None" = None  # lecture des neuf cases en vue de jeu ; None ailleurs (lot B)
     # Dessins d'objet (``(objet, IconDrawing)``) des cases d'un menu identifiées valablement dans cette lecture, que
     # l'observateur enregistre dans la calibration (lecture de la barre en vue de jeu) ; vide hors menu.
@@ -813,8 +842,9 @@ def read_screen(config: ReaderConfig, profile: ClientProfile, first: CapturedFra
     drawings = (_menu_drawings(config, deep, last.frame) if burst_ok and same_interface and not blank
                 and profile.resolution == last.window.size and reason is None else ())
     return ScreenRead(observation, deep, f3_last, hud, memory, last.cursor, want_parking, parking, reason,
-                      observation.problems, last.frame if kind is Interface.CHEST or masked_chest else None, hotbar,
-                      drawings)
+                      observation.problems,
+                      last.frame if kind in (Interface.CHEST, Interface.INVENTORY) or masked_chest else None,
+                      hotbar, drawings)
 
 
 def _menu_drawings(config, deep, frame):

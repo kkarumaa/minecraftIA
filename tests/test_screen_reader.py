@@ -365,6 +365,35 @@ class TestHud(unittest.TestCase):
                 self.assertIsNone(observed.observation.world.empty_hands.value)
                 refusal(observed, "unreadable", field="empty_hands")
 
+    def test_an_empty_slot_is_compared_with_the_texture_of_the_client(self):
+        """Vu en jeu : le grain de ``hotbar.png`` devant une neige unie rendait une case vide ambiguë, et un bloc sombre
+        dessiné en volume (boue, bûche de chêne noir), sans contour aligné, passait pour une case vide."""
+        scale, texture = 4, np.zeros((22, 182, 4), dtype=np.uint8)
+        texture[...] = (39, 37, 5, 186)
+        grain = [(column, row) for column in range(3, 14, 3) for row in range(3, 14, 4)]
+        for column, row in grain:
+            texture[3 + row, 83 + column, :3] = (13, 11, 0)
+        fixture = world(scale=scale, width=1888, height=1104, selected=4)
+        inner = fixture.rects["hotbar_4"]
+
+        def slot(ground, mark):
+            painted = paint(fixture, inner, ground)
+            for column, row in grain:
+                painted = paint(painted, Rect(inner.x + column * scale, inner.y + row * scale, scale, scale), mark)
+            return painted
+
+        def hands(painted, style):
+            return read_hud(painted.frame, scale, captured_at=T, style=style, ink=INK).empty_hands.value
+
+        snow = slot((95, 94, 70), (76, 75, 67))
+        self.assertIsNone(hands(snow, HudStyle()))
+        self.assertIs(hands(snow, HudStyle(texture=texture)), True)
+        mud = paint(fixture, Rect(inner.x + 2 * scale, inner.y + 2 * scale, 10 * scale, 10 * scale), (22, 20, 25))
+        for x in range(2 * scale, 12 * scale, 3):  # facettes : aucun texel uni
+            mud = paint(mud, Rect(inner.x + x, inner.y + 2 * scale, 1, 10 * scale), (26, 24, 28))
+        self.assertIs(hands(mud, HudStyle()), True)  # limite connue, sans la texture
+        self.assertIs(hands(mud, HudStyle(texture=texture)), False)
+
     def test_scale_one_without_item_or_frame_evidence_is_unreadable(self):
         empty, _ = self.hud(scale=1)
         self.assertIsNone(empty.empty_hands.value)

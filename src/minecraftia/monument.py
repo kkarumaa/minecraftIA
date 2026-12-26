@@ -24,6 +24,7 @@ from .breath_trip import (
     way_seconds,
 )
 from .cave import pocket_refusal, under
+from .closer import around
 from .effects import DIVE_MARGIN, DURATION_MAX_AGE
 from .swim import SwimRefused
 from .terrain import SOLID
@@ -85,6 +86,13 @@ def recognize(terrain, near):
             kinds.add(cell.block)
             count += 1
     return {"ok": count >= MIN_SEEN and len(kinds) >= MIN_KINDS, "count": count, "kinds": sorted(kinds)}
+
+
+def closer_looks(terrain, near, position, aimed=()):
+    """Cases inconnues à regarder autour des blocs de monument déjà lus près de ``near``, pour le reconnaître."""
+    marks = [key for key, cell in terrain.cells.items() if cell.state == SOLID and cell.block in FAMILY
+             and max(abs(a - b) for a, b in zip(key, near, strict=True)) <= NEAR]
+    return around(terrain, position, marks, 2, aimed=aimed)
 
 
 def adjacent(stand, at):
@@ -209,5 +217,5 @@ def plan_raid(terrain, fluids, water, stand, count, guarded, *, allowed=lambda c
 
 
 __all__ = ["FAMILY", "GUARDIANS", "MAX_TARGETS", "MESSAGES", "RaidPlan", "adjacent", "break_stay",
-           "entry_doubts", "entry_water",
+           "closer_looks", "entry_doubts", "entry_water",
            "floor_refusal", "guard_stay", "ordered", "plan_raid", "recognize", "site_refusal", "stays", "sweep"]

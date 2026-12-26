@@ -6,7 +6,9 @@ Résultats **en simulation** : menu du joueur synthétique lu par le vrai lecteu
 import contextlib
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +106,28 @@ class TestSuccess(InventoryCase):
         self.assertEqual(reading.slots[0], (COBBLE, 5))
         self.assertIsNone(reading.slots[1])  # vide prouvée
         self.assertIs(reading.slots[9], False)  # objet inconnu du lecteur : jamais deviné
+
+    def test_a_new_unidentified_cell_is_named_by_its_tooltip(self):
+        """Vu en jeu : la texture animée de la prismarine n'a pas de gabarit ; le gain restait sans preuve."""
+        control = self.build(inventory={HOTBAR0: (COBBLE, 5), MAIN0: ("minecraft:gold_ingot", 4)})
+        tooltip = SimpleNamespace(ok=True, value="Gold Ingot")
+        control._item_names = lambda: SimpleNamespace(ids=lambda name: {"Gold Ingot": ("minecraft:gold_ingot",)}[name])
+        hovered = []
+
+        def hover(index, *, read):
+            hovered.append(index)
+            return SimpleNamespace(status="done", tooltip=tooltip, read=read)
+        control.hover_slot = hover
+        seen = read_player(control, "full")
+        self.assertEqual((seen.slots[9], hovered), (False, []))  # sans lecture d'avant : rien n'est survolé
+        self.assertIs(read_player(control, "full", seen).slots[9], False)  # déjà illisible avant : inutile
+        before = replace(seen, slots=(None,) * 36)
+        self.assertEqual(read_player(control, "full", before).slots[9], ("minecraft:gold_ingot", 4))
+        self.assertEqual(hovered, [MAIN0])
+        tooltip.ok = False
+        self.assertIs(read_player(control, "full", before).slots[9], False)
+        self.assertTrue(self.source.world)
+        self.assertReleased()
 
     def test_through_the_goal_environment(self):
         control = self.build()

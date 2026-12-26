@@ -45,10 +45,10 @@ from minecraftia.screen_icons import (
 from minecraftia.screen_identity import CompositeIconReader, identity_key
 from minecraftia.screen_observation import Problem
 from minecraftia.screen_policy import ScreenPolicy, policy_from_language
-from minecraftia.screen_reader import ReaderConfig
+from minecraftia.screen_reader import HudStyle, ReaderConfig
 from minecraftia.screen_templates import build_silhouettes, build_templates, items_from_model_paths
 from minecraftia.screen_text import font_from_glyph_sheet
-from minecraftia.screen_vitals import build_vitals
+from minecraftia.screen_vitals import build_vitals, hotbar_texture
 from minecraftia.state import IdentityConfig, ScreenConfig, Uncertain
 
 
@@ -477,6 +477,8 @@ def build_screen_observer(hwnd=None, *, screen=None, source=None, api=None, inst
         vitals = load_vitals(client_jar, resource_sources or ())
         if vitals is not None:
             options["vitals"] = vitals
+    if "hud" not in options and (client_jar is not None or resource_sources):
+        options["hud"] = load_hud_style(client_jar, resource_sources or ())
     config = ReaderConfig(font=font, icons=icons, policy=policy, **options)
     names_loader = None
     if lang is not None:
@@ -511,6 +513,19 @@ def load_vitals(client_jar, resource_sources=()):
     except (Uncertain, OSError, ValueError):
         return None
     return found if len(found) else None
+
+
+def load_hud_style(client_jar, resource_sources=()):
+    """``HudStyle`` avec la texture de la barre d'objets du client, lue comme ``load_vitals`` ; sans elle, style par
+    défaut et lecture d'avant."""
+    try:
+        stack, _ = open_resource_stack(client_jar, resource_sources)
+        if stack is None:
+            return HudStyle()
+        with stack:
+            return HudStyle(texture=hotbar_texture(stack.read, decode_png))
+    except (Uncertain, OSError, ValueError):
+        return HudStyle()
 
 
 def _configured_lang(screen, language):

@@ -286,7 +286,7 @@ class ClickSequencer:
         si l'interface de la trame est lue comme le menu attendu (même géométrie) ou inconnue, et si un cadre
         d'infobulle unique, entièrement vérifié, donne le nom : ``HoverFrame.covered`` est alors vrai. L'appelant
         doit encore revérifier le menu inchangé après le retour (``leave`` puis lecture garée)."""
-        cell, center = self._precheck(read, index)
+        cell, center = self._precheck(read, index, hovering=True)
         cursor_empty = read.observation.menu.cursor_empty
         if not cursor_empty.ok or cursor_empty.value is not True:
             raise InputRefused("cursor_not_empty", "Survol : curseur vide non prouvé (pile portée ou état inconnu).")
@@ -298,7 +298,10 @@ class ClickSequencer:
                 hovered_slot_thumbnail(frame.frame, read.reference, cell, read.interface.layout.scale,
                                        style=self.style)
             except Uncertain as error:
-                raise InputRefused("hover_slot_changed", str(error)) from error
+                # Menu du joueur, aucun clic à suivre : une icône animée (prismarine, vu en jeu) change toute seule.
+                # Le curseur prouvé sur la case et le nom d'infobulle suffisent ; l'appelant recompte la case.
+                if read.observation.interface.value is not Interface.INVENTORY:
+                    raise InputRefused("hover_slot_changed", str(error)) from error
         except Stopped:
             raise
         except Uncertain as error:
@@ -333,19 +336,21 @@ class ClickSequencer:
 
     # -- étapes ------------------------------------------------------------------------------------------
 
-    def _precheck(self, read, index):
-        """Refus sans aucun déplacement : lecture, case, menu et curseur garé de départ."""
+    def _precheck(self, read, index, *, hovering=False):
+        """Refus sans aucun déplacement : lecture, case, menu et curseur garé de départ. ``hovering`` : survol sans
+        bouton, admis aussi dans le menu du joueur (sans titre à accepter : ses cases vérifiées l'établissent)."""
         if not isinstance(read, ScreenRead) or type(index) is not int:
             raise InputRefused("invalid_click", "Lecture complète et indice de case entiers attendus.")
         observation = read.observation
         if self.clock() - observation.captured_at > self.max_read_age:
             raise InputRefused("stale_observation", "Lecture trop ancienne : relire avant de viser une case.")
         interface = observation.interface
-        if not interface.ok or interface.value is not self.policy.expected_interface:
+        own = hovering and interface.ok and interface.value is Interface.INVENTORY
+        if not interface.ok or interface.value is not self.policy.expected_interface and not own:
             raise _refuse(ClickMotif.INTERFACE_NOT_EXPECTED, "Le menu attendu n'est pas lu ouvert.")
         if observation.menu is None or observation.interface.value is Interface.WORLD:
             raise _refuse(ClickMotif.WORLD_CLICK_FORBIDDEN, "Aucun clic de case sans menu lu.")
-        accepted, motif = menu_acceptance(observation.menu, self.profile, self.policy)
+        accepted, motif = (True, None) if own else menu_acceptance(observation.menu, self.profile, self.policy)
         if not accepted:
             raise _refuse(motif, "Menu non accepté : aucun clic.")
         layout = read.interface.layout
@@ -443,7 +448,7 @@ class ClickSequencer:
         if (not window.same_window(check.window) or check.window.dpi != window.dpi
                 or not check.window.foreground or check.window.minimized):
             raise InputRefused("hover_window_changed", "La fenêtre a changé depuis la lecture garée.")
-        if (check.interface is not self.policy.expected_interface or check.menu_fingerprint != menu.fingerprint
+        if (check.interface is not read.observation.interface.value or check.menu_fingerprint != menu.fingerprint
                 or check.slot_centers != tuple(slot.center for slot in menu.slots)):
             if leaving and self._tooltip_hides_menu(frame, read, index, check):
                 return None
@@ -482,7 +487,7 @@ class ClickSequencer:
         layout = read.interface.layout
         if (not cursor.showing or cursor.client_xy is None or layout is None
                 or not layout.slots[index].contains(cursor.client_xy)
-                or check.interface not in (self.policy.expected_interface, Interface.UNKNOWN)):
+                or check.interface not in (read.observation.interface.value, Interface.UNKNOWN)):
             return False
         return has_tooltip_frame(frame.frame, tuple(cursor.client_xy), layout.scale)
 

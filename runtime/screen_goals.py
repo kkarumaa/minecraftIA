@@ -151,8 +151,9 @@ class ScreenGoalEnv:
         ``key.inventory``, le lit et le referme, prouvés (``runtime.screen_inventory``) ; ``"hotbar"`` lève
         ``Uncertain`` (``hotbar_unavailable``). Rend une ``PlayerReading``."""
         self._forget_recent()  # le menu du joueur s'ouvre et se ferme : aucune lecture antérieure n'est réutilisée
-        reading = read_player(self.control, source)
+        reading = read_player(self.control, source, getattr(self, "seen_inventory", None))
         if reading.source == "full":
+            self.seen_inventory = reading  # même oubliée comme référence, elle dit quelles cases sont nouvelles
             self.control.last_inventory = reading  # référence d'une série de ramassages (R2 bis)
         return reading
 

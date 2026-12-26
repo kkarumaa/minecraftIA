@@ -335,22 +335,31 @@ def landing_doubt(terrain, fluids, bank, water):
     return surface(terrain, fluids, cell)[1]
 
 
+SIGHT_MARGIN = 0.3  # blocs du bord de la colonne : visée assez sûre pour ne pas en chercher d'autre
+
+
 def surface_sight(position, doubt, level):
     """Case à viser de ``position`` pour que le regard sorte par le bas de la case d'air au-dessus de l'eau de la
     colonne de ``doubt``, à la hauteur ``level``, puis touche cette eau : une seule lecture prouve alors la surface.
     Viser son centre passe souvent trop près d'un bord. La case d'eau elle-même si aucun regard ne convient."""
     x, y, z = water = doubt[0], level, doubt[2]
     eye = eye_position(position)
-    around = product(range(x - 4, x + 5), range(y - 4, y + 1), range(z - 4, z + 5))
+    around, best = product(range(x - 8, x + 9), range(y - 8, y + 1), range(z - 8, z + 9)), (0.0, water)
     for cell in sorted(around, key=lambda cell: (math.dist(cell, water), cell)):
         yaw, pitch = aim_angles(position, cell, 0.0)
         ray = direction(yaw, pitch)
-        if ray[1] >= 0 or (x, y + 1, z) not in crossed_down(eye, yaw, pitch, water):
+        if ray[1] >= 0:
             continue
-        far = (eye[1] - y - SOURCE_TOP) / -ray[1]
-        if (math.floor(eye[0] + ray[0] * far), math.floor(eye[2] + ray[2] * far)) == (x, z):
-            return cell
-    return water
+        # Où le regard entre dans la case d'eau, puis touche sa surface : la marge aux bords absorbe l'écart de visée
+        # (vu en jeu : la première case venue, au ras d'un bord, ratait la colonne une fois sur trois à 6 cases).
+        lengths = [(eye[1] - y - height) / -ray[1] for height in (1.0, SOURCE_TOP)]
+        margin = min(0.5 - abs(eye[axis] + ray[axis] * far - at - 0.5)
+                     for far in lengths for axis, at in ((0, x), (2, z)))
+        if margin > best[0] and (x, y + 1, z) in crossed_down(eye, yaw, pitch, water):
+            best = margin, cell
+            if margin >= SIGHT_MARGIN:
+                break
+    return best[1]
 
 
 def must_recentre(terrain, fluids, water, to, position):
