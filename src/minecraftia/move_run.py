@@ -22,6 +22,7 @@ GOAL_KEYS = {"kind", "at", "seconds"}
 DEFAULT_SECONDS = 180
 MIN_SECONDS, MAX_SECONDS = 60, 600  # mêmes bornes que ``find`` (schéma commun de ``seconds``)
 MAX_MOVE_ACTIONS = 200
+MAX_PASSAGE_SETBACKS = 2  # pas sans avance avant de chercher un passage sur la lave, quand la session le permet
 MAX_REFUSALS = 3  # pas de marche refusés de suite avant l'arrêt
 REASONS = ("no_route", "drift", "exit_failed", "low_air", "low_health", "hazard", "budget_exhausted")
 BUDGETS = ("actions_budget_exhausted", "wall_budget_exhausted")
@@ -189,7 +190,8 @@ class MoveRun(GoalRun):
         planned = (to[0] + 0.5, to[-1] + 0.5)
         if math.dist((after[0], after[2]), planned) > APPROACH_DEVIATION:
             self.setbacks += 1  # sans avance ou écarté : au plus ``MAX_APPROACH_SETBACKS`` par but
-            if self.setbacks > MAX_APPROACH_SETBACKS:
+            tired = self.setbacks > MAX_PASSAGE_SETBACKS and self.trip.give_up_detours()
+            if self.setbacks > MAX_APPROACH_SETBACKS and not tired:
                 raise _Stop("blocked", "no_route", detail="Trop de pas sans avance ou écartés du trajet.")
 
 

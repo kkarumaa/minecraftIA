@@ -18,21 +18,43 @@ import math
 from .boat import seat_height
 from .boat_chest import EMPTY, UNREAD, item_may_hold, may_hold
 from .bubbles import LIFTS, column_kind, eyes_under, pulling_columns
-from .bucket_trip import BucketUse, Wash, Ways
+from .bucket_trip import PUSH_ROOM, STAND, BucketUse, Wash, Ways
 from .dive import body_columns
-from .lava_bridge import Bridge, carries, overhangs
+from .lava import LAVA_DOUBT, LAVA_MARGIN, margin_refusal
+from .lava_bridge import MAX_COLUMNS, Bridge, carries, overhangs
 from .navigation import bed_distance
-from .rapids import plan_crossing
+from .rapids import belt_doubts, plan_crossing
 from .route import next_move
 from .state import Uncertain
-from .swim import center, column_ahead, column_of, ledge, line_refusal, locate, surface_level, swimmable
-from .travel import BOAT, MODES, SWIM, WALK, BoatPlan, OutOfTime, plan_bridge, plan_trip, walker_view
-from .water_map import LAVA, WATER
+from .swim import center, column_ahead, column_of, ledge, line_refusal, locate, nearest_water, surface_level, swimmable
+from .terrain import SOLID
+from .travel import (
+    BOAT,
+    MAX_AIMS,
+    MODES,
+    SWIM,
+    WALK,
+    BoatPlan,
+    OutOfTime,
+    aim_cells,
+    plan_bridge,
+    plan_trip,
+    sight,
+    walker_view,
+)
+from .water_map import LAVA, SIDES, UNKNOWN, WATER, flows
 
 # Bornes, toutes **à qualifier**.
 MAX_LOOKS = 8  # balayages de cases douteuses par but
 MAX_SURFACE_LOOKS = 12  # observations depuis la surface par but
 SURFACE_TRIES = 2  # regards d'un nageur vers une même case, de la même place, avant de l'écarter
+DOWNSTREAM_LOOKS = 1  # regard vers l'aval avant d'entrer dans une eau qui coule
+MARGIN_LOOKS, MARGIN_REACH = 3, 4  # regards par but autour d'une lave qui ferme tout trajet ; cases autour du joueur
+CORRIDOR_LOOKS = 6  # regards par but vers le couloir d'un passage de blocs
+AIM_TRIES = 2  # visées d'une même case de la même place : l'arrondi des angles en manque parfois une
+HEAD_SIGHT = 4.5  # blocs : plus loin, un regard ne sort plus par le bas de la case de la tête
+MARGIN_AIMS = 8  # cases visées par un tel regard
+ROUND_LOOKS, ROUND_REACH = 3, 3  # regards alentour d'un nageur sans trajet par but ; cases autour de lui
 SAME_PLACE = 2.0  # blocs : plus loin, une case restée douteuse peut être visée de nouveau
 MAX_FAILURES = 3  # tronçons ou sorties manqués avant de renoncer à la traversée
 MAX_CROSSINGS = 6  # entrées dans l'eau par but
@@ -82,6 +104,11 @@ SAFETY_REASONS = {"low_air": "low_air", "air_unknown": "low_air", "head_under": 
                   "stale": "observation_unavailable",
                   # Sorti de l'eau ailleurs que sur la berge visée : sol dangereux, ou jamais prouvé sec.
                   "lava_near": "hazard", "bank_hazard": "hazard", "bank_unproven": "observation_unavailable"}
+
+
+def _known_solid(terrain, cell):
+    found = terrain.get(cell)
+    return found is not None and found.state == SOLID and not found.contradictions
 
 
 def _stop(status, reason, **evidence):
@@ -144,6 +171,11 @@ class Crossing:
         self.edge = (None, 0)  # case de lave devant le joueur, marches vers son bord
         self.falls_off = False  # chute manquée : plus aucune pour ce but
         self.currents = set()  # arrivées déjà tentées par ``cross_current``
+        self.belts = {}  # entrée -> regards vers l'aval avant d'y nager
+        self.no_detour = False  # détours à l'aveugle abandonnés (``give_up_detours``)
+        self.margins = 0  # regards qui ont levé le doute autour d'une lave
+        self.corridors, self.aimed = 0, {}  # regards vers le couloir d'un passage ; ``(place, case)`` -> visées
+        self.rounds = []  # places d'où un nageur sans trajet a regardé autour de lui
         self.bucket = BucketUse(self)  # seau d'eau : éteindre le joueur, neutraliser la lave (C2)
 
     # -- environnement -------------------------------------------------------------------------------------------------
@@ -245,11 +277,125 @@ class Crossing:
         fluids = getattr(self.run.env, "fluids", None)
         return fluids is not None and any(seen.kind == LAVA for seen in fluids.cells.values())
 
+    def _look_margin(self, position):
+        """Une lave qu'on vient de voir rend douteuses, donc interdites, les cases voisines jamais regardées, souvent
+        jusqu'à celles d'où le joueur arrive. Avant de renoncer, les regarder : elles sont prouvées sèches, ou la lave
+        est vue en entier et le détour la contourne. Vrai si un regard est parti."""
+        if self.margins >= MARGIN_LOOKS or not self._lava_known() or not self._scan_offered():
+            return False
+        env, (x, z), feet = self.run.env, column_of(position), round(position[1])
+        near, targets = range(-MARGIN_REACH, MARGIN_REACH + 1), []
+        spots = sorted(((x + dx, z + dz) for dx in near for dz in near),
+                       key=lambda column: (math.dist(center(column), (position[0], position[2])), column))
+        for cx, cz in spots:  # les plus proches d'abord : sortir de la marge suffit, le détour se fait au large
+            code = margin_refusal(env.terrain, env.fluids, [(cx, feet, cz), (cx, feet + 1, cz)])
+            if code is None:
+                continue
+            targets.extend(cell for cell in self._dry_aims(position, (cx, cz), feet, head=code == LAVA_DOUBT)
+                           if cell not in targets)
+        targets = targets[:MARGIN_AIMS]
+        if not targets:
+            return False
+        self.margins += 1
+        self._look([list(cell) for cell in targets], (), tuple(position))
+        return True
+
+    def give_up_detours(self):
+        """Trop de détours essayés en vain à travers un terrain inconnu : une lave vue reste à franchir par un passage,
+        seul trajet cherché désormais. Faux si rien ne le permet, ou si c'est déjà le cas."""
+        if self.no_detour or self.walk_only or not self._lava_known():
+            return False
+        ask = getattr(self.run.env, "passage_blocks", None)
+        blocks = ask() if callable(ask) else ""
+        self.no_detour = not isinstance(blocks, str) or self.bucket.refusal(self._reading()) is None
+        return self.no_detour
+
+    def _look_passage(self, position, block):
+        """Un passage n'est admis que sur des colonnes dont le corps, la tête et les côtés sont prouvés secs : sans
+        regard exprès, il ne l'est jamais. Ligne droite au-delà d'une lave vue, vers le but d'abord, depuis la rangée
+        voisine où le moins de cases restent à voir (le long d'un mur, le regard rasant n'en lit aucune). ``(None,)``
+        si un regard est parti, le pas vers cette rangée, ou ``None`` : plus rien à voir."""
+        env, (x, z), feet = self.run.env, column_of(position), round(position[1])
+        ask = getattr(env, "passage_blocks", None)
+        # Au seau, le courant repousse le joueur : la place où il attend et celles de derrière se prouvent aussi.
+        back = STAND + PUSH_ROOM if isinstance(ask() if callable(ask) else "", str) else 1
+        if self.corridors >= CORRIDOR_LOOKS + (2 if back > 1 else 0) or not self._scan_offered():
+            return None
+        view, contains = walker_view(env.terrain, env.fluids, position), self.request[1].get("contains")
+        for dx, dz in sorted(SIDES, key=lambda side: math.dist((x + side[0], z + side[1]), (block[0], block[2]))):
+            rows = []
+            for shift in (0, 1, -1, 2, -2):
+                stand = x + shift * dz, z + shift * dx
+                spot = center(stand)
+                if shift and (view.classify((stand[0], feet, stand[1])) != "walkable"
+                              or contains is not None and not contains((spot[0], position[1], spot[1]))):
+                    continue
+                for _ in range(MAX_COLUMNS):  # au plus près de la lave : les cases au-delà restent à portée du regard
+                    ahead = stand[0] + dx, stand[1] + dz
+                    if view.classify((ahead[0], feet, ahead[1])) != "walkable":
+                        break
+                    stand = ahead
+                spot = center(stand)
+                line = [(stand[0] + dx * far, stand[1] + dz * far) for far in range(1, MAX_COLUMNS + 1)]
+                lavas = [index for index, (cx, cz) in enumerate(line)
+                         if env.fluids.state((cx, feet - 1, cz)) == LAVA]
+                if not lavas or any(_known_solid(env.terrain, (cx, feet, cz)) for cx, cz in line[:lavas[-1] + 1]):
+                    continue
+                place = position if stand == (x, z) else (spot[0], position[1], spot[1])
+                aims = []
+                near = [(stand[0] - dx * step, stand[1] - dz * step) for step in range(back + 1)]  # départ compris
+                for cx, cz in [*near, *line[:lavas[-1] + LAVA_MARGIN + 4]]:
+                    for side in (0, -1, 1):
+                        aims.extend(cell for cell in self._dry_aims(place, (cx + side * dz, cz + side * dx), feet,
+                                                                    floor=side == 0)
+                                    if cell not in aims and self.aimed.get((stand, cell), 0) < AIM_TRIES)
+                if aims:
+                    rows.append((len(aims), abs(shift), stand, aims))
+            if not rows:
+                continue
+            _count, _shift, stand, aims = min(rows)
+            if stand != (x, z):
+                try:
+                    return next_move(view, position, (stand[0], feet, stand[1]), contains=contains, reach=0.0,
+                                     steps=False, arrive=lambda point, end=stand: column_of(point) == end)
+                except Uncertain:
+                    continue
+            self.corridors += 1
+            for cell in aims[:MAX_AIMS]:
+                self.aimed[stand, cell] = self.aimed.get((stand, cell), 0) + 1
+            self._look([list(cell) for cell in aims[:MAX_AIMS]], (), tuple(position))
+            return (None,)
+        return None
+
+    def _dry_aims(self, position, column, feet, *, head=True, floor=False):
+        """Cases à viser pour prouver secs les pieds et la tête de ``column`` : une case ne l'est que si le regard en
+        sort par le bas (``sight``). ``floor`` : lire aussi le sol, qui peut être de la lave, un peu plus basse."""
+        env, (cx, cz) = self.run.env, column
+        aims = []
+        for y in (feet, feet + 1)[:2 if head and column != column_of(position) else 1]:
+            cell = cx, y, cz
+            if env.fluids.state(cell) != UNKNOWN or _known_solid(env.terrain, cell):
+                continue
+            target = sight(position, (cx, y - 1, cz), float(y))
+            if y > feet and math.dist(center(column), (position[0], position[2])) > HEAD_SIGHT:
+                # trop loin pour ce regard : la voir vide suffit au-dessus de pieds secs (``lava.settled``)
+                found = env.terrain.get(cell)
+                target = None if found is not None and found.state != SOLID and not found.contradictions else cell
+            if target is not None:
+                aims.append(target)
+        ground = cx, feet - 1, cz
+        if (floor and not aims and env.fluids.state(ground) == UNKNOWN and not _known_solid(env.terrain, ground)
+                and (target := sight(position, ground, feet - 1 / 9)) is not None):
+            aims.append(target)
+        return aims
+
     def _bridge(self, position, reading, error):
         """Aucun détour : pas vers un passage, ou premier pas de ce passage (``None``). Blocs posés, ou lave
         neutralisée au seau (C2), selon la durée estimée. ``Uncertain`` avec les motifs si la session ne permet ni
         l'un ni l'autre."""
         env = self.run.env
+        if self._look_margin(position):
+            return None
         if self.walk_only or not self._lava_known():
             raise error
         ask = getattr(env, "passage_blocks", None)
@@ -271,8 +417,12 @@ class Crossing:
             blocks = Bridge(item, count, allows)
         bridge = blocks if bucket is not None else Ways(blocks, tuple(block))
         try:
-            name, to = plan_bridge(env.terrain, env.fluids, position, block, bridge, **options)
+            name, to = plan_bridge(env.terrain, env.fluids, position, block, bridge,
+                                   known=self.no_detour, **options)
         except Uncertain as other:
+            step = self._look_passage(position, block)
+            if step is not None:
+                return None if step[0] is None else step
             raise Uncertain(f"{error} Passage sur la lave refusé : {blocked}no_proven_passage.") from other
         if name != "lava_passage":
             self.note(WALK)
@@ -761,9 +911,11 @@ class Crossing:
         trajet, comme ``next_move``."""
         env = self.run.env
         self.request = block, {**options, "search": search}
+        if self.no_detour and self.passage_code is None and not self.passages and not self.wet:
+            return self._bridge(position, self._reading(), Uncertain("no_route: détours essayés en vain."))
         fluids = getattr(env, "fluids", None)  # sans eau vue, le trajet reste celui de la marche seule
         near = (not self.wet and fluids is not None and getattr(env, "terrain", None) is not None
-                and any(cell.kind == WATER for cell in fluids.cells.values()))
+                and any(cell.kind in (WATER, LAVA) for cell in fluids.cells.values()))
         held = ledge(env.terrain, fluids, position) if near else None
         if held is not None:  # retenu au bord : revenir au centre du bloc qui porte
             self.note(WALK)
@@ -822,6 +974,8 @@ class Crossing:
             self._look(to, trip.aims, tuple(position))
             return None
         if name == "enter_water":
+            if self._look_downstream(to, trip.exit, position):
+                return None
             self._enter(to, trip.exit)
             return None
         self.note(WALK)
@@ -840,9 +994,32 @@ class Crossing:
         walks = getattr(env, "can_walk", None)
         if callable(walks) and not walks():  # aucun trajet ne compte sur une marche que la session n'exécute pas
             changes["modes"] = tuple(mode for mode in changes.get("modes", MODES) if mode != WALK)
-        return plan_trip(env.terrain, env.fluids, position, block, entries=self.entries(), closed=closed,
-                         avoid=self.avoid, barred=self.barred, explore=self._explore(), falls=self._fall_seconds(),
-                         **{**options, **changes})
+
+        def plan(avoid):
+            return plan_trip(env.terrain, env.fluids, position, block, entries=self.entries(), closed=closed,
+                             avoid=avoid, barred=self.barred, explore=self._explore(), falls=self._fall_seconds(),
+                             **{**options, **changes})
+        hull = self._hull(position)
+        if hull and changes.get("boat") is None:
+            try:
+                return plan(self.avoid | hull)
+            except OutOfTime:
+                raise
+            except Uncertain:
+                pass  # chenal étroit : seul passage, contre le bateau
+        return plan(self.avoid)
+
+    def _hull(self, position):
+        """Colonnes que ferme un bateau laissé à flot : un nageur y bute (16 s perdues en jeu). Contre lui, celles que
+        le corps frôle restent ouvertes, sauf la sienne : sans elles, aucune ligne droite ne partirait d'ici."""
+        moored = self._moored() if self.boat_left else None
+        if moored is None:
+            return frozenset()
+        x, _, z = moored["at"]
+        around = ((x + dx, z + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1))
+        here = position[0], position[2]
+        return frozenset(column for column in around if column == (x, z) or math.hypot(
+            *(max(low - at, at - low - 1, 0.0) for low, at in zip(column, here, strict=True))) >= 1.0)
 
     def _fall_seconds(self):
         """Durée admise dans une chute d'eau, ou ``None`` : non offerte, ou déjà manquée par ce but."""
@@ -865,9 +1042,68 @@ class Crossing:
         if self._rapids("leave_pull") and pulling_columns(env.terrain, env.fluids, body_columns(position), level):
             return "leave_pull"
         if (self._rapids("ride_bubbles") and eyes_under(env.fluids, position)
-                and column_kind(env.terrain, env.fluids, column_of(position), level) == LIFTS):
+                and column_kind(env.terrain, env.fluids, column_of(position), level, True) == LIFTS):
             return "ride_bubbles"
         return None
+
+    def _far_side(self, column, leaving, level):
+        """Colonne d'eau de l'autre rive, contre la berge ``leaving`` du trajet, si le courant coule jusque-là."""
+        env = self.run.env
+        if leaving is None or not self._rapids("cross_current") or not flows(env.fluids, (column[0], level, column[1])):
+            return None
+        near = [(leaving[0] + dx, leaving[2] + dz) for dx, dz in SIDES]
+        return min((other for other in near if swimmable(env.terrain, env.fluids, other, level)),
+                   key=lambda other: math.dist(center(other), center(column)), default=None)
+
+    def _look_downstream(self, to, leaving, position):
+        """Avant d'entrer dans une eau qui coule : regarder, une fois, l'eau et les bords où le courant peut porter.
+        Vus, ``cross_current`` mène d'un trait ; sinon chaque tronçon dérive et se reprend. Un danger vu en aval fait
+        éviter cette entrée. Vrai si le trajet est à revoir."""
+        env, to = self.run.env, tuple(to)
+        level = leaving[1] - 1 if leaving is not None else None
+        looked = self.belts.get(to, 0)
+        far = None if level is None or not self._scan_offered() else self._far_side(to, leaving, level)
+        if far is None:
+            return False
+        start = (to[0] + 0.5, position[1], to[1] + 0.5)
+        doubts = belt_doubts(env.terrain, env.fluids, start, far, level)
+        if doubts is None and to not in self.avoid:  # chute, lave ou aspiration vue en aval : une autre entrée
+            self.avoid.add(to)
+            return True
+        targets, covered = aim_cells(env.terrain, position, doubts or (), env.fluids)
+        if not targets or looked >= DOWNSTREAM_LOOKS:
+            return False
+        self.belts[to] = looked + 1
+        self._look([list(cell) for cell in targets], covered, tuple(position))
+        return True
+
+    def _look_round(self, position):
+        """Nageur sans trajet, souvent porté par le courant devant une berge jamais vue : regarder l'eau et les bords
+        tout proches depuis la surface, au plus ``ROUND_LOOKS`` fois et jamais deux fois de la même place, avant de
+        demander une sortie qui n'aurait aucune berge connue. Vrai si un regard est parti."""
+        env = self.run.env
+        level = surface_level(env.terrain, env.fluids, position)
+        if level is None:  # sa propre case n'a jamais été vue : la surface lue la plus proche
+            level = next((y for y in range(math.floor(position[1]) + 1, math.floor(position[1]) - 2, -1)
+                          if nearest_water(env.terrain, env.fluids, position, y) is not None), None)
+        offered = getattr(env, "look_afloat_offered", None)
+        if (level is None or len(self.rounds) >= ROUND_LOOKS
+                or self.surface_looks >= MAX_SURFACE_LOOKS or not callable(offered) or not offered()
+                or any(math.dist(place, position) < SAME_PLACE for place in self.rounds)):
+            return False
+        x, z = column_of(position)
+        near = range(-ROUND_REACH, ROUND_REACH + 1)
+        doubts = [cell for cell in ((x + dx, level, z + dz) for dx in near for dz in near)
+                  if env.fluids.state(cell) == UNKNOWN or env.fluids.state((cell[0], level + 1, cell[2])) == UNKNOWN]
+        targets, _covered = aim_cells(env.terrain, position, doubts, env.fluids)
+        if not targets:
+            return False
+        self.rounds.append(tuple(position))
+        self.surface_looks += 1
+        outcome, swim = self._propose("look_afloat", {"targets": [list(cell) for cell in targets]})
+        if outcome.status == "uncertain" or self.cut:
+            self._raise("look_afloat", outcome, swim, swim.get("reason") or "")
+        return outcome.status == "confirmed"  # regard manqué : la sortie se demande quand même
 
     def _through_current(self, position, to):
         """Tronçon manqué par la dérive : ``cross_current`` vers la même arrivée, une fois, si ``rapids.plan_crossing``
@@ -876,11 +1112,11 @@ class Crossing:
         level = None if position is None else surface_level(env.terrain, env.fluids, position)
         if level is None or to in self.currents or not self._rapids("cross_current"):
             return False
-        self.currents.add(to)
         try:
             plan_crossing(env.terrain, env.fluids, position, to, level, self.entries())
-        except Uncertain:
+        except Uncertain:  # rien n'est parti : l'eau vue entre-temps peut l'admettre plus tard
             return False
+        self.currents.add(to)
         outcome, swim = self._propose("cross_current", {"to": list(to)})
         if outcome.status != "confirmed":
             self._missed("cross_current", outcome, swim, to)
@@ -1067,6 +1303,8 @@ class Crossing:
             except OutOfTime:  # demi-tour : la berge connue la plus proche, tant que le temps y suffit
                 self.turned, self.exit = True, None
             except Uncertain:
+                if self._look_round(position):
+                    return True
                 # Plus de trajet d'ici : la berge connue la plus proche, puis un nouveau choix sans recherche à la nage.
                 self.searched, self.exit = True, None
         if name == "look_afloat":
@@ -1082,6 +1320,10 @@ class Crossing:
                 self._missed(name, outcome, swim)
             return True
         if name == "swim_segment":
+            level = None if position is None else surface_level(self.run.env.terrain, self.run.env.fluids, position)
+            far = None if level is None else self._far_side(column_of(position), self.exit, level)
+            if far is not None and self._through_current(position, far):
+                return True
             outcome, swim = self._propose(name, {"to": list(to)})
             if (outcome.status != "confirmed" and outcome.status != "uncertain" and not self.cut
                     and swim.get("reason") in ("drift", "off_course") and self._rapids("cross_current")
@@ -1106,6 +1348,12 @@ class Crossing:
                     raise _stop("blocked", "drift", step="leave_water", swim=dict(swim),
                                 detail="Sorties répétées sur une autre berge que celle du trajet.")
             return True
+        if swim.get("reason") == "bank_unproven" and not self.cut and self._look_down():
+            if self.exit is not None:
+                self.barred.add(tuple(self.exit))  # au sec, mais ailleurs que sur la berge du trajet
+            self.failures += 1
+            if self.failures < MAX_FAILURES:
+                return True
         if swim.get("status") == "exit_failed":
             self.exit_failed = True
             self._raise("leave_water", outcome, swim, "exit_failed")
@@ -1145,6 +1393,26 @@ class Crossing:
             return self.refused < MAX_REFUSED
         wait(min(MAX_REST, REST * self.refused))
         return True
+
+    def _look_down(self):
+        """Joueur posé hors de l'eau sur un sol jamais vu : regarder les blocs qui le portent, une fois, plutôt que
+        tout autour. Vrai si une relecture le prouve alors au sec ; rien n'est supposé sinon."""
+        run, position = self.run, self._position()
+        if position is None or abs(position[1] - round(position[1])) > 0.05:
+            return False
+        below = round(position[1]) - 1
+        own = column_of(position)
+        columns = [own, *sorted(body_columns(position) - {own})]
+        args = {"targets": [[x, below, z] for x, z in columns], "water": True}
+        run.actions += 1
+        outcome = run.env.propose("scan_area", args)
+        run.steps.append({"n": run.actions, "name": "scan_area", "args": args, "status": outcome.status})
+        self.cut = outcome.code if outcome.code in EMERGENCY else False
+        self.pending = outcome.status == "uncertain" and not self.cut
+        if self.cut or self.pending:
+            return False
+        self.wet = self.locate(self._reading())
+        return self.wet is False
 
     def _search_water(self):
         """Joueur hors d'une eau **vue**, sans être prouvé au sec : regarder autour de lui, ce qui alimente la carte

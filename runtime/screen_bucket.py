@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from runtime.screen_boat import OPEN, ScreenBoater
 from runtime.screen_swim import feed_fluids
-from runtime.screen_tracker import aimed_block
+from runtime.screen_tracker import ScreenTracker, aimed_block
 
 from minecraftia.block_place import angles_to, held_from_hotbar
 from minecraftia.boat import BoatRefused, eye_of
@@ -22,6 +22,7 @@ from minecraftia.bucket import (
     CAPABILITY,
     DEFAULT_BUCKET_LIMITS,
     DOUBTFUL,
+    FILL,
     FLUID_ONLY,
     HELD_ONLY,
     PARTIAL,
@@ -46,14 +47,19 @@ from minecraftia.bucket import (
     stand_refusal,
     unknown_cells,
 )
-from minecraftia.screen_input import InputRefused
+from minecraftia.screen_aim import angle_difference
+from minecraftia.screen_f3 import ENTITY_CUT
+from minecraftia.screen_input import InputRefused, plan_smooth_look
+from minecraftia.screen_observation import Quality
 from minecraftia.screen_target import STEEP_LIMIT
 from minecraftia.state import Uncertain
+from minecraftia.water_map import WATER
 
 BUCKET_CAPABILITIES = tuple(CAPABILITY.values())
 ACTION_OF = {name: action for action, name in CAPABILITY.items()}
 # Issue connue d'une demande sans réussite. ``held_only`` : le seau a changé, pas la source ; ``fluid_only`` :
 # l'inverse ; ``partial`` : l'une des deux preuves reste illisible, l'objet tenu étant lu.
+CHASE_TURNS = 2  # rotations au plus vers une source pendant la dérive
 REASONS = {ABSENT: "no_effect", HELD_ONLY: "fluid_unchanged", FLUID_ONLY: "held_unchanged", PARTIAL: "effect_unknown"}
 
 
@@ -61,9 +67,11 @@ class ScreenBucketer(ScreenBoater):
     """Une demande. ``scan(après)`` : ``BucketSight`` d'une lecture complète prise après cet instant ; ``look(lacet,
     tangage)`` : regard prouvé."""
 
-    def __init__(self, inputs, scan, look, profile, terrain, fluids, *, zone_ok, limits=DEFAULT_BUCKET_LIMITS):
+    def __init__(self, inputs, scan, look, profile, terrain, fluids, *, zone_ok, limits=DEFAULT_BUCKET_LIMITS,
+                 chase=None):
         super().__init__(inputs, None, scan, look, profile, terrain, fluids, zone_ok=zone_ok, gain=None,
                          look_limits=None, limits=limits)
+        self.chase = chase  # ``chase(point)`` : regard tenu sur un point pendant que le courant pousse le joueur
         self.request = self.held = self.after = self.fluid = None
         self.doubts = ()
         self.beside = {}  # voisines relues depuis l'appui : ``{case: source d'eau ou non}``
@@ -105,10 +113,17 @@ class ScreenBucketer(ScreenBoater):
         code = stand_refusal(self.terrain, self.fluids, start, request, limits)
         if code is not None:
             raise BucketRefused(code)
+        # Une eau se reprend en dérivant : elle pousse le joueur avant que le seau ne soit prêt (vu en jeu). La source
+        # est alors relue visée, à portée de la place **relue**, juste avant l'appui.
+        adrift = self.chase is not None and request.action == FILL and request.fluid == WATER
         for aim in aims(self.terrain, start, request, limits):
-            self._aim(start, aim[2])
-            sight = self._sight(start)
-            code = sight_refusal(request, sight, aim, self.held, limits)
+            if adrift:
+                self.chase(aim[2])
+            else:
+                self._aim(start, aim[2])
+            sight = self._sight(None if adrift else start)
+            code = stand_refusal(self.terrain, self.fluids, sight.position, request, limits) if adrift else None
+            code = code or sight_refusal(request, sight, aim, self.held, limits)
             if code is None:
                 break
         if code is not None:
@@ -146,12 +161,14 @@ class ScreenBucketer(ScreenBoater):
 
     def _prove(self, slots):
         request, limits, states, turned = self.request, self.limits, [], self.passive
+        unnamed = self.held is not None and self.held.count == 1  # à toutes les lectures
         for index in range(limits.reads):
             self._wait(limits.read_interval if index else limits.settle)
             sight = self._read_sight()
             fresh = sight.at > self.since and sight.usable
             states.append(effect(request, self.held, slots, sight, self._renewal()) if fresh else None)
             present = fluid_present(sight, request) if fresh else None
+            unnamed = unnamed and fresh and sight.held_unnamed
             self.present = self.present if present is None else present
             if states[-1] in PROOFS:
                 return self._succeed(states[-1])
@@ -172,6 +189,10 @@ class ScreenBucketer(ScreenBoater):
             if states[-1] == HELD_ONLY:
                 self.doubts = tuple(springs_beside(self.terrain, self.fluids, request, self.beside)[1])
                 return self._done("stopped", "renewal_unproven")
+        if unnamed and self.present is (request.action == POUR):
+            # Dessin du nouveau seau jamais appris (seau de lave, vu en jeu) : aucune relecture ne le nommerait, et
+            # l'incertitude bloquait la session. Issue connue, sans réussite : le nommer est l'affaire de ``hold_item``.
+            return self._done("stopped", "result_unnamed")
         # Relecture seule : des lectures concordantes, objet tenu lu, closent la demande sans réussite. Rien ne reste en
         # attente sans fin, et l'appui n'est jamais renvoyé.
         settled = self.passive and None not in states and sight.held is not None and sight.held.count is not None
@@ -210,11 +231,17 @@ def bucket_sight(control, read, aimed=None):
     if block is not None and type_read and block_id is None and aimed is not None and aimed[0] == tuple(block):
         block_id = aimed[1]
     known = block_read and type_read and (block is None) == (block_id is None)
+    chosen = hotbar.slots[hotbar.selected.value] if hotbar is not None and hotbar.selected.ok else None
+    unnamed = (chosen is not None and not chosen.item.ok and chosen.count is not None and chosen.count.ok
+               and chosen.count.value == 1)
+    line = getattr(f3, "target_entity", None)
+    masked = getattr(line, "quality", None) is Quality.MASKED
     return BucketSight(
         read.observation.captured_at, control._game_view(read), None if position is None else tuple(position),
         value("yaw")[1], value("pitch")[1], None if fluid is None else (tuple(fluid[0]), fluid[1]), known,
         None if block is None else tuple(block), block_id, entity_known, entity, held_from_hotbar(hotbar),
-        () if hotbar is None else tuple(slot(found) for found in hotbar.slots))
+        () if hotbar is None else tuple(slot(found) for found in hotbar.slots),
+        masked, masked and line.evidence == ENTITY_CUT, unnamed)
 
 
 def run_bucket(control, action, before):
@@ -242,8 +269,32 @@ def run_bucket(control, action, before):
             feed_fluids(control, read.f3, time.time())
         return bucket_sight(control, read, aimed)
 
+    def chase(point):
+        """Regard vers ``point`` sans exiger l'immobilité : lectures réduites, au plus ``CHASE_TURNS`` rotations. Rien
+        n'en est conclu : la lecture complète qui suit dit ce qui est visé."""
+        profile, tracker = control.observer.profile, control._tracker or ScreenTracker(control.observer)
+        gain, tolerance = control.calibration(), control.aim_limits.tolerance
+        tracker.layout = None
+        for turn in range(CHASE_TURNS + 1):
+            reading = tracker.read()
+            if not reading.usable:
+                raise BucketRefused("unreadable", "position ou regard non lus pendant la dérive.")
+            yaw, pitch = angles_to(eye_of(reading.position.value), point)
+            gaps = (angle_difference(yaw, reading.yaw.value),
+                    max(-STEEP_LIMIT, min(STEEP_LIMIT, pitch)) - reading.pitch.value)
+            if max(map(abs, gaps)) <= tolerance or turn == CHASE_TURNS:
+                break
+            counts = round(gaps[0] / gain.yaw.degrees_per_count), round(gaps[1] / gain.pitch.degrees_per_count)
+            if counts == (0, 0):
+                break
+            control.last_input = control.inputs.run(
+                plan_smooth_look(*counts, profile=profile, limits=control._look_limits()))
+            control._pause(control.look_settle)
+        tracker.layout = None
+
     control.bucketer = ScreenBucketer(control.inputs, scan, look, control.observer.profile, control.terrain,
-                                      control.fluids, zone_ok=control.zone.contains, limits=control.bucket_limits)
+                                      control.fluids, zone_ok=control.zone.contains, limits=control.bucket_limits,
+                                      chase=None if control._mouse_primed_seq is None else chase)
     request = BucketRequest(ACTION_OF[action.label], action.item, tuple(action.target), action.kind == "explicit",
                             dimension, action.kind == "underfoot")
     _follow(control, action, lambda bucketer: bucketer.transfer(request))

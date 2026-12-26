@@ -118,7 +118,9 @@ class ContactTests(MapCase):
     def test_a_fire_block_that_was_read_and_not_contradicted(self):
         self.terrain.placed((106, 65, 100), FIRE_ID, 2.0)
         self.assertEqual(self.contact(106.5, 65.0, 100.5), FIRE)
-        self.terrain.observe((106, 65, 100), "empty", None, 3.0, "probe")
+        self.terrain.observe((106, 65, 100), "empty", None, 3.0, "probe")  # regard passé au-dessus de sa base
+        self.assertEqual(self.contact(106.5, 65.0, 100.5), FIRE)
+        self.terrain.observe((106, 65, 100), "empty", None, 4.0, "walk")
         self.assertIsNone(self.contact(106.5, 65.0, 100.5))
 
     def test_a_contact_is_kept_for_a_bounded_time_in_its_dimension(self):

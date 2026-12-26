@@ -114,6 +114,8 @@ class ImmersedFighter(ScreenWaterFighter):
     """Un combat immergé. ``offer`` : ``ImmersedOffer`` de l'appelant ; ``dive_seconds`` : limite d'air d'A3 ;
     ``breath`` : ``screen_effects.Breath``, relue à chaque lecture."""
 
+    bob = 0.0  # aucun saut tenu : la hauteur lue est la vraie
+
     def __init__(self, *args, offer=None, dive_seconds=DEFAULT_WATER.max_dive_seconds, breath=None,
                  immersed=DEFAULT_IMMERSED, **options):
         super().__init__(*args, **options)

@@ -5,6 +5,7 @@ Le type d'une potion et les enchantements d'une pièce ne se lisent que dans l'*
 nom exact du fichier de langue, jamais un nom approché. Aucune potion n'est préparée. Les durées sont **à qualifier**.
 """
 
+import math
 import re
 
 from .effects import DIVE_MARGIN, FIRE_RESISTANCE, NIGHT_VISION, WATER_BREATHING
@@ -23,6 +24,7 @@ from .screen_layout import pixels_of
 
 POTION_CAPABILITIES = ("drink_potion", "read_effects")
 POTION_SUCCESS = frozenset({"drunk", "read"})
+SKY_AIM = 5, 8  # cases en avant et au-dessus : regard levé, loin de la butée
 DRINKABLE = (WATER_BREATHING, NIGHT_VISION, FIRE_RESISTANCE)  # les deux autres effets n'ont pas de potion
 DRINK_SECONDS = 2.0  # s : maintien au plus de ``key.use`` ; le jeu boit en 1,6 s
 DRINK_SETTLE = 0.25  # s entre le relâchement et la relecture
@@ -136,6 +138,13 @@ def drink_refusal(effect, seconds, *, effects, title, kinds):
     return None if kinds[title] == effect else "potion_mismatch"
 
 
+def sky_cell(position):
+    """Case d'air au-dessus du joueur, à viser avant de boire : près d'une pierre, ses étiquettes chassent de l'écran
+    la ligne de l'entité visée, et la demande est refusée ``target_unread`` (vu en jeu)."""
+    x, y, z = (math.floor(value) for value in position)
+    return [x + SKY_AIM[0], y + SKY_AIM[1], z]
+
+
 def prove_drink(effect, *, before, after, elapsed, title_before, title_after):
     """``(issue, motif)`` : ``drunk`` si la durée relue a augmenté **et** si l'objet tenu a changé ; ``failed`` si ni
     l'un ni l'autre ; ``uncertain`` sinon. ``before`` et ``after`` : effets lus dans l'inventaire, à ``elapsed`` s
@@ -153,4 +162,4 @@ def prove_drink(effect, *, before, after, elapsed, title_before, title_after):
 
 __all__ = ["BOOTS_SLOT", "DRINKABLE", "DRINK_SECONDS", "DRINK_SETTLE", "EMPTY", "GEAR", "HELMET_SLOT",
            "POTION_CAPABILITIES", "POTION_SUCCESS", "REFUSALS", "drink_refusal", "enchantments", "potion_kinds",
-           "prove_drink", "read_tooltip_lines"]
+           "prove_drink", "read_tooltip_lines", "sky_cell"]

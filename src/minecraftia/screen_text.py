@@ -142,6 +142,9 @@ class _Reject(Exception):
         self.quality, self.evidence = quality, evidence
 
 
+F3_GROUND = 158  # fond d'une ligne de F3 : 0x90505050 posé sur du blanc donne 156 par canal, 157 lu en jeu
+
+
 class TemplateGlyphReader:
     """``GlyphReader`` par gabarits exacts, échelle entière connue.
 
@@ -444,6 +447,17 @@ class TemplateGlyphReader:
             pixels = pixels.reshape(frame.height, frame.width, 3)
             mask = self._text_mask(pixels[rect.y:rect.y + rect.height, rect.x:rect.x + cols * scale])
         return mask.any(axis=0).reshape(cols, scale).any(axis=1)
+
+    def ground(self, frame: FrameLike, rect: Rect):
+        """Par colonne de pixels d'interface de ``rect`` : ``(fond, monde)``. ``fond`` : tout ce qui n'est pas du texte
+        est assez sombre pour être le fond d'une ligne de F3 (``F3_GROUND``) ; sinon une ligne n'y passe pas.
+        ``monde`` : aucun pixel n'est assez sombre pour ce fond, la colonne ne montre que le monde."""
+        scale, cols = self.scale, rect.width // self.scale
+        pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
+        cells = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.y + rect.height, rect.x:rect.x + cols * scale]
+        lit = cells.max(axis=2) > F3_GROUND
+        bright = lit & ~self._text_mask(cells)
+        return ~bright.any(axis=0).reshape(cols, scale).any(axis=1), lit.all(axis=0).reshape(cols, scale).all(axis=1)
 
     def _text_mask(self, cells):
         mask = self._match(cells, self.style.color)

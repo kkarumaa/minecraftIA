@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from minecraftia.lava import lava_reach
 from minecraftia.screen_walk import heading
 from minecraftia.state import Uncertain
 from minecraftia.swim import (
@@ -34,7 +35,11 @@ from minecraftia.swim import (
     known_banks,
     line_refusal,
     locate,
+    nearest_water,
     surface_level,
+    swimmable,
+    water_lengths,
+    water_path,
     water_route,
 )
 from screen_fixtures import FakeClock
@@ -200,17 +205,13 @@ class BankTests(unittest.TestCase):
         self.assertEqual(banks[0].column, (-1, 1))
         self.assertGreater(len({bank.column for bank in banks}), 3)
 
-    def test_a_higher_bank_comes_after_an_equally_near_flush_one(self):
-        self.terrain, self.fluids = world(blocks={(-1, LEVEL + 1, 1)}).maps()
-        self.assertNotEqual(self.banks()[0].column, (-1, 1))
-        self.assertIn((-1, LEVEL + 2, 1), [bank.feet for bank in self.banks()])
-
-    def test_a_far_flush_bank_still_comes_before_a_near_higher_one(self):
+    def test_a_near_bank_one_block_higher_is_never_an_exit(self):
+        """Mesuré en jeu : le joueur ne s'y hisse pas."""
         self.terrain, self.fluids = world(blocks={(-1, LEVEL + 1, 1)}).maps()
         for cell in [cell for cell in self.fluids.cells
                      if (cell[0], cell[2]) not in POND and (cell[0], cell[2]) not in ((-1, 1), (10, 1))]:
             del self.fluids.cells[cell]
-        self.assertEqual([bank.column for bank in self.banks()], [(10, 1), (-1, 1)])
+        self.assertEqual([bank.column for bank in self.banks()], [(10, 1)])
 
     def test_a_doubtful_bank_is_not_used_but_the_entry_is(self):
         self.hide_ground_fluids()
@@ -234,6 +235,26 @@ class BankTests(unittest.TestCase):
                 self.hide_ground_fluids()
                 change()
                 self.assertEqual(known_banks(self.terrain, self.fluids, position, LEVEL, (self.ENTRY,)), ())
+
+
+class LengthTests(unittest.TestCase):
+    """Un seul parcours de l'eau pour toutes les berges : mêmes longueurs que ``water_path``, lave comprise."""
+
+    def test_one_walk_gives_the_length_of_every_path(self):
+        for lava in (None, (3, LEVEL, 1)):
+            sim = world()
+            terrain, fluids = sim.maps()
+            if lava is not None:
+                fluids.observe(lava, "minecraft:lava", 0.0)
+            start = nearest_water(terrain, fluids, START, LEVEL)
+            goals = sorted(POND | {(99, 99)})
+            for avoid in ((), (goals[len(goals) // 2],)):
+                paths = {goal: water_path(terrain, fluids, start, goal, LEVEL, avoid) for goal in goals}
+                self.assertEqual(water_lengths(terrain, fluids, start, goals, LEVEL, avoid),
+                                 {goal: len(path) for goal, path in paths.items() if path is not None})
+            hot = lava_reach(fluids)
+            for goal in goals:
+                self.assertEqual(swimmable(terrain, fluids, goal, LEVEL, hot), swimmable(terrain, fluids, goal, LEVEL))
 
 
 class LocateTests(unittest.TestCase):

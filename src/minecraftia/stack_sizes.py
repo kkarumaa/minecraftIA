@@ -116,6 +116,15 @@ QUALIFIED: dict[str, dict[str, int]] = {
         "minecraft:iron_ingot": 64, "minecraft:coal": 64, "minecraft:torch": 64,
         "minecraft:ender_pearl": 16, "minecraft:bucket": 16, "minecraft:snowball": 16,
         "minecraft:water_bucket": 1,
+        # 2026-12-26, même version, même échelle, monde de qualification Nature : même preuve, inventaire complet lu
+        # (butin d'épave et de monument, pêche ; docs/execution-ecran.md, section 10.158).
+        "minecraft:gold_ingot": 64, "minecraft:emerald": 64, "minecraft:lapis_lazuli": 64, "minecraft:diamond": 64,
+        "minecraft:iron_nugget": 64, "minecraft:gold_nugget": 64, "minecraft:paper": 64, "minecraft:wheat": 64,
+        "minecraft:carrot": 64, "minecraft:potato": 64, "minecraft:feather": 64, "minecraft:book": 64,
+        "minecraft:rotten_flesh": 64, "minecraft:leather": 64, "minecraft:gunpowder": 64, "minecraft:string": 64,
+        "minecraft:cod": 64, "minecraft:salmon": 64, "minecraft:bone": 64,
+        "minecraft:glass_bottle": 64, "minecraft:potion": 1, "minecraft:oak_boat": 1,
+        "minecraft:fishing_rod": 1,
     },
     # Qualifié le 2026-12-14, Minecraft Java 1.20.1, Forge 47.4.16 solo (FTB, instance du joueur), échelle 4, monde
     # de qualification moddé : même preuve, pile pleine lue à cette quantité, un objet de plus par /give arrivé dans

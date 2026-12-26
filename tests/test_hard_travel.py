@@ -100,7 +100,7 @@ class IceWalkTests(unittest.TestCase):
             if hole:
                 terrain.cleared((3, 63, 0), 2.0)
             return terrain
-        self.assertGreater(stopping_distance(4.31, ICE), 3.0)
+        self.assertGreater(stopping_distance(4.31, ICE), 2.0)
         self.assertIsNone(landing_refusal(world(False), (0, 65, 0), (1, 64, 0)))
         self.assertEqual(landing_refusal(world(True), (0, 65, 0), (1, 64, 0)), "ice_landing")
         ground = world(True)

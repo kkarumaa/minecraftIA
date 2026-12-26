@@ -32,10 +32,12 @@ from minecraftia.lava import (
     top_cell,
     touching,
 )
+from minecraftia.sail import DEFAULT_SAIL_LIMITS
 from minecraftia.screen_input import InputRefused, plan_smooth_look
 from minecraftia.screen_walk import heading
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.swim import HEAD_OUT, SwimRefused, center, column_ahead, column_of, flat
+from minecraftia.terrain import PLAYER_HALF_WIDTH
 from minecraftia.water_map import LAVA, WATER
 
 FIRE_CAPABILITIES = ("escape_fire",)
@@ -62,14 +64,15 @@ class ScreenFire(ScreenSwimmer):
     """Une demande de réaction. Reprend de la nage les maintiens gardés, les lectures et la remontée bornée ; la santé
     qui baisse, qui arrête un nageur, n'arrête pas un joueur qui brûle. ``memory`` : ``FireMemory`` de la session."""
 
-    def __init__(self, *args, memory, dimension=None, fire_limits=DEFAULT_FIRE_LIMITS, **options):
+    def __init__(self, *args, memory, dimension=None, fire_limits=DEFAULT_FIRE_LIMITS, taken=(),
+                 **options):
         super().__init__(*args, **options)
         self.memory, self.dimension, self.fire = memory, dimension, fire_limits
         self.cause = self.contact = self.first_health = self.last_health = None
         self.ashore = self.margin = self.extinguished = False  # sol sûr ; sol de la marge, au sortir de la lave
         self.been_in_lava = self.been_wet = False  # lus pendant cette demande
         self.wet_since = None
-        self.avoid = set()  # colonnes où l'avance a manqué pendant cette demande
+        self.avoid = set(taken)  # colonnes prises par le bateau de la session, ou où l'avance a manqué
 
     def report(self):
         """Compte rendu additif ``fire``. ``in_lava`` et ``in_water`` : ``None`` quand rien ne le prouve."""
@@ -366,6 +369,18 @@ def aboard(control, position):
     return bool(boat is not None and boat.aboard and seat_height(position[1], boat.at[1], boat.kind))
 
 
+def boat_columns(boat):
+    """Colonnes au centre desquelles le joueur toucherait le bateau de la session, laissé sur l'eau : il monterait
+    dessus au lieu d'y entrer, et brûlerait toujours (vu en jeu)."""
+    if boat is None or boat.aboard or boat.broken:
+        return frozenset()
+    x, z = boat.near
+    reach = DEFAULT_SAIL_LIMITS.half_width + PLAYER_HALF_WIDTH
+    return frozenset((cx, cz) for cx in range(math.floor(x) - 1, math.floor(x) + 2)
+                     for cz in range(math.floor(z) - 1, math.floor(z) + 2)
+                     if max(abs(cx + 0.5 - x), abs(cz + 0.5 - z)) < reach)
+
+
 @dataclass
 class GivenUp:
     """Réaction restée sans issue (B5) : elle cède sa priorité tant que rien de nouveau n'est lu.
@@ -500,7 +515,7 @@ def run_fire(control, before):
         control.inputs, reader, control.observer.profile, control.terrain, control.fluids,
         zone_ok=lambda position: control.zone.contains(position, limits.zone_margin),
         gain=lambda: control.calibration().yaw.degrees_per_count, look_limits=control._look_limits(), limits=limits,
-        memory=control.fire_memory, dimension=dimension)
+        memory=control.fire_memory, dimension=dimension, taken=boat_columns(control.boat))
     try:
         runner.escape()
     except InputRefused:

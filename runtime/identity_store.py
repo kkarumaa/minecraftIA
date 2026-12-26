@@ -20,11 +20,11 @@ from pathlib import Path
 import numpy as np
 
 from minecraftia.screen_observation import Problem
-from minecraftia.screen_templates import ITEM_ID, TEXELS, ItemModel, ModelStatus, TemplateSet
+from minecraftia.screen_templates import ITEM_ID, TEXELS, TINTED_ITEMS, ItemModel, ModelStatus, TemplateSet
 from minecraftia.state import Uncertain
 
 CACHE_FORMAT = 1
-ALGORITHM = "templates-1"  # à changer quand la construction des gabarits change
+ALGORITHM = "templates-3"  # à changer quand la construction des gabarits change
 MAX_CACHE_BYTES = 64 << 20
 MAX_ITEMS = 100_000
 KEEP_FILES = 8  # anciens caches conservés (une clé par échelle et par état des sources)
@@ -58,12 +58,14 @@ def to_dict(templates, key):
     return {"format": CACHE_FORMAT, "algorithm": ALGORITHM, "key": key, "items": list(templates.items),
             "texels": base64.b64encode(templates.texels.tobytes()).decode("ascii"),
             "skipped": {item: [model.status.value, model.texture, model.detail]
-                        for item, model in sorted(templates.skipped.items())}}
+                        for item, model in sorted(templates.skipped.items())},
+            "tinted": {item: base64.b64encode(np.stack(layers).tobytes()).decode("ascii")
+                       for item, layers in sorted(templates.tinted.items())}}
 
 
 def from_dict(data, key):
     """Lecture stricte : structure, format, algorithme, clé et valeurs exacts, sinon ``Uncertain``."""
-    keys = {"format", "algorithm", "key", "items", "texels", "skipped"}
+    keys = {"format", "algorithm", "key", "items", "texels", "skipped", "tinted"}
     if not isinstance(data, dict) or set(data) != keys:
         raise Uncertain("cache des gabarits : structure inattendue")
     if (type(data["format"]) is not int or data["format"] != CACHE_FORMAT or data["algorithm"] != ALGORITHM
@@ -94,7 +96,23 @@ def from_dict(data, key):
     if set(items) & set(models):
         raise Uncertain("cache des gabarits : objet à la fois couvert et non couvert")
     texels = np.frombuffer(raw, dtype=np.uint8).reshape(len(items), TEXELS, TEXELS, 4)
-    return TemplateSet(items, texels, models)
+    return TemplateSet(items, texels, models, _tinted(data["tinted"], models))
+
+
+def _tinted(entries, models):
+    """``{objet: (liquide, bouteille)}`` du cache, lu aussi strictement que les gabarits."""
+    if not isinstance(entries, dict) or not set(entries) <= set(TINTED_ITEMS) & set(models):
+        raise Uncertain("cache des gabarits : objets teintés inattendus")
+    found = {}
+    for item, encoded in entries.items():
+        try:
+            raw = base64.b64decode(encoded.encode("ascii"), validate=True)
+        except (ValueError, AttributeError) as error:
+            raise Uncertain("cache des gabarits : objet teinté illisible") from error
+        if len(raw) != 2 * TEXEL_BYTES:
+            raise Uncertain("cache des gabarits : taille d'un objet teinté incohérente")
+        found[item] = np.frombuffer(raw, dtype=np.uint8).reshape(2, TEXELS, TEXELS, 4)
+    return found
 
 
 def load_templates(path, key):

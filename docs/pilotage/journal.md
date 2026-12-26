@@ -18,6 +18,26 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-26 — Eau et bateau en jeu, quatrième série, en cours
+
+- **Agent / modèle :** Claude Code, session directe du joueur, depuis `35c9089` (`main`).
+- **Objectif de la session :** jouer la série D, corriger, obtenir un résultat fluide.
+- **Réalisé :** corrections des troisième et quatrième séries, commitées ensemble. Aujourd’hui : `CaveLimits` mesurées, eau de l’œil retenue à chaque lecture, recherche d’une cible perdue, épave regardée de plus près après un balayage, air prouvé à hauteur de tête avant d’ouvrir un coffre, pas d’exploration sans avance jamais répété, mains vides lues en scène sombre, 23 tailles de pile qualifiées.
+- **Vérifications :** suite complète, `ruff check`, `compileall` et `pip check` réussis. En jeu : [résultats](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+- **Décisions :** accord du joueur pour commiter et pousser.
+- **Non terminé / blocages :** accès par une poche d’air de 10.158 (`air_unknown`), 10.159, 10.160 ; les mesures du 26 ne sont pas encore reportées dans `eau-et-bateaux.md` ni `execution-ecran.md`.
+- **Passation :** suivre « À faire ensuite » du [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+
+## 2026-12-25 — Eau et bateau en jeu, troisième série, suspendue
+
+- **Agent / modèle :** Claude Code, session directe du joueur, depuis `35c9089` (`main`).
+- **Objectif de la session :** jouer les procédures restantes de l’eau, corriger, obtenir un résultat fluide.
+- **Réalisé (non commité) :** corrections issues des essais, dans `src/minecraftia/`, `runtime/` et leurs tests : plongée, courant, bulles, chutes, glace, lave et feu, seau, passage sur la lave, pêche (canne reconnue, touche détectée par la disparition du bouchon), choix du bateau, coffre, embarquement à 3 blocs, reprise du bateau à la nage, bateau laissé contourné, passagers.
+- **Vérifications :** suite complète : 5160 réussis, 2 ignorés ; `ruff check`, `compileall` et `pip check` réussis. Minecraft 1.20.6 vanilla, solo, échelle 4, monde Nature : [résultats](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+- **Décisions :** `load_rider` refusé sur un radeau (`raft_unproven`), choix technique à confirmer par le joueur.
+- **Non terminé / blocages :** mesures reportées en partie seulement dans `eau-et-bateaux.md` et `execution-ecran.md` ; 10.140, 10.141, 10.146 et la série D non jouées. Arrêt demandé par le joueur ; Minecraft fermé, monde Nature restauré et identique à la référence.
+- **Passation :** obtenir l’accord de commit, puis suivre « À faire ensuite » du [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+
 ## 2026-12-24 — Eau et bateau en jeu, deuxième série, suspendue
 
 - **Agent / modèle :** Claude Code, session directe du joueur, depuis `c322ffe` (`main`).

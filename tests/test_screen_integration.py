@@ -166,6 +166,11 @@ class TestLanguageTitles(TempCase):
     def test_titles_come_from_the_client_language_file(self):
         self.assertEqual(standard_titles_from_lang(FRENCH), {"Coffre", "Grand coffre"})
         self.assertEqual(standard_titles_from_lang(GERMAN), {"Truhe", "Große Truhe"})
+        boats = {"item.minecraft.oak_chest_boat": "Oak Boat with Chest", "item.minecraft.oak_boat": "Oak Boat",
+                 "entity.minecraft.chest_boat": "Boat with Chest", "item.mod.fir_chest_raft": "Fir Raft with Chest",
+                 "item.minecraft.cherry_chest_boat": 3, "item.minecraft.chest_minecart": "Minecart with Chest"}
+        self.assertEqual(standard_titles_from_lang({**FRENCH, **boats}), {
+            "Coffre", "Grand coffre", "Oak Boat with Chest", "Boat with Chest", "Fir Raft with Chest"})
         for bad in (None, [], {}, {"container.chest": "Coffre"}, {"container.chest": "", "container.chestDouble": "x"},
                     {"container.chest": "A %s", "container.chestDouble": "B"}, {"container.chest": 3,
                                                                                  "container.chestDouble": "x"}):

@@ -172,19 +172,19 @@ class CraftTripTests(TripCase):
         self.assertEqual(env.names()[:2], ["walk_segment", "target"])
 
     def test_the_way_to_the_table_and_the_craft_are_counted(self):
-        """Durées estimées avec les mesures de décembre 2026, établi à quelques pas : 40,3 s avec le bateau à fabriquer
-        (dont 8,5 s d'établi, de recette et de marche), 41,3 s à la nage."""
+        """Durées estimées avec les mesures de décembre 2026, établi à quelques pas : 33,8 s avec le bateau à fabriquer
+        (dont 4,5 s d'établi, de recette et de marche), 39,1 s à la nage."""
         table = (82, 65, 104)
         env = WorkshopEnv(table=table)
         run = goal(env)
         run.trip.request = THERE, run._options()
         builder, reading = run.trip.builder, env.observe().reading
         built, swum = builder._seconds(env, reading, table, 1), run.trip._plan(HERE).seconds
-        self.assertAlmostEqual(built, 40.3, delta=0.5)
-        self.assertAlmostEqual(swum, 41.3, delta=0.5)
+        self.assertAlmostEqual(built, 33.8, delta=0.5)
+        self.assertAlmostEqual(swum, 39.1, delta=0.5)
         beside = WorkshopEnv()
         self.assertLess(builder._seconds(beside, beside.observe().reading, TABLE, 1), built)  # sans détour
-        self.assertGreater(builder._seconds(env, reading, table, 2), swum)  # une recette de plus : la nage l'emporte
+        self.assertGreater(builder._seconds(env, reading, table, 5), swum)  # quatre de plus : la nage l'emporte
 
     def test_a_boat_that_is_not_seen_in_the_hotbar_is_still_used(self):
         env = WorkshopEnv()

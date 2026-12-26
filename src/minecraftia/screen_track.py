@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .screen_contracts import Rect, frame_ok
+from .screen_contracts import frame_ok
 from .screen_f3 import (
     DEFAULT_CHECKS,
     DEFAULT_FORMAT,
@@ -40,11 +40,11 @@ from .screen_f3 import (
     F3Format,
     F3Geometry,
     TargetRow,
-    _plan_row,
     _Scan,
     assemble_f3,
     f3_reader,
     find_target_row,
+    read_row,
     scan_f3,
     target_state_lines,
 )
@@ -201,8 +201,8 @@ def _scan_band(frame, reader, layout, captured_at):
 
 def _scan_cells(frame, reader, layout, captured_at):
     """Comme ``scan_f3``, mais seulement les cellules ``layout.cells`` : même découpage des colonnes par rangée
-    (``_plan_row``), une rangée dont les deux lignes se touchent reste illisible."""
-    scale, height = reader.scale, reader.line_height
+    (``read_row``), une rangée dont les deux lignes se touchent reste illisible."""
+    scale = reader.scale
     geometry = layout.band_geometry()
     cols = frame.width // scale
     mid = int(frame.width * geometry.split) // scale
@@ -213,19 +213,9 @@ def _scan_cells(frame, reader, layout, captured_at):
         wanted.setdefault(slot, set()).add(side)
     for slot, sides in sorted(wanted.items()):
         top = (geometry.first_line_y + (slot - layout.first_slot) * geometry.pitch) * scale
-        ink = reader.ink_columns(frame, Rect(0, top, cols * scale, height)) if gap > 0 else None
-        bands, overlap = _plan_row(ink, cols, mid, gap)
-        if overlap:
-            for side in sides:
-                scan.unreadable[side] += 1
-                scan.unreadable_slots.add((side, slot))
-                scan.lines += 1
-            continue
-        for side, x0, x1 in bands:
-            if side not in sides or x1 - x0 < 1:
+        for side, result in read_row(frame, reader, top, cols, mid, gap, captured_at).items():
+            if side not in sides:
                 continue
-            result = reader.read_aligned(frame, Rect(x0 * scale, top, (x1 - x0) * scale, height),
-                                         captured_at=captured_at)
             if result.ok:
                 scan.texts[(side, slot)] = result.value
                 scan.lines += 1

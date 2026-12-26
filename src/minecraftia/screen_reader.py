@@ -88,7 +88,7 @@ from .screen_phase import PhaseMemory, PhaseSample, read_phase
 from .screen_pixels import spread_exceeds
 from .screen_policy import ClickConfirmation, ClickTarget, ScreenPolicy, menu_acceptance
 from .screen_profile import ClientProfile
-from .screen_text import GlyphFont, TemplateGlyphReader, TextStyle
+from .screen_text import F3_GROUND, GlyphFont, TemplateGlyphReader, TextStyle
 from .screen_vitals import VitalsSprites, read_vitals
 from .state import Uncertain
 
@@ -152,6 +152,7 @@ class HudStyle:
     offhand_dx: int = -29
     offhand_dark: int = 8
     offhand_gray: tuple = (138, 172)
+    offhand_inner: tuple = (86, 100)  # colonne 20 du même sprite, relevée dans le jar 1.20.6
     overlay_margin: int = 8
 
     def __post_init__(self):
@@ -289,9 +290,15 @@ def _hud_unknown(captured_at, why, quality=Quality.UNREADABLE):
     return HudReading(gone, gone, (Problem(quality.value, "empty_hands", why),))
 
 
+INK_REACH = 32  # px autour de la fenêtre
+
+
 def _ink_near(pixels, x0, x1, y0, y1, ink, hole=None):
     """Vrai si une couleur d'``ink`` apparaît dans la fenêtre (px, bornes hautes exclues), sauf dans ``hole``
-    ``(x0, x1, y0, y1)`` : le texte de F3 posé sur ou contre une case la recouvre."""
+    ``(x0, x1, y0, y1)`` : le texte de F3 posé sur ou contre une case la recouvre.
+
+    Le monde peut avoir la même couleur (la neige, vue en jeu) : F3 dessine chaque ligne sur un fond assombri, donc
+    une tache d'encre qui touche un pixel plus clair que ce fond (``F3_GROUND``) n'est pas du texte."""
     if not ink:
         return False
     x0, y0 = max(x0, 0), max(y0, 0)
@@ -302,7 +309,27 @@ def _ink_near(pixels, x0, x1, y0, y1, ink, hole=None):
     if hole is not None:
         hx0, hx1, hy0, hy1 = hole
         mask[max(hy0 - y0, 0):max(hy1 - y0, 0), max(hx0 - x0, 0):max(hx1 - x0, 0)] = False
-    return bool(mask.any())
+    if not mask.any():
+        return False
+    # Fenêtre élargie : la tache peut continuer, et montrer son fond, hors de la première.
+    left, top = min(x0, INK_REACH), min(y0, INK_REACH)
+    around = pixels[y0 - top:y1 + INK_REACH, x0 - left:x1 + INK_REACH]
+    drawn = np.zeros(around.shape[:2], dtype=bool)
+    for color in ink:
+        drawn |= color_mask(around, color)
+    world = ~drawn & (around.max(axis=2) > F3_GROUND)
+    while True:
+        grown = world.copy()
+        grown[1:] |= world[:-1]
+        grown[:-1] |= world[1:]
+        grown[:, 1:] |= world[:, :-1]
+        grown[:, :-1] |= world[:, 1:]
+        grown = world | (grown & drawn)
+        if (grown == world).all():
+            break
+        world = grown
+    height, width = mask.shape
+    return bool((mask & ~world[top:top + height, left:left + width]).any())
 
 
 def _selected_slots(pixels, left, top, scale, style):
@@ -370,8 +397,15 @@ def _off_hand(pixels, left, top, scale, style, ink):
              and bool((np.ptp(columns[1].astype(np.int16), axis=2) <= 1).all()))
     if frame:
         return "occupied"
-    if bool((columns[0] <= dark).any()) or bool((columns[21] <= dark).any()):
-        return None  # un bord sombre à demi visible : cadre masqué ou monde très sombre, indécidable
+    # Un cadre, opaque, montrerait sur chaque rangée un bord noir contre sa colonne grise, à gauche (0 et 1) ou à droite
+    # (21 et 20). Une seule rangée ainsi faite : cadre peut-être à demi caché, indécidable. Aucune : pas de cadre, même
+    # dans un monde très sombre ou devant de la neige grise (vus en jeu).
+    columns[20] = pixels[top + a:top + b, x + 20 * scale:x + 21 * scale]
+    for edge, inner, (low, high) in ((0, 1, (lo, hi)), (21, 20, style.offhand_inner)):
+        gray = ((columns[inner] >= low) & (columns[inner] <= high)).all(axis=2)
+        gray &= np.ptp(columns[inner].astype(np.int16), axis=2) <= 1
+        if (gray.all(axis=1) & (columns[edge] <= dark).all(axis=(1, 2))).any():
+            return None
     margin = style.overlay_margin * scale
     if _ink_near(pixels, x - margin, x + 22 * scale + margin, top - scale, top + style.height * scale, ink):
         return None

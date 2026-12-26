@@ -25,7 +25,7 @@ from minecraftia.screen_walk import (
     make_segment,
     prove_segment,
 )
-from minecraftia.state import Uncertain
+from minecraftia.state import FocusLost, Uncertain
 from minecraftia.terrain import EMPTY, SOLID, TerrainMap
 
 PROFILE = fx.options_profile("options_default_qwerty.txt")
@@ -390,6 +390,17 @@ class HoldDuringTests(unittest.TestCase):
         with self.assertRaises(InputAborted) as caught:
             self.inputs(world).hold_during((SNEAK, FORWARD), broken, max_seconds=1.0)
         self.assertEqual(caught.exception.code, "observation_failed")
+        self.assertEqual(world.keys, set())
+
+    def test_a_focus_loss_seen_while_reading_keeps_its_name(self):
+        """``observation_failed`` permet une remontée après coupure ; une fenêtre perdue ne permet aucune entrée."""
+        world = SimWorld()
+
+        def lost():
+            raise FocusLost("fenêtre perdue")
+        with self.assertRaises(InputAborted) as caught:
+            self.inputs(world).hold_during((SNEAK, FORWARD), lost, max_seconds=1.0)
+        self.assertEqual(caught.exception.code, "focus_lost")
         self.assertEqual(world.keys, set())
 
     def test_overrun_is_aborted(self):

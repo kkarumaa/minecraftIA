@@ -190,6 +190,39 @@ class BucketGoalTests(unittest.TestCase):
         self.ends(env, POUR_LAVA, "blocked", "flammable_near")
         self.assertEqual(env.log, [])
 
+    def test_unseen_flammable_blocks_are_looked_for_before_pouring_lava(self):
+        """Vu en jeu : des planches à deux cases de la fosse n'étaient jamais regardées."""
+        env = BucketEnv(pits=[AT])
+        del env.terrain.cells[(110, 64, 100)]
+        look = env._look
+
+        def seen(target, feet=None):
+            look(target, feet)
+            if env.terrain.get((110, 64, 100)) is not None:
+                env.terrain.placed((110, 64, 100), "minecraft:oak_planks", 2.0)
+        env._look = seen
+        self.ends(env, POUR_LAVA, "blocked", "flammable_near")
+        self.assertNotIn("empty_bucket", env.names())
+
+    def test_the_way_back_is_looked_at_before_giving_up(self):
+        """Vu en jeu : les cases derrière le joueur, jamais regardées, rendaient toute place ``no_retreat``."""
+        env = BucketEnv(pits=[AT])
+        for cell in [cell for cell in env.terrain.cells if cell[0] <= 103 or abs(cell[2] - 100) > 2]:
+            del env.terrain.cells[cell]
+        for cell in [cell for cell in env.fluids.cells if cell[0] <= 103 or abs(cell[2] - 100) > 2]:
+            del env.fluids.cells[cell]
+        env.position = (105.5, 65.0, 100.5)
+        self.ends(env, POUR_LAVA, "succeeded", "emptied")
+        self.assertIn("scan_area", env.names())
+
+    def test_a_bucket_never_seen_before_is_named_in_the_inventory(self):
+        """Vu en jeu : le dessin du seau de lave, jamais appris, laissait la session dans l'incertitude."""
+        env = BucketEnv({(108, 100)})
+        env.script["fill_bucket"] = [Outcome("failed", "stopped", "action_failed",
+                                             data=report("stopped", "result_unnamed"))]
+        self.ends(env, FILL, "succeeded", "filled")
+        self.assertEqual(env.log[-1], ("hold_item", {"item": FILLED[WATER]}))
+
     def test_the_bucket_must_be_read_in_hand(self):
         env = BucketEnv({(108, 100)})
         env.readable = False

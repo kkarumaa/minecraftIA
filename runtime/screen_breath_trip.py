@@ -40,7 +40,7 @@ from minecraftia.breath_trip import (
     strayed,
     time_refusal,
 )
-from minecraftia.cave import PROVEN, Passage
+from minecraftia.cave import PROVEN, AirProof, Passage
 from minecraftia.engine import Stopped
 from minecraftia.screen_input import InputRefused
 from minecraftia.screen_walk import heading
@@ -67,6 +67,8 @@ def linger(seconds):
 
 class ScreenBreather(ScreenCaver):
     """Une demande de trajet. ``breath`` : ``screen_effects.Breath`` de la session."""
+
+    steady = AirProof.AGREE  # effet déjà prouvé : attendre l'air plein n'apprend rien de plus (2 s gagnées en jeu)
 
     def __init__(self, *args, trip_limits=DEFAULT_TRIP_LIMITS, **options):
         super().__init__(*args, **options)

@@ -13,15 +13,14 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from minecraftia.boat import SessionBoat, dock, place_refusal
-from minecraftia.boat_rider import GRID
 from minecraftia.engine import BOAT_ACTIONS
 from minecraftia.goals import Outcome
 from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.sail import dock_point, dock_shore, lane_refusal
 from minecraftia.state import Uncertain
 from minecraftia.swim import center, flat, known_banks
-from minecraftia.travel import BOAT, MODES, NAMED_BLOCK_SECONDS, SURVEY_LOOK_SECONDS, BoatPlan, Pace
-from minecraftia.travel_run import MAX_RECOVERIES
+from minecraftia.travel import BOAT, MODES, BoatPlan, Pace
+from minecraftia.travel_run import MAX_RECOVERIES, Crossing
 from test_move_to_goal import CONFIG
 from test_travel import plan
 from travel_sim import LEVEL, STONE, RiverEnv, river
@@ -143,30 +142,8 @@ class ChoiceTests(unittest.TestCase):
         berth = plan(env, EAST, WEST, boat=BoatPlan((86, LEVEL, 100)), modes=ALL)
         self.assertAlmostEqual(boat.seconds - berth.seconds, Pace().launch, delta=0.5)  # déjà posé
         pace = Pace()
-        fixed = pace.launch + pace.board + pace.unboard + pace.recover + 2 * pace.survey
+        fixed = pace.launch + pace.board + pace.unboard + pace.recover
         self.assertGreater(boat.seconds, fixed + 20 * pace.sail)
-
-    def test_the_looks_at_the_seat_are_counted_when_boarding_and_when_recovering(self):
-        """C5 examine neuf points de la coque à l'embarquement, puis à la reprise ; le seuil nage/bateau en dépend."""
-        env = FerryEnv(LAKE, position=WEST)
-        counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
-            Pace(), Pace(survey=0.0)))
-        self.assertEqual(Pace().survey, len(GRID) * SURVEY_LOOK_SECONDS)
-        self.assertAlmostEqual(counted.seconds - before.seconds, 2 * 9 * SURVEY_LOOK_SECONDS)
-        narrow = FerryEnv(river(88, 102), position=(85.5, 65.0, 100.5))
-        for pace, moyen in ((Pace(survey=0.0), "boat"), (Pace(), "swim")):
-            with self.subTest(moyen):
-                found = plan(narrow, (118, 65, 100), (85.5, 65.0, 100.5), boat=BoatPlan(), modes=ALL, pace=pace)
-                self.assertEqual(found.modes, ("walk", moyen, "walk"))
-
-    def test_naming_the_block_before_a_click_is_counted(self):
-        """C9 : une lecture réduite à la pose, à l'embarquement (et une lecture complète de plus) et au coffre."""
-        env = FerryEnv(LAKE, position=WEST)
-        counted, before = (plan(env, EAST, WEST, boat=BoatPlan(), modes=ALL, pace=pace) for pace in (
-            Pace(), Pace(launch=1.4, board=1.4)))
-        self.assertEqual(counted.modes, before.modes)
-        self.assertAlmostEqual(counted.seconds - before.seconds, 3 * NAMED_BLOCK_SECONDS)
-        self.assertAlmostEqual(Pace().chest - 8.0, NAMED_BLOCK_SECONDS)
 
     def test_the_reading_of_the_chest_is_counted(self):
         env = FerryEnv(LAKE, position=WEST)
@@ -234,6 +211,17 @@ class FerryTests(FerryCase):
         self.assertEqual(evidence["modes"], ["walk", "boat", "swim"])
         self.assertLessEqual(env.names().count("recover_boat"), MAX_RECOVERIES)
         self.assertEqual(env.names().count("place_boat"), 1)
+
+    def test_a_boat_left_afloat_closes_its_columns_to_the_swimmer(self):
+        trip = object.__new__(Crossing)
+        trip.boat_left, trip._moored = True, lambda: {"item": OAK, "at": [86, LEVEL, 100]}
+        far = trip._hull((80.5, 65.0, 100.5))
+        self.assertEqual(far, {(x, z) for x in (85, 86, 87) for z in (99, 100, 101)})
+        against = trip._hull((84.7, 64.2, 100.5))
+        self.assertNotIn((85, 100), against)  # le corps la frôle : sans elle, aucune ligne ne partirait
+        self.assertIn((86, 100), against)
+        trip.boat_left = None
+        self.assertEqual(trip._hull((80.5, 65.0, 100.5)), frozenset())
 
     def test_a_failed_recovery_leaves_the_boat_and_the_trip_succeeds(self):
         env = FerryEnv(LAKE, position=WEST)

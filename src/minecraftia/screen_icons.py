@@ -51,6 +51,7 @@ CALIBRATION_FORMAT = 1
 # Dessins d'objet (lecture de la barre en vue de jeu, docs/observation-ecran.md « Dessin de l'objet »).
 DRAWING_MIN_FRACTION = 0.25  # part minimale des pixels conservés de l'icône qui doivent être des pixels d'objet
 DRAWING_MIN_COLORS = 3  # couleurs distinctes minimales parmi les pixels d'objet (un cube rendu en a au moins trois)
+NO_DRAWING, UNKNOWN_DRAWING = "aucun dessin d'objet appris", "dessin jamais appris"  # motifs d'``identify_drawing``
 DRAWINGS_PER_ITEM = 4  # dessins distincts gardés pour un même objet (au-delà : les suivants sont refusés)
 MAX_DRAWINGS = 20_000
 MAX_DRAWING_BLOB = 64 << 10  # octets du dessin compressé, avant décodage
@@ -435,7 +436,7 @@ class IconCalibration:
         if rect.width != geometry.icon_px or rect.height != geometry.icon_px:
             return None, "la région n'a pas la taille de l'icône à cette échelle"
         if not self.drawings and not self.drawing_collisions:
-            return None, "aucun dessin d'objet appris"
+            return None, NO_DRAWING
         pixels = np.frombuffer(frame.rgb, dtype=np.uint8, count=frame.width * frame.height * 3)
         region = pixels.reshape(frame.height, frame.width, 3)[rect.y:rect.bottom, rect.x:rect.right].reshape(-1, 3)
         items = set()
@@ -445,7 +446,7 @@ class IconCalibration:
         if any(_drawing_matches(_decode(blob), region) for blob in self.drawing_collisions.values()):
             return None, "dessin en collision : objet indécidable"
         if not items:
-            return None, "dessin jamais appris"
+            return None, UNKNOWN_DRAWING
         if len(items) > 1:
             return None, "dessins de plusieurs objets compatibles : objet indécidable"
         return next(iter(items)), "dessin exact de l'objet (calibration)"

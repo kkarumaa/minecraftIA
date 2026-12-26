@@ -43,6 +43,7 @@ from .monument import (
     recognize,
     site_refusal,
 )
+from .potions import sky_cell
 from .screen_target import eye_position
 from .state import Uncertain
 from .swim import SwimRefused
@@ -335,12 +336,15 @@ class MonumentRun(GoalRun):
             return
         missing = "effect_too_short" if left > 0 else "effect_absent"
         for name, args in (("hold_item", {"item": POTION}),
+                           ("scan_area", {"targets": [sky_cell(self._reading().position)], "water": True}),
                            ("drink_potion", {"effect": WATER_BREATHING, "seconds": seconds})):
             try:
                 outcome = self.act(name, args)
             except _Stop as stop:
                 if stop.status != "blocked" or stop.reason in INTERRUPTIONS or "vitals" in stop.evidence:
                     raise
+                if name == "scan_area":  # regard refusé : ``drink_potion`` juge seul ce qui est visé
+                    continue
                 raise _Stop("blocked", missing, needed=seconds, left=left, refused=name,
                             engine_reason=stop.evidence.get("engine_reason"),
                             detail="Aucune potion de respiration aquatique n'a pu être bue.") from stop

@@ -11,13 +11,16 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from minecraftia import travel_run
 from minecraftia.goals import Outcome
 from minecraftia.lava_bridge import GAP, Bridge, column_kind, edge_refusal, item_refusal, overhangs
 from minecraftia.move_run import MoveRun, parse_move_goal
 from minecraftia.sail import lane_refusal
-from minecraftia.swim import line_refusal
+from minecraftia.screen_walk import SNEAKING, choose_mode
+from minecraftia.state import Uncertain
+from minecraftia.swim import ledge, line_refusal
 from minecraftia.travel import plan_bridge, walker_view
-from minecraftia.travel_run import MAX_ESCAPES
+from minecraftia.travel_run import MARGIN_AIMS, MARGIN_LOOKS, MAX_ESCAPES
 from minecraftia.water_map import EMPTY_FLUID, LAVA
 from test_move_to_goal import CONFIG
 from test_travel import plan
@@ -130,6 +133,36 @@ class MarginTests(unittest.TestCase):
         self.assertEqual(name, "walk_segment")
         self.assertLess(to[0], 105)
 
+    def test_a_player_held_at_the_edge_of_lava_steps_back_onto_the_block_that_bears_him(self):
+        """Vu en jeu : tout au bord, le corps ne couvre plus que la colonne de lave et tout pas était refusé."""
+        env = LavaEnv({(106, 100)})
+        here = (106.3, 65.0, 100.5)
+        self.assertEqual(ledge(env.terrain, env.fluids, here), (105, 100))
+        view = walker_view(env.terrain, env.fluids, here)
+        self.assertEqual((view.classify((105, 65, 100)), view.classify((106, 65, 100))), ("walkable", "hazard"))
+        self.assertEqual(choose_mode(view, here, (105.5, 100.5)), SNEAKING)
+        with self.assertRaisesRegex(Uncertain, "hazard_on_path"):
+            choose_mode(view, here, (107.5, 100.5))
+
+    def test_lava_just_discovered_is_looked_around_then_walked_around(self):
+        class Discovered(LavaEnv):
+            def _look(self, target, feet=None):
+                if (target[0], target[2]) not in self.lava:
+                    super()._look(target, feet)
+
+        for scan, status in ((True, "succeeded"), (False, "blocked")):
+            with self.subTest(scan=scan):
+                env = Discovered({(107, z) for z in range(98, 103)}, stock="no_blocks", scan=scan)
+                env.position = (107.3, 65.0, 100.5)
+                for cell in [cell for cell in env.fluids.cells if cell[1] > LEVEL]:
+                    del env.fluids.cells[cell]  # rien n'a encore été regardé que la lave
+                self.assertEqual(goal(env).run().status, status)
+                self.assertEqual(env.log[0], ("walk_segment", {"to": [106, 100]}))
+                looks = [args["targets"] for name, args in env.log if name == "scan_area"]
+                self.assertEqual(bool(looks), scan)
+                self.assertTrue(all(len(targets) <= MARGIN_AIMS for targets in looks))
+                self.assertLessEqual(len(looks), MARGIN_LOOKS)
+
     def test_without_lava_the_map_is_the_one_of_the_terrain(self):
         env = RiverEnv(river(104, 108))
         self.assertIs(walker_view(env.terrain, env.fluids), env.terrain)
@@ -214,7 +247,8 @@ class PassageTests(unittest.TestCase):
 
     def test_too_little_time_left_starts_no_passage(self):
         env = LavaEnv(self.LAVA)
-        found = goal(env, seconds=60).run()
+        with mock.patch.object(travel_run, "PASSAGE_MARGIN", 60.0):
+            found = goal(env, seconds=60).run()
         self.assertIn("budget", found.evidence["detail"])
         self.assertNotIn("hold_item", env.names())
 
@@ -252,13 +286,28 @@ class PassageRuleTests(unittest.TestCase):
     def test_a_column_needs_its_body_and_its_sides_proven(self):
         self.assertEqual(column_kind(*self.maps, (105, 100), 65), GAP)
         for change in (lambda: self.env.fluids.cells.pop((105, 65, 100)),
-                       lambda: self.env.fluids.cells.pop((105, 66, 101)),
+                       lambda: (self.env.fluids.cells.pop((105, 66, 101)), self.env.fluids.cells.pop((105, 65, 101))),
                        lambda: self.env.fluids.observe((105, 65, 101), LAVA_ID, 2.0),
                        lambda: self.env.fluids.observe((105, 67, 100), LAVA_ID, 2.0)):
             with self.subTest(change):
                 self.setUp()
                 change()
                 self.assertIsNone(column_kind(*self.maps, (105, 100), 65))
+
+    def test_a_head_seen_empty_above_dry_feet_is_dry(self):
+        """Un fluide tomberait dans la case vide : au-delà de 5 blocs, F3 ne prouve jamais mieux la case de la tête."""
+        terrain, fluids = self.maps
+        del fluids.cells[(105, 66, 100)]
+        self.assertEqual(column_kind(terrain, fluids, (105, 100), 65), GAP)
+        for change in (lambda terrain, _fluids: terrain.cells.pop((105, 66, 100)),
+                       lambda _terrain, fluids: fluids.cells.pop((105, 65, 100)),
+                       lambda _terrain, fluids: fluids.observe((105, 66, 100), LAVA_ID, 2.0)):
+            with self.subTest(change):
+                self.setUp()
+                terrain, fluids = self.maps
+                del fluids.cells[(105, 66, 100)]
+                change(terrain, fluids)
+                self.assertIsNone(column_kind(terrain, fluids, (105, 100), 65))
 
     def test_ground_only_deduced_from_a_walk_does_not_carry(self):
         self.env.terrain.cells.pop((104, 64, 100))

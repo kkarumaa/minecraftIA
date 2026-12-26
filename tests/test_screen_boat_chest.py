@@ -135,6 +135,20 @@ class OpenTests(ChestCase):
                     self.assertLess(self.pressed("sneak")[0], self.pressed("use")[0])
                     self.assertIsNone(self.world.riding)
 
+    def test_a_masked_entity_line_still_opens_with_an_empty_hand(self):
+        self.lake((BREAD,))
+        self.world.entity_hidden = True
+        self.open()
+        self.assertEqual(self.ended("opened", "opened", in_boat=False)["chest"]["state"], OCCUPIED)
+        self.assertEqual((len(self.pressed("use")), len(self.pressed("sneak"))), (1, 1))
+        for code, options, change in (("entity_unreadable", {"held": (OAK, 1)}, "entity_hidden"),
+                                      ("interactive_target", {}, "interactive")):
+            with self.subTest(code):
+                self.lake(**options)
+                self.world.entity_hidden = True
+                setattr(self.world, change, True)
+                self.refused(code, self.open)
+
     def test_a_slot_not_read_leaves_the_content_unknown(self):
         self.lake()
         self.unread = True

@@ -147,7 +147,9 @@ class TestHotbarReading(unittest.TestCase):
         left, top = hud_origin(scale, 1280, 720)
         base = fx.hotbar_frame(scale, 1280, 720, hotbar=stacks(s0=(TORCH, 1)), selected=3)
         # trait de la couleur du texte de F3 posé sur la case 4 (voisine de la case choisie)
-        covered = painted(base, Rect(left + 20 * 4 * scale, top + 6 * scale, 24 * scale, 5 * scale), INK[0])
+        ground = Rect(left + 20 * 4 * scale - scale, top + 5 * scale, 26 * scale, 7 * scale)  # fond de la ligne
+        covered = painted(painted(base, ground, (112, 112, 112)),
+                          Rect(left + 20 * 4 * scale, top + 6 * scale, 24 * scale, 5 * scale), INK[0])
         reading = read(covered)
         self.assertEqual(reading.slots[4].item.quality, Quality.MASKED)
         self.assertEqual(reading.slots[3].item.quality, Quality.MASKED)  # sa marge touche aussi la case choisie

@@ -411,6 +411,7 @@ def measured_hud_frame(scale=2, width=1280, height=720, hotbar=None, selected=0,
         canvas.rect(ox, top, scale, 22 * scale, (0, 0, 0))
         canvas.rect(ox + 21 * scale, top, scale, 22 * scale, (0, 0, 0))
         canvas.rect(ox + scale, top + scale, scale, 20 * scale, (147, 147, 147))
+        canvas.rect(ox + 20 * scale, top + scale, scale, 20 * scale, (92, 92, 92))
         _blend_interior(canvas, ox + 3 * scale, top + 3 * scale, scale)
         draw_stack(canvas, ox + 2 * scale, top + 2 * scale, scale, *offhand)
     rects["offhand"] = Rect(ox + 3 * scale, top + 3 * scale, 16 * scale, 16 * scale)

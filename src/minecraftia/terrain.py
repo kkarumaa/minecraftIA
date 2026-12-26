@@ -39,6 +39,9 @@ SOURCES = ("probe", "walk")
 STANDING_EYE = 1.62  # hauteur des yeux debout (accroupi : 1,27), comme ``screen_target``
 PLAYER_HEIGHT = 1.8
 PLAYER_HALF_WIDTH = 0.3
+# Visés seulement par leur base, d'un seizième de bloc : un regard qui passe au-dessus dit la case vide (1.20.6).
+FLAT_BLOCKS = frozenset({"minecraft:fire", "minecraft:soul_fire"})
+EDGE = 0.01  # blocs : arrondi de F3 au bord d'une colonne
 PROBE_RANGE = 20.0  # portée du bloc visé de F3, confirmée en jeu (10.85)
 FAR_MARGIN = 0.1  # bloc : écart admis entre le rayon et un bloc visé lointain (arrondi des angles, ``near_ray``)
 NEAR_RANGE = 8.0  # blocs : début d'un tel rayon, où l'arrondi ne déplace pas le regard de plus de 1 cm
@@ -227,8 +230,10 @@ class TerrainMap:
                            block=old.block or block, source=source if source == "probe" else old.source,
                            contradictions=0 if state == SOLID and source == "probe" else old.contradictions)
         elif state == SOLID:
-            outcome, cell = "replaced", replace(new, contradictions=old.contradictions + 1)
-        elif partial_height(old.block) is not None and source == "probe":
+            outcome = "replaced"
+            cell = new if block in FLAT_BLOCKS and old.state == EMPTY else replace(
+                new, contradictions=old.contradictions + 1)
+        elif (partial_height(old.block) is not None or old.block in FLAT_BLOCKS) and source == "probe":
             # Un rayon passe au-dessus d'un bloc partiel connu (tapis, dalle basse) sans le toucher : attendu, aucune
             # contradiction ; la case garde son bloc (une nouvelle sonde positive ou un cassage la change).
             outcome, cell = "kept", old
@@ -267,6 +272,10 @@ class TerrainMap:
         for cell in _empties(eye, ray, entry, bob):
             if cell != hit:
                 outcomes[cell] = self.observe(cell, EMPTY, None, at, "probe")
+        above = hit[0], hit[1] + 1, hit[2]
+        if above in outcomes and getattr(self.cells.get(above), "block", None) in FLAT_BLOCKS and (
+                eye[1] + ray[1] * entry >= above[1] - 1e-6):
+            self.cleared(above, at)  # le dessus du bloc visé est vu : le feu qui y brûlait est éteint
         outcomes[hit] = self.observe(hit, SOLID, block_id, at, "probe")
         return outcomes
 
@@ -318,8 +327,11 @@ class TerrainMap:
             for cy in range(base, top + 1):
                 outcomes[(cx, cy, cz)] = self.observe((cx, cy, cz), EMPTY, None, at, "walk")
             # Sol prouvé seulement si le corps ne couvre qu'une colonne : au bord d'un trou (accroupi), le corps
-            # chevauche deux colonnes et une seule le porte (essai des marches, 10.92).
-            if grounded and len(columns) == 1:
+            # chevauche deux colonnes et une seule le porte (essai des marches, 10.92). Tout au bout, F3 arrondit la
+            # position et le corps semble n'en couvrir qu'une, celle du vide ou de la lave (vu en jeu) : marge.
+            if grounded and len(columns) == 1 and all(
+                    PLAYER_HALF_WIDTH + EDGE <= value - math.floor(value) <= 1 - PLAYER_HALF_WIDTH - EDGE
+                    for value in (x, z)):
                 outcomes[(cx, base - 1, cz)] = self.observe((cx, base - 1, cz), SOLID, None, at, "walk")
         return outcomes
 

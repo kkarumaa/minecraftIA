@@ -241,6 +241,22 @@ class NotFoundTests(unittest.TestCase):
         self.assertEqual(report.evidence["not_found"]["stop"], "no_route")
         self.assertEqual(env.names(), ["scan_area"])
 
+    def test_a_step_that_gains_no_ground_is_never_repeated_from_the_same_place(self):
+        env = FindEnv(VoxelWorld().ground())
+        whole = env.propose
+
+        def propose(name, args):  # chaque pas est « confirmé », mais le joueur reste contre un obstacle non vu
+            place = env.position
+            outcome = whole(name, args)
+            if name != "scan_area":
+                env.position = place
+            return outcome
+        env.propose = propose
+        find(env, "tree").run()
+        moves = [(name, tuple(args["to"])) for name, args in env.log if name != "scan_area"]
+        self.assertTrue(moves)
+        self.assertEqual(len(moves), len(set(moves)))
+
     def test_refused_moves_end_with_no_route(self):
         refused = Outcome("refused", "De nuit, seul un trajet qui rapproche du lit est permis.", "precondition")
         env = FindEnv(world(), refuse={"walk_segment": refused, "step_segment": refused})

@@ -25,9 +25,16 @@ LEAD = "minecraft:lead"
 ABOARD, UNVERIFIED = "aboard", "unverified"
 EMPTY, OTHER, HIDDEN = "empty", "other", "hidden"
 HULL = "hull"
-# Animaux transportés. De mémoire, **à qualifier** : plus étroits qu'un bateau, plus hauts que sa coque, et une laisse
-# s'y attache. Tout autre animal est refusé.
-RIDERS = frozenset(f"minecraft:{name}" for name in ("chicken", "cow", "goat", "mooshroom", "pig", "sheep"))
+# Animaux transportés, largeur et hauteur de l'adulte : plus étroits qu'un bateau, plus hauts que sa coque, et une
+# laisse s'y attache. Tout autre animal est refusé.
+SIZES = {f"minecraft:{name}": size for name, size in (
+    ("chicken", (0.4, 0.7)), ("cow", (0.9, 1.4)), ("goat", (0.9, 1.3)), ("mooshroom", (0.9, 1.4)), ("pig", (0.9, 0.9)),
+    ("sheep", (0.9, 1.3)))}
+RIDERS = frozenset(SIZES)
+# Mesuré en jeu. Le dessus de la coque affleure la berge : un animal y marche sans être passager. Assis dans un bateau,
+# ses pattes sont 0,375 bloc plus bas que debout sur la coque ; dans un radeau, 0,06 seulement, que rien ne distingue.
+SEATED_FEET = 0.711  # au-dessus de la case d'eau
+ABOVE_BACK = 0.15  # au-dessus de l'arrière du dos d'un passager : un animal debout y serait encore touché
 
 # Bornes, toutes **à qualifier**.
 STEP = 0.3  # bloc entre deux visées du dessus de la coque
@@ -38,7 +45,7 @@ CLEAR_SECONDS = 15.0  # âge maximal de la lecture qui prouve la place libre, à
 CLEAR_PLACE = 0.05  # bloc entre la place lue libre et celle du coup
 LOAD_SECONDS = 30  # attente d'un animal, si l'appelant n'en donne pas
 PROOF_ROUNDS = 3  # examens de la place après l'usage de la laisse
-SEAT_SHIFT = 0.2  # bloc : joueur assis en avant du centre quand un passager est derrière lui
+SEAT_SHIFT = 0.2  # bloc : joueur assis en avant du centre quand un passager est derrière lui (mesuré : 0,197)
 DOCK_CLOSER = 0.1  # bloc : accostage plus serré pour la même raison
 SURVEY_TOLERANCE = 2.0  # degrés d'écart admis pour ces visées pendant la reprise
 
@@ -79,6 +86,12 @@ def hull_top(level, limits=DEFAULT_BOAT_LIMITS):
     return level + limits.float_height + limits.height
 
 
+def surveyable(eye, boat, center, limits=DEFAULT_BOAT_LIMITS):
+    """Tous les points de ``survey`` sont-ils à portée ? Plus loin, F3 ne nomme aucune entité."""
+    height = hull_top(boat.at[1], limits)
+    return all(math.dist(eye, (center[0] + dx, height, center[1] + dz)) <= limits.entity_reach for dx, dz in GRID)
+
+
 def survey(show, boat, center, limits=DEFAULT_BOAT_LIMITS):
     entities, height, cells = boat_entities(boat.item), hull_top(boat.at[1], limits), []
     for dx, dz in GRID:
@@ -116,9 +129,25 @@ def hull_before(show, eye, boat, point):
         if back >= span:
             continue
         rim = point[0] + dx / span * back, point[1], point[2] + dz / span * back
-        if show(rim).entity in entities:
+        try:
+            seen = show(rim).entity
+        except BoatRefused as refusal:
+            if refusal.code != "entity_unreadable":
+                raise
+            continue  # accosté, le regard tombe sur la berge, dont les étiquettes masquent la ligne : rien d'établi ici
+        if seen in entities:
             return rim
     return None
+
+
+def seated_view(eye, boat, center, entity):
+    """Point juste au-dessus du dos de ``entity`` assis dans le bateau, à son bord le plus loin de l'œil : le
+    regard, qui descend, passe au-dessus de tout le dos. S'il montre encore une créature, elle est debout sur la
+    coque. Un jeune, plus petit, échappe à cette preuve."""
+    width, height = SIZES[entity]
+    dx, dz = center[0] - eye[0], center[1] - eye[2]
+    back = width / 2 / max(abs(dx), abs(dz), 1e-6)
+    return center[0] + dx * back, boat.at[1] + SEATED_FEET + height + ABOVE_BACK, center[1] + dz * back
 
 
 def board_point(show, eye, boat, center, height, limits=DEFAULT_BOAT_LIMITS):
@@ -178,4 +207,4 @@ def docking(boat, limits):
 __all__ = ["ABOARD", "CLEAR_SECONDS", "EMPTY", "HIDDEN", "HULL", "LEAD", "LOAD_SECONDS", "OTHER", "PROOF_ROUNDS",
            "RIDERS", "RIDER_CHECK", "RIDER_LOAD", "RIDER_UNLOAD", "SURVEY_TOLERANCE", "UNVERIFIED", "RiderSeen",
            "Survey", "board_point", "clear_refusal", "dock_limits", "docking", "find_place", "hull_before", "hull_top",
-           "rider_refusal", "survey", "unverified"]
+           "rider_refusal", "seated_view", "survey", "surveyable", "unverified"]

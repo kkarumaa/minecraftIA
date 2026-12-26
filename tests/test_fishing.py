@@ -15,6 +15,7 @@ from minecraftia.fishing import (
     Setup,
     cast_cells,
     fish_once,
+    look_up,
     read_bobber,
     read_rod_wear,
 )
@@ -58,21 +59,49 @@ class CastTests(unittest.TestCase):
         self.assertEqual(len(ports.presses), 2)
         self.assertLess(ports.presses[1], 6.0)
 
-    def test_single_dipped_frame_is_not_a_bite(self):
-        ports = SimPorts(dipping({60}))
+    def test_a_bobber_hidden_for_two_frames_is_not_a_bite(self):
+        ports = SimPorts(dipping({60, 61, 70, 71}))
         report = run(ports)
         self.assertEqual(report["outcome"], "no_bite")
         self.assertGreaterEqual(ports.presses[1], 10.0)
 
     def test_idle_bobbing_is_not_a_bite(self):
-        ports = SimPorts(lambda index: [(REST[0], REST[1] + index % 2)])
+        """Houle mesurée en jeu : d'une hauteur de tache environ, de part et d'autre."""
+        ports = SimPorts(lambda index: [(REST[0], REST[1] + round(9 * np.sin(index / 3)))])
         self.assertEqual(run(ports)["outcome"], "no_bite")
+
+    def test_a_stripe_cut_by_particles_is_still_one_bobber(self):
+        rgb = image()
+        rgb[140:149, 40:49] = rgb[140:148, 60:71] = (208, 41, 41)
+        seen = read_bobber(rgb, CENTER, 12)
+        self.assertEqual((seen.status, seen.height), ("found", 9))
+        rgb[170:178, 50:58] = (208, 41, 41)  # un second objet, plus bas
+        self.assertEqual(read_bobber(rgb, CENTER, 12).status, "ambiguous")
+
+    def test_a_visible_deep_dip_is_a_bite(self):
+        ports = SimPorts(lambda index: [(REST[0], REST[1] + (24 if index in range(60, 80) else 0))])
+        self.assertEqual(run(ports)["reason"], "bite")
+
+    def test_a_bobber_gone_because_the_view_turned_is_not_a_bite(self):
+        ports = SimPorts(dipping(range(60, 80)),
+                         aim=lambda p: ((0.5, 64.0, 0.5), 20.0 if p.index > 60 else 0.0, 30.0))
+        self.assertEqual(run(ports)["reason"], "water_lost")
+        self.assertEqual(len(ports.presses), 1)
+
+    def test_a_bobber_under_the_crosshair_is_uncovered_by_looking_higher(self):
+        """Vu en jeu : bouchon tombé sous le viseur, jamais lu, ligne laissée à l'eau."""
+        ports = SimPorts()
+        ports.scene = lambda index: [REST] if len(ports.tilts) > 1 else [CENTER]
+        self.assertEqual(run(ports)["outcome"], "no_bite")
+        self.assertEqual(ports.tilts, [-18.0, -6.0, 24.0])
+
+    def test_the_look_follows_the_cast(self):
+        self.assertEqual([look_up(pitch) for pitch in (-10, 25, 32, 80)], [8.0, 15.0, 19.2, 24.0])
 
     def test_stops_without_striking(self):
         cases = {
             "bobber_unreadable": SimPorts(lambda _: []),
             "bobber_ambiguous": SimPorts(lambda i: [REST, (140, 140)] if i >= 60 else [REST]),
-            "bobber_lost": SimPorts(lambda i: [] if i >= 60 else [REST]),
             "view_moved": SimPorts(lambda i: [(REST[0] + 40, REST[1] + 8)] if i >= 60 else [REST]),
             "too_dark": SimPorts(dark_at=60),
             "frames_too_sparse": SimPorts(dipping(range(60, 80)), slow_at=60),
@@ -138,7 +167,7 @@ class CastTests(unittest.TestCase):
     def test_view_raised_after_the_cast_and_given_back(self):
         ports = SimPorts(dipping(range(60, 80)))
         run(ports)
-        self.assertEqual(ports.tilts, [-10.0, 10.0])
+        self.assertEqual(ports.tilts, [-18.0, 18.0])
         blocked = SimPorts()
         blocked.tilt_ok = False
         self.assertEqual(run(blocked)["reason"], "look_failed")
@@ -170,6 +199,15 @@ class CastTests(unittest.TestCase):
         found = cast_cells(fluids, (0.5, 65.0, 0.5))
         self.assertEqual(found, ((-5, 64, 0), (5, 63, 0), (0, 63, -6), (0, 63, 4)))
         self.assertEqual(cast_cells(fluids, (0.5, 65.0, 0.5), lambda point: point[0] > 1), ((5, 63, 0),))
+
+    def test_a_red_catch_flying_by_is_not_the_bobber(self):
+        ports = SimPorts(dipping(range(60, 80)), stuck=True)
+        see = ports.view
+        def view():
+            ports.stuck = len(ports.presses) < 2 or ports.t < ports.presses[1] + 0.9
+            return see()
+        ports.view = view
+        self.assertEqual(run(ports)["outcome"], "struck")
 
     def test_line_not_reeled(self):
         report = run(SimPorts(dipping(range(60, 80)), stuck=True))

@@ -19,12 +19,13 @@ from runtime.screen_tracker import ScreenTracker
 import screen_fixtures as fx
 from cave_sim import CaveWorld
 from minecraftia.air_watch import AirWatch
-from minecraftia.cave import Guide
+from minecraftia.cave import PROVEN, Guide
 from minecraftia.effects import CONDUIT_POWER, NIGHT_VISION, WATER_BREATHING
 from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.screen_input import DEFAULT_LIMITS, resolve_binding
 from minecraftia.state import FocusLost, Uncertain
-from minecraftia.swim import SwimRefused
+from minecraftia.swim import SURFACE, SwimReading, SwimRefused
+from minecraftia.terrain import STANDING_EYE
 from minecraftia.water_config import DEFAULT_WATER
 from minecraftia.water_map import EMPTY_FLUID
 from test_cave import cave, line
@@ -95,20 +96,20 @@ class CaveScreenCase(SwimCase):
 
 class PocketTests(CaveScreenCase):
     def test_two_pockets_one_after_the_other_with_the_air_refilled(self):
-        self.build(102, 104)
-        self.explore(104)
-        report = self.surfaced("pocket", "proven", 104)
-        self.assertEqual(report["pockets"], [[102, LEVEL, 100], [104, LEVEL, 100]])
-        self.assertEqual((report["air"], report["turned_back"]), ([104, LEVEL, 100], None))
+        self.build(102, 105)
+        self.explore(105)
+        report = self.surfaced("pocket", "proven", 105)
+        self.assertEqual(report["pockets"], [[102, LEVEL, 100], [105, LEVEL, 100]])
+        self.assertEqual((report["air"], report["turned_back"]), ([105, LEVEL, 100], None))
         self.assertLessEqual(report["dive_seconds"], DEFAULT_WATER.max_dive_seconds)
         self.assertEqual((self.world.health, self.world.air), (20, 20))
 
     def test_the_air_is_read_full_again_before_leaving_a_pocket(self):
-        self.build(102, 104)
+        self.build(102, 105)
         left = []
         self.when(lambda world: world.position[0] > 103.0, lambda world: left.append(world.air_ticks))
-        self.explore(104)
-        self.surfaced("pocket", "proven", 104)
+        self.explore(105)
+        self.surfaced("pocket", "proven", 105)
         # Sans attente, les 2,5 s du premier passage s'ajouteraient à celles du second.
         self.assertGreater(left[0], 300 - 20 * 2.5)
 
@@ -156,6 +157,22 @@ class PocketTests(CaveScreenCase):
         self.explore(102)
         self.surfaced("pocket", "proven", 102)
         self.assertLess(self.current.report()["dive_seconds"], 4.0)
+
+    def test_an_eye_that_only_breaks_the_surface_judges_nothing(self):
+        """Vu en jeu : l'œil affleure et replonge, l'air lu remonte puis rebaisse ; la vraie poche était jugée fausse.
+        L'examen recommence quand la tête est franchement sortie."""
+        self.build(102)
+        self.explore(102)
+        current, out = self.current, LEVEL + SURFACE - STANDING_EYE
+        current.leg = SimpleNamespace(goal=(102, LEVEL, 100), home=(100, LEVEL, 100))
+        current.air, current.proof, current.below, current.dropped = AirWatch(0.0), None, 18, True
+
+        def read(at, above, air):
+            current._immersion(SwimReading(at, (102.5, out + above, 100.5), 0.0, 20, air), at)
+            return current.found
+        self.assertEqual([read(at, 0.03, air) for at, air in ((1.0, 18), (1.4, 20), (1.6, 18))], [None] * 3)
+        self.assertIsNone(current.proof)
+        self.assertEqual([read(at, 0.3, air) for at, air in ((2.0, 18), (2.2, 20), (2.4, 20))], [None, None, PROVEN])
 
     def test_a_pocket_closed_by_a_block_is_not_surfaced(self):
         self.build(102, hidden={(102, LEVEL + 1, 100)})
@@ -272,9 +289,9 @@ class BreathTests(CaveScreenCase):
         self.assertIs(self.surfaced("pocket", "proven", 102)["breathing"], False)
 
     def test_the_next_passage_is_refused_at_the_proven_pocket(self):
-        self.build(102, 104)
+        self.build(102, 105)
         self.when(lambda world: bool(self.current.passed), self.begin)
-        self.explore(104)
+        self.explore(105)
         report = self.surfaced("stopped", "breathing_active", 102)
         self.assertEqual((report["pockets"], report["air"], report["turned_back"]),
                          ([[102, LEVEL, 100]], [102, LEVEL, 100], None))
@@ -309,9 +326,9 @@ class BreathTests(CaveScreenCase):
                                  ("breathing_unknown", [], False))
 
     def test_icons_unread_at_a_proven_pocket_forbid_the_next_passage(self):
-        self.build(102, 104)
+        self.build(102, 105)
         self.when(lambda world: bool(self.current.passed), self.lose_icons)
-        self.explore(104)
+        self.explore(105)
         report = self.surfaced("stopped", "breathing_unknown", 102)
         self.assertEqual((report["pockets"], report["air"], report["breathing"]),
                          ([[102, LEVEL, 100]], [102, LEVEL, 100], None))
@@ -395,7 +412,7 @@ class BreathTests(CaveScreenCase):
 
     def test_the_time_admitted_is_the_ordinary_one(self):
         with self.assertRaises(SwimRefused) as caught:
-            self.build(104).explore((104, LEVEL, 100))
+            self.build(105).explore((105, LEVEL, 100))
         self.assertEqual((caught.exception.code, self.keys), ("dive_too_long", []))
 
 

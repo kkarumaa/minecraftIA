@@ -339,19 +339,8 @@ def scan_f3(frame, reader, geometry, captured_at):
         top = (geometry.first_line_y + slot * geometry.pitch) * scale
         if top + height > frame.height:
             break
-        ink = reader.ink_columns(frame, Rect(0, top, cols * scale, height)) if gap > 0 else None
-        bands, overlap = _plan_row(ink, cols, mid, gap)
-        if overlap:  # deux lignes qui se chevauchent : aucune des deux n'est lisible
-            for side in ("left", "right"):
-                scan.unreadable[side] += 1
-                scan.unreadable_slots.add((side, slot))
-                scan.lines += 1
-            continue
-        for side, x0, x1 in bands:
-            if x1 - x0 < 1:
-                continue
-            rect = Rect(x0 * scale, top, (x1 - x0) * scale, height)
-            result = reader.read_aligned(frame, rect, captured_at=captured_at)
+        covered = any(y0 < top + height and top < y1 for _, y0, _, y1 in scan.toasts)
+        for side, result in read_row(frame, reader, top, cols, mid, gap, captured_at, clear=not covered).items():
             if result.ok:
                 scan.texts[(side, slot)] = result.value
                 scan.lines += 1
@@ -360,6 +349,47 @@ def scan_f3(frame, reader, geometry, captured_at):
                 scan.unreadable_slots.add((side, slot))
                 scan.lines += 1
     return scan
+
+
+def read_row(frame, reader, top, cols, mid, gap, captured_at, *, clear=True):
+    """``{côté: texte lu ou motif}`` de la rangée ``top`` (px) ; un côté sans texte est absent. Deux lignes qui se
+    chevauchent sont illisibles toutes deux.
+
+    Le monde peut avoir la couleur exacte du texte (neige, vue en jeu). Si un côté est illisible, la rangée est relue
+    en ne gardant que ce que le fond sombre des lignes couvre, depuis chaque bord (``TemplateGlyphReader.ground``) ; un
+    côté dont le bord même ne montre que le monde n'a pas de ligne. ``clear`` : aucune bulle ne recouvre la rangée."""
+    scale, height = reader.scale, reader.line_height
+    row = Rect(0, top, cols * scale, height)
+    ink = reader.ink_columns(frame, row) if gap > 0 else None
+    found = _read_bands(frame, reader, top, *_plan_row(ink, cols, mid, gap), captured_at)
+    lost = [side for side, result in found.items() if result.quality is Quality.UNREADABLE]
+    if ink is None or not clear or not lost:
+        return found
+    ground, world = reader.ground(frame, row)
+    bare = np.flatnonzero(~ground[1:cols - 1]) + 1
+    if not bare.size:
+        return found
+    kept = ink.copy()
+    kept[bare[0]:bare[-1] + 1] = False
+    first, last = int(bare[0]), int(bare[-1]) + 1
+    bands, overlap = _plan_row(kept, cols, mid, gap)
+    bands = [(side, x0, min(x1, first)) if side == "left" else (side, max(x0, last), x1) for side, x0, x1 in bands]
+    again = _read_bands(frame, reader, top, bands, overlap, captured_at)
+    for side in lost:
+        if side in again and again[side].ok:
+            found[side] = again[side]
+        elif side not in again and (world[1:3] if side == "left" else world[cols - 3:cols - 1]).all():
+            del found[side]
+    return found
+
+
+def _read_bands(frame, reader, top, bands, overlap, captured_at):
+    if overlap:
+        gone = Field.unknown(Quality.UNREADABLE, captured_at, "deux lignes qui se chevauchent")
+        return {"left": gone, "right": gone}
+    scale = reader.scale
+    return {side: reader.read_aligned(frame, Rect(x0 * scale, top, (x1 - x0) * scale, reader.line_height),
+                                      captured_at=captured_at) for side, x0, x1 in bands if x1 > x0}
 
 
 @dataclass(frozen=True)
@@ -467,7 +497,13 @@ def scan_dimmed_f3(frame, reader, geometry, captured_at, panel, fmt, profile):
                           for bx0, by0, bx1, by1 in scan.toasts)
             if edge and not free and cut[side] and not covered \
                     and not partial[:, max(start, x0 - 1):min(end, x1 + 1)].any():
-                scan.clipped.add((side, slot))  # le texte se poursuit peut-être sous le panneau du menu
+                # Le texte se poursuit peut-être sous le panneau du menu ; pas la ligne du regard, que sa dernière
+                # parenthèse termine (vu en jeu : elle s'arrêtait à un pixel d'interface du panneau d'un coffre).
+                result = reader.read_mask(full[:, x0:x1], captured_at=captured_at)
+                if result.ok and x1 < end and fmt.facing.fullmatch(result.value):
+                    scan.texts[side, slot] = result.value
+                else:
+                    scan.clipped.add((side, slot))
                 continue
             if not (edge and free) or covered or partial[:, max(start, x0 - 1):min(end, x1 + 1)].any():
                 scan.unreadable[side] += 1

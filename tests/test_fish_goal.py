@@ -50,7 +50,7 @@ class FakeEnv:
             self.report = {"outcome": cast, "reason": "bite" if cast == "struck" else cast, "line_in_water": False}
             return Outcome("confirmed")
         self.report = {"outcome": "stopped", "reason": cast, "line_in_water": True}
-        return Outcome("confirmed" if cast == "bobber_lost" else "refused", cast, cast)
+        return Outcome("confirmed" if cast == "view_moved" else "refused", cast, cast)
 
     def read_player(self, source):
         return PlayerReading(source, self.inventories.pop(0) if len(self.inventories) > 1 else self.inventories[0])
@@ -108,7 +108,7 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("fish_once", env.proposed)
 
     def test_motivated_stops(self):
-        for reason in ("rod_worn", "low_health", "water_not_targeted", "bobber_lost"):
+        for reason in ("rod_worn", "low_health", "water_not_targeted", "view_moved"):
             with self.subTest(reason):
                 report = fish(FakeEnv([slots()], casts=(reason,)))
                 self.assertEqual((report.status, report.reason), ("blocked", reason))

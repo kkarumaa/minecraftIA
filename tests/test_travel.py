@@ -13,8 +13,18 @@ sys.path.insert(0, str(ROOT / "tests"))
 from minecraftia.route import next_move
 from minecraftia.state import Uncertain
 from minecraftia.swim import Shore, exit_banks
-from minecraftia.travel import RETURN_MARGIN, OutOfTime, Pace, plan_trip, return_seconds, sight
-from minecraftia.water_map import DRY, EMPTY_FLUID, WATER
+from minecraftia.travel import (
+    RETURN_MARGIN,
+    DryTerrain,
+    OutOfTime,
+    Pace,
+    _drowned,
+    aim_cells,
+    plan_trip,
+    return_seconds,
+    sight,
+)
+from minecraftia.water_map import DRY, EMPTY_FLUID, UNKNOWN, WATER
 from travel_sim import START, STONE, WATER_ID, ZONE, RiverEnv, river
 
 RIVER = river(104, 108)
@@ -66,6 +76,28 @@ class DoubtTests(unittest.TestCase):
                         env._look(target)
                         self.assertEqual((env.fluids.state((x, 64, z)), env.fluids.state((x, 65, z))), (WATER, DRY))
 
+    def test_a_cell_beside_a_flowing_water_already_looked_over_is_aimed_at_lower(self):
+        """Vu en jeu : l'eau qui coule est plus basse qu'une source ; le regard passait au-dessus, sans fin."""
+        env = RiverEnv(river(104, 108))
+        cell, position = (104, 64, 100), (100.5, 65.0, 100.5)
+        usual = aim_cells(env.terrain, position, [cell], env.fluids)
+        env.fluids.observe((104, 64, 101), "minecraft:flowing_water", 2.0)
+        lower = aim_cells(env.terrain, position, [cell], env.fluids)
+        self.assertEqual((usual[1], lower[1]), ((cell,), (cell,)))
+        self.assertEqual((len(usual[0]), len(set(lower[0]) - set(usual[0]))), (1, 3))
+        self.assertEqual(aim_cells(env.terrain, position, [cell]), usual)
+
+    def test_the_seen_floor_of_a_seen_water_is_never_a_step_down(self):
+        """Le fond, vu à travers l'eau, se lit « vide au-dessus d'un bloc » : y descendre serait tomber dans l'eau."""
+        env = RiverEnv(river(104, 108))
+        feet = 104, 63, 100
+        self.assertEqual((env.fluids.state(feet), env.terrain.classify(feet)), (UNKNOWN, "hole"))
+        env.terrain.placed((104, 62, 100), STONE, 2.0)
+        self.assertEqual((env.terrain.classify(feet), DryTerrain(env.terrain, env.fluids).classify(feet)),
+                         ("walkable", "hole"))
+        env.terrain.placed((104, 64, 100), STONE, 3.0)
+        self.assertEqual(_drowned(env.terrain, env.fluids, feet), True)  # eau lue dans ce bloc même : en désaccord
+
     def test_a_column_the_seen_water_may_flood_is_aimed_at_then_avoided(self):
         env = RiverEnv(set())
         for z in range(80, 122):  # rigole d'un bloc de profondeur, dont une seule case d'eau a été lue
@@ -112,6 +144,21 @@ class DoubtTests(unittest.TestCase):
         shores = exit_banks(env.terrain, env.fluids, here, 64)
         self.assertEqual((shores[0].column[0], shores[-1].source), (103, "doubtful"))
         self.assertEqual(exit_banks(env.terrain, env.fluids, here, 64, first=(109, 100))[0].column, (109, 100))
+
+    def test_water_is_not_guessed_along_a_seen_bank(self):
+        """Vu en jeu : la berge d'en face vue sur une rangée, le trajet cherchait de l'eau dans la rangée voisine, deux
+        regards de 4 à 5 s, au lieu d'aborder droit devant."""
+        env = RiverEnv(RIVER, position=(106.5, 64.0, 100.5))
+        for x in range(107, 116):
+            for z in range(80, 122):
+                for y in (64, 65, 66):
+                    if (x, y, z) != (109, 64, 100):  # le bloc de la berge est la seule case vue
+                        env.terrain.cells.pop((x, y, z), None)
+                        env.fluids.cells.pop((x, y, z), None)
+        trip = plan(env, position=(106.5, 64.0, 100.5), wet=True, explore=300.0,
+                    entries=[Shore((104, 64, 100), (103, 65, 100))])
+        self.assertEqual(trip.action[0], "look_afloat")
+        self.assertEqual({cell[2] for cell in trip.aims}, {100}, trip)
 
     def test_a_higher_far_bank_is_refused_when_the_exit_would_go_back(self):
         env = RiverEnv(RIVER)

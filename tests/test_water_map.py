@@ -206,13 +206,10 @@ class BankTests(unittest.TestCase):
         self.assertEqual({bank.feet for bank in banks}, {(4, 65, 5), (6, 65, 5), (5, 65, 4), (5, 65, 6)})
         self.assertTrue(all(bank.confirmed and bank.rise == 0 for bank in banks))
 
-    def test_one_block_higher_is_accepted_and_two_are_refused(self):
+    def test_one_block_higher_is_refused(self):
         terrain, fluids = pool()
         terrain.placed((6, 65, 5), STONE, 2.0)
         fluids.observe((6, 66, 5), EMPTY_FLUID, 2.0)
-        bank = judge_bank(terrain, fluids, POND, EAST)
-        self.assertEqual((bank.status, bank.rise, bank.feet, bank.confirmed), ("usable", 1, (6, 66, 5), True))
-        terrain.placed((6, 66, 5), STONE, 3.0)
         self.assertEqual(self.judge(terrain, fluids), ("refused", "bank_too_high"))
         self.assertNotIn((6, 5), {found.column for found in find_banks(terrain, fluids)})
 
@@ -268,8 +265,7 @@ class BankTests(unittest.TestCase):
         terrain.placed((6, 64, 5), "minecraft:magma_block", 2.0)
         self.assertEqual(self.judge(terrain, fluids), ("refused", "bank_hazard"))
         terrain, fluids = pool()
-        terrain.placed((6, 65, 5), STONE, 2.0)
-        terrain.placed((6, 67, 5), STONE, 2.0)
+        terrain.placed((6, 66, 5), STONE, 2.0)
         self.assertEqual(self.judge(terrain, fluids), ("refused", "bank_blocked"))
         terrain, fluids = pool()
         terrain.placed((5, 66, 5), STONE, 2.0)

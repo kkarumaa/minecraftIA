@@ -399,6 +399,7 @@ class TestHud(unittest.TestCase):
         def inked(fixture, x, y, width=24):
             canvas = fx.Canvas(1280, 720)
             canvas.pixels = bytearray(fixture.frame.rgb)
+            canvas.rect(x - scale, y - scale, (width + 2) * scale, 7 * scale, (112, 112, 112))  # fond de la ligne
             canvas.rect(x, y, width * scale, 5 * scale, fx.TEXT)  # trait de la couleur du texte de F3
             return canvas.freeze()
 
@@ -419,6 +420,17 @@ class TestHud(unittest.TestCase):
         far = inked(fixture, left + 20 * 8 * scale, top + 6 * scale, 12)
         self.assertIs(read_hud(far, scale, captured_at=T, ink=INK).empty_hands.value, True)
 
+    def test_a_world_of_the_colour_of_the_text_hides_nothing(self):
+        """Neige derrière la barre (vu en jeu) : la couleur exacte du texte de F3, sans le fond sombre d'une ligne."""
+        scale = 2
+        left, top = hud_geometry(scale, 1280, 720)
+        canvas = fx.Canvas(1280, 720)
+        canvas.pixels = bytearray(fx.measured_hud_frame(scale, 1280, 720, selected=0).frame.rgb)
+        for x in range(left - 60 * scale, left - 4 * scale, 4 * scale):
+            canvas.rect(x, top - 4 * scale, 4 * scale, 24 * scale, (240, 250, 250))
+            canvas.rect(x, top + 6 * scale, 3 * scale, 5 * scale, fx.TEXT)
+        self.assertIs(read_hud(canvas.freeze(), scale, captured_at=T, ink=INK).empty_hands.value, True)
+
     def test_text_over_an_occupied_slot_is_unreadable_not_occupied(self):
         scale = 2
         left, top = hud_geometry(scale, 1280, 720)
@@ -428,6 +440,7 @@ class TestHud(unittest.TestCase):
         self.assertIs(read_hud(fixture.frame, scale, captured_at=T, ink=INK).empty_hands.value, False)
         canvas = fx.Canvas(1280, 720)
         canvas.pixels = bytearray(fixture.frame.rgb)
+        canvas.rect(left + 20 * scale + scale, top + 5 * scale, 22 * scale, 7 * scale, (112, 112, 112))
         canvas.rect(left + 20 * scale + 2 * scale, top + 6 * scale, 20 * scale, 5 * scale, fx.TEXT)
         self.assertFalse(read_hud(canvas.freeze(), scale, captured_at=T, ink=INK).empty_hands.ok)
         # sans la couleur du texte de F3 en argument, rien ne dit que c'est du texte : la case reste occupée
@@ -458,13 +471,30 @@ class TestHud(unittest.TestCase):
     def test_dark_pixels_where_the_offhand_frame_would_be_are_undecidable(self):
         scale = 2
         left, top = hud_geometry(scale, 1280, 720)
-        fixture = fx.measured_hud_frame(scale, 1280, 720, selected=0)
-        shade = paint(fixture, Rect(left - 29 * scale, top + 5 * scale, 2 * scale, 6 * scale), (0, 0, 0))  # monde noir
-        result = read_hud(shade.frame, scale, captured_at=T, ink=INK)
-        self.assertFalse(result.empty_hands.ok)
-        self.assertEqual(result.empty_hands.quality, Quality.UNREADABLE)
-        black_world, _ = self.hud(selected=0, world=(0, 0, 0))
-        self.assertFalse(black_world.empty_hands.ok)  # monde entièrement noir : cadre absent non prouvable
+        with_offhand = fx.measured_hud_frame(scale, 1280, 720, selected=0, offhand=("minecraft:coal", 2))
+        half = Rect(left - 29 * scale, top + 5 * scale, 2 * scale, 6 * scale)  # bord et colonne grise en partie cachés
+        edge = Rect(left - 29 * scale, top, 2 * scale, 22 * scale)
+        for name, frame in (("half", paint(with_offhand, half, (90, 60, 20))),
+                            ("edge", paint(with_offhand, edge, (90, 60, 20)))):
+            with self.subTest(name):
+                result = read_hud(frame.frame, scale, captured_at=T, ink=INK)
+                self.assertFalse(result.empty_hands.ok)
+                self.assertEqual(result.empty_hands.quality, Quality.UNREADABLE)
+
+    def test_a_dark_world_without_the_grey_column_has_no_offhand_frame(self):
+        """Vu en jeu, en bateau dans l'ombre : la main restait illisible et bloquait un trajet réussi."""
+        for world in ((0, 0, 0), (6, 7, 9)):
+            reading, _ = self.hud(selected=0, world=world)
+            self.assertIs(reading.empty_hands.value, True, world)
+
+    def test_a_world_dark_on_one_side_only_has_no_offhand_frame_either(self):
+        """Vu en jeu, dans une poche d'air : une limite entre noir et gris sombre passait entre les deux bords."""
+        scale = 2
+        left, top = hud_geometry(scale, 1280, 720)
+        bare = fx.measured_hud_frame(scale, 1280, 720, selected=0)
+        for x in (-29, -9):  # du noir sous un seul des deux bords du cadre absent
+            frame = paint(bare, Rect(left + x * scale, top, 2 * scale, 22 * scale), (4, 5, 6)).frame
+            self.assertIs(read_hud(frame, scale, captured_at=T, ink=INK).empty_hands.value, True, x)
 
     def test_bar_outside_the_frame_or_invalid_input(self):
         fixture = fx.measured_hud_frame(3, 1920, 1080, selected=8)
@@ -1054,6 +1084,18 @@ class TestDimmedChestF3(unittest.TestCase):
                 self.assertEqual(opened.observation.world.target_block.value, (102, 65, 100))
                 self.assertEqual(opened.observation.problems, ())
                 self.assertEqual(opened.observation.menu.open_chest.value, (102, 65, 100))
+
+    def test_the_look_that_stops_just_before_the_panel_is_read_a_longer_line_is_not(self):
+        """Regard au nord à lacet de trois chiffres, vu en jeu à l'échelle 4 : le texte finit contre le panneau."""
+        panel = self.scene().rects["gui"].x // 2
+        head, tail = "Facing: east (", ") (-90.0 / 30.0)"
+        for spare, readable in ((0, True), (1, False)):
+            room = (panel - 2) // fx.ADVANCE - len(head) - len(tail) + spare
+            facing = head + "x" * room + tail
+            left = (*self.left[:4], *(None,) * 8, facing)
+            with self.subTest(spare=spare, gap=panel - 2 - len(facing) * fx.ADVANCE):
+                result = self.check_chest(self.scene(left=left), memory=self.look().memory)
+                self.assertEqual(result.f3.yaw.ok, readable)
 
     LONG = "Display: 1280x720 (Fictive Graphics Vendor Corporation)"  # plus large que le bord du panneau
 

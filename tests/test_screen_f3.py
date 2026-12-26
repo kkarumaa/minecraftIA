@@ -400,14 +400,18 @@ RED, GREEN = (252, 84, 84), (84, 252, 84)
 BG_ALPHA = 144  # fond de F3 : (80, 80, 80) à l'opacité 0x90, mesuré
 
 
-def vanilla_frame(left, right=(), scale=4, width=1888, height=1104, underline=(), toast=None, seed=5):
+def vanilla_frame(left, right=(), scale=4, width=1888, height=1104, underline=(), toast=None, seed=5, snow=False):
     """Trame fictive qui reproduit la mise en forme mesurée sur 1.20.6 vanilla : texte (221, 221, 221) sans ombre, fond
     translucide de la rangée -1 à la rangée 7 de chaque ligne (une ligne ``None`` reste sans fond), colonne droite
     finissant à ``largeur - 2`` px d'interface, trait de soulignement juste sous la cellule du texte. Une ligne est un
     texte ou une liste de ``(texte, couleur)``. ``underline`` : ``(colonne, rang)`` des lignes soulignées ; ``toast`` :
-    rectangle ``(x, y, l, h)`` d'une bulle opaque posée par-dessus."""
+    rectangle ``(x, y, l, h)`` d'une bulle opaque posée par-dessus. ``snow`` : monde clair, semé
+    de pixels d'interface de la couleur exacte du texte."""
     rng = np.random.default_rng(seed)
     cells = rng.integers(40, 130, (height // scale + 1, width // scale + 1, 3), dtype=np.uint8)
+    if snow:
+        cells = cells // 8 + 238
+        cells[rng.random(cells.shape[:2]) < 0.2] = F3_STYLE.color
     terrain = np.repeat(np.repeat(cells, scale, axis=0), scale, axis=1)[:height, :width]
     canvas = fx.Canvas(width, height)
     canvas.pixels[:] = terrain.tobytes()
@@ -519,6 +523,13 @@ class Vanilla1206RenderTests(unittest.TestCase):
         scan = scan_f3(fixture.frame, reader, DEFAULT_GEOMETRY, T)
         self.assertFalse(any(side == "right" and slot < 4 for side, slot in scan.texts))  # dont la quatrième, à demi
         self.assertGreaterEqual(scan.unreadable["right"], 1)  # visible par le bas : jamais lue à demi
+        reading = vanilla_read(fixture)
+        self.assertEqual(values(reading), VANILLA_TRUTH)
+        self.assertEqual(reading.problems, ())
+
+    def test_a_snowy_world_of_the_colour_of_the_text_hides_no_line(self):
+        """Vu en jeu : la neige a la couleur exacte du texte ; dimension, position et bloc visé étaient illisibles."""
+        fixture = vanilla_frame(VANILLA_LEFT, VANILLA_RIGHT, underline=UNDERLINED, snow=True)
         reading = vanilla_read(fixture)
         self.assertEqual(values(reading), VANILLA_TRUTH)
         self.assertEqual(reading.problems, ())

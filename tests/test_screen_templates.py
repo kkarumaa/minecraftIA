@@ -205,19 +205,40 @@ class ModelResolutionTests(unittest.TestCase):
             "block/cube": {"elements": [{"from": [0, 0, 0], "to": [16, 16, 16]}]},
             "item/stone": {"parent": "minecraft:block/cube"},
             "item/chest": {"parent": "builtin/entity"},
-            "item/bow": generated("minecraft:item/bow", overrides=[{"predicate": {"pulling": 1}, "model": "x"}]),
+            "item/clock": generated("minecraft:item/clock", overrides=[{"predicate": {"time": 0.1}, "model": "x"}]),
+            "item/pack": generated("minecraft:item/bow", overrides=[
+                {"predicate": {"pulling": 1}, "model": "x"}, {"predicate": {"custom_model_data": 1}, "model": "y"}]),
+            "item/odd": generated("minecraft:item/bow", overrides={"predicate": {"pulling": 1}}),
             "item/potion": {"parent": "item/generated", "textures": {"layer0": "a", "layer1": "b"}},
             "item/empty": {"parent": "item/generated", "textures": {"particle": "a"}},
             "item/dangling": {"parent": "item/generated", "textures": {"layer0": "#nothing"}},
             "item/broken": {"parent": "item/generated", "textures": ["x"]},
             "item/traversal": generated("../../etc/passwd"),
             "item/leather_horse_armor": generated("item/lha")})
-        expected = {"stone": ModelStatus.THREE_D, "chest": ModelStatus.SPECIAL, "bow": ModelStatus.DYNAMIC,
+        expected = {"stone": ModelStatus.THREE_D, "chest": ModelStatus.SPECIAL, "clock": ModelStatus.DYNAMIC,
+                    "pack": ModelStatus.DYNAMIC, "odd": ModelStatus.DYNAMIC,
                     "potion": ModelStatus.MULTILAYER, "empty": ModelStatus.NO_TEXTURE,
                     "dangling": ModelStatus.NO_TEXTURE, "broken": ModelStatus.INVALID,
                     "traversal": ModelStatus.INVALID, "leather_horse_armor": ModelStatus.CODE_TINTED}
         for name, status in expected.items():
             self.assertEqual(resolve_item_model(files, f"minecraft:{name}").status, status, name)
+
+    def test_an_item_that_only_changes_while_used_is_flat_at_rest(self):
+        """Vu en jeu : la canne à pêche, jamais reconnue, ne pouvait pas être tenue."""
+        files = catalog({
+            "item/fishing_rod": generated("minecraft:item/fishing_rod", overrides=[
+                {"predicate": {"cast": 1}, "model": "item/fishing_rod_cast"}]),
+            "item/bow": generated("minecraft:item/bow", overrides=[
+                {"predicate": {"pulling": 1, "minecraft:pull": 0.65}, "model": "item/bow_pulling_1"}])})
+        for name in ("fishing_rod", "bow"):
+            self.assertEqual(resolve_item_model(files, f"minecraft:{name}").status, ModelStatus.FLAT, name)
+
+    def test_a_variant_that_inherits_the_overrides_is_never_an_item(self):
+        files = catalog({
+            "item/fishing_rod": generated("minecraft:item/fishing_rod", overrides=[
+                {"predicate": {"cast": 1}, "model": "item/fishing_rod_cast"}]),
+            "item/fishing_rod_cast": {"parent": "item/fishing_rod", "textures": {"layer0": "item/fishing_rod_cast"}}})
+        self.assertEqual(resolve_item_model(files, "minecraft:fishing_rod_cast").status, ModelStatus.DYNAMIC)
 
     def test_invalid_json_and_inputs(self):
         files = catalog()
@@ -271,6 +292,55 @@ class BuildTemplateTests(unittest.TestCase):
 # ---------------------------------------------------------------------------------------------------
 # Identification
 # ---------------------------------------------------------------------------------------------------
+
+class TintedTests(unittest.TestCase):
+    """Potion : liquide teinté sous une bouteille fixe. La teinte n'est pas connue, seulement unique."""
+
+    POTION = "minecraft:potion"
+
+    def setUp(self):
+        self.shell, self.liquid = blank(), blank()
+        self.shell[2:14, 3] = self.shell[2:14, 12] = self.shell[13, 3:13] = (200, 210, 220, 255)
+        self.liquid[6:13, 4:12, :3] = np.arange(120, 176).reshape(7, 8, 1)
+        self.liquid[6:13, 4:12, 3] = 255
+        models = {"item/potion": {"parent": "item/generated", "textures": {"layer0": "item/overlay",
+                                                                           "layer1": "item/bottle"}},
+                  "item/glass_bottle": generated("item/bottle")}
+        files = catalog(models, {"item/overlay": rgba_png(self.liquid), "item/bottle": rgba_png(self.shell)})
+        self.reader, self.templates = reader_for(files, [self.POTION, "minecraft:glass_bottle", COAL])
+
+    def drawn(self, tint):
+        out = self.liquid.copy()
+        out[..., :3] = np.round(self.liquid[..., :3] * np.array(tint) / 255.0)
+        out[self.shell[..., 3] > 0] = self.shell[self.shell[..., 3] > 0]
+        return out
+
+    def test_any_single_tint_is_a_potion(self):
+        for tint in ((152, 218, 192), (255, 153, 0), (56, 93, 198), (255, 255, 255)):
+            with self.subTest(tint):
+                match = explain(self.reader, self.drawn(tint))
+                self.assertEqual((match.status, match.item), (MatchStatus.IDENTIFIED, self.POTION))
+
+    def test_two_tints_a_changed_bottle_or_a_stained_background_are_not(self):
+        two = self.drawn((255, 153, 0))
+        two[6:9] = self.drawn((56, 93, 198))[6:9]
+        bottle, stained = self.drawn((255, 153, 0)), self.drawn((255, 153, 0))
+        bottle[5, 3, :3] = (150, 150, 150)
+        stained[0, 0] = (120, 120, 120, 255)
+        for label, texels in (("deux teintes", two), ("bouteille", bottle), ("fond", stained)):
+            with self.subTest(label):
+                self.assertEqual(explain(self.reader, texels).status, MatchStatus.UNKNOWN)
+
+    def test_the_empty_bottle_keeps_its_own_name(self):
+        self.assertEqual(explain(self.reader, self.shell).item, "minecraft:glass_bottle")
+
+    def test_the_cache_keeps_the_two_layers(self):
+        from runtime.identity_store import from_dict, to_dict
+        kept = from_dict(json.loads(json.dumps(to_dict(self.templates, "0" * 16))), "0" * 16)
+        self.assertEqual(set(kept.tinted), {self.POTION})
+        for before, after in zip(self.templates.tinted[self.POTION], kept.tinted[self.POTION], strict=True):
+            np.testing.assert_array_equal(before, after)
+
 
 class IdentificationTests(unittest.TestCase):
     def setUp(self):
@@ -932,8 +1002,7 @@ class RealPotionReplayTests(unittest.TestCase):
     def test_the_speed_potion_is_never_the_glass_bottle_and_the_ingot_is_still_identified(self):
         _, reading = self.read("4ac0da6b", 4, 1, "return")
         potion = reading.menu.slots[29].item
-        self.assertNotEqual(potion.value, "minecraft:glass_bottle")
-        self.assertFalse(potion.ok)
+        self.assertEqual((potion.ok, potion.value), (True, "minecraft:potion"))
         self.assertNotIn("minecraft:glass_bottle", potion.candidates or ())
         ingot = reading.menu.slots[30].item
         self.assertTrue(ingot.ok)

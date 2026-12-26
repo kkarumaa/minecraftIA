@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from .block_place import is_gravity_block, item_block_refusal
 from .ice import is_ice
+from .lava import settled
 from .terrain import EMPTY, SOLID, floor_level, is_hazard, partial_height, same_floor
 from .water_map import DRY, LAVA, SIDES, WATER, is_ground
 
@@ -24,7 +25,7 @@ MAX_GAPS = 6  # blocs posés au plus par passage
 MAX_COLUMNS = 12  # colonnes au plus, sols de la marge compris
 ROW_TOLERANCE = 0.35  # blocs entre le joueur et l'axe du passage
 OVERHANG = 0.1  # blocs au-delà du bord : de là, l'œil voit la face du bloc d'appui
-WALK_SECONDS, PLACE_SECONDS, HOLD_SECONDS = 2.0, 10.0, 6.0  # par colonne accroupie, par pose, objet mis en main
+WALK_SECONDS, PLACE_SECONDS, HOLD_SECONDS = 1.5, 1.5, 0.5  # par colonne accroupie, par pose, objet en main (mesurés)
 FLAMMABLE = frozenset({"planks", "log", "wood", "wool", "leaves", "hay", "bookshelf", "bamboo", "tnt", "coal",
                        "carpet", "kelp", "target", "scaffolding", "beehive", "nest", "composter", "lectern"})
 
@@ -53,17 +54,22 @@ def _solid(terrain, cell):
     return found is not None and found.state == SOLID and not found.contradictions
 
 
+def dry(terrain, fluids, cell):
+    return fluids.state(cell) == DRY or settled(terrain, fluids, cell)
+
+
 def column_kind(terrain, fluids, column, feet):
     """``ground``, ``gap`` (lave à couvrir) ou ``None`` : colonne interdite, même à un passage."""
     x, z = column
     for y in (feet, feet + 1):
         cell = terrain.get((x, y, z))
-        if cell is None or cell.state != EMPTY or cell.contradictions or fluids.state((x, y, z)) != DRY:
+        if cell is None or cell.state != EMPTY or cell.contradictions or not dry(terrain, fluids, (x, y, z)):
             return None
         for dx in (-1, 0, 1):
             for dz in (-1, 0, 1):
                 beside = (x + dx, y, z + dz)
-                if fluids.state(beside) not in (DRY, WATER) and not _solid(terrain, beside):
+                if (fluids.state(beside) != WATER and not dry(terrain, fluids, beside)
+                        and not _solid(terrain, beside)):
                     return None  # lave, ou case qui pourrait en être, à hauteur du corps
     if any(fluids.state((x + dx, feet + 2, z + dz)) == LAVA for dx in (-1, 0, 1) for dz in (-1, 0, 1)):
         return None

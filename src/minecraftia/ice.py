@@ -15,23 +15,25 @@ from .screen_walk import swept_columns
 from .state import Uncertain
 from .swim import SwimRefused, center, column_of, flat, swimmable
 from .terrain import SOLID
-from .water_map import WATER, near_lava
+from .water_map import near_lava, water_known
 
 # Constantes supposées, toutes **à qualifier** en jeu. Glissance d'un bloc (vanilla, de mémoire) : la vitesse au sol est
 # multipliée par ``glissance * 0,91`` à chaque pas de 1/20 s.
 SLIPPERINESS = {"minecraft:ice": 0.98, "minecraft:packed_ice": 0.98, "minecraft:frosted_ice": 0.98,
                 "minecraft:blue_ice": 0.989}
 NORMAL_SLIP, AIR_DRAG, TICK = 0.6, 0.91, 0.05
-REACTION = 0.25  # s : âge admis d'une lecture avant le relâchement
+# s : âge admis d'une lecture avant le relâchement (30 lectures par seconde, un pas du jeu). Mesuré (1.20.6) : arrêt en
+# 0,55 bloc à 1,36 bloc/s sur la glace, 0,62 à 1,02 sur la bleue. À 0,25 s, le joueur s'arrêtait 0,64 bloc avant le but.
+REACTION = 0.1
 STOP_MARGIN = 0.1  # blocs
-# Cassage appris à terre, puis fait sous l'eau et sans appui au sol : cinq fois plus lent pour chacun (de mémoire). Un
-# outil enchanté pour l'eau irait plus vite : la durée est surestimée, jamais l'inverse.
-UNDERWATER_SLOWDOWN = 25.0
+# Cassage appris à terre, puis fait sous l'eau et sans appui au sol. Mesuré (1.20.6, pioche en fer) : 0,11 puis 3,4 s.
+# Un outil enchanté pour l'eau irait plus vite : la durée est surestimée, jamais l'inverse.
+UNDERWATER_SLOWDOWN = 32.0
 
 
 @dataclass(frozen=True)
 class IceLimits:
-    speed: float = 1.5  # blocs/s sous la glace, supposée plus lente que la nage de surface
+    speed: float = 1.8  # blocs/s sous la glace. Mesuré (1.20.6) : 1,95 établie, 1,8 sur 4 blocs depuis l'arrêt
     reserve: float = 2.4  # s : passage sous le bord, relâchement, remontée dans le trou et preuve de tête sortie
     entry: float = 0.35  # blocs hors du centre du trou avant de remonter sous la glace
     clearance: float = 0.3  # blocs entre la tête et la glace pour passer le bord
@@ -64,13 +66,13 @@ def stopping_distance(speed, block):
 
 
 def ceiling(terrain, fluids, position):
-    """Hauteur de la glace connue au-dessus d'un joueur dont les pieds sont dans une eau vue, l'eau étant vue jusqu'à
-    elle ; ``None`` sinon."""
+    """Hauteur de la glace connue au-dessus d'un joueur dont les pieds sont dans une eau vue ou déduite, comme toute
+    l'eau jusqu'à elle ; ``None`` sinon."""
     x, z = column_of(position)
     y = math.floor(position[1])
-    if fluids.state((x, y, z)) != WATER:
+    if not water_known(fluids, (x, y, z), True):
         return None
-    while fluids.state((x, y, z)) == WATER:
+    while water_known(fluids, (x, y, z), True):
         y += 1
     cell = terrain.get((x, y, z))
     return y if cell is not None and cell.state == SOLID and not cell.contradictions and is_ice(cell.block) else None
@@ -78,7 +80,8 @@ def ceiling(terrain, fluids, position):
 
 def under_refusal(terrain, fluids, position, column, level):
     """Motif qui interdit de glisser droit sous la glace de ``level`` jusqu'à ``column``, ou ``None`` : les deux cases
-    que le corps occupe sous la glace doivent être de l'eau vue, sans lave ni fond qui aspire."""
+    que le corps occupe sous la glace doivent être de l'eau vue ou déduite par un regard passé dans un trou (sous la
+    glace, F3 n'en nomme jamais d'autre), sans lave ni fond qui aspire."""
     start, end = flat(position), center(column)
     if math.dist(start, end) < 1e-6:
         return None
@@ -89,9 +92,9 @@ def under_refusal(terrain, fluids, position, column, level):
         known = [terrain.get(cell) for cell in cells]
         if any(cell is not None and cell.state == SOLID for cell in known):
             return "path_blocked"
-        if any(fluids.state(cell) != WATER for cell in cells):
+        if not all(water_known(fluids, cell, True) for cell in cells):
             return "unseen_on_path"
-        if column_kind(terrain, fluids, (x, z), level - 1) == PULLS:
+        if column_kind(terrain, fluids, (x, z), level - 1, True) == PULLS:
             return "pull_on_path"
     return None
 

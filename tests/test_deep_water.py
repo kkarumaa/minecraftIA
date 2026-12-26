@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from runtime.screen_control import InputAborted
 from runtime.screen_goals import ScreenGoalEnv
 from runtime.screen_monument import KnownReturn
-from runtime.screen_swim import feed_fluids
+from runtime.screen_swim import feed_fluids, note_eye_fluid
 
 import monument_sim
 import test_screen_monument
@@ -460,6 +460,24 @@ class DeepWreckTests(ChestCase):
         found = self.goal(block_read=False)
         self.assertEqual((found.status, found.reason), ("blocked", "chest_unreachable"), found.evidence)
         self.assertEqual((self.keys, self.world.done, self.fluids.deduced), ([], [], {}))
+
+
+class EyeFluidTests(unittest.TestCase):
+    def test_each_reading_keeps_the_water_where_the_eye_is(self):
+        """Vu en jeu : au fond d'une eau seulement déduite, le combat immergé se disait hors de l'eau et le cassage,
+        cinq fois plus lent, recevait la borne apprise à terre."""
+        def ok(value):
+            return SimpleNamespace(ok=True, value=value)
+        for cell, state in (((0, 65, 0), WATER), ((0, 65, 1), UNKNOWN)):  # case de l'œil, puis un autre fluide visé
+            with self.subTest(cell=cell):
+                f3 = SimpleNamespace(position=ok((0.5, 64.0, 0.5)), yaw=ok(0.0), pitch=ok(0.0),
+                                     target_fluid=ok((cell, "minecraft:water")), target_block=ok(None),
+                                     dimension=ok("minecraft:overworld"))
+                control = SimpleNamespace(observer=SimpleNamespace(last_read=SimpleNamespace(f3=f3)),
+                                          fluids=FluidMap(), terrain=TerrainMap(), entry_banks=())
+                note_eye_fluid(control)
+                self.assertEqual(control.fluids.state(cell), state)
+        note_eye_fluid(SimpleNamespace(observer=SimpleNamespace(last_read=None)))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ SEARCH_SCAN = {"band": "ground"}  # un seul balayage par but quand aucune eau à
 FISHES = frozenset({"minecraft:cod", "minecraft:salmon", "minecraft:tropical_fish", "minecraft:pufferfish"})
 REASONS = ("fishing_unavailable", "inventory_full", "rod_not_held", "rod_worn", "rod_wear_unreadable", "low_health",
            "health_unknown", "damage_taken", "water_not_targeted", "water_lost", "aim_unreadable",
-           "line_already_out", "line_not_reeled", "bobber_unreadable", "bobber_ambiguous", "bobber_lost", "too_dark",
+           "line_already_out", "line_not_reeled", "bobber_unreadable", "bobber_ambiguous", "too_dark",
            "frames_too_sparse", "view_moved", "not_game_view", "observation_unavailable", "no_bite", "no_gain",
            "budget_exhausted", "stopped", "focus_lost", "look_failed", "no_water_in_range")
 

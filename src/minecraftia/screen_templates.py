@@ -14,7 +14,8 @@ sont **injectés** par l'appelant.
 1. ``resolve_item_model`` suit la chaîne ``parent`` d'un modèle ``models/item/<objet>.json`` jusqu'à
    ``builtin/generated`` et en tire l'unique couche de texture. Tout ce qui n'est pas un objet plat à une couche est
    **non couvert**, avec un motif (``ModelStatus``) : bloc 3D (éléments), rendu spécial (``builtin/entity``),
-   multicouche, objet dynamique (``overrides``), texture animée ou non 16 x 16, teinte fixée dans le code.
+   multicouche, objet dynamique (``overrides``, sauf les gestes de ``USE_STATES``),
+   texture animée ou non 16 x 16, teinte fixée dans le code.
 2. ``build_templates`` décode les textures et construit un ``TemplateSet`` : un gabarit 16 x 16 RVBA par objet.
 3. ``TemplateIconReader`` (``IconReader``) compare une case capturée aux gabarits : chaque texel est un bloc
    ``s x s`` **uniforme** (``s`` entier), écart par canal <= ``tolerance`` sur les texels opaques, silhouette
@@ -74,10 +75,15 @@ MAX_TEXTURE_BYTES = 1 << 20
 MAX_CANDIDATES_LISTED = 6
 # Teinte fixée dans le code du client, pas dans les fichiers : jamais prédite par les gabarits.
 CODE_TINTED_ITEMS = frozenset({"minecraft:leather_horse_armor"})
+# Objets à deux couches, liquide teinté par le client (``layer0``) sous une bouteille fixe (``layer1``). La teinte
+# dépend de l'effet et de la version : elle n'est pas supposée, seulement exigée **unique** sur tout le liquide.
+TINTED_ITEMS = ("minecraft:potion",)
+MIN_LIQUID = 16  # texels de liquide visibles au moins
 LOCATION = re.compile(r"(?:([a-z0-9_.-]+):)?([a-z0-9_./-]+)")
 ITEM_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 LAYER_KEY = re.compile(r"layer(\d+)")
 GENERATED = "builtin/generated"
+USE_STATES = frozenset({"cast", "pull", "pulling", "charged", "firework", "tooting", "brushing"})  # variantes en main
 _UNSET = object()
 
 ResourceReader = Callable[[str], bytes | None]
@@ -150,6 +156,16 @@ class ItemModel:
         return self.status is ModelStatus.FLAT
 
 
+def _dynamic(overrides):
+    """Le dessin au repos peut-il être autre que celui du modèle ? Non si chaque variante ne dépend que d'un geste en
+    cours (``USE_STATES``) : l'objet rangé garde son dessin, et une variante affichée ne correspond à aucun gabarit."""
+    if not overrides:
+        return False
+    return not (isinstance(overrides, list) and all(
+        isinstance(entry, dict) and isinstance(entry.get("predicate"), dict) and entry["predicate"]
+        and {str(name).removeprefix("minecraft:") for name in entry["predicate"]} <= USE_STATES for entry in overrides))
+
+
 def resolve_item_model(read, item, *, excluded=CODE_TINTED_ITEMS) -> ItemModel:
     """Résout le modèle de ``item`` (``espace:nom``) par la chaîne ``parent`` ; jamais d'exception pour un fichier
     absent ou illisible (motif dans ``status``). ``Uncertain`` seulement si ``item`` ou ``read`` est invalide."""
@@ -199,7 +215,8 @@ def resolve_item_model(read, item, *, excluded=CODE_TINTED_ITEMS) -> ItemModel:
         location = parts
     if any("elements" in model for model in chain):
         return result(ModelStatus.THREE_D, detail="modèle à éléments")
-    if any(model.get("overrides") for model in chain):
+    # Un modèle qui hérite de surcharges est une variante (``fishing_rod_cast``), jamais un objet : non couvert.
+    if _dynamic(chain[0].get("overrides")) or any(model.get("overrides") for model in chain[1:]):
         return result(ModelStatus.DYNAMIC, detail="modèle à surcharges")
     textures = {}
     for model in reversed(chain):  # de la racine à l'objet : l'enfant l'emporte
@@ -246,9 +263,11 @@ def _texels_from_sheet(sheet):
 
 
 class TemplateSet:
-    """Gabarits 16 x 16 RVBA d'objets plats (ordre = ``items``) et motif de non-couverture des autres objets."""
+    """Gabarits 16 x 16 RVBA d'objets plats (ordre = ``items``) et motif de non-couverture des autres objets.
+    ``tinted`` : ``{objet: (liquide, bouteille)}``, deux gabarits 16 x 16 RVBA (``TINTED_ITEMS``) ; ces objets restent
+    aussi dans ``skipped``, car aucun gabarit entier ne les décrit."""
 
-    def __init__(self, items, texels, skipped):
+    def __init__(self, items, texels, skipped, tinted=None):
         items = tuple(items)
         texels = np.array(texels, dtype=np.uint8).reshape(len(items), TEXELS, TEXELS, 4)
         if len(set(items)) != len(items):
@@ -257,6 +276,8 @@ class TemplateSet:
         self.items, self.texels = items, texels
         self._hollow = None
         self.skipped: Mapping[str, ItemModel] = MappingProxyType(dict(skipped))
+        self.tinted = MappingProxyType({item: tuple(np.array(layer, dtype=np.uint8).reshape(TEXELS, TEXELS, 4)
+                                                    for layer in layers) for item, layers in (tinted or {}).items()})
 
     def __len__(self):
         return len(self.items)
@@ -344,7 +365,47 @@ def build_templates(read, items: Iterable[str], decode, *, excluded=CODE_TINTED_
         kept.append(item)
         arrays.append(payload)
     texels = np.stack(arrays) if arrays else np.zeros((0, TEXELS, TEXELS, 4), dtype=np.uint8)
-    return TemplateSet(kept, texels, skipped)
+    tinted = {}
+    for item in TINTED_ITEMS:
+        if item in skipped and skipped[item].status is ModelStatus.MULTILAYER:
+            layers = [load(path) if path else (ModelStatus.NO_TEXTURE, "") for path in _two_layers(read, item)]
+            if len(layers) == 2 and all(status is None and np.isin(found[..., 3], (0, 255)).all()
+                                        for status, found in layers):
+                tinted[item] = tuple(found for _, found in layers)
+    return TemplateSet(kept, texels, skipped, tinted)
+
+
+def _two_layers(read, item):
+    """Chemins des textures ``layer0`` et ``layer1`` que le modèle de ``item`` déclare lui-même ; ``()`` sinon."""
+    namespace, name = _split_location(item)
+    try:
+        textures = json.loads(bytes(read(f"assets/{namespace}/models/item/{name}.json") or b"")).get("textures")
+    except (ValueError, TypeError, RecursionError, AttributeError):
+        return ()
+    if not isinstance(textures, dict) or {key for key in textures if LAYER_KEY.fullmatch(key)} != {"layer0", "layer1"}:
+        return ()
+    parts = [_split_location(textures[key]) if isinstance(textures[key], str) else None for key in ("layer0", "layer1")]
+    return () if None in parts else tuple(f"assets/{space}/textures/{path}.png" for space, path in parts)
+
+
+def one_tint(liquid, shell, observed, background, tolerance):
+    """Vrai si ``observed`` (16, 16, 3) est la bouteille ``shell`` sur le fond exact, et tout son liquide visible la
+    texture ``liquid`` multipliée par **une même** teinte : par canal, un seul facteur convient à tous les texels."""
+    seen = observed.astype(np.float64)
+    solid = shell[..., 3] == 255
+    wet = (liquid[..., 3] == 255) & ~solid
+    bare = ~solid & ~wet
+    if (int(wet.sum()) < MIN_LIQUID or (np.abs(seen - shell[..., :3])[solid] > tolerance).any()
+            or (seen[bare] != np.array(background)).any()):
+        return False
+    grey, colour = liquid[..., :3][wet].astype(np.float64), seen[wet]
+    lit = grey > 0
+    if (colour[~lit] > tolerance).any():
+        return False
+    grey = np.where(lit, grey, 1.0)
+    low = np.where(lit, (colour - tolerance) / grey, 0.0).max(axis=0)
+    high = np.where(lit, (colour + tolerance) / grey, np.inf).min(axis=0)
+    return bool((low <= np.minimum(high, 1.0)).all())
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -646,7 +707,16 @@ class TemplateIconReader:
             return TemplateMatch(MatchStatus.UNREADABLE, detail="texel non uniforme hors zones neutralisées")
         found = self._candidates(observed, uniform, blocks)
         if found.size == 0:
+            if self.background is not None and uniform.all():  # empilable par un : aucun chiffre à admettre
+                for item, (liquid, shell) in self.templates.tinted.items():
+                    if one_tint(liquid, shell, observed, self.background, self.tolerance):
+                        return TemplateMatch(MatchStatus.IDENTIFIED, item, (item,), "bouteille et liquide d'une teinte")
             return TemplateMatch(MatchStatus.UNKNOWN, detail="aucun gabarit ne correspond")
+        if self.background is None and found.size > 1:
+            # Fond inconnu : un gabarit sans aucun texel opaque (vitre teintée) n'est comparé à rien et « correspond »
+            # à tout ; il ne rend pas ambigu un objet dont les texels opaques, eux, sont tous retrouvés.
+            compared = found[self._opaque[found].any(axis=(1, 2))]
+            found = compared if compared.size else found
         names = tuple(self.templates.items[i] for i in found)
         if len(names) > 1:
             return TemplateMatch(MatchStatus.AMBIGUOUS, candidates=names, detail=_listing(names))

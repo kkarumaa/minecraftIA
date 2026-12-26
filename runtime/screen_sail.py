@@ -41,17 +41,20 @@ from minecraftia.boat_rider import (
     hull_before,
     hull_top,
     rider_refusal,
+    surveyable,
 )
-from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, dock_point, dock_shore, gained, lane_refusal, worn
+from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, beside, dock_point, dock_shore, gained, lane_refusal, worn
 from minecraftia.screen_input import plan_smooth_look, resolve_binding
 from minecraftia.state import Uncertain
 from minecraftia.swim import (
     ARRIVED,
     HEAD_OUT,
+    SURFACE,
     SwimRefused,
     center,
     column_of,
     flat,
+    head_out,
     known_banks,
     locate,
     surface_level,
@@ -98,7 +101,8 @@ class ScreenSailer(ScreenBoater):
         keys = {name: resolve_binding(self.profile, f"key.{name}") for name in ("forward", "left", "right")}
         seat = self._seated(boat)
         level = self.level = surface_level(self.terrain, self.fluids, seat)
-        shore = dock_shore(known_banks(self.terrain, self.fluids, seat, level, self.entries), column, level, seat)
+        shores = known_banks(self.terrain, self.fluids, seat, level, self.entries)
+        shore = dock_shore(shores, column, level, seat)
         limits = docking(boat, limits)
         end = center(column) if shore is None else dock_point(shore, limits)
         if not self.zone_ok((end[0], seat[1], end[1])):
@@ -108,8 +112,8 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused(code, "le trajet n'est pas de l'eau vue avec sa marge de chaque côté.")
         self.last, self.seen_at = seat, self.clock()
         self.proof = lambda: self._reread(self.boat, level)
-        helm = self.helm = Helm(end, level, shore=shore, bow=boat.bow, limits=limits,
-                                boat_limits=dock_limits(boat, self.limits))
+        helm = self.helm = Helm(end, level, shore=shore, banks=() if shore is None else beside(shores, shore),
+                                bow=boat.bow, limits=limits, boat_limits=dock_limits(boat, self.limits))
         self._see(helm)
         reason = self._steer(helm, keys)
         self._settle_seat(boat, level, "arrived" if reason == ARRIVED else "stopped", reason)
@@ -143,7 +147,8 @@ class ScreenSailer(ScreenBoater):
                     return "heading_lost"
             elif helm.heading is not None:
                 turns = 0
-            if order.wide and helm.speed > limits.slow:
+            # Cap inconnu : partir de l'arrêt aussi, sinon l'impulsion montre l'ancien élan et non le cap.
+            if (order.wide or helm.heading is None) and helm.speed > limits.slow:
                 self._coast(helm, limits.glide_seconds, slow=True)
                 if self.why is not None:
                     break
@@ -278,12 +283,18 @@ class ScreenSailer(ScreenBoater):
         if not boat.broken:  # avant le regard, et de nouveau avant chaque coup (``_break``)
             self._rider_guard(rider_refusal(boat))
             self._chest_guard(boat)
-        self.in_water = locate(self.terrain, self.fluids, reading.position, None, self.entries)[0]
+        # Debout sur la coque (reprise après une coupure) : l'eau est dessous. Pris pour un nageur, le joueur sautait
+        # entre deux coups et le bateau se réparait (vu en jeu).
+        perched = self._perched(reading.position)
+        self.in_water = (False if perched
+                         else locate(self.terrain, self.fluids, reading.position, None, self.entries)[0])
         try:
             if self.in_water is True:
                 self._start_afloat(reading.position)
             if not boat.broken and not self._break(boat, code):
                 return self
+            if perched:
+                self._fallen()
             self._collected()
         except BoatRefused as refusal:
             if not self.pressed:
@@ -295,6 +306,29 @@ class ScreenSailer(ScreenBoater):
                 self.cut, self.head_out = self.cut or self.swimmer.cut, self.swimmer.head_out
         return self
 
+    def _perched(self, position):
+        """Joueur debout sur la coque du bateau de la session, au-dessus de l'eau."""
+        boat, limits = self.boat, self.limits
+        top = boat.at[1] + limits.float_height + limits.height
+        if boat.broken or abs(position[1] - top) > limits.top_tolerance or math.dist(flat(position), boat.near) > 1.2:
+            return False
+        shores = known_banks(self.terrain, self.fluids, position, boat.at[1], self.entries)
+        return column_of(position) not in {shore.column for shore in shores}
+
+    def _fallen(self):
+        """Le bateau cassé ne porte plus le joueur : resté au bord de la berge, ou tombé à l'eau et maintenu à flot."""
+        until, last = self.clock() + self.sail_limits.settle, None
+        while self.clock() < until:
+            reading = self._read()
+            if reading.usable:
+                last = reading.position
+                if last[1] < self.boat.at[1] + SURFACE:
+                    self.in_water = True
+                    return self._start_afloat(last)
+            self._wait(self.sail_limits.poll)
+        if last is None:
+            self.in_water = None
+
     def _start_afloat(self, position):
         self.swimmer = self._swimmer(ScreenSwimmer)
         try:
@@ -303,11 +337,18 @@ class ScreenSailer(ScreenBoater):
             raise BoatRefused(error.code, str(error)) from error
 
     def _float(self):
-        """Tête hors de l'eau avant chaque visée d'un nageur (EAU-07)."""
+        """Tête hors de l'eau avant chaque visée d'un nageur (EAU-07). Déjà lue nettement hors de l'eau : aucun appui.
+        Le saut systématique prenait 0,14 s, pendant lesquelles le bateau se réparait autant que le coup l'usait (vu en
+        jeu : 20 coups sans le casser)."""
         if self.swimmer is None or self.passive:
             return
-        self.pressed = True
-        surfaced = self.swimmer.float_up()
+        reading = self.swimmer._read()
+        if (reading.usable and self.swimmer.level is not None
+                and head_out(reading.position, self.swimmer.level, self.sail_limits.float_margin)):
+            self.swimmer.last, surfaced = reading, HEAD_OUT
+        else:
+            self.pressed = True
+            surfaced = self.swimmer.float_up()
         why = self.swimmer.safety.step(self.swimmer.last, self.clock())
         if surfaced != HEAD_OUT or why is not None:
             raise BoatRefused(why or surfaced, "nage arrêtée pendant la reprise du bateau.")
@@ -418,8 +459,14 @@ class ScreenSailer(ScreenBoater):
         def show(aim):
             self._float()
             return self._aimed(aim, SURVEY_TOLERANCE)
+        place, reading = (point[0], point[2]), self._read()
+        if boat.rider is None and reading.usable and not surveyable(eye_of(reading.position), boat, place, self.limits):
+            # Dessus de la coque hors de portée (vu en jeu) : l'examen n'y verrait rien. La coque vient d'être lue,
+            # première entité sur ce regard : seule elle recevra le coup.
+            self.clear = self.clock(), place
+            return boat, point
         try:
-            found = find_place(show, boat, (point[0], point[2]), self.limits)
+            found = find_place(show, boat, place, self.limits)
         except BoatRefused:
             self.left = left_behind(boat)
             raise
@@ -444,16 +491,18 @@ class ScreenSailer(ScreenBoater):
 
     def _hit(self, code):
         """Un seul clic court, juste après la lecture qui montre le bateau."""
-        until = self.clock() + self.sail_limits.min_tap
+        until, keys = self.clock() + self.sail_limits.min_tap, {code}
+        if self.swimmer is not None:  # saut tenu pendant le coup : la tête reste sortie sans temps de plus
+            keys.add(resolve_binding(self.profile, "key.jump"))
 
         def step():
             left = until - self.clock()
             if left <= 0:
                 return None
             self.inputs.sleep(min(0.01, left))
-            return {code}
+            return keys
         self.hits += 1
-        self._press((code,), step, 1.0, "recover_boat")
+        self._press(tuple(keys), step, 1.0, "recover_boat")
         self._wait(self.sail_limits.hit_wait)
 
     def _spot(self, boat):
@@ -508,11 +557,17 @@ class ScreenSailer(ScreenBoater):
 
     def _aimed(self, point, tolerance=None, *, masked=False):
         """Regard prouvé vers ``point`` (un nageur ne s'immobilise pas), puis lecture complète neuve."""
-        tolerance = tolerance or self.sail_limits.aim_tolerance
+        limits = self.sail_limits
+        floor, slack = tolerance, limits.survey_slack
+        if tolerance is None:
+            floor, slack = limits.aim_tolerance, limits.aim_slack
         for _ in range(self.limits.max_turns + 1):
             reading = self._read()
             if not reading.usable or reading.pitch is None:
                 raise BoatRefused("unreadable", "regard illisible.")
+            # Nageur contre la coque : il oscille, mais elle remplit la vue (vu en jeu) ; la lecture la nomme.
+            gap = max(0.5, math.dist(eye_of(reading.position), point))
+            tolerance = max(floor, math.degrees(math.atan2(slack, gap)))
             yaw, pitch = angles_to(eye_of(reading.position), point)[:2]
             gaps = (yaw - reading.yaw + 180.0) % 360.0 - 180.0, pitch - reading.pitch
             if max(map(abs, gaps)) <= tolerance:
@@ -538,7 +593,7 @@ class ScreenSailer(ScreenBoater):
         (vu en jeu). Les pieds dépassent d'``overhang`` au plus : la berge porte encore le joueur une fois le bateau
         disparu. Sans effet ailleurs que debout sur un sol, ou si « s'accroupir » bascule."""
         mode, limits, start = self.profile.sneak_toggle, self.sail_limits, self._read()
-        if not mode.ok or mode.value or not start.usable or start.yaw is None \
+        if not mode.ok or mode.value or not start.usable or start.yaw is None or self._perched(start.position) \
                 or start.position[1] < self.boat.at[1] + 0.99:
             return
         yaw = angles_to(eye_of(start.position), (spot[0], start.position[1], spot[1]))[0]

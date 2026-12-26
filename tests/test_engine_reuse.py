@@ -41,6 +41,20 @@ class ReuseTests(unittest.TestCase):
         with patch.object(engine_module.time, "monotonic", return_value=later):
             self.assertIsNone(self.engine.recent())
 
+    def test_the_reading_before_a_step_keeps_a_margin(self):
+        """Vu en jeu : une lecture encore récente au choix du pas expirait avant l'envoi ; le moteur relisait un nageur
+        qui glisse et refusait trois pas de suite."""
+        from runtime.screen_goals import ScreenGoalEnv
+        half = engine_module.REUSE_AGE / 2
+        state = self.engine.observe()
+        for age, reads in ((half - 0.02, 0), (half + 0.02, 1)):
+            env = ScreenGoalEnv(self.engine, self.backend, performer=lambda *_: {"status": "refused"})
+            with self.count_reads() as found, \
+                    patch.object(engine_module.time, "monotonic", return_value=state.captured_at + age):
+                self.assertIs(self.engine.recent(), state)
+                env.propose("wait", {})
+            self.assertEqual(found.call_count, reads)
+
     def test_an_internal_step_reuses_the_fresh_reading_and_reads_once_after(self):
         before = self.engine.observe()
         with self.count_reads() as reads:

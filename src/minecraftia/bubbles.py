@@ -11,7 +11,7 @@ from .dive import body_columns
 from .screen_walk import swept_columns
 from .swim import center, flat, swimmable
 from .terrain import SOLID, STANDING_EYE
-from .water_map import WATER, in_lava_margin, water_known
+from .water_map import in_lava_margin, water_known
 
 PULLS, LIFTS, CALM, UNKNOWN = "pulls", "lifts", "calm", "unknown"
 PULL, LIFT = "pulled_down", "lifted_up"
@@ -28,16 +28,22 @@ EXPECTED = {"jump": (0.7, 5.0), "rest": (-1.5, 1.0), "sneak": (-6.0, 0.3)}
 
 def column_kind(terrain, fluids, column, level, deduced=()):
     """Nature de la colonne d'eau sous la surface ``level``, d'après le bloc du fond : ``pulls``, ``lifts``, ``calm``
-    (autre bloc identifié) ou ``unknown`` (eau ou fond non vus). ``deduced`` : comme ``water_map.water_known``."""
-    x, z = column
+    (autre bloc identifié) ou ``unknown`` (eau ou fond non vus). ``deduced`` : comme ``water_map.water_known``.
+
+    F3 ne nomme que la première case d'eau du regard : au-delà d'un bloc de fond, le reste n'est jamais que déduit.
+    Une aspiration est donc annoncée sous une eau déduite même sans ``deduced`` : l'éviter ne demande pas de preuve."""
+    (x, z), guessed = column, False
     for y in range(level, level - MAX_DEPTH, -1):
         cell = terrain.get((x, y, z))
         if cell is not None and cell.state == SOLID:
             if cell.contradictions or not cell.block:
                 return UNKNOWN
-            return FLOORS.get(cell.block, CALM)
+            kind = FLOORS.get(cell.block, CALM)
+            return UNKNOWN if guessed and kind != PULLS else kind
         if not water_known(fluids, (x, y, z), deduced):
-            return UNKNOWN
+            if not water_known(fluids, (x, y, z), True):
+                return UNKNOWN
+            guessed = True
     return UNKNOWN
 
 
@@ -47,15 +53,15 @@ def pulling_columns(terrain, fluids, columns, level):
 
 
 def known_pulls(terrain, fluids):
-    """Colonnes de toute la carte dont le fond connu aspire, sous une eau vue : un trajet les évite."""
+    """Colonnes de toute la carte dont le fond connu aspire, sous une eau vue ou déduite : un trajet les évite."""
     return frozenset((x, z) for (x, y, z), cell in terrain.cells.items()
                      if cell.state == SOLID and FLOORS.get(cell.block) == PULLS
-                     and fluids.state((x, y + 1, z)) == WATER)
+                     and water_known(fluids, (x, y + 1, z), True))
 
 
 def calm_column(terrain, fluids, position, level, zone_ok, reach=2):
     """Colonne nageable la plus proche où fuir une aspiration : hors des colonnes que le corps touche si elles
-    aspirent, eau vue de la surface à la hauteur des pieds, aucun fond connu qui aspire. ``None`` sans elle."""
+    aspirent, eau vue ou déduite de la surface à la hauteur des pieds, aucun fond connu qui aspire. ``None`` sinon."""
     here = body_columns(position)
     bad = pulling_columns(terrain, fluids, here, level)
     if not bad:  # aspiration mesurée mais fond non vu : toute la place actuelle est suspecte
@@ -69,7 +75,7 @@ def calm_column(terrain, fluids, position, level, zone_ok, reach=2):
             end = center(column)
             if (column in bad or not swimmable(terrain, fluids, column, level)
                     or column_kind(terrain, fluids, column, level) == PULLS
-                    or any(fluids.state((column[0], y, column[1])) != WATER for y in range(low, level + 1))
+                    or not all(water_known(fluids, (column[0], y, column[1]), True) for y in range(low, level + 1))
                     or not zone_ok((end[0], position[1], end[1]))
                     or _lava_on_way(terrain, fluids, position, end, here, low, level)):
                 continue
@@ -112,7 +118,7 @@ class PushMeter:
 
 def eyes_under(fluids, position):
     x, y, z = position
-    return fluids.state((math.floor(x), math.floor(y + STANDING_EYE), math.floor(z))) == WATER
+    return water_known(fluids, (math.floor(x), math.floor(y + STANDING_EYE), math.floor(z)), True)
 
 
 __all__ = ["CALM", "LIFT", "LIFTS", "PULL", "PULLS", "UNKNOWN", "PushMeter", "calm_column", "column_kind",

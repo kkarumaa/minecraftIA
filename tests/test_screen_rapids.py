@@ -274,6 +274,15 @@ class FallTests(RapidsCase):
         self.assertLess(self.world.position[1], 65)
         self.assertLess(self.world.position[0], 106)
 
+    def test_the_foot_no_look_can_name_and_the_air_only_read_empty_do_not_forbid_the_fall(self):
+        """Vu en jeu : cerné d'eau, le pied de la chute n'est jamais nommé ; l'air du côté n'est que lu vide."""
+        self.start()
+        self.fluids.cells.pop((106, 64, 100))
+        for y in (67, 68, 69):
+            self.fluids.cells.pop((105, y, 100), None)
+        self.current.fall(self.UP)
+        self.surfaced("climbed", "reached")
+
     def test_refusals_press_nothing(self):
         cases = (("fall_too_high", (106, 69, 100), lambda: None),
                  ("not_a_fall", self.DOWN, lambda: None),
@@ -479,6 +488,26 @@ class IceTests(RapidsCase):
         self.surfaced("emerged", "emerged")
         self.assertEqual((self.pressed("attack"), self.world.column()), ([], (105, 100)))
 
+    def test_a_known_hole_that_froze_again_gives_way_to_breaking_the_known_ice(self):
+        """Vu en jeu : poussé contre un trou refermé, le joueur y restait jusqu'au bout de son air."""
+        for may, status, column in ((lambda *found: None, "emerged", (107, 100)),
+                                    (lambda *found: "breaking_not_permitted", "uncertain", (105, 100))):
+            with self.subTest(status):
+                self.start(self.UNDER, may_break=may)
+                self.world.ice.add((105, 100))
+                self.current.leave_ice()
+                self.assertEqual((self.current.status, self.world.column()), (status, column), self.current.reason)
+                self.assertEqual(len(self.pressed("attack")), int(status == "emerged"))
+                self.released()
+
+    def test_the_water_under_the_ice_may_be_only_deduced(self):
+        """F3 ne nomme jamais l'eau sous la glace : seul un regard passé par un trou la fait déduire."""
+        self.start()
+        for cell in [cell for cell in self.fluids.cells if cell[1] < LEVEL and self.fluids.state(cell) == "water"]:
+            self.fluids.deduced[cell] = self.fluids.cells.pop(cell)
+        self.current.under((105, 100))
+        self.surfaced("emerged", "emerged")
+
     def test_the_ice_is_broken_only_with_the_permission(self):
         self.start(self.UNDER, holes=())
         self.refused("breaking_not_permitted", lambda swimmer: swimmer.leave_ice())
@@ -560,7 +589,7 @@ class IceTests(RapidsCase):
     def test_the_breaking_time_comes_from_the_tool_in_hand(self):
         times = BreakTimes()
         times.record(("1.20.6", ICE, "minecraft:iron_pickaxe"), 0.04)
-        for held, expected in ((Held("minecraft:iron_pickaxe", 1), 1.0), (Held(None, 0), None), (None, None)):
+        for held, expected in ((Held("minecraft:iron_pickaxe", 1), 1.28), (Held(None, 0), None), (None, None)):
             with self.subTest(held=held):
                 control = SimpleNamespace(held_item=lambda before, held=held: held, break_times=times,
                                           _client_version=lambda: "1.20.6")

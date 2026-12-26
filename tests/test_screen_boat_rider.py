@@ -21,7 +21,7 @@ import test_screen_boat as boats
 import test_screen_sail as sails
 import test_travel_boat as ferries
 from boat_sim import FLOAT, HEIGHT, SimCreature
-from minecraftia.boat import BoatRefused, SessionBoat
+from minecraftia.boat import BoatRefused, BoatSight, SessionBoat
 from minecraftia.boat_rider import (
     ABOARD,
     CLEAR_SECONDS,
@@ -30,6 +30,7 @@ from minecraftia.boat_rider import (
     RiderSeen,
     clear_refusal,
     find_place,
+    hull_before,
     rider_refusal,
 )
 from minecraftia.engine import RULES
@@ -51,6 +52,21 @@ def seen(state=ABOARD, entity=PIG):
 
 
 class RuleTests(unittest.TestCase):
+    def test_an_unread_point_of_the_rim_does_not_end_the_search(self):
+        boat, looks = SessionBoat(OAK, ENTITY, AT, PLACE, DIMENSION), []
+
+        def show(point, code="entity_unreadable"):
+            looks.append(point)
+            if len(looks) == 1:
+                raise BoatRefused(code, "")
+            return BoatSight(0.0, entity=ENTITY)
+        eye = PLACE[0] - 1.5, 66.6, PLACE[1]
+        top = PLACE[0], 65.0, PLACE[1]
+        self.assertEqual((hull_before(show, eye, boat, top), len(looks)), (looks[1], 2))
+        looks.clear()
+        with self.assertRaises(BoatRefused):
+            hull_before(lambda point: show(point, "moved"), eye, boat, top)
+
     BOAT = SessionBoat(OAK, ENTITY, AT, (102.5, 100.5))
 
     def place(self, hull):
@@ -280,10 +296,24 @@ class LoadTests(RiderCase):
         self.ended("stopped", "not_loaded", in_boat=False)
         self.assertIsNone(self.state())
 
+    def test_an_animal_standing_on_the_hull_is_not_aboard(self):
+        for entity, size in ((PIG, {}), (CHICKEN, SMALL), (COW, {"height": 1.4})):
+            with self.subTest(entity):
+                self.ready()
+                creature = self.animal(entity, y=AT[1] + 1.086, **size)  # dessus de la coque, mesuré en jeu
+                creature.cooldown = NEVER
+                began = self.clock()
+                self.when(lambda world, began=began: self.clock() > began + 3.0,
+                          lambda world, creature=creature: world.creatures.append(creature))
+                self.load(entity, seconds=10)
+                self.ended("stopped", "not_loaded", in_boat=False)
+                self.assertIsNone(self.state())
+
     def test_refusals_press_nothing(self):
         record = SessionBoat(OAK, ENTITY, AT, PLACE, DIMENSION)
         cases = (("no_session_boat", {"session": None}, PIG), ("animal_not_supported", {}, "minecraft:horse"),
                  ("one_seat", {"session": replace(record, item="minecraft:oak_chest_boat")}, PIG),
+                 ("raft_unproven", {"session": replace(record, item="minecraft:bamboo_raft")}, PIG),
                  ("still_aboard", {"session": replace(record, aboard=True)}, PIG),
                  ("boat_broken", {"session": replace(record, broken=True)}, PIG),
                  ("other_dimension", {"session": replace(record, dimension="minecraft:the_nether")}, PIG),
@@ -396,7 +426,7 @@ class UnloadTests(RiderCase):
 
         def watched(yaw, pitch):
             looks.append(1)
-            if len(looks) == 12:  # neuf visées de la place, la coque, l'animal relu, puis celle de l'appui
+            if len(looks) == 13:  # place (neuf), coque, au-dessus du dos, animal relu, puis appui
                 self.gone(creature)
             turn(yaw, pitch)
         self.turn = watched

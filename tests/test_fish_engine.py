@@ -22,6 +22,7 @@ import screen_fixtures as fx
 import vitals_fixtures as vf
 from minecraftia.collect_drops import PlayerReading
 from minecraftia.engine import Engine, Observation
+from minecraftia.fishing import look_up
 from minecraftia.goals import Outcome, run_goal
 from minecraftia.screen_input import resolve_binding
 from minecraftia.screen_observation import Interface
@@ -130,7 +131,7 @@ class Scene:
         return abs(self.yaw - self.water_yaw) < 1 and abs(self.pitch - self.water_pitch) < 1
 
     def dipping(self):
-        return self.line_out and self.clock() - self.cast_at >= 5.0
+        return self.line_out and 5.0 <= self.clock() - self.cast_at < 5.8  # durée d'une touche mesurée en jeu
 
     def on_input(self, event):
         if event[0] in ("button", "key") and event[1] == self.use and event[2] is True:
@@ -148,14 +149,15 @@ class Scene:
         band = np.zeros((height, 1280, 3), dtype=np.uint8)
         band[:] = WATER_RGB
         if self.line_out and not self.bobber_hidden:
-            y = 370 + round((self.water_pitch - self.pitch) * 14) + (10 if self.dipping() else 0) - top
-            if 0 <= y <= height - 8:
+            y = 440 - round((look_up(self.water_pitch) - (self.water_pitch - self.pitch)) * 14) - top
+            if self.dipping():
+                self.dipped_views += 1  # tiré sous l'eau : plus aucun texel rouge
+            elif 0 <= y <= height - 8:
                 band[y:y + 8, 636:644] = RED
-                self.dipped_views += int(self.dipping())
         return SimpleNamespace(frame=fx.FakeFrame(1280, height, band.tobytes()), captured_at=self.clock())
 
     def grab(self):
-        if self.before_strike and self.line_out and self.dipped_views >= 2:
+        if self.before_strike and self.line_out and self.dipped_views >= 3:
             effect, self.before_strike = self.before_strike, None
             effect()
         return SimpleNamespace(frame=self.health_frame, captured_at=self.clock())
@@ -266,6 +268,7 @@ class JourneyTests(unittest.TestCase):
         self.assertIsNotNone(self.engine.pending)
         self.scene.unfocused = False
         self.desktop.stop_at, self.desktop.stop_file, self.desktop.lost_focus_at = None, False, None
+        self.scene.clock.advance(1.0)  # la touche est passée : le bouchon est remonté
         result = self.engine.reconcile()
         self.assertEqual((result["status"], result["code"]), ("failed", "action_failed"), result)
         self.assertIsNone(self.engine.pending)

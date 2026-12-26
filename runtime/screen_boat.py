@@ -34,6 +34,7 @@ from minecraftia.boat import (
     boat_kind,
     dock,
     eye_of,
+    hull_aim,
     in_reach,
     lands_on,
     place_effect,
@@ -41,7 +42,7 @@ from minecraftia.boat import (
     place_refusal,
     seat_height,
 )
-from minecraftia.boat_rider import board_point, dock_limits, unverified
+from minecraftia.boat_rider import board_point, dock_limits, surveyable, unverified
 from minecraftia.bucket import interactive, plain
 from minecraftia.engine import Stopped
 from minecraftia.navigation import POSITION_ERROR
@@ -218,8 +219,11 @@ class ScreenBoater:
             aimed = boat.near
         else:
             raise BoatRefused("out_of_reach", "le bateau est hors de portée.")
-        # C5 : place du passager lue avant l'appui ; la dernière lecture montre la coque, jamais une créature.
-        aimed = board_point(self._show(start), eye_of(start), boat, aimed, middle, limits)
+        # C5 : place du passager lue avant l'appui ; la dernière lecture montre la coque, jamais une créature. Bateau
+        # posé à 3 blocs (vu en jeu) : le dessus de la coque est hors de portée, son examen ne verrait rien. La coque,
+        # première entité sur le regard de ``_find``, est alors seule touchée par l'appui.
+        if boat.rider is not None or surveyable(eye_of(start), boat, aimed, limits):
+            aimed = board_point(self._show(start), eye_of(start), boat, aimed, middle, limits)
         sight = self._sight(start, named=True)  # même regard : la coque encore visée, et le bloc derrière elle nommé
         if not sight.entity_known:
             raise BoatRefused("entity_unreadable", "ligne de l'entité visée non lue.")
@@ -239,12 +243,15 @@ class ScreenBoater:
         permis **main vide** seulement (il ne pose ni n'emploie rien), et la hauteur assise prouve l'embarquement."""
         if not in_reach(start, point, self.limits):
             return False
-        self.look(*angles_to(eye_of(start), point))
+        aim = hull_aim(eye_of(start), (point[0], point[2]), self.boat.at[1], self.limits)
+        self.look(*angles_to(eye_of(start), aim or point))
         sight = self._sight(start, named=True)
         if not sight.entity_hidden:
             return False
+        if aim is None:  # aucun regard ne touche la coque : l'appui serait perdu
+            raise BoatRefused("out_of_reach", "le bateau est hors de portée.")
         if sight.held is None or sight.held.item is not None:
-            raise BoatRefused("entity_unreadable", "entité visée masquée : monter exige la main vide.")
+            raise BoatRefused("entity_unreadable", "entité visée masquée : ce clic exige la main vide.")
         self._clickable(sight)
         return True
 

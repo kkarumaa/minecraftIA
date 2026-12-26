@@ -16,6 +16,7 @@ from runtime.screen_control import ScreenControl
 from runtime.screen_water_combat import fights_in_water
 
 import screen_fixtures as fx
+from minecraftia.combat import CHASE_LOOKS
 from minecraftia.engine import Engine
 from minecraftia.screen_input import resolve_binding
 from minecraftia.state import FocusLost
@@ -109,7 +110,7 @@ class VictoryTests(FightCase):
                 self.start(creatures=[Creature(entity)])
                 found = self.ends(self.fight(entity), "gone", strikes=2)
                 self.assertEqual([strike.entity for strike in self.world.strikes], [entity] * 2)
-                self.assertEqual((found["looks"], found["breaths"], found["escape"]), (8, 0, None))
+                self.assertEqual((found["looks"], found["breaths"], found["escape"]), (len(CHASE_LOOKS), 0, None))
                 self.assertTrue(found["head_out"])
                 self.assertEqual(self.pressed("forward"), [])  # jamais de poursuite
                 first, second = self.world.strikes

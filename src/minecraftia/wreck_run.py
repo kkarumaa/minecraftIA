@@ -39,6 +39,7 @@ from .goals import (
     _Stop,
 )
 from .interactions import near
+from .potions import sky_cell
 from .state import Uncertain
 from .travel_run import EMERGENCY, SAFETY_REASONS, Crossing, OnFire
 from .water_map import DRY
@@ -46,6 +47,7 @@ from .wreck import (
     ANY,
     ASHORE,
     BREATH,
+    CHEST,
     CHEST_SECONDS,
     MARKER_IDS,
     POCKET,
@@ -55,7 +57,10 @@ from .wreck import (
     chest_refusal,
     chests_in,
     choose,
+    closer_looks,
+    from_a_pocket,
     in_reach_of,
+    part_of,
     pocket_ways,
     recognise,
     water_doubts,
@@ -74,6 +79,8 @@ INSIDE_STATION = 6  # les mêmes, dans une poche : le coffre s'ouvre de la berge
 RETURN_TRIES = 2  # passages de retour demandés depuis une poche
 HAND_TRIES = 3  # choix d'une case vide de la barre rapide
 DRY_LOOKS = 2  # regards pour prouver que la tête est à l'air avant d'ouvrir
+MAX_CLOSER = 10  # regards rapprochés (``wreck.closer_looks``) par but
+CLOSER_SECONDS = 15.0  # s de but gardées pour l'un d'eux
 POCKET_SECONDS = 120.0  # s de but gardées pour une poche : aller, coffre, retour
 TRIP_MARGIN = 60.0  # s de but gardées en plus d'un trajet immergé
 BANK_SECONDS = 60  # s accordées à la sortie sur la berge d'une poche
@@ -149,6 +156,7 @@ class WreckRun(FindRun):
         self.before = self.gain = None  # lecture de l'inventaire avant de partir ; gain prouvé
         self.walks = self.tries = self.returns = self.ground_looks = self.water_looks = 0
         self.aimed = set()  # cases d'eau déjà visées de la terre ferme (D10)
+        self.closer, self.closely = 0, set()  # regards rapprochés sur une structure entrevue ; cases déjà visées
         self.landings = set()  # doutes déjà regardés sur la surface où l'élan de l'entrée peut porter le joueur
 
     # -- recherche -------------------------------------------------------------------------------------------
@@ -170,7 +178,9 @@ class WreckRun(FindRun):
                           zone=self._zone())
         self.structure, self.refused, unread = found[0] if found else None, [], False
         for structure in found:  # toutes jugées avant de conclure : un coffre refusé n'en cache pas un autre
-            seen = chests_in(env.terrain, self.fresh, structure)
+            # Un coffre déclaré déjà lu dans la session compte aussi : celui d'une poche ne se voit d'aucune berge. Il
+            # est de toute façon visé et relu avant d'être ouvert.
+            seen = chests_in(env.terrain, self.fresh | declared, structure)
             codes = {chest: chest_refusal(env.terrain, chest, declared) for chest in seen}
             self.refused += [{"at": list(chest), "reason": code} for chest, code in codes.items() if code is not None]
             unread = unread or any(in_reach_of(structure, chest) and chest not in seen for chest in declared)
@@ -186,7 +196,36 @@ class WreckRun(FindRun):
         try:
             super()._scan()
         except _Found:
-            pass
+            return
+        self.phase = "closer"
+
+    def _closer(self):
+        """Une structure à peine entrevue se regarde de plus près avant d'explorer ailleurs, tant que chaque tour en
+        apprend quelque chose."""
+        env, position = self.env, self._game_position()
+        cells = () if self.closer >= MAX_CLOSER or self._left() < CLOSER_SECONDS else closer_looks(
+            env.terrain, env.fluids, self.fresh, position, self._declared(), self.closely)
+        self.phase = "explore"
+        if not cells:
+            return
+        self.closer += 1
+        self.closely.update(cells)
+        before, snapshot = self._marks(), self._snapshot()
+        try:
+            self._try("scan_area", {"targets": [list(cell) for cell in cells], "water": True})
+        finally:
+            self._absorb(snapshot)
+        try:
+            self._check_found(position)
+        except _Found:
+            return
+        if self._marks() > before:
+            self.phase = "closer"
+
+    def _marks(self):
+        """Combien de coffres et de blocs d'une structure la recherche a lus."""
+        blocks = [cell.block for cell in map(self.env.terrain.get, self.fresh) if cell is not None]
+        return sum(block == CHEST or part_of(block) is not None for block in blocks)
 
     def _explore(self):
         try:
@@ -260,12 +299,13 @@ class WreckRun(FindRun):
     def _head_in_air(self):
         """Terre ferme prouvée et case de la tête prouvée sans fluide ; sinon aucun coffre ne s'ouvre d'ici."""
         reading = self.read(self.env.observe).reading
-        position = reading.position
-        if position is not None and self.trip.locate(reading) is False:
-            head = math.floor(position[0]), math.floor(position[1] + 0.05) + 1, math.floor(position[2])
-            if self.env.fluids.state(head) == DRY:
-                return
+        if reading.position is not None and self.trip.locate(reading) is False and self._dry_head(reading.position):
+            return
         raise _Stop("blocked", "air_unproven", detail="La tête n'est pas prouvée à l'air : aucun coffre ouvert d'ici.")
+
+    def _dry_head(self, position):
+        head = math.floor(position[0]), math.floor(position[1] + 0.05) + 1, math.floor(position[2])
+        return self.env.fluids.state(head) == DRY
 
     @staticmethod
     def _final(stop):
@@ -289,7 +329,10 @@ class WreckRun(FindRun):
         found = ashore(env.terrain, env.fluids, chest)
         ways = [] if found is None else [found]
         if self._offers("swim_to_pocket"):
-            ways += pocket_ways(env.terrain, env.fluids, chest, env.dive_seconds(), allowed=self._allowed)
+            pockets = pocket_ways(env.terrain, env.fluids, chest, env.dive_seconds(), allowed=self._allowed)
+            # Une place qui est la berge même d'une poche ne se rejoint sans doute pas à pied : la poche d'abord.
+            ways = [*pockets, *ways] if found is not None and any(way.stand == found.stand for way in pockets) \
+                else [*ways, *pockets]
         if self._offers("loot_submerged", "read_effects") and not self.no_breath:
             ways += breath_ways(env.terrain, env.fluids, chest, allowed=self._allowed)
         return [way for way in ways if (chest, way) not in self.failed_ways and way.bank not in self.failed_banks]
@@ -307,6 +350,9 @@ class WreckRun(FindRun):
             self.phase = "count"
             return
         ways = self._ways()
+        if ways and ways[0].mode == ASHORE and self.problem is None and self._offers("swim_to_pocket") \
+                and from_a_pocket(self.env.terrain, self.env.fluids, ways[0], self.chest) and self._look_at_water():
+            return  # avant de chercher un chemin à pied : l'eau qui mènerait à cette berge
         if not ways:
             if self.problem is None and self._look_at_water():
                 return
@@ -331,9 +377,9 @@ class WreckRun(FindRun):
                                                       pocket=pocket, allowed=self._allowed))
         if not cells:
             return False
-        if self.trip.locate(reading) is not False:
+        if self.trip.locate(reading) is not False or self._ground_unnamed(reading.position):
             try:
-                return self._prove_dry(reading)
+                return self._prove_dry(reading, named=True)
             except _Stop as stop:
                 if self._final(stop):
                     raise
@@ -415,9 +461,17 @@ class WreckRun(FindRun):
         except _Stop as stop:
             self._chest_stop(stop)
 
-    def _prove_dry(self, reading):
-        """Sol sous le joueur pas encore prouvé sec : un regard vers lui, qui traverse aussi la tête et les pieds."""
-        if self.ground_looks >= DRY_LOOKS or self.trip.locate(reading) is not None:
+    def _ground_unnamed(self, position):
+        """Le sol sous le joueur porte, mais son bloc n'a pas été lu : la berge où il se tient ne serait pas admise."""
+        ground = self.env.terrain.get((math.floor(position[0]), round(position[1]) - 1, math.floor(position[2])))
+        return self.ground_looks < DRY_LOOKS and (ground is None or ground.block is None)
+
+    def _prove_dry(self, reading, named=False):
+        """Sol sous le joueur, ou case de sa tête, pas encore prouvés secs : un regard vers le sol, qui traverse aussi
+        la tête et les pieds. Un sol déjà connu ne dit rien de la tête : aucun coffre ne s'ouvrirait."""
+        wet = self.trip.locate(reading)
+        done = wet is False and self._dry_head(reading.position)
+        if self.ground_looks >= DRY_LOOKS or wet or done and not (named and self._ground_unnamed(reading.position)):
             return False
         self.ground_looks += 1
         x, y, z = reading.position
@@ -559,12 +613,19 @@ class WreckRun(FindRun):
         """Une potion au plus : tenir, boire, relire l'effet. Sans effet assez long, refus **avant** l'entrée."""
         seconds = math.ceil(self.access.need)
         if (seconds <= MAX_DRINK and self._offers("drink_potion") and self._try("hold_item", {"item": POTION})
-                and self._try("drink_potion", {"effect": WATER_BREATHING, "seconds": seconds})
+                and self._look_up() and self._try("drink_potion", {"effect": WATER_BREATHING, "seconds": seconds})
                 and self._breathing() >= self.access.need):
             self.phase = "bare"
             return
         self.no_breath = True  # le trajet le plus court d'abord : les autres demandent plus encore
         self._drop_way("submerged_needs_breathing", self.detail)
+
+    def _look_up(self):
+        """Regard vers le ciel avant de boire. Refusé, il ne change rien : ``drink_potion`` juge seul la visée."""
+        position = self.read(self.env.observe).reading.position
+        if position is not None:
+            self._try("scan_area", {"targets": [sky_cell(position)], "water": True})
+        return True
 
     def _bare(self):
         """Mains vides avant l'eau : la potion bue laisse une fiole."""

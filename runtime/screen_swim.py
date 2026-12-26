@@ -837,6 +837,19 @@ def feed_fluids(control, f3, at):
     control.fluids.drop_blocks(control.terrain)
 
 
+def note_eye_fluid(control):
+    """Retient le fluide de la case de l'œil : l'œil dans l'eau, le jeu nomme toujours cette case, où que porte le
+    regard. Vu en jeu : au fond d'une eau seulement déduite, le combat immergé se disait hors de l'eau et le cassage
+    recevait sa borne à terre. Un autre fluide visé n'est appris que par un regard demandé."""
+    f3 = getattr(control.observer.last_read, "f3", None)
+    fluid, position = getattr(f3, "target_fluid", None), getattr(f3, "position", None)
+    if fluid is None or not fluid.ok or fluid.value is None or position is None or not position.ok:
+        return
+    x, y, z = position.value
+    if tuple(fluid.value[0]) == (math.floor(x), math.floor(y + STANDING_EYE), math.floor(z)):
+        feed_fluids(control, f3, time.time())
+
+
 def learn_afloat(control, reader):
     """Un regard depuis la surface : lecture complète pour la ligne de fluide, puis lecture réduite pour le bloc visé.
     Chacune est cohérente en elle-même (position, angles et cible de la même trame). La position d'un nageur ne prouve

@@ -1,8 +1,10 @@
 """But ``move_to`` (BUT-01, BUT-03, BUT-05, BUT-07) **en simulation** : paramètres, trajets, chaque motif, mise au sec,
 schéma MCP. Monde et durées de ``travel_sim`` ; aucune fenêtre, aucune entrée réelle."""
 
+import math
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -227,6 +229,47 @@ class BlockedTests(MoveCase):
                 found = move(env)  # ``in_water`` final non jugé : ce simulateur n'a pas déplacé le joueur
                 self.assertEqual((found.status, found.reason), ("blocked", "hazard"), found.evidence)
                 self.assertEqual((env.names()[-1], env.names().count("leave_water")), ("leave_water", 1))
+
+    def test_the_blocks_under_the_feet_are_looked_at_and_the_trip_goes_on(self):
+        """Vu en jeu : porté par le courant sur une berge jamais vue, le joueur au sec tournait en rond."""
+        env = RiverEnv(RIVER)
+        leave = env._leave_water
+
+        def beside(args):
+            leave(args)
+            x, y, z = (math.floor(value) for value in env.position)
+            env.terrain.cells.pop((x, y - 1, z), None)
+            env.fluids.cells.pop((x, y, z), None)
+            return failed("stopped", "bank_unproven", in_water=None)
+        env._leave_water = beside
+        self.ends(move(env), "succeeded", "arrived")
+        self.assertEqual(env.names().count("leave_water"), 1)
+        after = env.log[env.names().index("leave_water") + 1]
+        self.assertEqual((after[0], after[1]["targets"][0][1], after[1]["water"]), ("scan_area", 64, True))
+
+    def test_a_flowing_water_is_seen_downstream_then_crossed_in_one_go(self):
+        env = RiverEnv(RIVER)
+        env.water_id = "minecraft:flowing_water"
+        env.rapids_offered = lambda name: name == "cross_current"
+        propose = env.propose
+
+        def cross(name, args):
+            if name != "cross_current":
+                return propose(name, args)
+            env.log.append((name, args))
+            return env._swim_segment(args)
+        env.propose = cross
+        for cell in list(env.fluids.cells):
+            if env.fluids.state(cell) == "water":
+                env.fluids.cells[cell] = replace(env.fluids.cells[cell], identifier=env.water_id)
+        for z in (98, 103):
+            for seen in (env.fluids.cells, env.terrain.cells):  # en aval de la ligne : jamais vues
+                seen.pop((105, 64, z))
+        self.ends(move(env), "succeeded", "arrived")
+        names = env.names()
+        self.assertEqual((names.count("scan_area"), names.count("cross_current")), (1, 1), names)
+        self.assertLess(names.index("scan_area"), names.index("enter_water"))
+        self.assertNotIn("swim_segment", names)
 
     def test_an_exit_on_another_bank_bars_the_one_that_was_aimed_at(self):
         env = RiverEnv(RIVER)

@@ -10,11 +10,14 @@ sys.path.insert(0, str(ROOT / "src"))
 from minecraftia.block_tools import BlockTags
 from minecraftia.combat import (
     AXE_INTERVAL,
+    CHASE_LOOKS,
     HIT_INTERVAL,
     REACQUIRE_LOOKS,
     FightLimits,
     FightMachine,
     Sight,
+    chase_centre,
+    chase_look,
     choose_weapon,
     fight_limits,
     hit_interval,
@@ -108,6 +111,19 @@ class ReacquireTests(unittest.TestCase):
             self.assertLessEqual(abs((yaw - 170.0 + 180) % 360 - 180), 30.0)
             self.assertLessEqual(abs(pitch - 10.0), 20.0)
         self.assertEqual(len(set(plan)), len(plan))
+
+    def test_a_player_pushed_away_looks_where_the_target_was(self):
+        """Relevé en jeu : poussé de 1,5 bloc en arrière et 1,3 en hauteur, cible restée sur place, plus bas."""
+        seen = (108.1, 103.0, -37.5), -90.0, -3.0
+        centre = chase_centre(seen, (106.6, 104.3, -37.5), -90.0)
+        self.assertAlmostEqual(centre[0], -90.0, places=2)
+        self.assertTrue(15.0 < centre[1] < 25.0, centre)
+        looks = [chase_look(centre, offset) for offset in CHASE_LOOKS]
+        self.assertEqual(looks[0], (round(centre[0], 3), round(centre[1], 3)))
+        self.assertAlmostEqual(looks[2][1], centre[1] + 20.0, places=2)  # le corps, sous le point visé
+        self.assertEqual(chase_look((175.0, 75.0), (1, 2)), (-175.0, 80.0))
+        for position, bob in ((seen[0], 0.0), ((108.1, 103.7, -37.5), 0.9)):  # immobile, puis simple balancement
+            self.assertEqual([round(angle, 3) for angle in chase_centre(seen, position, -90.0, bob)], [-90.0, -3.0])
 
     def test_pitch_stays_away_from_the_stops(self):
         plan = reacquire_plan(0.0, 78.0, looks=20)

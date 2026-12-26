@@ -2,13 +2,14 @@
 La physique et les gardes de la nage sont éprouvées par ``test_screen_swim`` ; ici, seules les décisions le sont. Les
 durées sont inventées. ``leave_water`` suit la vraie préférence de berge (``swim.known_banks``)."""
 
+import contextlib
 import math
 from types import SimpleNamespace
 
 from minecraftia.goals import Outcome
 from minecraftia.screen_target import aim_angles, eye_position
 from minecraftia.screen_walk import swept_columns
-from minecraftia.state import Zone
+from minecraftia.state import Uncertain, Zone
 from minecraftia.swim import Shore, column_of, exit_banks, line_refusal, surface_level
 from minecraftia.terrain import TerrainMap, direction, traversed
 from minecraftia.travel import FLOAT_HEIGHT
@@ -37,6 +38,8 @@ def failed(status, reason, in_water=True):
 class WaterActs:
     """À mêler à un ``GoalEnv`` simulé (``PickupEnv``). ``script`` : ``{capacité: [Outcome, ...]}`` rendus d'abord, à
     la place de l'effet ; ``unreadable`` : colonnes dont la ligne de fluide ne se lit jamais (étiquettes de l'herbe)."""
+
+    water_id = WATER_ID  # ligne de fluide d'une eau regardée ; ``minecraft:flowing_water`` : elle coule
 
     def flood(self, water, *, box=(LOW, HIGH, LOW, HIGH), fluids=True, unreadable=(), lava=False):
         self.water, self.unreadable = set(water), set(unreadable)
@@ -91,7 +94,8 @@ class WaterActs:
         if name == "scan_area" and args.get("water"):
             self.log.append((name, args))
             for cell in args["targets"]:
-                self._look(tuple(cell))
+                with contextlib.suppress(Uncertain):  # sonde incohérente : le vrai balayage n'en apprend rien
+                    self._look(tuple(cell))
             self.clock += 0.8 * len(args["targets"])
             return Outcome("confirmed")
         if name in ("walk_segment", "step_segment"):
@@ -169,7 +173,7 @@ class WaterActs:
             self.terrain.probe(eye, yaw, pitch, hit, STONE, self.clock)
         else:
             self.terrain.clear_ray(eye, yaw, pitch, self.clock)
-        seen, name = (fluid, WATER_ID) if fluid is not None else (hit, EMPTY_FLUID)
+        seen, name = (fluid, self.water_id) if fluid is not None else (hit, EMPTY_FLUID)
         if seen is None or (seen[0], seen[2]) in self.unreadable:
             return
         self.fluids.observe(seen, name, self.clock)

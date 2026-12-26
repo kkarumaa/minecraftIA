@@ -6,6 +6,7 @@ refusent (aucune entrée n'est envoyée sans accord explicite). Les seuils sont 
 restent réglables dans ``ScreenPolicy`` ; ils sont à qualifier en jeu.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -36,6 +37,8 @@ UNSUPPORTED_INTERFACES = UNSUPPORTED_SCREENS
 # client : en fonctionnement normal, les titres viennent de ``container.chest`` et ``container.chestDouble``.
 FALLBACK_STANDARD_TITLES = frozenset({"Chest", "Large Chest", "Coffre", "Grand coffre"})
 LANG_CHEST_KEYS = ("container.chest", "container.chestDouble")
+# Le menu d'un bateau à coffre porte le nom du bateau (vu en jeu : « Oak Boat with Chest »), pas celui d'un coffre.
+LANG_CHEST_BOAT = re.compile(r"(?:item|entity)\.[a-z0-9_.-]+\.(?:[a-z0-9_]+_)?chest_(?:boat|raft)")
 
 
 class CapabilityReason(StrEnum):
@@ -114,7 +117,8 @@ class ScreenPolicy:
 
 
 def standard_titles_from_lang(lang: Mapping) -> frozenset:
-    """Titres de coffre simple et double dans la langue du client (``container.chest``, ``container.chestDouble``).
+    """Titres de coffre simple et double dans la langue du client (``container.chest``, ``container.chestDouble``),
+    et noms des bateaux à coffre qu'elle connaît, moddés compris.
 
     ``Uncertain`` si le fichier de langue n'est pas un objet de chaînes ou ne porte pas ces clés : un titre n'est jamais
     reconstitué ni traduit.
@@ -127,6 +131,9 @@ def standard_titles_from_lang(lang: Mapping) -> frozenset:
         if not isinstance(value, str) or not value.strip() or "%" in value:
             raise Uncertain(f"Fichier de langue : clé {key} absente ou inutilisable.")
         titles.append(value.strip())
+    titles += [value.strip() for key, value in lang.items()
+               if isinstance(key, str) and LANG_CHEST_BOAT.fullmatch(key)
+               and isinstance(value, str) and value.strip() and "%" not in value]
     return frozenset(titles)
 
 

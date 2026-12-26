@@ -1208,6 +1208,8 @@ def plan_observed(config, state, name, args, opened=None, *, breaking=None, bloc
     if name in FIRE_ACTIONS:
         return plan_fire(config, state)
     moving = name in SWIM_ACTIONS - {"enter_water"} | BOAT_MOVING or water_fight  # ``water_fight`` : D2
+    # Reprendre l'eau versée : elle pousse le joueur dès 0,7 s (vu en jeu). Le backend relit la source avant le clic.
+    moving = moving or name == "fill_bucket" and args.get("fluid") == "water"
     check_state(config, afloat(reading) if moving else reading)
     if (state.metadata or {}).get("focused") is False:
         raise FocusLost("La fenêtre de jeu a perdu le focus.")
@@ -1738,14 +1740,14 @@ class Engine:
                 self.started = True
         return state
 
-    def recent(self):
+    def recent(self, age=None):
         """``latest`` s'il est réutilisable comme lecture de départ : pris depuis moins de ``REUSE_AGE`` s, aucune
         exécution lancée depuis (aucune entrée possible entre la lecture et son usage), rien en attente, session
-        démarrée. Sinon ``None`` : l'appelant relit."""
+        démarrée. Sinon ``None`` : l'appelant relit. ``age`` : borne plus courte que ``REUSE_AGE``."""
         state = self.latest
         if (state is None or self.pending is not None or not self.started  # démarrage : contrôles de chaque lecture
                 or self._latest_executions != self._executions
-                or not 0 <= time.monotonic() - state.captured_at <= REUSE_AGE):
+                or not 0 <= time.monotonic() - state.captured_at <= (REUSE_AGE if age is None else age)):
             return None
         return state
 
@@ -1788,15 +1790,16 @@ class Engine:
 
     def _observe_after(self, action, before=None):
         """Lecture de confirmation. L'objet ramassé pendant l'appui change la main, dont la case peut être illisible un
-        instant (essai en jeu 10.98) ; après un pas dans l'eau (``SWIM_ACTIONS``), un fond sombre passe derrière la
-        barre (2026-12-24). Dans ces deux cas, une lecture refusée **pour ce seul champ**
-        (``empty_hands`` illisible ou masqué) est relue, au plus ``HANDS_RETRIES`` fois espacées de
+        instant (essai en jeu 10.98) ; après un pas dans l'eau ou en bateau, un fond sombre passe derrière la barre
+        (2026-12-24) ; après le feu, ce sont les flammes (2026-12-25). Dans ces cas, une lecture refusée **pour ce
+        seul champ** (``empty_hands`` illisible ou masqué) est relue, au plus ``HANDS_RETRIES`` fois espacées de
         ``HANDS_RETRY_DELAY`` s, sans aucune entrée. Après toute action (essai 10.102), un refus portant **seulement**
         sur les champs du bloc visé (``TARGET_FIELDS`` illisibles ou masqués : une bulle recouvre la ligne) est relu de
         même, au plus ``TARGET_RETRIES`` fois espacées de ``TARGET_RETRY_DELAY`` s. Tout autre refus, ou le même
         après la dernière relecture, est rendu inchangé (``effect_unverified``). Dans l'eau, le corps monte et
         descend : un bloc visé incohérent avec la position est relu aussi."""
-        allowed = TARGET_FIELDS | ({"empty_hands"} if action.label in SWIM_ACTIONS | {"break_block"} else set())
+        hands = SWIM_ACTIONS | FIRE_ACTIONS | BOAT_ACTIONS | {"break_block"}
+        allowed = TARGET_FIELDS | ({"empty_hands"} if action.label in hands else set())
         # Lecture complète déjà prise par le backend **après sa dernière entrée** (visée relue, cassage prouvé) : elle
         # est la lecture distincte de confirmation, sans nouvelle capture (récolte en 20 s, 2026-12-18).
         proof = getattr(self.backend, "proof_after", None)
@@ -1904,6 +1907,36 @@ class Engine:
         return {"status": "failed", "code": "action_failed", "effect": "unknown", "observation": after.public(),
                 "reason": f"left_by_fire : le joueur a dû fuir la lave ou le feu ; l'effet de {action.label} n'est pas "
                           "établi, relire la cible avant toute reprise."}
+
+    def _settle_walk(self):
+        """Clôt une marche dont l'arrivée n'est pas prouvée, ou un balayage pendant lequel le joueur a bougé (poussé,
+        dans l'eau ; vu en jeu) : leur seul effet est la place du joueur, relue ici, immobile
+        en vue de jeu, dans la zone et sans dégât. Issue ``failed``, jamais une réussite : l'appelant repart de la
+        place lue. Vu en jeu : un tronçon fini à 0,6 bloc du but bloquait toute la suite. ``None`` : rien n'est clos
+        (lecture refusée, passage sur la lave)."""
+        before, action = self.pending
+        if action.label not in ("walk_segment", "step_segment", "scan_area") or action.kind == "edge" \
+                or self.pending_damage is not None:
+            return None
+        try:
+            after = self.observe()
+            check_state(self.config, after.reading)
+        except (ValueError, RuntimeError, OSError):
+            return None
+        reading, levels = after.reading, [before.reading.position[1]]
+        if action.label == "step_segment":
+            levels.append(action.target[1])
+        if (reading.screen != "jeu" or after.tick <= before.tick or reading.stationary is not True
+                or reading.position is None or self._damage_taken() is not None
+                or action.label != "scan_area"
+                and min(abs(reading.position[1] - level) for level in levels) > 0.1):  # chute : jamais close ici
+            return None
+        self.pending = None
+        self._leftover_seen = False
+        return {"status": "failed", "code": "action_failed", "effect": "known", "observation": after.public(),
+                "reason": ("moved : le joueur a bougé pendant le balayage ; repartir de la place lue."
+                           if action.label == "scan_area" else
+                           f"end_missed : {action.label} n'a pas fini à l'arrivée ; repartir de la place lue.")}
 
     def _damage_taken(self):
         """Baisse de santé lue entre la lecture qui précède l'action (``pending``) et celle qui la confirme
@@ -2086,7 +2119,7 @@ class Engine:
             self._closing = self.pending[1].label == "close"
             observation = self.confirm(*self.pending, recoil=self.pending_damage is not None)
         except (ValueError, RuntimeError, OSError) as exc:
-            return self._settle_passed() or {"status": "uncertain", "reason": str(exc)}
+            return self._settle_passed() or self._settle_walk() or {"status": "uncertain", "reason": str(exc)}
         finally:
             self._closing = False
         _, action = self.pending

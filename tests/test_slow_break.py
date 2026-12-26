@@ -18,8 +18,10 @@ import effect_fixtures as ef
 import screen_fixtures as fx
 from minecraftia.effects import EFFECTS, MINING_FATIGUE, WATER_BREATHING, read_fatigue, read_icons
 from minecraftia.engine import Stopped
+from minecraftia.ice import UNDERWATER_SLOWDOWN
 from minecraftia.slow_break import (
     FATIGUE_SLOWDOWN,
+    OFF_GROUND,
     TIRED,
     TOO_LONG,
     UNKNOWN,
@@ -124,8 +126,9 @@ class DurationTests(unittest.TestCase):
         self.assertEqual(expected_seconds(2.0, None, 6.0, Slowness(False)), 2.0)
         self.assertAlmostEqual(expected_seconds(2.0, None, 6.0, tired), 2.0 * FATIGUE_SLOWDOWN)
         self.assertAlmostEqual(expected_seconds(None, None, 6.0, tired), 6.0 * FATIGUE_SLOWDOWN)
-        self.assertAlmostEqual(expected_seconds(0.4, None, 6.0, wet), 2.0)
-        self.assertAlmostEqual(expected_seconds(0.4, None, 6.0, Slowness(False, True, False)), 10.0)
+        self.assertAlmostEqual(expected_seconds(0.4, None, 6.0, wet), 0.4 * UNDERWATER_SLOWDOWN / OFF_GROUND)
+        self.assertAlmostEqual(expected_seconds(0.4, None, 6.0, Slowness(False, True, False)),
+                               0.4 * UNDERWATER_SLOWDOWN)
         self.assertEqual(expected_seconds(0.4, 3.0, 6.0, wet), 3.0)  # mesuré sous l'eau : l'eau y est déjà comptée
         self.assertEqual(expected_seconds(None, None, 6.0, wet), 6.0)
 

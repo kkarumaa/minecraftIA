@@ -89,6 +89,12 @@ class ScreenChestBoater(ScreenBoater):
             raise BoatRefused("out_of_zone", "le bateau est hors de la zone autorisée.")
         self._use_plan(CHEST_OPEN)  # raccourci inconnu : refus avant le regard
         start = self._sight().position
+        if boat.rider is None and self._masked(start, (boat.near[0], middle, boat.near[1])):
+            # Ligne d'entité masquée (vu en jeu, échelle 4) : comme pour monter, main vide ; le menu de 27 cases, qui
+            # n'est celui d'aucun bloc, prouve l'ouverture. Rien d'autre à cette place n'en ouvre un.
+            self.boat = replace(boat, chest=None)
+            self._press_use(CHEST_OPEN, lambda: self._prove_open(start, boat.near))
+            return
         aimed = self._find(boat, start, middle)
         sight = self._sight(start, named=True)
         if not sight.entity_known or sight.entity not in boat_entities(boat.item):

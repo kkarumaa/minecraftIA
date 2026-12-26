@@ -3,6 +3,7 @@
 
 import sys
 import unittest
+import unittest.mock
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,13 +14,14 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted
 from runtime.screen_sail import SAIL_CAPABILITIES, ScreenSailer
+from runtime.screen_swim import ScreenSwimmer
 
 import test_screen_boat as boats
 from boat_sim import SimBoat, StiffBoat
 from minecraftia.boat import dock
 from minecraftia.boat_rider import ABOARD, RiderSeen
 from minecraftia.engine import RULES
-from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, Order, dock_point, dock_shore, gained, lane_refusal
+from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, Order, beside, dock_point, dock_shore, gained, lane_refusal
 from minecraftia.screen_input import DEFAULT_LIMITS
 from minecraftia.swim import Shore, known_banks
 from test_screen_boat import AT, DOCKED, OAK, boat_at
@@ -134,6 +136,20 @@ class HelmTests(unittest.TestCase):
         self.assertEqual(dock_shore(corner, (5, 5), 64, (1.5, 64.1, 5.5)).feet, (6, 65, 5))
         self.assertEqual(dock_shore(corner, (5, 5), 64, (5.5, 64.1, 1.5)).feet, (5, 65, 6))
         self.assertIsNone(dock_shore(corner[2:], (5, 5), 64, (1.5, 64.1, 5.5)))
+
+    def test_a_boat_against_the_next_column_of_the_bank_has_arrived(self):
+        """Vu en jeu : arrêté une demi-case à côté de la berge visée, le bateau tournait sur place pour s'y recaler."""
+        shores = [Shore((9, LEVEL, z), (10, LEVEL + 1, z)) for z in (-2, -1, 0, 1)]
+        shores.append(Shore((9, LEVEL, 1), (9, LEVEL + 1, 2)))  # autre côté : pas la même berge
+        banks = beside(shores, shores[2])
+        self.assertEqual([shore.feet[2] for shore in banks], [-1, 1])
+        stopped = (9.3, -0.1), (9.3, -0.1), (9.3, -0.1)
+        self.assertFalse(self.helm(*stopped, shore=shores[2]).reached)
+        self.assertTrue(self.helm(*stopped, shore=shores[2], banks=banks).reached)
+        between = (9.3, 0.06), (9.3, 0.03), (9.3, 0.01)  # l'élan finit sur la colonne d'à côté
+        self.assertTrue(self.helm(*between, shore=shores[2], banks=banks).reached)
+        far = (9.3, -1.6), (9.3, -1.6), (9.3, -1.6)
+        self.assertFalse(self.helm(*far, shore=shores[2], banks=banks).reached)
 
     def test_one_more_boat_in_slots_read_twice(self):
         self.assertTrue(gained((EMPTY, None), ((OAK, 1), None), OAK))
@@ -286,6 +302,18 @@ class RecoverTests(SailCase):
                 self.refused(code, self.recover)
                 self.assertEqual(self.world.strikes, [])
 
+    def test_a_player_standing_on_the_hull_does_not_jump_between_strikes(self):
+        self.beside(105.9, near=106.2)
+        self.world.stood, self.world.yaw, self.world.pitch = self.world.boats[0], EAST, 60.0
+        self.world.position = [105.9, self.world.boats[0].top, 100.5]
+        broken = []
+        self.when(lambda world: not world.boats,
+                  lambda world: (broken.append(self.clock()), setattr(world, "stood", None)))
+        self.recover()
+        self.assertEqual(self.world.boats, [])
+        self.assertEqual([entry for entry in self.keys if entry[1] == "jump" and entry[0] < broken[0]], [])
+        self.assertTrue(self.current.boat is None or self.current.in_water)  # tombé à l'eau : signalé
+
     def hidden(self, age=1.0, **changes):
         """Bateau quitté il y a ``age`` s, ligne d'entité sortie de l'écran."""
         self.beside()
@@ -364,6 +392,13 @@ class RecoverTests(SailCase):
         self.recover()
         self.ended("recovered", "recovered", in_boat=False)
         self.assertEqual(len(self.world.strikes), strikes)
+
+    def test_a_swimmer_whose_head_is_out_strikes_without_rising_first(self):
+        self.beside(105.0, position=(103.7, 64.2, 100.5))
+        rises, float_up = [], ScreenSwimmer.float_up
+        with unittest.mock.patch.object(ScreenSwimmer, "float_up", lambda one: rises.append(1) or float_up(one)):
+            self.recover()
+        self.assertGreater(len(self.world.strikes), len(rises))  # un saut avant chaque coup laissait réparer la coque
 
     def test_an_emergency_stop_after_a_strike(self):
         self.beside()

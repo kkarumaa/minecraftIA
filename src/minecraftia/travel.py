@@ -22,15 +22,13 @@ from dataclasses import dataclass, replace
 
 from .approach import APPROACH_REACH
 from .boat import dock
-from .boat_rider import GRID
 from .bubbles import known_pulls
-from .dive import body_columns
 from .lava import lava_reach, margin_refusal
 from .rapids import DEFAULT_RAPIDS_LIMITS, plan_fall
 from .route import NEIGHBOURS, ROUTE_MAX_NODES, ROUTE_RADIUS, Ground, next_move, standing_origin
 from .sail import dock_point, dock_shore, lane_refusal
 from .screen_target import aim_angles
-from .screen_walk import swept_columns
+from .screen_walk import bearing_columns, swept_columns
 from .state import Uncertain
 from .swim import (
     DEFAULT_SWIM_LIMITS,
@@ -59,6 +57,7 @@ from .water_map import (
     crossed_down,
     exit_search,
     find_banks,
+    flows,
     is_ground,
     judge_bank,
     near_lava,
@@ -69,18 +68,14 @@ WALK, SWIM, BOAT = "walk", "swim", "boat"
 MODES = (WALK, SWIM)  # le bateau s'y ajoute seulement si la session en a un (``BoatPlan``)
 BOAT_REACH = 3.2  # blocs, à plat, entre le centre de la case du joueur et celui de la case de pose (à qualifier)
 SAIL_LEG = 16.0  # blocs d'un tronçon de navigation (``sail.SailLimits.max_distance``)
-# s par regard d'un examen de la place du passager (C5) : lecture complète (0,16 s mesurée) et rotation de quelques
-# degrés. Estimation basse, **à qualifier** : un regard de balayage, plus ample, est estimé à
-# ``explore.LOOK_SECONDS`` (0,8 s).
-SURVEY_LOOK_SECONDS = 0.25
-# s par lecture qui nomme le bloc visé avant un clic du bateau (C9) : étalonnage sur une trame entière (comparable à une
-# lecture complète, 0,16 s mesurée) et bande réduite (0,011 s mesurée). Leur somme avant un clic est **à qualifier**.
-NAMED_BLOCK_SECONDS = 0.2
+# s par lecture qui nomme le bloc visé avant un clic du bateau (C9) : 0,053 s mesurée, 0,058 s au pire (1.20.6).
+NAMED_BLOCK_SECONDS = 0.06
 # s par case visée (``scan_area`` de cases voisines, ``look_afloat``) : 0,18 s mesurée, 15 cases en 2,7 s (1.20.6).
 AIM_SECONDS = 0.2
 # Une colonne jamais vue, à la hauteur d'une eau vue à ``LAKE_REACH`` colonnes au plus, est sans doute encore de l'eau.
 # Sans ce surcoût, le trajet longeait la rive case par case, un regard et un pas à la fois, au lieu de nager (mesuré).
 LAKE_REACH, LAKE_DOUBT = 3, 1.0  # colonnes ; s par bloc
+BANK_DOUBT = 1.0  # s par case : eau jamais vue près d'une berge vue, plus chère que la marche en sol inconnu
 NO_ROUTE = "no_route: aucun itinéraire connu, à pied ni à la nage."
 
 
@@ -93,22 +88,21 @@ class Pace:
     crouch: float = 1 / 1.30  # par bloc, sol inconnu
     step: float = 1.5  # montée ou descente d'un bloc
     drop: float = 0.3  # par bloc de chute en plus
-    enter: float = 2.0  # entrée, remontée comprise (1,3 s mesurée depuis une berge au ras de l'eau)
-    leave: float = 5.0  # sortie, joueur posé (4,0 s mesurée)
+    enter: float = 1.3  # entrée, remontée comprise (1,1 à 1,3 s mesurées depuis une berge au ras de l'eau)
+    leave: float = 3.5  # sortie, joueur posé (2,1 à 4,0 s mesurées)
     swim: float = 1 / 2.34  # par bloc, mesurée
     leg: float = 1.5  # par tronçon de nage : départ, dérive mesurée, arrêt
     doubt: float = 10.0  # en plus pour une berge à essayer : une sortie manquée coûte des essais et un retour
     unseen: float = 1.0  # en plus pour une berge jamais vue : toute case inconnue pourrait en être une
-    launch: float = 1.4 + NAMED_BLOCK_SECONDS  # tenir le bateau et le poser (1,4 s mesurée, bateau déjà en barre)
-    board: float = 1.4 + 2 * NAMED_BLOCK_SECONDS  # 1,7 s mesurée, bloc visé nommé et relu (C9)
-    survey: float = SURVEY_LOOK_SECONDS * len(GRID)  # place du passager examinée (C5), à l'embarquement et à la reprise
+    launch: float = 1.6  # tenir le bateau (0,3 s) et le poser (1,23 à 1,31 s), mesurées ; bateau déjà en barre
+    board: float = 1.8  # 1,75 à 1,79 s mesurées, bloc visé nommé et relu (C9)
     sail: float = 0.235  # par bloc ; 0,17 s mesurée, mais jamais sous ``walk``, qui borne l'estimation
     sail_leg: float = 1.5  # par tronçon de navigation : cap trouvé, arrêt (15 blocs en 4,7 s, 4 en 2,8 s mesurés)
     unboard: float = 2.0  # accostage et descente (1,2 à 3,1 s mesurées)
-    recover: float = 3.5  # casser le bateau et le reprendre (5,1 à 5,5 s mesurées, ``survey`` compris)
+    recover: float = 5.5  # casser le bateau et le reprendre, place du passager examinée (C5) : 4,9 à 5,5 s mesurées
     chest: float = 8.0 + NAMED_BLOCK_SECONDS  # ouvrir, lire et refermer le coffre avant la reprise (C6, C9)
-    bench: float = 4.0  # viser, ouvrir, lire et refermer l'établi (C6)
-    craft: float = 3.0  # par recette fabriquée (C6) ; lots mesurés : 1 à 2,4 s
+    bench: float = 1.5  # viser, ouvrir, lire et refermer l'établi (C6) : 0,3 + 0,4 + 0,3 + 0,2 s mesurées
+    craft: float = 1.5  # par recette fabriquée (C6) ; 0,85 s mesurée pour un bateau, lots de 1 à 2,4 s
 
 
 @dataclass(frozen=True)
@@ -133,9 +127,11 @@ SIGHT = 15.0  # blocs entre l'œil et une case visée ; eau lue avec la bonne ca
 # Un nageur a l'œil à 1,0-1,9 bloc de la surface et oscille : plus loin, le regard tombe à côté (vu en jeu). La suite
 # se voit en nageant (``screen_swim._Scout``).
 WET_SIGHT = 7.0
+FLOW_HEIGHTS = (0.72, 0.42, 0.15)  # hauteurs visées dans une case déjà survolée, près d'une eau qui coule
+SHUT_MAX = 2000  # cases connues parcourues autour du joueur
 MAX_AIMS = 16  # cases visées au plus par balayage (``engine.MAX_AFLOAT_CELLS`` en admet autant)
 RETURN_MARGIN = 15.0  # s gardées en plus du retour estimé pendant une recherche à la nage
-DOUBT_COST = 0.02  # s par case douteuse : à durée égale, le trajet reste dans l'eau vue
+DOUBT_COST = 0.02  # s par case douteuse : à durée égale, le trajet reste dans l'eau vue (0,3 essayé en jeu : plus lent)
 # Blocs : pieds d'un nageur, saut tenu, au-dessus du bas de la case d'eau de surface. Milieu du balancement simulé
 # (0,7 à 1,25) ; à mesurer en jeu.
 FLOAT_HEIGHT = 1.0
@@ -184,7 +180,8 @@ class DryTerrain:
 
     def classify(self, feet):
         state = column_state(self.terrain, self.fluids, feet)
-        state = "hole" if state == WATER else "hazard" if state == LAVA else state
+        state = "hole" if state == WATER or state in ("walkable", "unknown") and _drowned(
+            self.terrain, self.fluids, feet) else "hazard" if state == LAVA else state
         if self.brave:
             return "walkable" if state == "hazard" else state
         if state in ("walkable", "unknown") and self._margin(feet):
@@ -195,6 +192,18 @@ class DryTerrain:
         if state == "unknown" and tried and _shore_unseen(self.terrain, self.fluids, feet):
             return "hole"
         return state
+
+
+def _drowned(terrain, fluids, feet):
+    """Une eau **vue** couvre-t-elle ces pieds, sans bloc entre les deux ? Y descendre serait tomber dans l'eau, même si
+    la case des pieds, elle, n'a été lue que par la ligne de bloc, qui traverse l'eau sans la dire."""
+    x, y, z = feet
+    for level in range(y + 1, y + 4):
+        if fluids.state((x, level, z)) == WATER:
+            return True
+        if _state(terrain, (x, level, z)) == SOLID:
+            return False
+    return False
 
 
 def _wades(fluids, feet):
@@ -228,12 +237,16 @@ class _Water:
         self.terrain, self.fluids = terrain, fluids
         self.guess, self.closed, self.avoid, self.brave = guess, closed, avoid, brave
         self.known, self.landings, self.tries, self.lowest = {}, {}, {}, {}
+        self.hot = lava_reach(fluids)  # hors de là, ``near_lava`` et la marge n'ont rien à refuser
         for bank in find_banks(terrain, fluids):
             if bank.feet not in barred:  # sans aucun doute, ou au seul doute de la case des pieds : à essayer
                 (self.landings if bank.confirmed else self.tries).setdefault(bank.water, []).append(bank.feet)
         for shore in entries:
             if entry_open(terrain, fluids, shore):
                 self.landings.setdefault(shore.water, []).append(shore.feet)
+
+    def _near_lava(self, cell):
+        return cell in self.hot and near_lava(self.fluids, cell)
 
     def kind(self, cell):
         """``sure`` (nageable), ``guess`` (à viser) ou ``None``."""
@@ -248,10 +261,10 @@ class _Water:
         if self.brave:
             if surface(self.terrain, self.fluids, cell)[0] == USABLE:
                 return "sure"
-        elif swimmable(self.terrain, self.fluids, (x, z), y):
+        elif swimmable(self.terrain, self.fluids, (x, z), y, self.hot):
             return "sure"
         above = (x, y + 1, z)
-        if (not self.guess or cell in self.closed or near_lava(self.fluids, cell)
+        if (not self.guess or cell in self.closed or self._near_lava(cell)
                 or self.fluids.state(cell) not in (UNKNOWN, WATER) or self.fluids.state(above) in (WATER, LAVA)
                 or _blocks(self.terrain, cell) or _state(self.terrain, above) == SOLID):
             return None
@@ -265,7 +278,7 @@ class _Water:
                 x, y, z = queue.popleft()
                 for dx, dz in SIDES:
                     other = (x + dx, y, z + dz)
-                    if other not in seen and swimmable(self.terrain, self.fluids, (other[0], other[2]), y):
+                    if other not in seen and swimmable(self.terrain, self.fluids, (other[0], other[2]), y, self.hot):
                         seen.add(other)
                         queue.append(other)
             rises = [abs(feet[1] - water[1] - 1) for water in seen for feet in self.landings.get(water, ())]
@@ -292,7 +305,7 @@ class _Water:
                 ground, feet = (x + side[0], y, z + side[1]), (x + side[0], y + 1, z + side[1])
                 if (ground in self.closed or (feet, "sure") in found or _state(self.terrain, ground) == EMPTY
                         or self.fluids.state(ground) in (WATER, LAVA) or self.fluids.state(feet) in (WATER, LAVA)
-                        or near_lava(self.fluids, feet) or self.terrain.classify(feet) not in ("walkable", "unknown")):
+                        or self._near_lava(feet) or self.terrain.classify(feet) not in ("walkable", "unknown")):
                     continue
                 if sure and judge_bank(self.terrain, self.fluids, cell, side).status == REFUSED:
                     continue
@@ -310,7 +323,8 @@ class _Graph:
         self.max_fall_seconds, self.entries = falls, entries  # ``falls`` : durée admise dans une chute, ou ``None``
         self.falls = {}  # ``(nœud, suivant)`` -> case de la chute (``follow_fall``)
         self.bridge, self.passages = bridge, {}  # ``(nœud, suivant)`` -> passage de blocs sur la lave
-        self.doubts = {}  # ``(nœud, suivant)`` -> case à viser
+        self.doubts, self.shoreline = {}, {}  # ``(nœud, suivant)`` -> case à viser ; case d'eau -> près d'une berge
+        self.wet = False  # trajet qui part de l'eau
         self.attempts = set()  # ``(nœud, suivant)`` : sortie à essayer, au seul doute de la case des pieds
         self.banks = set()  # cases à viser qui sont le sol d'une berge
         near = range(-LAKE_REACH, LAKE_REACH + 1)
@@ -336,7 +350,9 @@ class _Graph:
                 yield other, pace.step + pace.drop * max(0, fall - 1)
             else:
                 unknown = self.ground.state(other) == "unknown"
-                rate = pace.crouch + (LAKE_DOUBT if other in self.lake else 0.0) if unknown else pace.walk
+                # Derrière une berge vue, c'est la terre qui continue : un nageur l'aborde au lieu de la contourner.
+                lake = other in self.lake and not (self.wet and self._near_bank((other[0], other[1] - 1, other[2])))
+                rate = pace.crouch + (LAKE_DOUBT if lake else 0.0) if unknown else pace.walk
                 yield other, math.dist(node[::2], other[::2]) * rate
         if SWIM not in self.modes:
             return
@@ -382,9 +398,20 @@ class _Graph:
             self._note(node, (*cell, rise), doubts[0] if doubts else None)
             # À distance égale, l'eau vue passe devant l'eau peut-être : sinon le trajet la quitterait sans fin.
             seconds = math.hypot(dx, dz) * (pace.swim + pace.leg / self.limits.max_distance)
+            # Près d'une berge vue, l'eau s'arrête sans doute à la même rangée. Sans surcoût, le trajet se cherchait une
+            # eau à côté de la berge d'en face, deux regards de 4 à 5 s pour rien (mesuré).
+            if doubts and self._near_bank(cell):
+                seconds += BANK_DOUBT
             yield (*cell, rise), seconds + DOUBT_COST * len(doubts)
         if self.max_fall_seconds is not None:
             yield from self._fall_edges(node)
+
+    def _near_bank(self, cell):
+        """Un bloc de sol est-il connu à la hauteur de cette eau, à ``LAKE_REACH`` cases au plus ?"""
+        if cell not in self.shoreline:
+            (x, y, z), near = cell, range(-LAKE_REACH, LAKE_REACH + 1)
+            self.shoreline[cell] = any(_blocks(self.water.terrain, (x + dx, y, z + dz)) for dx in near for dz in near)
+        return self.shoreline[cell]
 
     def _fall_edges(self, node):
         """Chutes d'eau vues contre la case ``node``, à remonter ou à descendre, seulement si ``rapids.plan_fall`` les
@@ -448,7 +475,7 @@ class _Graph:
         if self.boat.berth is not None:
             cell = self.boat.berth
             if cell[1] == y - 1 and math.dist((x, z), cell[::2]) <= BOAT_REACH:
-                yield (*cell, 0, 1), pace.board + pace.survey
+                yield (*cell, 0, 1), pace.board
             return
         if self.water.kind((x, y - 1, z)) is not None or not any(
                 self.water.kind((x + dx, y - 1, z + dz)) == "sure" for dx, dz in SIDES):
@@ -457,7 +484,7 @@ class _Graph:
             for dz in range(-3, 4):
                 cell = (x + dx, y - 1, z + dz)
                 if math.hypot(dx, dz) <= BOAT_REACH and self._room(cell):
-                    yield (*cell, 0, 1), pace.launch + pace.board + pace.survey
+                    yield (*cell, 0, 1), pace.launch + pace.board
 
     def berths(self, cell):
         """``[(case d'eau du bord, case des pieds)]`` des berges au ras de l'eau où descendre depuis ``cell``."""
@@ -473,7 +500,7 @@ class _Graph:
 
     def _sail(self, node):
         pace, cell = self.pace, node[:3]
-        ashore = pace.unboard + pace.recover + pace.survey
+        ashore = pace.unboard + pace.recover
         if self.boat is not None and self.boat.chest:
             ashore += pace.chest
         for _water, feet in self.berths(cell):
@@ -562,19 +589,30 @@ def _sight(position, cell, height, grazing=False):
     return None
 
 
-def aim_cells(terrain, position, doubts):
+def _beside_flow(fluids, cell):
+    """La case touche-t-elle une eau qui coule, lue ? Elle est alors plus basse qu'une source."""
+    x, y, z = cell
+    return fluids is not None and any(flows(fluids, (x + dx, y, z + dz)) for dx, dz in SIDES)
+
+
+def aim_cells(terrain, position, doubts, fluids=None):
     """``(cases à viser, douteuses couvertes)`` pour les cases d'eau ou de sol ``doubts``, les plus proches d'abord."""
     targets, covered = [], []
     for cell in sorted(doubts, key=lambda cell: (math.dist(center(cell[::2]), flat(position)), cell)):
-        target = sight(position, cell, cell[1] + (1.0 if _blocks(terrain, cell) else 0.94))
-        if target is None:
+        heights = (1.0 if _blocks(terrain, cell) else 0.94,)
+        if _state(terrain, cell) == EMPTY and _beside_flow(fluids, cell):
+            # Un regard l'a déjà traversée sans y lire de fluide : l'eau qui coule est plus basse qu'une source, et le
+            # regard passait au-dessus à chaque reprise (vu en jeu : colonnes d'un canal jamais lues). Sa hauteur,
+            # de 0,1 à 0,8, n'est pas connue : trois regards la couvrent.
+            heights = FLOW_HEIGHTS
+        found = [target for height in heights if (target := sight(position, cell, cell[1] + height)) is not None]
+        if not found:
             continue
         covered.append(cell)
-        if target not in targets:
-            targets.append(target)
+        targets.extend(target for target in dict.fromkeys(found) if target not in targets)
         if len(targets) >= MAX_AIMS:
             break
-    return tuple(targets), tuple(covered)
+    return tuple(targets[:MAX_AIMS]), tuple(covered)
 
 
 # -- prochain pas -----------------------------------------------------------------------------------------------------
@@ -715,6 +753,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
                        avoid=avoid - {column} if wet or aboard else avoid, barred=frozenset(barred), brave=brave)
         graph = _Graph(ground, water, pace, tuple(mode for mode in modes if mode != BOAT) if guess else modes, limits,
                        boat, falls=None if brave else falls, entries=entries)
+        graph.wet = wet
         return graph, *graph.search(origin, max_nodes)
 
     graph, path, seconds, closest = solve(False, closed)
@@ -773,7 +812,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
                 break
             ahead = _ahead(other, found) if (path is None or blind) and explore is not None else []
             close = [cell for cell in doubts if math.dist(center(cell[::2]), flat(place)) <= WET_SIGHT] if wet else ()
-            targets, covered = aim_cells(terrain, place, close or doubts)
+            targets, covered = aim_cells(terrain, place, close or doubts, fluids)
             targets = [*targets, *_head_cells(terrain, other, covered)][:MAX_AIMS]
             cost = len(targets) * AIM_SECONDS
             far = wet or math.dist(center(doubts[0][::2]), flat(position)) > FAR_DOUBT
@@ -832,7 +871,7 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
         _wades(fluids, (x, feet, z)) or _shore_unseen(terrain, fluids, (x, feet, z)))]
     if not wading:
         return replace(trip, action=action)
-    targets, covered = aim_cells(terrain, position, wading)
+    targets, covered = aim_cells(terrain, position, wading, fluids)
     if targets:
         return replace(trip, action=("scan_area", [list(cell) for cell in targets]), aims=covered)
     return plan_trip(  # invisibles d'ici : évitées
@@ -843,21 +882,46 @@ def plan_trip(terrain, fluids, position, block, *, contains=None, reach=APPROACH
 
 def walker_view(terrain, fluids, position=None):
     """Carte que la marche doit suivre : ``terrain`` tel quel tant qu'aucune lave n'est connue, sinon ``DryTerrain``,
-    qui applique la marge de LAV-01. ``position`` : les colonnes que le corps y occupe sont dispensées de la marge,
-    pour pouvoir en sortir."""
+    qui applique la marge de LAV-01. ``position`` : les colonnes que le corps y occupe et celles qui le portent sont
+    dispensées de la marge, pour pouvoir en sortir ; la lave elle-même y reste un danger."""
     if terrain is None or fluids is None or not any(seen.kind == LAVA for seen in fluids.cells.values()):
         return terrain
-    return DryTerrain(terrain, fluids, free=frozenset() if position is None else frozenset(body_columns(position)))
+    return DryTerrain(terrain, fluids, free=frozenset() if position is None else frozenset(bearing_columns(position)))
 
 
-def plan_bridge(terrain, fluids, position, block, bridge, *, contains=None, reach=APPROACH_REACH, steps=True,
-                arrive=None, pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS,
+class _Shut(DryTerrain):
+    """Terrain où l'inconnu qui touche le sol connu du joueur est fermé : de ce côté-ci de la lave, il a été essayé en
+    vain. Au-delà du passage, l'inconnu reste ouvert."""
+
+    def __init__(self, terrain, fluids, origin):
+        super().__init__(terrain, fluids, strict=True)
+        self.shut = set()
+        known, queue = {origin}, [origin]
+        while queue and len(known) < SHUT_MAX:
+            x, y, z = queue.pop()
+            for dx, dz in NEIGHBOURS:
+                cell = x + dx, y, z + dz
+                state = None if cell in known else super().classify(cell)
+                if state == "walkable":
+                    known.add(cell)
+                    queue.append(cell)
+                elif state == "unknown":
+                    self.shut.add(cell)
+
+    def classify(self, feet):
+        return "hole" if tuple(feet) in self.shut else super().classify(feet)
+
+
+def plan_bridge(terrain, fluids, position, block, bridge, *, known=False, contains=None, reach=APPROACH_REACH,
+                steps=True, arrive=None, pace=DEFAULT_PACE, limits=DEFAULT_SWIM_LIMITS, radius=ROUTE_RADIUS,
                 max_nodes=ROUTE_MAX_NODES):
     """Trajet à pied qui franchit la lave par un passage de blocs (LAV-02) : à demander seulement quand ``plan_trip`` ne
     trouve aucun détour. ``("lava_passage", Passage)`` si le passage part d'ici, sinon le pas de marche qui y mène ;
-    ``Uncertain`` ``no_route`` sans passage prouvé et permis."""
-    origin, steps = standing_origin(position, steps)
-    ground = Ground(DryTerrain(terrain, fluids, strict=True), origin, block, contains=contains, reach=reach,
+    ``Uncertain`` ``no_route`` sans passage prouvé et permis. ``known`` : plus aucun détour à l'aveugle avant le
+    passage (``_Shut``), donc ni marche à monter dont le dessus n'est pas vu."""
+    origin, steps = standing_origin(position, steps and not known)
+    dry = _Shut(terrain, fluids, origin) if known else DryTerrain(terrain, fluids, strict=True)
+    ground = Ground(dry, origin, block, contains=contains, reach=reach,
                     radius=radius, steps=steps, arrive=arrive)
     graph = _Graph(ground, None, pace, (WALK,), limits, bridge=bridge)
     path, _seconds, _closest = graph.search(origin, max_nodes)

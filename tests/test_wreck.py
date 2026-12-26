@@ -362,6 +362,19 @@ class LandGoalTests(GoalCase):
         self.assertEqual(env.names(), ["scan_area", "read_player", "target", "open", "transfer_exact", "close",
                                        "read_player"])
 
+    def test_the_air_at_head_height_is_looked_at_when_only_the_ground_is_known(self):
+        env = WreckEnv(ON_LAND, position=self.PLACE)
+        cells, whole = env.fluids.cells, env.propose
+        head = cells.pop((96, 66, 100))
+
+        def propose(name, args):
+            if name == "scan_area" and args.get("targets") == [[96, 64, 100]]:
+                cells[96, 66, 100] = head
+            return whole(name, args)
+        env.propose = propose
+        self.ends(env, "succeeded", "looted")
+        self.assertIn(("scan_area", {"targets": [[96, 64, 100]], "water": True}), env.log)
+
     def test_air_that_is_not_proven_forbids_the_opening(self):
         env = WreckEnv(ON_LAND, position=self.PLACE)
         env.offers = set()
@@ -398,8 +411,16 @@ class BreathGoalTests(GoalCase):
             return propose(name, args)
         env.propose = drink
         self.ends(env, "succeeded", "looted")
-        self.assertEqual(env.names()[2:7], ["read_effects", "hold_item", "drink_potion", "select_hotbar",
-                                            "enter_water"])
+        self.assertEqual(env.names()[2:7], ["read_effects", "hold_item", "scan_area", "drink_potion",
+                                            "select_hotbar"])
+        self.assertGreater(env.log[4][1]["targets"][0][1], 70)
+
+    def test_a_refused_look_at_the_sky_does_not_forbid_drinking(self):
+        env = WreckEnv(SUNKEN)
+        env.script = {"scan_area": [None, Outcome("refused", "regard refusé", "precondition")],
+                      "drink_potion": [Outcome("refused", "motif", "precondition")]}
+        self.ends(env, "blocked", "submerged_needs_breathing")
+        self.assertIn("drink_potion", env.names())
 
     def test_with_the_ordinary_air_alone_the_water_is_never_entered(self):
         env = WreckEnv(SUNKEN)
@@ -434,6 +455,33 @@ class SearchTests(GoalCase):
         env.walk_offered = lambda: False
         found = self.ends(env, "blocked", "not_found")
         self.assertIsNone(found.evidence["structure"])
+
+    def test_a_structure_barely_seen_is_looked_at_more_closely_before_going_elsewhere(self):
+        chest = (103, 63, 100)
+        env = WreckEnv(chest)
+        del env.terrain.cells[101, 65, 100]  # rien ne cache le coffre depuis la berge
+        env.effect, first, whole = 150.0, dict(list(SHIP.items())[:1]), env.propose
+
+        def propose(name, args):
+            if name != "scan_area":
+                return whole(name, args)
+            env.log.append((name, args))
+            env.clock += 2.0
+            for cell, block in (SHIP | {chest: CHEST_ID} if "targets" in args else first).items():
+                env.terrain.placed(cell, block, 2.0)
+            return Outcome("confirmed", data={})
+        env.propose = propose
+        self.ends(env, "succeeded", "looted")
+        self.assertEqual(env.names()[:2], ["scan_area", "scan_area"])
+        targets = [tuple(cell) for cell in env.log[1][1]["targets"]]
+        self.assertEqual(targets[0], chest)  # coffre déclaré d'abord
+        self.assertLessEqual(len(targets), 16)
+
+    def test_a_closer_look_that_shows_nothing_new_is_not_repeated(self):
+        env = WreckEnv(SUNKEN, ship=dict(list(SHIP.items())[:1]))
+        env.walk_offered = lambda: False
+        self.ends(env, "blocked", "not_found")
+        self.assertLessEqual(env.names().count("scan_area"), 2)
 
     def test_the_goal_is_validated_without_any_reading(self):
         config = SimpleNamespace(zone=ZONE, chests=(SUNKEN,))

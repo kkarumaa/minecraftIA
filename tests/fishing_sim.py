@@ -24,8 +24,8 @@ def resting(_index):
 
 
 def dipping(frames):
-    """Bouchon au repos, descendu de 8 px aux images ``frames``."""
-    return lambda index: [(REST[0], REST[1] + 8)] if index in frames else [REST]
+    """Bouchon au repos, tiré sous l'eau (plus aucun texel rouge, mesuré en jeu) aux images ``frames``."""
+    return lambda index: [] if index in frames else [REST]
 
 
 class SimPorts:

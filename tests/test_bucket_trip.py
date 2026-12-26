@@ -8,6 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -19,6 +20,7 @@ from runtime.screen_goals import ScreenGoalEnv
 import test_screen_bucket as buckets
 import test_screen_fire as fires
 from goal_sim import find_config
+from minecraftia import lava_bridge, travel_run
 from minecraftia.bucket import BUCKET, FILLED, SOURCES, BucketRequest, site_refusal, stand_refusal
 from minecraftia.bucket_trip import (
     MAX_CHECKS,
@@ -61,7 +63,7 @@ def told(status, reason, outcome="confirmed", code=""):
 class SoakEnv(LavaEnv):
     """``LavaEnv`` et un seau d'eau. L'eau versée durcit la lave case après case ; reprise, elle met 2 s à s'écouler.
     ``stubborn`` : lave que l'eau n'atteint pas ; ``blurred`` : demandes dont l'effet a lieu sans être prouvé, puis
-    réconcilié en ``settled`` ; ``cut`` : exception levée à la première attente ; ``drift`` : poussée après le
+    réconcilié en ``settled`` ; ``cut`` : exception levée quand la reprise est demandée ; ``drift`` : poussée après le
     versement."""
 
     def __init__(self, lava=(), *, pail=PAIL, dimension="minecraft:overworld", stubborn=(), alight=False, **options):
@@ -85,11 +87,6 @@ class SoakEnv(LavaEnv):
         state.reading.dimension = self.dimension
         return state
 
-    def wait(self, seconds):
-        if self.cut is not None:
-            raise self.cut
-        super().wait(seconds)
-
     def reconcile(self):
         if self.settled is None:
             return super().reconcile()
@@ -99,6 +96,8 @@ class SoakEnv(LavaEnv):
     def propose(self, name, args):
         if self.script.get(name) or name not in ("empty_bucket", "fill_bucket"):
             return super().propose(name, args)
+        if self.cut is not None and name == "fill_bucket":
+            raise self.cut
         self.log.append((name, args))
         at, pouring = tuple(args["at"]), name == "empty_bucket"
         request = BucketRequest("empty" if pouring else "fill", args["fluid"], at, False, self.dimension,
@@ -115,12 +114,12 @@ class SoakEnv(LavaEnv):
             self.position = (self.position[0] + self.drift, *self.position[1:])
         else:
             assert self.source == at
+            self.clock += 1.0  # la reprise elle-même laisse le temps à l'eau de couler (mesuré)
             for x, z in set(self.lava) - self.stubborn:
                 far = abs(x - at[0]) + abs(z - at[2])
                 if far <= 7 and far * 0.25 <= self.clock - self.poured:
                     self.lava.discard((x, z))
                     self.hardened.add((x, z))
-            self.clock += 1.0
             self.dry_at = self.clock + 2.0
             self.fluids.observe(at, FLOWING, self.clock)
         self.held = self.pail = request.result
@@ -166,26 +165,60 @@ class WashTests(TripCase):
     """LAV-02 : la neutralisation au seau s'ajoute au détour et au passage de blocs."""
 
     def test_the_lava_is_neutralised_read_again_and_only_then_crossed(self):
-        env = SoakEnv(THREE)
+        env = SoakEnv(THREE, stock="placing_not_permitted")
         evidence = self.ends(env, "succeeded", "arrived")
         names = env.names()
         first = names.index("hold_item")
-        self.assertEqual(names[first:first + 8], ["hold_item", "walk_segment", "empty_bucket", "fill_bucket",
-                                                  "scan_area", "scan_area", "walk_segment", "edge_walk"])
+        self.assertEqual(names[first:first + 8], ["hold_item", "walk_segment", "scan_area", "scan_area",
+                                                  "empty_bucket", "fill_bucket", "scan_area", "scan_area"])
         self.assertEqual([args for name, args in env.log if name == "walk_segment"][1:3],
                          [{"to": STAND_AT}, {"to": [103, 100]}])
         self.assertEqual([args for name, args in env.log if name.endswith("_bucket")],
                          [{"at": list(POUR), "fluid": WATER}] * 2)
         self.assertNotIn("place_block", names)
+        survey = next(args for name, args in env.log[first:] if name == "scan_area")["targets"]
+        self.assertTrue({(98, LEVEL + 1, 100), (103, LEVEL + 1, 101)} <= {tuple(cell) for cell in survey})
         self.assertEqual((evidence["bucket_uses"][0]["status"], evidence["lava_passages"][0]["status"]),
                          ("crossed", "crossed"))
         self.assertNotIn("water_left", evidence)
         self.assertEqual((env.held, env.fluids.state(POUR)), (PAIL, DRY))
 
+    def test_a_thin_block_seen_at_its_centre_stops_the_pour(self):
+        """Vu en jeu : une torche dont la case passait pour vide a été emportée par l'eau."""
+        class TorchEnv(SoakEnv):
+            def _look(self, target, feet=None):
+                if tuple(target) == (99, LEVEL + 1, 101):
+                    self.terrain.placed(target, "minecraft:torch", self.clock)
+                else:
+                    super()._look(target, feet)
+
+        env = TorchEnv(THREE, stock="placing_not_permitted")
+        evidence = self.ends(env, "blocked")
+        self.assertEqual(evidence["lava_passages"][0]["status"], "fragile_near")
+        self.assertNotIn("empty_bucket", env.names())
+        self.assertNotIn("water_left", evidence)
+
+    def test_a_flowing_remainder_is_not_a_renewed_source(self):
+        """Vu en jeu : eau reprise et prouvée, mais un reste qui coule la faisait déclarer laissée."""
+        for proof, left in (("held_and_fluid", False), ("held_renewing", True)):
+            env = SoakEnv(THREE, stock="placing_not_permitted")
+            propose = env.propose
+
+            def told_so(name, args, propose=propose, proof=proof):
+                outcome = propose(name, args)
+                if name == "fill_bucket":
+                    outcome.data["bucket"].update(proof=proof, fluid_present=True)
+                return outcome
+            env.propose = told_so
+            with self.subTest(proof):
+                evidence = goal(env, seconds=300).run().evidence
+                self.assertEqual("water_left" in evidence, left, evidence)
+
     def test_the_estimated_time_decides_between_the_blocks_and_the_bucket(self):
-        env = SoakEnv(river(105, 106))
-        self.ends(env, "succeeded")
-        self.assertEqual((env.names().count("place_block"), env.names().count("empty_bucket")), (2, 0))
+        for lava, count in ((river(105, 106), 2), (THREE, 3)):  # poser : 1 s par bloc, mesuré ; le seau en prend 15
+            env = SoakEnv(lava)
+            self.ends(env, "succeeded")
+            self.assertEqual((env.names().count("place_block"), env.names().count("empty_bucket")), (count, 0))
         logs = []
         for _ in range(2):
             env = SoakEnv(THREE)
@@ -208,13 +241,14 @@ class WashTests(TripCase):
         env = SoakEnv(THREE, stubborn={(106, 100)}, stock="placing_not_permitted")
         evidence = self.ends(env, "blocked", "hazard")
         self.assertIn("lava_not_neutralised", evidence["detail"])
-        self.assertEqual((env.names().count("scan_area"), env.names().count("empty_bucket")), (MAX_CHECKS, 1))
+        self.assertEqual((env.names().count("scan_area"), env.names().count("empty_bucket")), (MAX_CHECKS + 2, 1))
         self.assertNotIn("edge_walk", env.names())
         self.assertLess(env.position[0], 104)
 
     def test_blocks_take_over_when_the_bucket_did_not_do(self):
         env = SoakEnv(THREE, stubborn={(106, 100)})
-        evidence = self.ends(env, "succeeded")
+        with patch.object(lava_bridge, "PLACE_SECONDS", 20.0):  # des blocs plus lents : le seau d'abord
+            evidence = self.ends(env, "succeeded")
         self.assertEqual([entry["status"] for entry in evidence["lava_passages"]], ["lava_not_neutralised", "crossed"])
         self.assertEqual(evidence["lava_passages"][1]["placed"], [[106, LEVEL, 100]])
 
@@ -246,7 +280,8 @@ class WashTests(TripCase):
 
     def test_too_little_time_left_pours_nothing(self):
         env = SoakEnv(THREE)
-        self.assertIn("budget", self.ends(env, "blocked", seconds=60)["detail"])
+        with patch.object(travel_run, "PASSAGE_MARGIN", 60.0):
+            self.assertIn("budget", self.ends(env, "blocked", seconds=60)["detail"])
         self.assertNotIn("hold_item", env.names())
 
 
@@ -427,6 +462,20 @@ class RuleTests(unittest.TestCase):
             env = SoakEnv()
             change(env)
             self.assertEqual(calm_refusal(env.terrain, env.fluids, HERE), "slope_near")
+
+    def test_the_fire_that_burnt_the_player_does_not_forbid_the_bucket(self):
+        """Vu en jeu : le feu dont le joueur sortait, à moins de cinq cases, comptait comme une pente."""
+        for x, change, code in (
+                (103, lambda env: None, None), (101, lambda env: None, "slope_near"),  # au contact : s'écarter d'abord
+                (103, lambda env: env.terrain.cells.pop((103, LEVEL, 100)), None),
+                (103, lambda env: env.terrain.cells.pop((103, LEVEL, 100)) and env.terrain.cleared(
+                    (103, LEVEL, 100), 2.0), "slope_near"),
+                (103, lambda env: env.terrain.placed((103, LEVEL, 100), "minecraft:magma_block", 2.0), "slope_near")):
+            with self.subTest(x=x, code=code):
+                env = SoakEnv()
+                env.terrain.placed((x, 65, 100), "minecraft:fire", 2.0)
+                change(env)
+                self.assertEqual(calm_refusal(env.terrain, env.fluids, HERE), code)
 
     def test_a_cell_wetted_by_the_water_is_never_said_dry_without_a_new_reading(self):
         fluids = self.env.fluids

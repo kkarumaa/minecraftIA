@@ -116,7 +116,7 @@ class PlanTests(CaveCase):
         self.assertEqual(caught.exception.code, code)
 
     def test_the_distance_is_bounded_by_the_effect_and_not_by_the_ordinary_air(self):
-        for to in (108, 111, 125):
+        for to in (110, 111, 125):
             with self.subTest(to=to):
                 self.maps(to)
                 plan, limits = self.plan(to), TripLimits()

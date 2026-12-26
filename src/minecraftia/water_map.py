@@ -41,9 +41,9 @@ EMPTY_FLUID = "minecraft:empty"
 SKIM_HEIGHT = 0.5  # bloc : hauteur au plus d'un regard rasant qui écarte un fluide (``skimmed``)
 RAY_EDGE = 0.05
 SOURCE_TOP = 8 / 9  # hauteur de l'eau d'une source dans sa case, sous une case sans eau
-# Hauteur maximale d'une berge, en blocs au-dessus du haut de la case d'eau de surface (0 : sol au ras de l'eau). La
-# sortie réelle d'un bloc plus haut est à mesurer : la surface d'une source est à 8/9 de sa case.
-MAX_BANK_RISE = 1
+# Hauteur maximale d'une berge, en blocs au-dessus du haut de la case d'eau de surface (0 : sol au ras de l'eau).
+# Mesuré (1.20.6 vanilla) : sauter et avancer 10 s contre un bloc plus haut plafonne 0,07 bloc sous son dessus.
+MAX_BANK_RISE = 0
 # Blocs visés par F3 qui ne portent pas le joueur : plantes aquatiques (leur case est de l'eau) et herbes. Liste
 # minimale, extensible ; noms sans espace de noms, ou suffixes s'ils commencent par « _ ».
 NOT_GROUND = ("seagrass", "tall_seagrass", "kelp", "kelp_plant", "lily_pad", "sea_pickle", "sugar_cane",
@@ -318,6 +318,12 @@ def _terrain_state(terrain: TerrainMap, cell):
 def _around(cell):
     x, y, z = cell
     return (cell, (x, y + 1, z), (x, y - 1, z), *((x + dx, y, z + dz) for dx, dz in SIDES))
+
+
+def flows(fluids, cell):
+    """Eau qui coule **lue** dans ``cell`` : elle pousse le joueur et sa surface est plus basse qu'une source."""
+    found = fluids.cells.get(cell)
+    return found is not None and found.identifier == "minecraft:flowing_water"
 
 
 def near_lava(fluids, cell):

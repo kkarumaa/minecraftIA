@@ -16,28 +16,28 @@ ici : ``WATER`` est le seul fluide nommé.
 import math
 from dataclasses import dataclass
 
-from .bucket import EVAPORATES, FILLED, SOURCES
-from .engine import WALK_ZONE_MARGIN
+from .bucket import EVAPORATES, FILLED, PROOFS, RENEWED, SOURCES
+from .engine import MAX_SCAN_CELLS, WALK_ZONE_MARGIN
 from .explore import LOOK_SECONDS
-from .lava import burning_contact, margin_refusal, touching
+from .lava import FIRE_BLOCKS, burning_contact, margin_refusal, touching
 from .lava_bridge import HOLD_SECONDS, MAX_GAPS, WALK_SECONDS, Bridge, Passage, carries
-from .route import next_move
+from .route import next_move, visible
 from .state import Uncertain
 from .swim import column_of
-from .terrain import SOLID, floor_level
+from .terrain import SOLID, floor_level, is_hazard
 from .travel import aim_cells, sight, walker_view
 from .water_map import DRY, LAVA, SIDES, WATER, column_state
 
 # -- Constantes supposées, écrites de mémoire d'après le jeu vanilla, toutes « À QUALIFIER » en jeu ------------------
 FLOW_REACH = 7  # cases, à plat, qu'une source d'eau peut atteindre
-WASH_REACH = 6  # cases entre l'eau versée et la dernière lave à neutraliser : une de moins, par prudence
+WASH_REACH = 5  # cases entre l'eau versée et la dernière lave neutralisée, reprise demandée aussitôt : mesuré
 SLOPE = 4  # cases : distance à laquelle l'eau se détourne vers un trou ou une lave
 STAND = 3  # cases entre le joueur et l'eau versée devant la lave
 PUSH_ROOM = 4  # cases libres derrière le joueur : de quoi être poussé jusqu'au bout de l'eau
 CALM = SLOPE + 1  # cases, autour d'un joueur qui verse à ses pieds, sans lave, eau ni trou connus
-FLOW_START, FLOW_STEP = 0.5, 0.25  # s : premier écoulement, puis par case
+SURVEY_SECONDS = 10.0  # s : regards vers les cases que l'eau mouillera
 DRAIN_SECONDS = 4.0  # s : écoulement de toute l'eau une fois la source reprise
-POUR_SECONDS = TAKE_SECONDS = 4.0  # s : durées estimées d'une demande, regard et preuve compris
+POUR_SECONDS = TAKE_SECONDS = 2.0  # s : une demande, regard et preuve compris (0,9 à 1,5 mesurés)
 TAKE_TRIES, TAKE_PAUSE = 4, 0.5  # demandes de reprise refusées **sans entrée**, et leur attente en s
 MAX_CHECKS = 4  # balayages pour relire la lave neutralisée
 MAX_DOUSE_MOVES, DOUSE_SECONDS, DOUSE_RADIUS = 3, 10.0, 12  # pas, s et cases pour gagner une place où s'éteindre
@@ -45,11 +45,6 @@ MAX_DOUSE_MOVES, DOUSE_SECONDS, DOUSE_RADIUS = 3, 10.0, 12  # pas, s et cases po
 FRAGILE = frozenset("torch redstone repeater comparator rail lever button tripwire wheat carrots potatoes beetroots "
                     "crops wart cocoa sapling candle".split())
 # -------------------------------------------------------------------------------------------------------------------
-
-
-def flow_seconds(blocks):
-    """Durée au bout de laquelle l'eau versée a atteint une case à ``blocks`` cases."""
-    return FLOW_START + FLOW_STEP * blocks
 
 
 def _apart(cell, other):
@@ -75,12 +70,23 @@ def push_refusal(terrain, fluids, feet, side):
     return None
 
 
+def _only_fire(terrain, cell):
+    """Feu sans autre danger, dont le sol n'est pas connu vide (le feu le cache souvent) : l'eau l'éteint et ne s'y
+    détourne pas. C'est d'ordinaire lui qui a brûlé le joueur : l'écarter interdisait le seau (vu en jeu)."""
+    x, y, z = cell
+    floor, body, head = (terrain.get((x, y + up, z)) for up in (-1, 0, 1))
+    return (body is not None and body.block in FIRE_BLOCKS and not is_hazard(getattr(head, "block", None))
+            and (floor is None or floor.state == SOLID and not is_hazard(floor.block)))
+
+
 def calm_refusal(terrain, fluids, feet):
     """Motif qui interdit de verser l'eau dans la case des pieds ``feet``, ou ``None``."""
     x, y, z = feet
     for dx in range(-CALM, CALM + 1):
         for dz in range(-CALM, CALM + 1):
-            if column_state(terrain, fluids, (x + dx, y, z + dz)) in (LAVA, WATER, "hole", "hazard"):
+            cell = x + dx, y, z + dz
+            if (column_state(terrain, fluids, cell) in (LAVA, WATER, "hole", "hazard")
+                    and not (abs(dx) + abs(dz) > 1 and _only_fire(terrain, cell))):
                 return "slope_near"
     if any(column_state(terrain, fluids, (x + dx, y, z + dz)) != "walkable" for dx, dz in ((0, 0), *SIDES)):
         return "push_unproven"
@@ -117,6 +123,20 @@ def fragile_near(terrain, at):
     return False
 
 
+def thin_doubts(terrain, fluids, position, at):
+    """Cases que l'eau versée en ``at`` mouillera, à regarder **en leur centre** avant de verser, les plus proches
+    d'abord. Un regard passe à côté d'une torche ou d'un levier, et leur case passe alors pour vide : l'eau a emporté
+    une torche ainsi, à six cases (vu en jeu). Une case pleine, cachée ou au-dessus d'une lave n'a rien à montrer."""
+    x, y, z = at
+    cells = [(x + dx, y, z + dz) for dx in range(-FLOW_REACH, FLOW_REACH + 1)
+             for dz in range(abs(dx) - FLOW_REACH, FLOW_REACH - abs(dx) + 1)]
+    here = math.floor(position[0]), y, math.floor(position[2])
+    return tuple(cell for cell in sorted(cells, key=lambda cell: (_apart(cell, at), cell))
+                 if cell != here and fluids.state((cell[0], y - 1, cell[2])) != LAVA
+                 and ((found := terrain.get(cell)) is None or found.state != SOLID)
+                 and visible(terrain, position, cell))
+
+
 # -- passage de lave neutralisée --
 
 @dataclass(frozen=True)
@@ -131,8 +151,8 @@ class Wash(Passage):
     def seconds(self):
         walks = len(self.columns) + 2 * _apart(self.start, self.stand)
         looks = 2 * (len(self.gaps) + 1)  # deux lectures concordantes de chaque lave neutralisée, et du bord
-        return (HOLD_SECONDS + WALK_SECONDS * walks + POUR_SECONDS + flow_seconds(_apart(self.pour, self.gaps[-1]))
-                + TAKE_SECONDS + DRAIN_SECONDS + LOOK_SECONDS * looks)
+        return (HOLD_SECONDS + WALK_SECONDS * walks + SURVEY_SECONDS + POUR_SECONDS + TAKE_SECONDS
+                + DRAIN_SECONDS + LOOK_SECONDS * looks)
 
 
 def wash_refusal(terrain, fluids, wash, goal=None):
@@ -313,8 +333,10 @@ class BucketUse:
             outcome, found = self._act("fill_bucket", {"at": list(at), "fluid": WATER, **options})
             code = found.get("reason") or "engine_refused"
             if outcome.status == "confirmed":
-                if found.get("fluid_present") is True:
+                if found.get("proof") == PROOFS[RENEWED]:
                     return "water_renewed"  # une source est toujours là : elle est signalée
+                # ``fluid_present`` ne le dit pas : un reste qui coule encore y compte (eau reprise jugée laissée, vu
+                # en jeu).
                 self.left = None
                 return None
             if outcome.status != "refused" or self.burnt:
@@ -355,11 +377,25 @@ class BucketUse:
         return code
 
     def _retreat(self, wash):
-        code, self.stage = self._walk(wash.stand), "splash"
+        code, self.stage = self._walk(wash.stand), "survey"
         return code
 
+    def _survey(self, wash):
+        """Regarde ce que l'eau emporterait ; ``wash_refusal`` en juge ensuite, avant de verser."""
+        env, self.stage = self.trip.run.env, "splash"
+        position = self.trip._position()
+        cells = () if position is None else thin_doubts(env.terrain, env.fluids, position, wash.pour)
+        for index in range(0, len(cells), MAX_SCAN_CELLS):
+            targets = [list(cell) for cell in cells[index:index + MAX_SCAN_CELLS]]
+            code = self.trip._passage_act("scan_area", {"targets": targets, "water": True})
+            if code is not None:
+                return code
+        return None
+
     def _splash(self, wash):
-        """Verser, laisser couler, reprendre : un seul tour, car le courant revient vers le joueur."""
+        """Verser puis reprendre **aussitôt**, en un tour : le courant pousse le joueur 0,7 s après le versement et le
+        met hors de portée vers 2 s, alors que la reprise prend 1 s, assez pour que l'eau atteigne ``WASH_REACH`` cases
+        (mesuré en jeu, 2026-12-25). Attendre l'écoulement laissait l'eau en place."""
         from .travel_run import OnFire
 
         env = self.trip.run.env
@@ -369,7 +405,6 @@ class BucketUse:
         self.trip.run._survival_guard("empty_bucket")
         code = self._pour(wash.pour)
         if code is None:
-            env.wait(flow_seconds(_apart(wash.pour, wash.gaps[-1])))
             code = self._take(wash.pour)
         if self.left is not None:
             doubt_flow(env.fluids, wash.pour)
@@ -474,5 +509,5 @@ class BucketUse:
             return None
 
 
-__all__ = ["BucketUse", "Wash", "Ways", "calm_refusal", "doubt_flow", "douse_allowed", "flow_seconds", "forget_flow",
+__all__ = ["BucketUse", "Wash", "Ways", "calm_refusal", "doubt_flow", "douse_allowed", "forget_flow",
            "fragile_near", "push_refusal", "to_reread", "wash_refusal"]

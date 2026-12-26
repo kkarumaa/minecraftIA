@@ -91,6 +91,7 @@ MESSAGES = {
     "target_hidden": "un bloc connu cache la case visée.",
     "no_stand": "aucune place connue et accessible ne permet d'atteindre cette case.",
     "no_support": "aucun bloc plein connu, visible et à portée ne permet de verser ici.",
+    "result_unnamed": "le fluide a changé comme prévu, mais le dessin du nouveau seau n'a jamais été appris.",
     "entity_unreadable": "ligne de l'entité visée non lue.",
     "entity_in_the_way": "une entité est visée : le clic agirait sur elle.",
     "target_unread": "bloc visé non lu.",
@@ -176,6 +177,9 @@ class BucketSight:
     entity: str | None = None
     held: Held | None = None
     slots: tuple = ()
+    entity_hidden: bool = False  # ligne de l'entité hors de l'écran
+    entity_unnamed: bool = False  # titre lu, nom coupé : une entité est visée
+    held_unnamed: bool = False  # un seul objet tenu, lu, dont le dessin n'est pas reconnu
 
     @property
     def usable(self):
@@ -460,9 +464,11 @@ def held_refusal(request, sight):
 def sight_refusal(request, sight, aim, held, limits=DEFAULT_BUCKET_LIMITS):
     """Motif qui interdit l'appui d'après la lecture qui le précède, regard posé sur ``aim``, ou ``None``."""
     support, face, _ = aim
-    if not sight.entity_known:
+    # Ligne sortie de l'écran (longue liste d'étiquettes du bloc visé, échelle 4) : le cas ordinaire en jeu devant de la
+    # pierre. Le clic reste permis, comme pour un bateau ; l'objet tenu et le fluide relus en prouvent l'effet.
+    if not sight.entity_known and not sight.entity_hidden:
         return "entity_unreadable"
-    if sight.entity is not None:
+    if sight.entity is not None or sight.entity_unnamed:
         return "entity_in_the_way"
     if not sight.block_known:
         return "target_unread"

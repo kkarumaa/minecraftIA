@@ -12,7 +12,17 @@ import math
 from dataclasses import dataclass, replace
 from functools import partial
 
-from .breath_trip import DEFAULT_TRIP_LIMITS, STAYED, Hover, Stay, far_back, find_way, hoped_refusal, way_doubts
+from .breath_trip import (
+    DEFAULT_TRIP_LIMITS,
+    MAX_SIGHTS,
+    STAYED,
+    Hover,
+    Stay,
+    far_back,
+    find_way,
+    hoped_refusal,
+    way_doubts,
+)
 from .cave import DEFAULT_CAVE_LIMITS, cell_refusal, plan_cave, travel_time, under
 from .effects import DIVE_MARGIN
 from .engine import plan_rapids
@@ -21,7 +31,7 @@ from .goals import pick_stacks
 from .screen_target import aim_angles, eye_position
 from .state import Uncertain
 from .swim import DEFAULT_SWIM_LIMITS, SwimRefused, water_path
-from .terrain import EMPTY, SOLID, is_hazard, partial_height, traversed
+from .terrain import EMPTY, PROBE_RANGE, SOLID, is_hazard, partial_height, traversed
 from .water_map import DRY, WATER, find_banks, in_lava_margin, is_ground
 
 SHIPWRECK, OCEAN_RUIN, ANY = "shipwreck", "ocean_ruin", "any"
@@ -54,6 +64,7 @@ class WreckLimits:
     wet_side: int = 2  # colonnes autour d'un bloc où chercher cette eau
     wet_height: int = 8  # cases au-dessus de lui où la chercher
     chest_margin: int = 3  # blocs autour de la structure où un coffre lui est attribué
+    closer: int = 3  # blocs autour d'un bloc lu où regarder de plus près
     reach: float = 4.2  # blocs, des pieds et de l'œil au centre du coffre (moins que ``interactions.near``)
     max_stands: int = 4  # places examinées près du coffre
     max_homes: int = 6  # surfaces de départ examinées par place
@@ -167,6 +178,40 @@ def chests_in(terrain, keys, structure, limits=DEFAULT_WRECK_LIMITS):
     """Coffres **lus** pendant la recherche, dans la structure ou contre elle."""
     return tuple(sorted(tuple(cell) for cell in keys
                         if _block(terrain, cell) == CHEST and in_reach_of(structure, cell, limits)))
+
+
+def closer_looks(terrain, fluids, keys, position, declared=(), aimed=(), limits=DEFAULT_WRECK_LIMITS, *,
+                 most=MAX_SIGHTS):
+    """Cases à regarder de ``position`` pour mieux voir une structure à peine entrevue : un balayage ne touche que
+    quelques-uns de ses blocs. Les coffres ``declared`` que la recherche n'a pas lus d'abord, puis des cases
+    inconnues, écartées entre elles, autour des blocs lus sous l'eau. Rien au-delà de la portée
+    de F3, ni derrière un bloc connu."""
+    eye = eye_position(position)
+
+    def seen(cell):
+        end = tuple(value + 0.5 for value in cell)
+        length = math.dist(eye, end)
+        if cell in aimed or not 0 < length <= PROBE_RANGE:
+            return False
+        ray = tuple((b - a) / length for a, b in zip(eye, end, strict=True))
+        return not any(other != cell and (known := terrain.get(other)) is not None and known.state == SOLID
+                       for other, part in traversed(eye, ray, length) if part >= 0.05)
+    out = [chest for chest in sorted(declared) if chest not in keys and seen(chest)][:most]
+    marks = [cell for cell in keys if part_of(_block(terrain, cell)) and _under_water(fluids, cell, limits)]
+    side = range(-limits.closer, limits.closer + 1)
+    rings = {}
+    for x, y, z in marks:
+        for dx in side:
+            for dy in side:
+                for dz in side:
+                    ring, cell = max(abs(dx), abs(dy), abs(dz)), (x + dx, y + dy, z + dz)
+                    rings[cell] = min(ring, rings.get(cell, ring))
+    for cell in sorted(rings, key=lambda cell: (rings[cell], cell)):
+        if len(out) >= most:
+            break
+        if terrain.get(cell) is None and seen(cell) and not any(_close(cell, other, 1) for other in out):
+            out.append(cell)
+    return tuple(out)
 
 
 def chest_refusal(terrain, chest, declared):
@@ -288,6 +333,11 @@ def pocket_ways(terrain, fluids, chest, max_seconds, limits=DEFAULT_WRECK_LIMITS
             seconds = sum(passage.seconds for passage in (*out_, *back))
             out.append((seconds, Access(POCKET, inside.feet, home.water, home.feet, pocket)))
     return tuple(access for _, access in sorted(out, key=lambda entry: (entry[0], entry[1].stand, entry[1].home)))
+
+
+def from_a_pocket(terrain, fluids, access, chest, limits=DEFAULT_WRECK_LIMITS):
+    """La place à pied ``access`` est-elle la berge d'une eau d'où le coffre se voit ? Peut-être celle d'une poche."""
+    return any(bank.feet == access.stand for bank in _inner(terrain, fluids, chest, limits))
 
 
 def _inner(terrain, fluids, chest, limits, refusal=None):

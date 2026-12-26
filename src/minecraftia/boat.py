@@ -26,6 +26,7 @@ from .water_map import REFUSED, USABLE, in_lava_margin
 from .water_map import surface as water_surface
 
 BOAT, RAFT = "boat", "raft"
+HULL_EDGE, HULL_REACH_MARGIN = 0.1, 0.03  # blocs : retrait du bord visé ; marge sous la portée des entités
 PLACED, ABSENT, PARTIAL = "placed", "absent", "partial"
 SEATED, LANDED, ON_BOAT, IN_WATER = "seated", "landed", "on_boat", "in_water"
 _ITEM = re.compile(r"(?P<space>[a-z0-9_.-]+):(?P<stem>[a-z0-9_./-]*[a-z0-9])_(?P<kind>boat|raft)")
@@ -37,6 +38,7 @@ class BoatLimits:
     en blocs au-dessus du bas de la case d'eau de surface."""
 
     reach: float = 4.5  # portée de « utiliser »
+    entity_reach: float = 3.0  # au-delà, F3 ne nomme aucune entité (mesuré en jeu, survie)
     reach_margin: float = 0.25
     width: float = 1.375  # côté de l'entité
     height: float = 0.5625
@@ -166,6 +168,40 @@ def eye_of(position):
 
 def in_reach(position, point, limits=DEFAULT_BOAT_LIMITS):
     return math.dist(eye_of(position), point) <= limits.reach - limits.reach_margin
+
+
+def hull_entry(eye, point, center, level, limits=DEFAULT_BOAT_LIMITS):
+    """Distance, sur le regard de ``eye`` vers ``point``, où il entre dans la coque centrée en ``center`` ``(x, z)`` ;
+    ``None`` s'il passe à côté."""
+    half, low = limits.width / 2, level + limits.float_height
+    box = ((center[0] - half, center[0] + half), (low, low + limits.height), (center[1] - half, center[1] + half))
+    length, first, last = math.dist(eye, point), 0.0, math.inf
+    for start, end, (near, far) in zip(eye, point, box, strict=True):
+        step = (end - start) / length
+        if abs(step) < 1e-9:
+            if not near <= start <= far:
+                return None
+            continue
+        near, far = sorted(((near - start) / step, (far - start) / step))
+        first, last = max(first, near), min(last, far)
+    return first if first <= last else None
+
+
+def hull_aim(eye, center, level, limits=DEFAULT_BOAT_LIMITS):
+    """Point de la coque dont le regard y entre à portée du jeu (``entity_reach``) : son milieu si possible, sinon de
+    plus en plus près du bord proche ; ``None`` hors de portée. Vu en jeu : à trois cases, le regard vers le milieu
+    entrait à 3,08 blocs et l'appui ne touchait rien, le bord étant à 2,8."""
+    middle = level + limits.float_height + limits.height / 2
+    half = limits.width / 2 - HULL_EDGE
+    top = level + limits.float_height + limits.height - HULL_EDGE
+    near = [min(max(at, mid - half), mid + half) for at, mid in zip((eye[0], eye[2]), center, strict=True)]
+    goal = near[0], top, near[1]
+    for part in range(11):
+        point = tuple(a + (b - a) * part / 10 for a, b in zip((center[0], middle, center[1]), goal, strict=True))
+        found = hull_entry(eye, point, center, level, limits)
+        if found is not None and found <= limits.entity_reach - HULL_REACH_MARGIN:
+            return point
+    return None
 
 
 def place_refusal(terrain, fluids, position, at, limits=DEFAULT_BOAT_LIMITS):
@@ -330,5 +366,5 @@ class LeaveWatch:
 
 __all__ = ["ABSENT", "BOAT", "DEFAULT_BOAT_LIMITS", "IN_WATER", "LANDED", "ON_BOAT", "PARTIAL", "PLACED", "RAFT",
            "SEATED", "BoatLimits", "BoatRefused", "BoatSight", "LeaveWatch", "SeatWatch", "SessionBoat",
-           "boat_entities", "boat_kind", "dock", "eye_of", "in_reach", "landing", "lands_on", "one_used",
-           "place_effect", "place_point", "place_refusal", "seat_height"]
+           "boat_entities", "boat_kind", "dock", "eye_of", "hull_aim", "hull_entry", "in_reach", "landing",
+           "lands_on", "one_used", "place_effect", "place_point", "place_refusal", "seat_height"]

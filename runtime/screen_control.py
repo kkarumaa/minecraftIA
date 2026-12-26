@@ -72,7 +72,7 @@ from runtime.screen_rapids import ICE_BREAKERS, RAPIDS_CAPABILITIES, rapids_prov
 from runtime.screen_sail import SAIL_CAPABILITIES, run_sail, sail_proven
 from runtime.screen_source import DesktopApi
 from runtime.screen_survey import survey
-from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, reopen_swim, run_swim, swim_proven
+from runtime.screen_swim import SWIM_CAPABILITIES, feed_fluids, note_eye_fluid, reopen_swim, run_swim, swim_proven
 from runtime.screen_tracker import ScreenTracker
 from runtime.screen_walk import ScreenWalker
 from runtime.screen_water_combat import fights_in_water, refuse_unseen_water, run_water_fight, water_fight_proven
@@ -330,6 +330,7 @@ INTERNAL_QUALIFIED += POTION_CAPABILITIES  # potions et effets (D1) : simulation
 # durée (``SCAN_MAX_SECONDS``, à qualifier) ; ``SCAN_HITS_KEPT`` blocs et fluides vus gardés au journal du balayage.
 SCAN_CAPABILITIES = ("scan_area",)
 SCAN_MAX_SECONDS = 90.0
+WATER_AIM = 0.2  # degrés : écart admis d'un regard qui lit les fluides
 SCAN_HITS_KEPT = 200
 SLEEP_WAIT = 30.0  # s d'attente du réveil après un coucher prouvé (lit ≈ 5 s, puis WAKE_CONFIRM), lectures seules
 SLEEP_POLL = 0.25  # s entre deux lectures pendant cette attente (continuité du lecteur de phase : au plus 1 s)
@@ -1048,7 +1049,8 @@ class ScreenInputs:
         if isinstance(failure, (KeyboardInterrupt, SystemExit, GeneratorExit)):
             raise failure
         if isinstance(failure, Uncertain) and not isinstance(failure, InputRefused) and state.phase == "step":
-            failure = InputRefused("observation_failed", str(failure))
+            code = "focus_lost" if isinstance(failure, FocusLost) else "observation_failed"
+            failure = InputRefused(code, str(failure))
         raise self._abort(failure, errors, state, ended_at, released) from failure
 
     def _preflight(self, state, focus_first):
@@ -1139,6 +1141,8 @@ class ScreenInputs:
             code = failure.code
         elif isinstance(failure, ControlError):
             code = {"focus": "focus_failed", "guard": "focus_lost", "send": "send_failed"}.get(state.phase, "error")
+        elif isinstance(failure, FocusLost):  # une remontée après coupure n'est permise que focus gardé
+            code = "focus_lost"
         elif isinstance(failure, Uncertain):
             code = "observation_failed"
         else:
@@ -1491,8 +1495,11 @@ class ScreenControl:
         return limits
 
     def observe(self):
-        """Lecture rendue au moteur, inchangée : seul point de sortie, pour que ``watch_fire`` (B5) les voie toutes."""
-        return watch_fire(self, self._observe())
+        """Lecture rendue au moteur, inchangée : seul point de sortie, pour que ``watch_fire`` (B5) les voie toutes.
+        L'eau où se trouve l'œil y est retenue (``note_eye_fluid``)."""
+        state = self._observe()
+        note_eye_fluid(self)
+        return watch_fire(self, state)
 
     def _observe(self):
         if self._open_ended_at is None:
@@ -3813,9 +3820,13 @@ class ScreenControl:
             return
         number = self.scans
         if action.kind == "water":  # cases choisies, lecture complète à chaque regard : la ligne de fluide est lue
-            plan = tuple(aim_angles(before.reading.position, cell, before.reading.yaw) for cell in action.target)
+            plan = tuple(reachable_angles(before.reading.position, cell, before.reading.yaw) for cell in action.target)
         else:
             plan = scan_plan(before.reading.yaw, action.quantity, action.kind)
+        # Une case d'eau ou d'air n'est prouvée que si le regard en sort par le bas : de loin, 0,4° d'écart, admis pour
+        # viser un bloc, le fait sortir par le côté, et la même visée, déjà « alignée », n'y changeait rien (vu en jeu).
+        aim = {"limits": replace(self.aim_limits, tolerance=min(self.aim_limits.tolerance, WATER_AIM))} \
+            if action.kind == "water" else {}
         started = time.monotonic()
         state = {"scan": number, "status": "running", "step": action.quantity, "band": action.kind,
                  "planned": len(plan), "looks": 0, "reads": 0, "cells": 0, "blocks": {}, "fluids": [],
@@ -3833,7 +3844,7 @@ class ScreenControl:
                     stop("partial", "time_bound")
                     break
                 try:
-                    look = self.look_by(to=(yaw, pitch))
+                    look = self.look_by(to=(yaw, pitch), **aim)
                 except InputAborted:
                     raise
                 except (InputRefused, Uncertain) as error:

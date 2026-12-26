@@ -6,6 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -28,6 +29,7 @@ from minecraftia.screen_walk import (
     edge_distance,
     prove_step,
 )
+from minecraftia.state import Uncertain
 from minecraftia.terrain import EMPTY, SOLID, TerrainMap
 from test_engine_stations import StationCase
 from test_walk_segment import CONFIG, WalkingSimulation
@@ -181,6 +183,20 @@ class EngineStepTests(unittest.TestCase):
         result = self.propose(eng, (100, 66, 99))
         self.assertEqual(result["status"], "uncertain")
         self.assertIsNotNone(eng.pending)
+
+    def test_a_scan_during_which_the_player_was_moved_is_closed_as_failed(self):
+        """Vu en jeu : la position ne redevient jamais celle d'avant ; la session restait bloquée. Un balayage ne change
+        rien au monde : une lecture immobile suffit à repartir. En mouvement, l'issue reste incertaine."""
+        for still, status in ((True, "failed"), (False, "uncertain")):
+            with self.subTest(still=still):
+                eng, backend = self.engine()
+                eng.pending = (eng.observe(), SimpleNamespace(label="scan_area", kind="look", target=None))
+                x, y, z = backend.reading.position
+                backend.reading = replace(backend.reading, position=(x + 1.4, y - 1.0, z), stationary=still)
+                with patch.object(eng, "confirm", side_effect=Uncertain("bougé")):
+                    found = eng.reconcile()
+                self.assertEqual(found["status"], status, found)
+                self.assertEqual(eng.pending is None, still)
 
 
 FEET = 65

@@ -24,9 +24,12 @@ from .bucket import (
     DEFAULT_BUCKET_LIMITS,
     EVAPORATES,
     FILL,
+    FIRE_REACH,
     FLUIDS,
     MESSAGES,
     POUR,
+    POUR_MARGIN,
+    RETREAT_CLEAR,
     SUCCESS,
     BucketRequest,
     doubtful_sides,
@@ -39,7 +42,8 @@ from .goals import ACTION_SECONDS, ANNOUNCE_OVERHEAD, GoalRun, _Stop
 from .lava import body_cells, margin_refusal
 from .route import visible
 from .state import Uncertain
-from .travel import MAX_AIMS, SIGHT, aim_cells
+from .terrain import SOLID
+from .travel import MAX_AIMS, SIGHT, aim_cells, sight
 from .travel_run import OnFire, fire_first
 from .water_map import LAVA, WATER
 
@@ -221,6 +225,8 @@ class BucketRun(GoalRun):
             sides = tuple(cell for cell in doubtful_sides(env.terrain, env.fluids, request)
                           if self.tries.get(cell, 0) < LOOK_TRIES)
             targets, covered = self._aims(position, sides) if sides and self.looks < MAX_LOOKS else ((), ())
+            if not targets and self.looks < MAX_LOOKS:
+                targets, covered = self._fire_sides(position)
             if targets:
                 try:
                     self._scan(targets, covered)
@@ -229,10 +235,53 @@ class BucketRun(GoalRun):
                         raise
             else:
                 self.phase = "grasp"
-        elif not self._go(position, self._stands):
+        elif not self._go(position, self._stands) and not self._look_retreat(position):
             found = stand_refusal(env.terrain, env.fluids, position, request, DEFAULT_BUCKET_LIMITS)
             self._refuse("no_stand", here=found, here_detail=MESSAGES.get(found), refused=None if self.bucket is None
                          else self.bucket.get("reason"))
+
+    def _fire_sides(self, position):
+        """Cases jamais vues autour d'une lave à verser, regardées une fois : ``flammable_near`` ne juge que les blocs
+        connus, et des planches à deux cases passaient inaperçues (vu en jeu)."""
+        request, terrain = self.request, self.env.terrain
+        if request.action != POUR or request.fluid != LAVA:
+            return (), ()
+        (x, y, z), reach, found = request.at, range(-FIRE_REACH, FIRE_REACH + 1), {}
+        for dx, dz in sorted(((dx, dz) for dx in reach for dz in reach), key=lambda side: math.hypot(*side)):
+            level = terrain.get((x + dx, y, z + dz))
+            cell = x + dx, y if level is None or level.state == SOLID else y - 1, z + dz
+            if terrain.get(cell) is None and cell not in self.tries and len(found) < MAX_AIMS:
+                # de loin, le centre d'un bloc du sol est caché par ceux de devant : viser à travers son dessus
+                aim = cell if visible(terrain, position, cell) else sight(position, cell, cell[1] + 1.0)
+                if aim is not None:
+                    found[cell] = aim
+        return tuple(dict.fromkeys(found.values())), tuple(found)
+
+    def _look_retreat(self, position):
+        """Verser de la lave exige un retrait connu : les cases par où reculer, du côté du joueur, sont regardées avant
+        de renoncer (jamais vues en jeu, elles rendaient toute place ``no_retreat``). Faux sans rien à regarder."""
+        request = self.request
+        if request.action != POUR or request.fluid != LAVA or self.looks >= MAX_LOOKS:
+            return False
+        (x, _, z), here = request.at, _column(position)
+        side = here[0] - x, here[1] - z
+        if side == (0, 0):
+            return False
+        dx, dz = (int(math.copysign(1, side[0])), 0) if abs(side[0]) >= abs(side[1]) else (
+            0, int(math.copysign(1, side[1])))
+        aims, covered = [], []
+        for step in range(POUR_MARGIN + 1, RETREAT_CLEAR + 2):
+            column = x + dx * step, z + dz * step
+            key = "retreat", column
+            if self.tries.get(key, 0) < LOOK_TRIES:
+                found = self.trip._dry_aims(position, column, math.floor(position[1] + 0.1), floor=True)
+                if found:
+                    aims.extend(found)
+                    covered.append(key)
+        if not aims:
+            return False
+        self._scan(tuple(dict.fromkeys(aims))[:MAX_AIMS], covered)
+        return True
 
     def _scan(self, targets, covered):
         self.looks += 1
@@ -294,6 +343,10 @@ class BucketRun(GoalRun):
             raise _Stop("succeeded", done)
         if outcome.status == "uncertain":
             raise _Stop("uncertain", "effect_unverified", step=name, code=outcome.code, engine_reason=outcome.reason)
+        if reason == "result_unnamed" and outcome.status == "failed":
+            # Le fluide a changé ; ``hold_item`` ouvre l'inventaire, y apprend le dessin et prouve le seau obtenu.
+            self.act("hold_item", {"item": request.result})
+            raise _Stop("succeeded", SUCCESS[request.action], result_named=True)
         interrupted = outcome.code if outcome.code in INTERRUPTIONS else None
         if (outcome.status == "refused" and not interrupted and reason in OTHER_STAND
                 and len(self.barred) < MAX_STANDS):

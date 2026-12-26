@@ -2,6 +2,7 @@
 Une créature est placée par sa direction depuis le joueur et sa portée : F3 ne montre qu'une entité à portée de coup.
 Ce simulateur éprouve les règles et les gardes ; il ne mesure rien et ne vaut jamais un essai dans Minecraft."""
 
+import math
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from test_screen_swim import WaterObserver
 from water_sim import WaterWorld
 
 AIM = 5.0  # degrés : écart de regard où la créature est visée
+TALL = 20.0  # degrés : même écart en hauteur, créature de 1,5 à 2 blocs de haut à deux blocs
 
 
 @dataclass
@@ -30,11 +32,16 @@ class FightWorld(WaterWorld):
         self.attack, self.hotbar, self.creatures = attack, hotbar, list(creatures)
         self.slots, self.selected, self.hotbar_works = list(slots or [None] * 9), 0, True
         self.pitch, self.strikes, self.on_strike, self.full_at = 0.0, [], None, None
+        self.struck_from = None  # hauteur du joueur à son dernier coup porté
 
     def seen(self):
+        """Entité visée. Une créature frappée reste à sa hauteur : un nageur qui monte la voit plus bas."""
+        height = self.position[1] if self.struck_from is None else self.struck_from
+        lower = math.degrees(math.atan2(self.position[1] - height, 2.0))
         for creature in self.creatures:
             gap = (creature.yaw - self.yaw + 180.0) % 360.0 - 180.0
-            if creature.hp > 0 and creature.reach and abs(gap) < AIM and abs(creature.pitch - self.pitch) < AIM:
+            near = abs(gap) < AIM and abs(creature.pitch + lower - self.pitch) < TALL
+            if creature.hp > 0 and creature.reach and near:
                 return creature
         return None
 
@@ -58,7 +65,7 @@ class FightWorld(WaterWorld):
             at=self.clock(), entity=None if target is None else target.entity, head_under=self.head_under, air=self.air,
             held=self.slots[self.selected], sight_age=self.clock() - self.full_at))
         if target is not None:
-            target.hp -= 1
+            target.hp, self.struck_from = target.hp - 1, self.position[1]
         if self.on_strike is not None:
             self.on_strike(self)
 

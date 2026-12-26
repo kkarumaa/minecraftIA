@@ -42,18 +42,19 @@ MOVES = ((1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0))
 
 @dataclass(frozen=True)
 class CaveLimits:
-    """Bornes d'un passage, toutes **à qualifier** en jeu : aucune n'a été mesurée. Les vitesses sont supposées plus
-    lentes que celles attendues, pour surestimer les durées."""
+    """Bornes d'un passage. Vitesses et délais **mesurés en jeu** (10.152, 10.155 ; vanilla 1.20.6, solo) puis retenus
+    plus lents : 1,9 bloc/s à plat, 3,4 en montant et 4,4 en descendant une fois lancé, 2 à 2,6 sur le premier bloc ;
+    air vu remonter 0,35 s après la sortie de la tête. Les tolérances de conduite restent à qualifier."""
 
-    speed: float = 1.5  # blocs/s à l'horizontale
-    climb: float = 2.0  # blocs/s à la verticale, ``key.jump`` ou ``key.sneak`` tenue
+    speed: float = 1.8  # blocs/s à l'horizontale
+    climb: float = 2.4  # blocs/s à la verticale, ``key.jump`` ou ``key.sneak`` tenue
     turn_seconds: float = 0.3  # s : s'orienter et prendre de la vitesse
-    corner_seconds: float = 0.4  # s de plus par changement de direction
+    corner_seconds: float = 0.2  # s de plus par changement de direction
     dip: float = 1.0  # blocs à descendre depuis la surface avant de passer sous le bord
     rise: float = 0.4  # blocs à remonter pour sortir la tête, au bout du chemin
-    check_seconds: float = 0.8  # s pour voir l'air remonter dans une poche
-    release_seconds: float = 0.5  # pire relâchement de ``key.sneak`` avant la touche suivante
-    reverse_seconds: float = 0.4  # s de plus pour perdre l'élan et finir un demi-tour
+    check_seconds: float = 0.5  # s pour voir l'air remonter dans une poche
+    release_seconds: float = 0.2  # pire relâchement de ``key.sneak`` avant la touche suivante
+    reverse_seconds: float = 0.3  # s de plus pour perdre l'élan et finir un demi-tour
     margin_seconds: float = 0.5  # s : marge propre du retour
     glide_seconds: float = 0.2  # élan restant après un relâchement, en secondes à la vitesse lue
     speed_window: float = 0.12  # s de lectures pour mesurer la vitesse
@@ -110,12 +111,14 @@ def way_refusal(terrain, fluids, cells, deduced=()):
 
 
 def body_refusal(terrain, fluids, position, deduced=()):
-    """``unseen_cell`` si le corps déborde franchement (0,1 bloc) sur une case dont on ne sait rien."""
+    """``unseen_cell`` si le corps déborde franchement sur une case dont on ne sait rien : 0,1 bloc sur les côtés,
+    0,3 vers le haut. La tenue de hauteur monte jusqu'à 0,40 bloc en jeu, donc la tête de 0,20 dans la case du dessus ;
+    au-dessus d'une eau connue sans bulles, cette case est de l'eau, de l'air, ou un plafond qui arrête le joueur."""
     x, y, z = position
     reach = 0.2
     for cx in {math.floor(x - reach), math.floor(x + reach)}:
         for cz in {math.floor(z - reach), math.floor(z + reach)}:
-            for cy in range(math.floor(y + 0.1), math.floor(y + 1.7) + 1):
+            for cy in range(math.floor(y + 0.1), math.floor(y + 1.5) + 1):
                 cell = cx, cy, cz
                 state, known = fluids.state(cell), terrain.get(cell)
                 if state == DRY:
@@ -344,11 +347,11 @@ class AirProof:
     STEADY = DOUBT_SECONDS + 0.2  # s d'air plein qui excluent une immersion, à la surface de départ seulement
     AGREE = 0.1  # s d'air plein concordant après une hausse
 
-    def __init__(self, started_at, *, pocket, before=None, dropped=False):
+    def __init__(self, started_at, *, pocket, before=None, dropped=False, steady=None):
         """``pocket`` : faux à la surface de départ, où un air resté plein ``STEADY`` s suffit ; vrai à une poche visée,
         jamais prouvée sans une baisse **puis** une hausse lues pendant ce passage. ``dropped`` : cette baisse a été lue
         sous l'eau. Sans elle, l'air du joueur ne s'use peut-être pas (respiration aquatique non reconnue)."""
-        self.pocket, self.dropped = pocket, dropped
+        self.pocket, self.dropped, self.steady = pocket, dropped, self.STEADY if steady is None else steady
         self.started_at, self.last, self.full_since, self.breathed = started_at, before, None, False
 
     def step(self, reading):
@@ -370,7 +373,7 @@ class AirProof:
         self.full_since = reading.at if self.full_since is None else self.full_since
         if self.pocket and not self.breathed:
             return None  # l'air plein seul ne prouve jamais une poche, si longtemps qu'il dure
-        wait = self.AGREE if self.breathed else self.STEADY
+        wait = self.AGREE if self.breathed else self.steady
         return PROVEN if reading.at - self.full_since >= wait else None
 
 
@@ -499,7 +502,8 @@ class Guide:
         if left < -limits.arrive:  # dépassé : revenir
             ux, uz, left = -ux, -uz, -left
         aim = end[0] - ux * (left - 1.0), end[1] - uz * (left - 1.0)  # un bloc plus loin, sur la ligne
-        level = -0.1 <= y - b[1] <= 0.2
+        # En route, la tenue de hauteur monte jusqu'à 0,26 bloc : s'y arrêter perdait un quart de la vitesse (en jeu).
+        level = -0.1 <= y - b[1] <= (0.3 if "forward" in self.keys else 0.2)
         left -= (speed[0] * ux + speed[2] * uz) * limits.glide_seconds
         keys = self._height(y, speed[1], b[1], (math.floor(x), b[1] - 1, math.floor(z)))
         if self._face(reading, aim) and level and left > 0.05:

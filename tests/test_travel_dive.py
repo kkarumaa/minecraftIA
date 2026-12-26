@@ -23,6 +23,7 @@ from minecraftia.engine import plan_observed
 from minecraftia.move_run import MoveGoal, MoveRun
 from minecraftia.state import Uncertain
 from minecraftia.terrain import STANDING_EYE, direction, traversed
+from minecraftia.travel_run import MAX_SURFACE_LOOKS
 from minecraftia.water_map import DRY, EMPTY_FLUID, WATER
 from test_water_map import field
 from water_sim import DIMENSION, STONE, WATER_ID
@@ -153,10 +154,21 @@ class RescueTests(SeaCase):
     def test_a_failed_exit_keeps_the_head_out_until_the_time_is_spent(self):
         self.start(swim.AFLOAT)
         self.only_banks()
-        self.goal(WEST, 60).run()
+        run = self.goal(WEST, 60)
+        run.trip.surface_looks = MAX_SURFACE_LOOKS  # plus aucun regard permis : la berge reste inconnue
+        run.run()
         self.assertGreater(self.clock() - self.began, 110.0)
         self.head_never_under(self.began)
         self.assertEqual(self.world.health, 20)
+
+    def test_a_swimmer_without_any_known_bank_looks_round_and_leaves_by_the_one_it_sees(self):
+        """Vu en jeu : porté par le courant, le nageur flottait sans fin à un bloc d'une berge jamais regardée."""
+        self.start(swim.AFLOAT)
+        self.only_banks()
+        found = self.goal(WEST, 60).run()
+        self.assertEqual((found.status, found.evidence["in_water"]), ("succeeded", False), found.evidence)
+        self.assertLess(self.clock() - self.began, 30.0)
+        self.ashore()
 
     def test_a_cancelled_goal_takes_the_player_ashore_first(self):
         self.start(swim.FAR)

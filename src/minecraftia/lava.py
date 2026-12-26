@@ -18,8 +18,8 @@ from itertools import product
 from .screen_walk import angle_gap, heading, swept_columns
 from .state import Uncertain
 from .swim import center, column_of, flat
-from .terrain import EMPTY, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SOLID, floor_level
-from .water_map import LAVA, OTHER, SIDES, USABLE, WATER, is_ground, surface
+from .terrain import EMPTY, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SOLID, floor_level, partial_height
+from .water_map import DRY, LAVA, OTHER, SIDES, USABLE, WATER, is_ground, surface
 
 FIRE, GROUND, START = "fire", "ground", "start"
 LAVA_NEAR, LAVA_DOUBT = "lava_near", "lava_doubt"
@@ -44,12 +44,22 @@ def _solid(terrain, cell):
     return found is not None and found.state == SOLID and not found.contradictions
 
 
+def settled(terrain, fluids, cell):
+    """Case jamais lue, mais sans fluide : vue vide au-dessus d'une case vide lue sèche. Un fluide tombe dans la case
+    vide sous lui, il ne tient pas là ; de loin, F3 ne prouve jamais mieux la case de la tête."""
+    x, y, z = cell
+    return cell not in fluids.cells and fluids.state((x, y - 1, z)) == DRY and all(
+        (found := terrain.get((x, level, z))) is not None and found.state == EMPTY and not found.contradictions
+        for level in (y - 1, y))
+
+
 def lava_refusal(fluids, cell, terrain=None):
     """Motif qui interdit ``cell``, ou ``None``. ``lava_near`` : lave connue à ``LAVA_MARGIN`` case au plus.
     ``lava_doubt`` : case qui peut être de la lave (fluide inconnu) à ``DOUBT_MARGIN`` cases au plus d'une lave connue,
     ou voisine d'une telle case elle-même au contact de la lave.
 
-    Un bloc plein connu de ``terrain`` n'est pas douteux. Sans ``terrain``, la case demandée est douteuse dès que son
+    Un bloc plein connu de ``terrain`` n'est pas douteux, ni une case ``settled``.
+    Sans ``terrain``, la case demandée est douteuse dès que son
     fluide est inconnu, une voisine seulement si un fluide y a été vu puis contredit ou non reconnu."""
     fluids.get(cell)  # coordonnées validées
     x, y, z = cell
@@ -68,7 +78,7 @@ def lava_refusal(fluids, cell, terrain=None):
             doubtful = here or terrain is not None
         else:
             doubtful = seen.doubtful or seen.kind == OTHER
-        if not doubtful or terrain is not None and _solid(terrain, other):
+        if not doubtful or terrain is not None and (_solid(terrain, other) or settled(terrain, fluids, other)):
             continue
         if here or any((dx + a, dy + b, dz + c) in lavas for a, b, c in _NEAR):
             return LAVA_DOUBT
@@ -208,7 +218,7 @@ class Spot:
 class FireMap:
     """Ce que les cartes permettent depuis ``position``. Dans la lave, le sol visé est à la hauteur de sa case de
     surface ou juste au-dessus ; ailleurs, au plancher du joueur : ni montée ni descente de bloc.
-    ``avoid`` : colonnes où l'avance a manqué, écartées des trajets."""
+    ``avoid`` : colonnes prises par un bateau, ou où l'avance a manqué, écartées des trajets."""
 
     def __init__(self, terrain, fluids, position, zone_ok, limits=DEFAULT_FIRE_LIMITS, avoid=()):
         self.terrain, self.fluids, self.position = terrain, fluids, tuple(position)
@@ -222,11 +232,17 @@ class FireMap:
         return self.zone_ok((x, float(y), z))
 
     def ground(self, column):
-        """Sol connu où se tenir : plein, dessus vide, sans danger ni fluide vu. La marge n'est pas jugée ici."""
+        """Sol connu où se tenir : plein, dessus vide, sans danger ni fluide vu. La marge n'est pas jugée ici. Une case
+        de la tête jamais vue ne l'écarte pas : au-dessus d'un sol regardé de près, elle ne l'est presque jamais, et un
+        joueur qui brûle restait sur place (vu en jeu). Au pire un bloc arrête l'avance, ce que la garde constate."""
         x, z = column
         for feet in self.levels:
             floor, body = self.terrain.get((x, feet - 1, z)), self.terrain.get((x, feet, z))
-            if (self.terrain.classify((x, feet, z)) == "walkable" and body.state == EMPTY
+            state = self.terrain.classify((x, feet, z))
+            unseen = (state == "unknown" and self.terrain.get((x, feet + 1, z)) is None
+                      and all(cell is not None and not cell.contradictions for cell in (floor, body))
+                      and floor.state == SOLID and partial_height(floor.block) is None)
+            if ((state == "walkable" or unseen) and body.state == EMPTY
                     and (floor.block is None or is_ground(floor.block))
                     and not any(self.fluids.state((x, y, z)) in (LAVA, WATER) for y in (feet - 1, feet, feet + 1))
                     and self._inside(column, feet)):
@@ -340,8 +356,8 @@ class FireMap:
                 continue
             if math.dist(here, end) < self.limits.near:
                 continue
-            if all(self._passable(spot_of(column)) for column in swept_columns(self.position, end)
-                   if column != self.start):
+            if all(column not in self.avoid and self._passable(spot_of(column))
+                   for column in swept_columns(self.position, end) if column != self.start):
                 return route[index]
         return None
 

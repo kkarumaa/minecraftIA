@@ -129,9 +129,24 @@ class WalkTests(unittest.TestCase):
         # Corps sur plusieurs colonnes : une seule porte peut-être le joueur (bord d'un trou) ; aucun sol n'est déduit.
         self.assertEqual({key for key, cell in terrain.cells.items() if cell.state == SOLID}, set())
         self.assertEqual(terrain.classify((0, 64, 2)), "unknown")
+        # Retenu tout au bord, à l'arrondi de F3 : la colonne du vide n'est pas un sol (vu en jeu au bord de la lave).
+        edge = TerrainMap()
+        edge.walked((1.3, 64.0, 0.5), 10.0)
+        self.assertIsNone(edge.get((1, 63, 0)))
         slab = TerrainMap()
         slab.walked((0.5, 64.5, 0.5), 10.0)  # sur une dalle : ni la case de la dalle ni le dessous ne sont déduits
         self.assertEqual(set(slab.cells), {(0, 65, 0), (0, 66, 0)})
+
+    def test_fire_is_only_seen_at_its_base_and_a_look_above_it_does_not_deny_it(self):
+        for order in ((SOLID, EMPTY), (EMPTY, SOLID)):
+            terrain = TerrainMap()
+            for state in order:
+                terrain.observe((0, 64, 0), state, "minecraft:fire" if state == SOLID else None, 1.0, "probe")
+            self.assertEqual((terrain.get((0, 64, 0)).block, terrain.get((0, 64, 0)).contradictions),
+                             ("minecraft:fire", 0))
+            self.assertEqual(terrain.classify((0, 64, 0)), "hazard")
+            terrain.probe((0.5, 66.62, 0.5), 0.0, 90.0, (0, 63, 0), "minecraft:stone", 2.0)  # feu éteint : sol vu
+            self.assertEqual((terrain.get((0, 64, 0)).state, terrain.classify((0, 64, 0))), (EMPTY, "walkable"))
 
     def test_invalid_positions_are_refused(self):
         with self.assertRaises(Uncertain):

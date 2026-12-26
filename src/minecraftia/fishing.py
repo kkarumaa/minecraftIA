@@ -21,7 +21,15 @@ FISH_SUCCESS = ("struck", "no_bite")  # seules issues d'un lancer qui se confirm
 CAST_MIN, CAST_MAX = 3.0, 8.0  # blocs horizontaux entre le joueur et la case d'eau visée
 CAST_IDEAL = 5.0
 CAST_DEPTH = 5  # la case d'eau au plus ce nombre de blocs sous les pieds
-LOOK_UP_DEGREES = 10.0  # regard relevé après le lancer : le bouchon sort du carré masqué du viseur
+# Regard relevé après le lancer : le bouchon sort du carré masqué du viseur. Mesuré en jeu : lancé à 25° sous
+# l'horizon, il flotte à 17° ; relevé de 10° seulement, il restait sous le viseur.
+# Le bouchon tombe à 16° pour un lancer à 18°, 18° pour 25°, 21° pour 32° : d'où un relevé qui suit le tangage.
+LOOK_UP_DEGREES = 15.0  # pour un lancer à LOOK_UP_PITCH
+LOOK_UP_PITCH, LOOK_UP_RATIO = 25.0, 0.6
+LOOK_UP_MIN, LOOK_UP_MAX = 8.0, 24.0
+LOOK_MORE_DEGREES = 6.0  # relevé de plus tant que le bouchon posé n'est pas lu
+MAX_LOOK_MORE = 2
+HIDDEN_SECONDS = 1.0  # s sans bouchon stable, une fois posé ou après un relevé, avant de relever encore
 
 # -- lecture du bouchon (à qualifier) --------------------------------------------------------------------------------
 RED_MIN = 80  # rouge minimal d'un texel de la tête du bouchon
@@ -32,6 +40,7 @@ MIN_PIXELS = 8  # amas plus petit : bruit ignoré
 MIN_HEIGHT = 3  # px : tache plus basse, aucun mouvement vertical mesurable
 MAX_PIXELS = 8000  # au-delà : décor rouge, jamais un bouchon
 MAX_HEIGHT_RATIO = 0.15  # hauteur maximale de la tache, en part de la zone lue
+STRIPE_RATIO = 5.0  # largeur maximale de la bande rouge, en hauteurs (3,5 mesuré en jeu)
 CROSSHAIR_RADIUS = 12  # px d'interface autour du centre : repère d'axes de F3 (dont un trait rouge), jamais lu
 # Zone lue, en parts de la trame : devant le joueur, hors barre d'objets et textes de F3
 REGION = (0.30, 0.25, 0.70, 0.75)
@@ -43,19 +52,22 @@ SETTLE_SECONDS = 2.5  # vol et amortissement du bouchon après le lancer
 ARM_SECONDS = 4.0  # s après SETTLE_SECONDS pour obtenir un bouchon stable
 BASELINE_FRAMES = 6  # images stables avant d'armer la détection
 STEADY_PX = 2.0  # écart admis à l'armement (au moins), sinon STEADY_RATIO x hauteur
-STEADY_RATIO = 0.35
-DIP_MIN_PX = 3.0  # descente minimale d'une touche, et au moins DIP_RATIO x hauteur
-DIP_RATIO = 0.6
+STEADY_RATIO = 1.2  # la houle seule déplace le bouchon d'une hauteur de tache (mesuré en jeu : 8 à 12 px pour 9)
+DIP_MIN_PX = 8.0  # descente **visible** minimale d'une touche, et au moins DIP_RATIO x hauteur : au-delà de la houle
+DIP_RATIO = 2.5
 MAX_DIP_RATIO = 6.0  # plus bas : ce n'est plus le bouchon ou la vue a bougé
 SIDE_RATIO = 1.0  # écart horizontal admis, en hauteurs de la tache (plus 2 px)
 BITE_FRAMES = 2  # images consécutives descendues
 BAD_FRAMES = 3  # images ambiguës ou déplacées consécutives avant l'arrêt
-LOST_FRAMES = 6  # images consécutives sans bouchon avant l'arrêt
+# Touche mesurée en jeu : le bouchon est tiré sous l'eau et disparaît d'une image à l'autre, pendant 5 à 11 images
+# (0,3 à 0,8 s) ; la houle et les particules ne le cachent jamais plus de 2 images de suite.
+SUNK_FRAMES = 3
 DEFAULT_WAIT = 45  # s d'attente d'une touche par lancer
 MIN_WAIT, MAX_WAIT = 10, 60
 CHECK_SECONDS = 1.0  # relecture de la santé et de la visée pendant l'attente
 AIM_DEGREES = 1.0  # rotation tolérée
 AIM_BLOCKS = 0.3  # déplacement toléré
+REEL_READS = 5  # relectures au plus, espacées de REEL_SETTLE
 REEL_SETTLE = 0.5  # s après la traction avant de vérifier que le bouchon a disparu
 
 # -- usure de la canne (barre de durabilité vanilla : 13 x 2 px d'interface en (2, 13) de l'icône, à qualifier) ------
@@ -109,6 +121,15 @@ def _clusters(mask):
     return found
 
 
+def _one_bobber(parts):
+    """Morceaux d'une même bande rouge, coupée par les particules du poisson qui approche (vu en jeu) : tous à la même
+    hauteur, dans une boîte de la forme du bouchon."""
+    y0, y1 = min(min(ys) for ys, _ in parts), max(max(ys) for ys, _ in parts)
+    x0, x1 = min(min(xs) for _, xs in parts), max(max(xs) for _, xs in parts)
+    level = max(min(ys) for ys, _ in parts) <= min(max(ys) for ys, _ in parts) + 1
+    return level and x1 - x0 + 1 <= STRIPE_RATIO * (y1 - y0 + 1)
+
+
 def read_bobber(rgb, center, radius):
     """``Bobber`` lu sur ``rgb`` (h, w, 3). ``center`` (x, y) et ``radius`` : carré du viseur, jamais lu."""
     luminance = rgb[::4, ::4].astype(np.float32).mean()
@@ -125,9 +146,9 @@ def read_bobber(rgb, center, radius):
     found = _clusters(mask)
     if not found:
         return Bobber("absent")
-    if len(found) > 1:
+    if len(found) > 1 and not _one_bobber(found):
         return Bobber("ambiguous")
-    ys, xs = found[0]
+    ys, xs = ([value for part in found for value in part[axis]] for axis in (0, 1))
     y0, y1, x0, x1 = min(ys), max(ys), min(xs), max(xs)
     size = y1 - y0 + 1
     if size < MIN_HEIGHT:
@@ -169,13 +190,16 @@ class BiteWatcher:
             return "bobber_unreadable"
         if bobber.status == "ambiguous":
             self.dipped, self.steady = 0, []
-            self.ambiguous += 1
-            return "bobber_ambiguous" if self.ambiguous >= BAD_FRAMES else None
+            self.ambiguous += 1  # avant l'armement, il peut encore toucher le carré du viseur
+            return "bobber_ambiguous" if self.base is not None and self.ambiguous >= BAD_FRAMES else None
         self.ambiguous = 0
         if bobber.status == "absent":
-            self.dipped, self.steady = 0, []
+            self.dipped = 0
             self.missing += 1
-            return "bobber_lost" if self.base is not None and self.missing >= LOST_FRAMES else None
+            if self.missing < SUNK_FRAMES:
+                return None
+            self.steady = []
+            return "bite" if self.base is not None else None
         self.missing = 0
         if self.base is None:
             self._arm(bobber)
@@ -268,6 +292,11 @@ def _see(ports):
     return read_bobber(rgb, center, CROSSHAIR_RADIUS * scale), at
 
 
+def look_up(pitch):
+    """Relevé du regard après un lancer au tangage ``pitch`` : le bouchon doit se lire sous le carré du viseur."""
+    return min(LOOK_UP_MAX, max(LOOK_UP_MIN, LOOK_UP_DEGREES + LOOK_UP_RATIO * (pitch - LOOK_UP_PITCH)))
+
+
 def fish_once(ports, report, *, wait_seconds, min_health):
     """Un lancer : préconditions, une impulsion « utiliser », attente, une impulsion (touche ou retrait sans prise).
 
@@ -295,7 +324,8 @@ def fish_once(ports, report, *, wait_seconds, min_health):
     report.update(line_in_water=True, cast=True)
     watcher = BiteWatcher(ports.now(), wait_seconds)
     # Le bouchon part dans l'axe du regard, sous le viseur masqué : regard relevé une fois, puis visée de référence.
-    if not ports.tilt(-LOOK_UP_DEGREES):
+    lifted = look_up(aim[2])
+    if not ports.tilt(-lifted):
         report["reason"] = "look_failed"
         return report
     aim = ports.aim()
@@ -303,8 +333,17 @@ def fish_once(ports, report, *, wait_seconds, min_health):
         report["reason"] = "aim_unreadable"
         return report
     next_check, blind = ports.now() + CHECK_SECONDS, 0
+    more, hidden_at = 0, watcher.cast_at + SETTLE_SECONDS + HIDDEN_SECONDS
     while True:
         ports.check()
+        if (not watcher.steady and watcher.base is None and ports.now() >= hidden_at
+                and more < MAX_LOOK_MORE):
+            aim = ports.aim() if ports.tilt(-LOOK_MORE_DEGREES) else None
+            if aim is None:
+                report["reason"] = "look_failed"
+                return report
+            more, lifted = more + 1, lifted + LOOK_MORE_DEGREES
+            watcher.last, hidden_at = None, ports.now() + HIDDEN_SECONDS  # la pause du regard n'est pas un trou
         ports.pause(SAMPLE_SECONDS)
         bobber, at = _see(ports)
         verdict = watcher.feed(bobber, at)
@@ -320,9 +359,9 @@ def fish_once(ports, report, *, wait_seconds, min_health):
             report["reason"] = ("health_unknown" if health is None else
                                 "low_health" if health < min_health else "damage_taken")
             return report
-        if verdict is not None:
-            break
         seen = ports.aim()
+        if verdict is not None and (seen is None or _same_aim(aim, seen)):
+            break  # un bouchon disparu parce que la vue a tourné n'est pas une touche
         blind = blind + 1 if seen is None else 0
         if blind >= 2 or seen is not None and not _same_aim(aim, seen):
             report["reason"] = "water_lost"
@@ -331,13 +370,16 @@ def fish_once(ports, report, *, wait_seconds, min_health):
     ports.check()
     report["line_in_water"] = None
     ports.press_use()
-    ports.pause(REEL_SETTLE)
-    after, _ = _see(ports)
+    for _ in range(REEL_READS):  # la prise vole vers le joueur : un saumon, rouge, a été pris pour le bouchon en jeu
+        ports.pause(REEL_SETTLE)
+        after, _ = _see(ports)
+        if after.status == "absent":
+            break
     if after.status != "absent":
         report["reason"], report["line_in_water"] = "line_not_reeled", None if after.status != "found" else True
         return report
     report.update(outcome="struck" if verdict == "bite" else "no_bite", reason=verdict, line_in_water=False)
-    ports.tilt(LOOK_UP_DEGREES)  # regard rendu à l'eau ; s'il échoue, le but revise avant le prochain lancer
+    ports.tilt(lifted)  # regard rendu à l'eau ; s'il échoue, le but revise avant le prochain lancer
     return report
 
 

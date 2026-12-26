@@ -19,6 +19,7 @@ import test_screen_swim as swim
 from minecraftia.engine import plan_scan_area
 from minecraftia.move_run import MoveGoal, MoveRun
 from minecraftia.navigation import Action
+from minecraftia.screen_aim import AimLimits
 from minecraftia.screen_target import aim_angles
 from minecraftia.state import Uncertain
 
@@ -66,11 +67,13 @@ class WaterScanTests(unittest.TestCase):
         def unreadable():
             raise Uncertain("sonde")
 
-        def look_by(*, to):
+        def look_by(*, to, limits):
             looks.append(to)
+            self.assertLessEqual(limits.tolerance, 0.2)  # un regard lointain sortirait par le côté de la case
             return SimpleNamespace(status="aligned")
         control = SimpleNamespace(
-            scans=0, last_scan=None, _tracker=SimpleNamespace(read=unreadable, layout=None), look_by=look_by,
+            scans=0, last_scan=None, aim_limits=AimLimits(),
+            _tracker=SimpleNamespace(read=unreadable, layout=None), look_by=look_by,
             _internal_request=lambda action: None, _journal=lambda *entry: None,
             _scan_fluid=lambda state, number: fluids.append(number))
         before = SimpleNamespace(reading=SimpleNamespace(position=swim.ASHORE, yaw=0.0))

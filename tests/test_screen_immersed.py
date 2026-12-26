@@ -1,6 +1,7 @@
 """``fight_entity`` tête sous l'eau (tâche D8, docs/eau-et-bateaux.md) : du moteur aux touches, **en simulation**. Même
 montage que D2 : ``ScreenInputs`` et ``Engine`` réels, bureau, eau et créatures simulés, horloge simulée."""
 
+import math
 import sys
 import unittest
 import unittest.mock
@@ -391,6 +392,29 @@ class WayTests(ImmersedCase):
         self.assertIsNone(self.way(105.5))  # le corps passe, pas sa marge
         self.assertIsNone(self.way(drift=(0.8, 0.0)))  # le courant porterait sous le plafond
         self.assertIsNotNone(self.way(drift=(-0.8, 0.0)))
+
+    def test_deduced_water_is_enough_below_the_seen_surface(self):
+        self.start(UNDER)
+        below = [cell for cell in self.fluids.cells if cell[1] < LEVEL]
+        for cell in below:
+            del self.fluids.cells[cell]
+        self.assertIsNone(self.way())
+        for cell in below:
+            self.assertTrue(self.fluids._deduce(cell, 2.0))
+        self.assertEqual(self.way().kind, SURFACE)
+        del self.fluids.cells[(104, LEVEL, 100)]  # la surface doit être vue
+        self.assertIsNone(self.way())
+
+    def test_the_recoil_of_a_blow_is_not_a_current(self):
+        """Lectures relevées en jeu : la santé baisse, le joueur bouge 0,08 s plus tard, pendant 0,5 s."""
+        drifts = []
+        judge = ImmersedWatch(zone_ok=lambda position: True, min_health=12, max_dive=8.0, out_at=0.0,
+                              ways=lambda position, drift, now: drifts.append(drift) or Way(SURFACE, 2.0, LEVEL))
+        for step in range(40):
+            at = 1.0 + step * 0.05
+            pushed = min(max(at - 1.38, 0.0), 0.5) * 3.0
+            judge.step(SwimReading(at, (4.5 - pushed, 60.0, 1.5), 0.0, 20 if at < 1.3 else 19, 18), at)
+        self.assertEqual({drift for drift in drifts if math.hypot(*drift) > 0.01}, set())
 
     def test_the_reserve_follows_the_slowest_step(self):
         def watch():

@@ -125,6 +125,29 @@ class EngineRecoilTests(unittest.TestCase):
         reconciled = self.engine.reconcile()
         self.assertNotEqual(reconciled["status"], "confirmed")
 
+    def test_a_walk_that_missed_its_end_is_closed_as_failed_where_the_player_stands(self):
+        """Vu en jeu : un tronçon fini à 0,6 bloc du but bloquait toute la suite."""
+        self.build(move=1.5)
+        self.assertEqual(self.propose("walk_segment", {"to": [100, 104]})["status"], "uncertain")
+        reconciled = self.engine.reconcile()
+        self.assertEqual((reconciled["status"], reconciled["effect"]), ("failed", "known"))
+        self.assertIsNone(self.engine.pending)
+
+    def test_a_walk_is_not_closed_after_a_fall_a_damage_or_while_moving(self):
+        def fall(reading):
+            x, y, z = reading.position
+            return replace(reading, position=(x, y - 2, z))
+        cases = (("chute", {}, fall), ("dégât", {"damage": 4}, None),
+                 ("mouvement", {}, lambda reading: replace(reading, stationary=False)))
+        for name, options, change in cases:
+            with self.subTest(name):
+                self.build(move=1.5, **options)
+                self.propose("walk_segment", {"to": [100, 104]})
+                if change is not None:
+                    self.simulation.reading = change(self.simulation.reading)
+                self.assertEqual(self.engine.reconcile()["status"], "uncertain")
+                self.assertIsNotNone(self.engine.pending)
+
     def test_walk_segment_is_never_relaxed(self):
         self.build(move=1.5, damage=4)
         self.propose("walk_segment", {"to": [100, 104]})

@@ -31,6 +31,7 @@ class ImmersedLimits:
     margin: float = 0.25  # blocs d'eau libre exigés autour du corps, sur toute la remontée
     gap_seconds: float = 0.25  # s prévues entre deux lectures jugées : bande de l'entité visée, regard tourné
     admit_seconds: float = 1.5  # s au plus pour mesurer la dérive avant la première entrée
+    recoil_seconds: float = 0.7  # s pendant lesquelles un coup reçu pousse encore le joueur (mesuré : 0,08 à 0,55 s)
     pause: float = 0.01  # s entre deux lectures, sans touche tenue
 
     def __post_init__(self):
@@ -63,7 +64,8 @@ class Way:
 def surface_way(terrain, fluids, position, drift, *, dive=DEFAULT_DIVE_LIMITS, swim=DEFAULT_SWIM_LIMITS,
                 limits=DEFAULT_IMMERSED):
     """``Way`` de la remontée droite si elle est prouvée libre et tient dans sa borne (``rise_seconds``), sinon
-    ``None``."""
+    ``None``. Sous la surface, vue, l'eau déduite (D10) suffit, comme pour la plongée qui y a mené : sans elle, aucun
+    combat n'était admis au fond d'une eau de quatre blocs (vu en jeu)."""
     level = surface_level(terrain, fluids, position)
     if level is None:
         return None
@@ -77,7 +79,7 @@ def surface_way(terrain, fluids, position, drift, *, dive=DEFAULT_DIVE_LIMITS, s
         for dx in (-limits.margin, limits.margin):
             for dz in (-limits.margin, limits.margin):
                 columns |= body_columns((here[0] + dx, here[1] + dz))
-    if ascent_refusal(terrain, fluids, columns, min(math.floor(y), level), level) is not None:
+    if ascent_refusal(terrain, fluids, columns, min(math.floor(y), level), level, deduced=True) is not None:
         return None
     return Way(SURFACE, return_time(y, level, dive, swim), level)
 
@@ -104,6 +106,7 @@ class ImmersedWatch:
         self.air, self.aimed, self.health, self.breathing = AirWatch(out_at), True, None, False
         self.previous, self.gap, self.way = None, limits.gap_seconds, None
         self.meter, self.drift = DriftMeter(swim), None
+        self.recoil_seconds, self.pushed_until = limits.recoil_seconds, -math.inf
 
     def step(self, reading, now):
         if self.previous is not None:
@@ -120,9 +123,14 @@ class ImmersedWatch:
         return self._air(reading, now) or self._body(reading, hurt) or FIGHT
 
     def _drift(self, reading, hurt):
-        """Dérive de l'eau. Le recul d'un coup reçu n'en est pas une : la mesure repart, l'ancienne valeur reste."""
+        """Dérive de l'eau. Le recul d'un coup reçu n'en est pas une : la mesure repart une fois le recul fini,
+        l'ancienne valeur reste. La santé baisse avant que le joueur bouge : repartir aussitôt lisait 3,6 blocs/s de
+        courant et rompait chaque combat au premier coup reçu (vu en jeu)."""
         if hurt:
+            self.pushed_until = reading.at + self.recoil_seconds
+        if reading.at < self.pushed_until:
             self.meter = DriftMeter(self.swim)
+            return
         self.meter.add(reading)
         del self.meter.seen[:-DRIFT_KEPT]
         found = self.meter.value()

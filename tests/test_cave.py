@@ -62,14 +62,14 @@ class CaveCase(unittest.TestCase):
 
 class PlanTests(CaveCase):
     def test_a_far_pocket_is_reached_by_the_ones_between(self):
-        self.maps(102, 104)
-        route = self.plan(104)
-        self.assertEqual([leg.goal[0] for leg in route], [102, 104])
+        self.maps(102, 105)
+        route = self.plan(105)
+        self.assertEqual([leg.goal[0] for leg in route], [102, 105])
         self.assertEqual(route[1].home, route[0].goal)
         self.assertEqual(route[0].cells, line(100, 102))
 
     def test_out_check_and_back_fit_in_the_time_admitted(self):
-        for pocket, seconds, fits in ((103, 8, True), (104, 8, False), (104, 10, True), (105, 10, False)):
+        for pocket, seconds, fits in ((104, 8, True), (105, 8, False), (105, 10, True), (106, 10, False)):
             with self.subTest(pocket=pocket, seconds=seconds):
                 self.maps(pocket)
                 if fits:
@@ -142,6 +142,13 @@ class WayTests(CaveCase):
             del self.terrain.cells[(101, y, 101)]
         self.assertIsNone(body_refusal(self.terrain, self.fluids, (101.5, 63.1, 100.7)))
         self.assertEqual(body_refusal(self.terrain, self.fluids, (101.5, 63.1, 100.9)), "unseen_cell")
+
+    def test_the_head_may_touch_an_unknown_cell_above_while_the_height_is_held(self):
+        self.maps(102)
+        for store in (self.terrain, self.fluids):
+            store.cells.pop((101, LEVEL + 1, 100), None)
+        self.assertIsNone(body_refusal(self.terrain, self.fluids, (101.5, LEVEL - 0.6, 100.5)))
+        self.assertEqual(body_refusal(self.terrain, self.fluids, (101.5, LEVEL - 0.4, 100.5)), "unseen_cell")
 
     def test_the_way_back_is_the_way_travelled_then_a_detour_then_another_air(self):
         self.maps(103, width=(100, 101))

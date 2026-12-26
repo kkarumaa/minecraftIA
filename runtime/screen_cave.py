@@ -45,6 +45,7 @@ from minecraftia.swim import HEAD_OUT, SwimRefused, center, column_of, flat, hea
 
 CAVE_CAPABILITIES = ("swim_to_pocket",)
 LABEL = "swim_to_pocket"
+HEAD_CLEAR = 0.1  # blocs au-dessus de l'affleurement pour que l'air lu dise quelque chose de la poche
 HOLD_SECONDS = 55.0  # s : borne d'un maintien ; ``Guide.deadline`` finit bien avant
 BREATHES = frozenset({WATER_BREATHING, CONDUIT_POWER})  # effets sous lesquels l'air ne baisse pas
 BREATHING, UNREAD = "breathing_active", "breathing_unknown"
@@ -79,6 +80,8 @@ class ScreenCaver(ScreenRapids):
     """Une demande de passage. ``band`` : ``BandTracker`` du lecteur, s'il en a un ; aucune trame entière n'est lue
     entre le départ d'un air prouvé et le retour à un air prouvé. ``look()`` : ``(effets vus, heure)``, comme
     ``screen_effects.look_icons``."""
+
+    steady = None  # s d'air plein avant de descendre ; ``None`` : ``AirProof.STEADY``
 
     def __init__(self, *args, cave_limits=DEFAULT_CAVE_LIMITS, look=None, **options):
         super().__init__(*args, **options)
@@ -216,9 +219,13 @@ class ScreenCaver(ScreenRapids):
     def _immersion(self, reading, now):
         """Met à jour le compte de l'immersion ; rend la lecture, air douteux retiré. Seuls comptent la surface de l'air
         de départ et la poche visée, tête sortie, **après** une hausse de l'air lu : jamais la seule position dans une
-        poche non prouvée."""
+        poche non prouvée. Tant que l'œil ne fait qu'affleurer (``HEAD_CLEAR``), il replonge : l'air remonte puis
+        rebaisse sans rien prouver, et l'examen recommence (vu en jeu, une vraie poche jugée fausse)."""
         self.found, goal = None, self.leg.goal
-        if column_of(reading.position) == goal[::2] and head_out(reading.position, goal[1]):
+        clear = column_of(reading.position) == goal[::2] and head_out(reading.position, goal[1], HEAD_CLEAR)
+        if not clear and self.proof is not None and not self.proof.breathed:
+            self.proof = None
+        if clear:
             if self.proof is None:
                 self.proof = AirProof(reading.at, pocket=True, before=self.below, dropped=self.dropped)
             self.found = self.proof.step(reading)
@@ -328,7 +335,8 @@ class ScreenCaver(ScreenRapids):
         """Saut tenu à la surface de ``water`` : ``proven`` une fois l'air prouvé et relu plein, sinon le motif.
         ``guide`` : trajet de l'aller, dont le retour reste gardé tant que le joueur n'est pas prouvé respirer."""
         limits, began = self.cave_limits, self.clock()
-        safety, own = self._under_watch(self.last), AirProof(began, pocket=False) if guide is None else None
+        safety = self._under_watch(self.last)
+        own = AirProof(began, pocket=False, steady=self.steady) if guide is None else None
         state = {"why": None, "under": None}
 
         def judge(reading, now):

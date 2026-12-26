@@ -245,7 +245,7 @@ class ScreenRapids(ScreenDiver):
         reason = self._start(lambda position, drift: heading(flat(position), center(ahead)))
         if reason is not None:
             return self._done("stopped", reason)
-        start, state = self.final, {"why": None, "rise": None, "done": None}
+        start, state = self.final, {"why": None, "rise": None, "done": None, "push": True}
         monitor = FallMonitor(plan, self.clock(), start.at + self.water.max_dive_seconds, self._under_watch(start),
                               AirWatch(start.at), self.rapids_limits)
         keys = SWIM if plan.up else SNEAK
@@ -258,9 +258,18 @@ class ScreenRapids(ScreenDiver):
                 if state["why"] != REACHED or not plan.up:
                     return None
                 state["rise"] = RiseMonitor(now, plan.high, self.limits, self.limits.settle)
-                return JUMP
+                return SWIM
             state["done"] = state["rise"].step(reading, now)
-            return JUMP if state["done"] is None else None
+            if state["done"] is not None:
+                return None
+            # En haut, le courant repousse vers le vide : l'avance reste tenue jusqu'au milieu de la chute. Une touche
+            # relâchée ne se reprend pas dans le même maintien.
+            state["push"] = state["push"] and (not reading.usable or nearer(reading.position))
+            return SWIM if state["push"] else JUMP
+
+        def nearer(position):
+            (px, pz), (cx, cz), (sx, sz) = flat(position), center(plan.column), center(plan.side)
+            return (px - cx) * (sx - cx) + (pz - cz) * (sz - cz) > 0
 
         def out():
             return self._leave_fall(plan)
@@ -351,12 +360,13 @@ class ScreenRapids(ScreenDiver):
             raise SwimRefused("already_out", "la tête est déjà hors de l'eau.")
         if self._pulled_at(self.last.position):
             raise SwimRefused("pull_on_path", "une colonne connue pour aspirer touche le joueur.")
-        kind = column_kind(self.terrain, self.fluids, column, self.level)
+        # Eau déduite admise, comme pour la plongée : seule la poussée mesurée prouve la colonne.
+        kind = column_kind(self.terrain, self.fluids, column, self.level, True)
         if kind != LIFTS:
             raise SwimRefused("no_lift" if kind == CALM else "lift_unknown",
                               "la colonne du joueur n'est pas connue pour remonter.")
         low = min(math.floor(self.last.position[1]), self.level)
-        code = ascent_refusal(self.terrain, self.fluids, body_columns(self.last.position), low, self.level)
+        code = ascent_refusal(self.terrain, self.fluids, body_columns(self.last.position), low, self.level, True)
         if code is not None:
             raise SwimRefused(code, "la remontée n'est pas entièrement vue et libre.")
         self.watching = False
@@ -517,6 +527,8 @@ class ScreenRapids(ScreenDiver):
         # Secours après une erreur imprévue : le trou, sinon une remontée seule (jamais un second appui sur la glace).
         if kind == "hole":
             why = self._submerged(lambda: self._to_hole(to), lambda: self._to_hole(to))
+            if why == "path_blocked" and column_of(self.last.position) == to:
+                why = self._refrozen((*column_of(position), to), why)
         else:
             why = self._submerged(lambda: self._break_ice(to), lambda: self.float_up())
         if why == HEAD_OUT:
@@ -524,13 +536,25 @@ class ScreenRapids(ScreenDiver):
             return self._done("emerged", "emerged")
         return self._done("stopped", why)
 
+    def _refrozen(self, columns, why):
+        """Trou connu refermé (il a regelé, ou un joueur l'a bouché) : retour sous la glace connue d'où la sortie est
+        partie, puis cassage si la session le permet. Sinon le motif ``why`` reste."""
+        x, z, hole = columns
+        cell = (x, self.level, z)
+        known = self.terrain.get(cell)
+        self.fluids.cells.pop((hole[0], self.level, hole[1]), None)  # ce n'est plus un trou connu
+        if (known is None or self.pitch_gain is None or self.may_break(cell, known.block) is not None
+                or self._submerged(lambda: self._slide((x, z), stop=True), lambda: None) != BELOW):
+            return why
+        return self._submerged(lambda: self._break_ice(cell), lambda: self.float_up())
+
     def _to_hole(self, column):
         """Au plus deux poussées vers ``column`` sous la glace, sans autre garde que les lectures et la durée."""
         why = None
         for _ in range(2):
             why = self._slide(column)
-            if why == HEAD_OUT:
-                break
+            if why == HEAD_OUT or why == "path_blocked" and column_of(self.last.position) == column:
+                break  # arrivé dessous sans pouvoir sortir : une seconde poussée n'y changerait rien
         return why
 
     def _slide(self, column, check=None, *, stop=False):

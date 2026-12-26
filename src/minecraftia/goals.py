@@ -123,6 +123,7 @@ MAX_CHOICE_OBJECTIVE = 2000
 LEFTOVER_MENUS = ("chest", "crafting", "furnace", "inventory")  # menus qu'un démarrage ferme lui-même
 READ_AGAIN = 2  # nouvelles lectures après une trame illisible
 READ_WAIT = 0.2  # s entre deux
+HANDS_AGAIN = 8  # id., main seule illisible : les gerbes d'eau passent derrière la case vide pendant plus d'une seconde
 # Fins de but sans fermeture au blocage : arrêt, focus, délai mural (aucune entrée) ou état illisible.
 # Garde-fous de survie (docs/monde-survie.md S5) : en vue de jeu (seule source des constantes vitales), aucun menu à
 # fermer ; le but rend la main aussitôt. ``vitals_unknown`` (QS2, interrupteur ``require_vitals``) : même chemin, aucune
@@ -214,6 +215,21 @@ class _Stop(Exception):
         super().__init__(reason)
         self.status, self.reason, self.evidence = status, reason, evidence
         self.missing, self.produced = missing, produced
+
+
+def read_again(what, wait):
+    """``what()``, relu sans aucune entrée tant que la trame est illisible ou incohérente : ``READ_AGAIN`` fois au plus,
+    ``HANDS_AGAIN`` si seule la main manque. Sert aux lectures d'un but et à celle qui précède chacun de ses pas."""
+    tries = 0
+    while True:
+        try:
+            return what()
+        except Uncertain as error:
+            limit = HANDS_AGAIN if set(getattr(error, "names", None) or ()) == {"empty_hands"} else READ_AGAIN
+            if tries >= limit or getattr(error, "code", None) not in ("unreadable", "inconsistent"):
+                raise
+        tries += 1
+        wait(READ_WAIT)
 
 
 def _items(counter):
@@ -1025,15 +1041,12 @@ class GoalRun:
 
     def read(self, what):
         """Une lecture. Une trame illisible ou incohérente (fond sombre, F3 en retard) ne prouve rien : elle est
-        refaite sans aucune entrée, ``READ_AGAIN`` fois au plus. Vu en jeu : une seule trame arrêtait une traversée."""
-        for again in range(READ_AGAIN, -1, -1):
+        refaite sans aucune entrée, ``READ_AGAIN`` fois au plus (``HANDS_AGAIN`` si seule la main
+        manque). Vu en jeu : une seule trame arrêtait une traversée."""
+        def counted():
             self.reads += 1
-            try:
-                return what()
-            except Uncertain as error:
-                if not again or getattr(error, "code", None) not in ("unreadable", "inconsistent"):
-                    raise
-            self.env.wait(READ_WAIT)
+            return what()
+        return read_again(counted, lambda seconds: self.env.wait(seconds))  # tous les environnements n'attendent pas
 
     def _engine(self):
         return getattr(self.env, "engine", None)
@@ -1681,6 +1694,7 @@ class FindRun(GoalRun):
         self.scans = self.looks = self.moves = 0
         self.tried = set()  # colonnes de frontière abandonnées (sans route, refusées, sans avance)
         self.target = None  # ((x, z), pieds) : colonne de frontière visée
+        self.stuck = set()  # (colonne de départ, pas) sans avance : la carte n'apprend pas toujours ce qui arrête
         self.leg_moves = 0
         self.refusals = []
 
@@ -1878,6 +1892,11 @@ class FindRun(GoalRun):
                 self.tried.add(column)
                 failures.append(str(error).split(":")[0])
                 continue
+            if (column_of(position), move[0], tuple(move[1])) in self.stuck:  # même pas, même arrêt : autre colonne
+                self.tried.add(column)
+                failures.append("no_progress")
+                move = None
+                continue
             if self.target is None or self.target[0] != column:
                 self.target, self.leg_moves = (column, feet), 0
             break
@@ -1915,6 +1934,7 @@ class FindRun(GoalRun):
         if math.hypot(after[0] - position[0], after[2] - position[2]) >= MIN_APPROACH_PROGRESS:
             self.stalled = 0
             return
+        self.stuck.add((column_of(position), name, tuple(to)))
         self.stalled += 1
         if self.stalled >= MAX_STALLED_SEGMENTS:  # sans avance : la colonne est abandonnée, une autre sera choisie
             self.tried.add(column)

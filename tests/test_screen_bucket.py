@@ -38,8 +38,9 @@ from minecraftia.bucket import (
     pour_zone,
 )
 from minecraftia.engine import RULES, Engine, Stopped, plan_bucket
-from minecraftia.screen_f3 import DEFAULT_FORMAT, read_f3
+from minecraftia.screen_f3 import DEFAULT_FORMAT, ENTITY_CUT, read_f3
 from minecraftia.screen_input import InputRefused, resolve_binding
+from minecraftia.screen_observation import Field, Quality
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.water_map import LAVA, WATER
 from test_screen_swim import ASHORE, CONFIG, SwimCase, WaterObserver
@@ -225,6 +226,23 @@ class FillTests(BucketCase):
                 self.source()
                 change()
                 self.refused(code, lambda: self.ask("fill"))
+
+    def test_an_entity_line_out_of_the_screen_does_not_forbid_the_click(self):
+        """Devant de la pierre, à l'échelle 4, la ligne d'entité sort de l'écran : le seau était toujours refusé (vu en
+        jeu). Un titre d'entité dont le nom est coupé, lui, interdit le clic."""
+        for changes, code in (({"entity_hidden": True}, None),
+                              ({"entity_hidden": True, "entity_unnamed": True}, "entity_in_the_way"),
+                              ({}, "entity_unreadable")):
+            with self.subTest(changes):
+                self.source()
+                scan = self.current.scan
+                self.current.scan = lambda since, scan=scan, changes=changes: replace(
+                    scan(since), entity_known=False, entity=None, **changes)
+                if code:
+                    self.refused(code, lambda: self.ask("fill"))
+                else:
+                    self.ask("fill")
+                    self.assertEqual(self.current.report()["status"], "filled")
 
     def test_the_place_of_the_player_is_judged(self):
         for code, at in (("out_of_reach", (105, 64, 100)), ("player_in_target", (100, 65, 100))):
@@ -721,6 +739,10 @@ class EngineTests(BucketCase):
         self.assertFalse(sight(pitch=unread).usable)
         self.assertIsNone(sight(target_fluid=unread).fluid)
         self.assertFalse(sight(target_entity=unread).entity_known)
+        hidden = sight(target_entity=Field.unknown(Quality.MASKED, 1.0, "colonne pleine"))  # cas ordinaire en jeu
+        self.assertEqual((hidden.entity_known, hidden.entity_hidden, hidden.entity_unnamed), (False, True, False))
+        cut = sight(target_entity=Field.unknown(Quality.MASKED, 1.0, ENTITY_CUT))
+        self.assertTrue(cut.entity_unnamed)
         self.assertFalse(sight(target_block=unread).block_known)
         self.assertFalse(sight(target_type=unread).block_known)
         for aimed in (None, (AT, STONE)):  # identifiant non lu, ou lu sur une autre case

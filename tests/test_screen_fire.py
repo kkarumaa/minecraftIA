@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from runtime.screen_control import INTERNAL_QUALIFIED, InputAborted, ScreenControl
-from runtime.screen_fire import FIRE_RENEWALS, ScreenFire
+from runtime.screen_fire import FIRE_RENEWALS, ScreenFire, boat_columns
 
 import screen_fixtures as fx
 from lava_sim import LAVA_ID, LavaWorld
@@ -104,6 +104,19 @@ class EscapeTests(FireCase):
         self.assertEqual(self.ends("extinguished", "in_known_water")["cause"], "fire")
         self.assertFalse(self.world.burning)
         self.assertGreater(self.world.health, 0)
+
+    def test_the_boat_left_on_the_water_is_walked_around(self):
+        """Vu en jeu : le joueur montait sur son bateau, posé devant lui, et n'entrait jamais dans l'eau."""
+        boat = SimpleNamespace(near=(108.6, 100.5), aboard=False, broken=False)
+        taken = boat_columns(boat)
+        self.assertEqual(taken, {(108, 100), (109, 100)})
+        self.assertEqual(boat_columns(None), frozenset())
+        self.assertEqual(boat_columns(SimpleNamespace(near=(108.6, 100.5), aboard=True, broken=False)), frozenset())
+        self.build((106.5, 65.0, 100.5), fire={(106, 65, 100)})
+        self.current.avoid |= taken
+        self.current.escape()
+        self.ends("extinguished", "in_known_water")
+        self.assertNotIn(self.world.column(), taken)
 
     def test_a_recent_contact_is_enough_to_go_and_put_the_fire_out(self):
         self.build(SAFE)

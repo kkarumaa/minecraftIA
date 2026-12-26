@@ -20,9 +20,9 @@ from minecraftia.boat_chest import item_may_hold
 from minecraftia.bucket import FILLED
 from minecraftia.crafting_actions import player_slots
 from minecraftia.effects import WATER_BREATHING
-from minecraftia.engine import WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
+from minecraftia.engine import REUSE_AGE, WALK_ZONE_MARGIN, Stopped, UnidentifiedStack, inventory_view
 from minecraftia.fishing import cast_cells
-from minecraftia.goals import Inventory, Outcome
+from minecraftia.goals import Inventory, Outcome, read_again
 from minecraftia.lava_bridge import item_refusal as bridge_item_refusal
 from minecraftia.pillar import item_refusal
 from minecraftia.screen_input import InputRefused
@@ -119,12 +119,12 @@ class ScreenGoalEnv:
 
     # -- lectures ---------------------------------------------------------------------------------------
 
-    def observe(self):
+    def observe(self, age=None):
         """Lecture du but : la dernière lecture du moteur si elle est neuve (``Engine.recent`` : moins de
         ``REUSE_AGE`` s, aucune exécution, aucune entrée ni attente depuis), sinon une lecture neuve. Un but qui attend
         un changement passe par ``wait``, après quoi la lecture est toujours neuve."""
         recent = getattr(self.engine, "recent", None)
-        state = recent() if callable(recent) else None
+        state = (recent() if age is None else recent(age)) if callable(recent) else None
         return state if state is not None else self.engine.observe()
 
     def inventory(self):
@@ -474,8 +474,9 @@ class ScreenGoalEnv:
         internal = name in ("craft", "smelt", "collect")
         if internal:
             self.control.last_batch = None
-        recent = getattr(self.engine, "recent", None)
-        observation = (recent() if callable(recent) else None) or self.engine.observe()
+        # Avant toute entrée ; vu en jeu : une trame illisible arrêtait la nage. La lecture doit rester réutilisable
+        # jusqu'à l'envoi : expirée entre les deux, le moteur relisait un nageur qui glisse encore, et refusait le pas.
+        observation = read_again(lambda: self.observe(REUSE_AGE / 2), self.wait)
         # Fuir la lave alors qu'un pas reste incertain : la mémoire durable n'admet qu'une requête non résolue. La fuite
         # part donc directement au moteur, qui met cet effet de côté (B2) ; ``reconcile`` le clôt ensuite.
         urgent = name == "escape_fire" and getattr(self.engine, "pending", None) is not None

@@ -20,7 +20,7 @@ from runtime.screen_tracker import aimed_block
 import screen_fixtures as fx
 import test_screen_track as tracks
 from boat_sim import FLOAT, BoatWorld, SimBoat, StiffBoat
-from minecraftia.boat import DEFAULT_BOAT_LIMITS, SessionBoat
+from minecraftia.boat import DEFAULT_BOAT_LIMITS, BoatLimits, SessionBoat, hull_aim, hull_entry
 from minecraftia.engine import RULES, Engine, Stopped
 from minecraftia.screen_f3 import DEFAULT_FORMAT, read_f3
 from minecraftia.screen_input import DEFAULT_LIMITS, InputRefused, resolve_binding
@@ -268,6 +268,14 @@ class BoardTests(BoatCase):
                 self.assertIsNotNone(self.world.riding)
                 self.assertEqual((self.world.uses, len(self.pressed("use"))), (1, 1))
                 self.assertTrue(self.current.boat.aboard)
+
+    def test_a_hull_whose_top_is_out_of_reach_is_boarded_on_the_reading_that_shows_it(self):
+        with unittest.mock.patch("runtime.screen_boat.surveyable", return_value=False), \
+                unittest.mock.patch("runtime.screen_boat.board_point") as survey:
+            self.moored()
+            self.board()
+        survey.assert_not_called()
+        self.ended("boarded", "boarded", in_boat=True)
 
     def test_a_player_who_stays_on_the_bank_has_not_boarded(self):
         self.moored(boards=False)
@@ -971,6 +979,23 @@ class RealReaderTests(unittest.TestCase):
                 read = SimpleNamespace(observation=SimpleNamespace(captured_at=tracks.T), f3=f3, hotbar=None)
                 self.assertEqual(boat_sight(control, read).aim, alone)
                 self.assertEqual(boat_sight(control, read, aimed_block(control)).aim, both)
+
+
+class HullAimTests(unittest.TestCase):
+    """Vu en jeu (1.20.6) : ligne d'entité masquée, bateau à trois cases ; l'appui vers le milieu ne touchait rien."""
+
+    EYE = (69.5, 124.62, -60.5)
+
+    def test_the_near_edge_is_aimed_when_the_middle_is_out_of_reach(self):
+        center, reach = (72.5, -61.5), BoatLimits().entity_reach
+        self.assertGreater(hull_entry(self.EYE, (72.5, 122.8, -61.5), center, 122), reach)
+        point = hull_aim(self.EYE, center, 122)
+        self.assertLess(hull_entry(self.EYE, point, center, 122), reach)
+
+    def test_a_close_boat_keeps_its_middle_and_a_far_one_has_no_aim(self):
+        self.assertEqual(hull_aim(self.EYE, (71.5, -60.5), 122)[::2], (71.5, -60.5))
+        self.assertIsNone(hull_aim(self.EYE, (73.5, -61.5), 122))
+        self.assertIsNone(hull_entry(self.EYE, (72.5, 124.62, -61.5), (72.5, -61.5), 122))
 
 
 if __name__ == "__main__":

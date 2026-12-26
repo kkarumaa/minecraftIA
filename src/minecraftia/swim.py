@@ -19,11 +19,12 @@ import math
 from collections import deque
 from dataclasses import dataclass
 
-from .screen_walk import angle_gap, body_columns, heading, swept_columns
+from .screen_walk import angle_gap, bearing_columns, heading, swept_columns
 from .state import Uncertain
 from .terrain import PLAYER_HALF_WIDTH, SOLID, STANDING_EYE
 from .water_map import (
     DRY,
+    LAVA,
     REFUSED,
     SIDES,
     USABLE,
@@ -160,10 +161,14 @@ def surface_level(terrain, fluids, position):
     return next((y for y in levels if not parted(y)), levels[0] if levels else None)
 
 
-def swimmable(terrain, fluids, column, level):
-    cell = (column[0], level, column[1])
+def swimmable(terrain, fluids, column, level, hot=None):
+    """``hot`` : cases proches d'une lave connue (``lava.lava_reach``), si l'appelant les a déjà : ailleurs, la marge
+    n'a rien à refuser et n'est pas recalculée. Elle prenait l'essentiel du choix d'un trajet sur un grand lac
+    (mesuré)."""
+    cell, above = (column[0], level, column[1]), (column[0], level + 1, column[1])
     return (surface(terrain, fluids, cell)[0] == USABLE
-            and not in_lava_margin(terrain, fluids, (cell, (cell[0], level + 1, cell[2]))))
+            and (hot is not None and cell not in hot and above not in hot
+                 or not in_lava_margin(terrain, fluids, (cell, above))))
 
 
 def nearest_water(terrain, fluids, position, level, reach=2):
@@ -306,14 +311,33 @@ def exit_banks(terrain, fluids, position, level, entries=(), first=None):
         shore.column != first, abs(shore.feet[1] - level - 1), shore.source == "doubtful")))
 
 
+def water_lengths(terrain, fluids, start, goals, level, avoid=()):
+    """``{colonne: cases}`` du plus court chemin (``water_path``) vers chacune des ``goals`` atteintes, en **un seul**
+    parcours de l'eau vue : un par berge coûtait plus d'une seconde à chaque tronçon d'un grand lac (mesuré)."""
+    from .lava import lava_reach  # import tardif : ``lava`` importe ce module
+
+    hot, lengths, queue = lava_reach(fluids), {start: 1}, deque([start])
+    left = set(goals) - {start}
+    while queue and left:
+        here = queue.popleft()
+        for dx, dz in SIDES:
+            other = (here[0] + dx, here[1] + dz)
+            if other not in lengths and other not in avoid and swimmable(terrain, fluids, other, level, hot):
+                lengths[other] = lengths[here] + 1
+                left.discard(other)
+                queue.append(other)
+    return {goal: lengths[goal] for goal in goals if goal in lengths}
+
+
 def _reachable(terrain, fluids, position, level, shores, avoid):
     start = nearest_water(terrain, fluids, position, level)
+    lengths = {} if start is None else water_lengths(
+        terrain, fluids, start, [shore.water_column for shore in shores], level, avoid)
     found = {}
     for shore in shores:
-        path = None if start is None else water_path(terrain, fluids, start, shore.water_column, level, avoid)
-        if path is None:
+        if shore.water_column not in lengths:
             continue
-        cost = abs(shore.feet[1] - level - 1), len(path)
+        cost = abs(shore.feet[1] - level - 1), lengths[shore.water_column]
         known = found.get(shore.column)
         if known is None or (cost, shore.water) < known[:2]:
             found[shore.column] = (cost, shore.water, shore)
@@ -349,10 +373,11 @@ def locate(terrain, fluids, position, still, entries=()):
 
 def ledge(terrain, fluids, position):
     """Colonne ``(x, z)`` du bloc qui porte un joueur retenu au bord (accroupi, le centre du corps passe au-dessus du
-    vide ou de l'eau), ou ``None`` : son propre sol le porte, est inconnu, ou aucun bloc plein connu n'est sous lui."""
+    vide, d'eau ou de lave), ou ``None`` : son propre sol le porte, est inconnu, ou aucun bloc plein connu n'est sous
+    lui."""
     x, z = column_of(position)
     feet = round(position[1])
-    if abs(position[1] - feet) > 0.002 or column_state(terrain, fluids, (x, feet, z)) not in ("hole", WATER):
+    if abs(position[1] - feet) > 0.002 or column_state(terrain, fluids, (x, feet, z)) not in ("hole", WATER, LAVA):
         return None
 
     def solid(column):
@@ -360,7 +385,7 @@ def ledge(terrain, fluids, position):
         return (ground is not None and ground.state == SOLID and not ground.contradictions
                 and (ground.block is None or is_ground(ground.block))  # sans identifiant : prouvé en marchant dessus
                 and column_state(terrain, fluids, (column[0], feet, column[1])) == "walkable")
-    return min((column for column in body_columns(position) if solid(column)),
+    return min((column for column in bearing_columns(position) if solid(column)),
                key=lambda column: math.dist(center(column), flat(position)), default=None)
 
 

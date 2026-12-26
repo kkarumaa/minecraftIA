@@ -18,7 +18,16 @@ from runtime.screen_fire import aboard
 from runtime.screen_swim import JUMP, ScreenSwimmer, run_swim
 
 from minecraftia.air_watch import FULL_AIR
-from minecraftia.combat import FightMachine, choose_weapon, fight_limits, hit_interval, reacquire_plan
+from minecraftia.combat import (
+    CHASE_LOOKS,
+    FightMachine,
+    chase_centre,
+    chase_look,
+    choose_weapon,
+    fight_limits,
+    hit_interval,
+    reacquire_plan,
+)
 from minecraftia.engine import Stopped
 from minecraftia.screen_input import InputRefused, plan_hotbar_select, plan_smooth_look, resolve_binding
 from minecraftia.state import FocusLost, Uncertain
@@ -100,12 +109,14 @@ class FightPort:
 class ScreenWaterFighter(ScreenSwimmer):
     """Un combat. ``port`` : ``FightPort`` ; ``bounds`` : ``combat.FightLimits`` ; ``survival`` : seuils de session."""
 
+    bob = 0.9  # blocs : balancement d'un nageur, saut tenu (mesuré : 0,7 à 0,8)
+
     def __init__(self, *args, port, entity, bounds, survival=DEFAULT_SURVIVAL, water=DEFAULT_WATER_FIGHT, **options):
         super().__init__(*args, **options)
         self.port, self.entity, self.bounds, self.survival, self.water = port, entity, bounds, survival, water
         self.machine = self.watch = self.search = self.weapon = self.expected = self.escape = None
         self.proofs, self.floor, self.sight_at, self.interval = 0, 0.0, -math.inf, 0.0
-        self.flee_until = None
+        self.flee_until = self.marked = None  # ``marked`` : place et regard de la dernière lecture montrant la cible
 
     def result(self):
         """``WaterFightResult``. Combat interrompu ou fin non prouvée : ``uncertain``, avec son motif."""
@@ -192,6 +203,8 @@ class ScreenWaterFighter(ScreenSwimmer):
         read = self._full()
         sight, now = self.port.sight(read), self.clock()
         self.watch.aimed = sight.target_known and sight.target_entity == machine.entity
+        if self.watch.aimed and reading.pitch is not None:
+            self.marked = reading.position, reading.yaw, reading.pitch
         if search is not None:
             verdict = machine.seen(sight, now, aligned=search["aligned"])
             if verdict == "stop":
@@ -209,8 +222,10 @@ class ScreenWaterFighter(ScreenSwimmer):
             if reading.pitch is None:
                 machine.search_end(["unknown"])
             else:
-                self.search = {"plan": list(reacquire_plan(reading.yaw, reading.pitch)), "verdicts": [], "turns": 0,
-                               "turned": -math.inf, "aligned": False}
+                chased = self.marked is not None
+                plan = CHASE_LOOKS if chased else reacquire_plan(reading.yaw, reading.pitch)
+                self.search = {"plan": list(plan), "chased": chased, "verdicts": [], "turns": 0, "turned": -math.inf,
+                               "aligned": False}
         return self._strike(read) if decision == "hit" else None
 
     def _strike(self, read):
@@ -240,7 +255,7 @@ class ScreenWaterFighter(ScreenSwimmer):
         search["aligned"] = False
         if reading.pitch is None:
             return True
-        yaw, pitch = search["plan"][0]
+        yaw, pitch = search["plan"][0] if not search["chased"] else self._chase(reading, search)
         gaps = (yaw - reading.yaw + 180.0) % 360.0 - 180.0, pitch - reading.pitch
         search["aligned"] = max(map(abs, gaps)) <= limits.look_tolerance
         if search["aligned"] or search["turns"] >= limits.look_turns:
@@ -252,6 +267,13 @@ class ScreenWaterFighter(ScreenSwimmer):
             self._turn_view(plan_smooth_look(*counts, profile=self.profile, limits=self.look_limits))
         search["turned"] = self.floor = self.clock()
         return False
+
+    def _chase(self, reading, search):
+        """Regard vers la cible perdue de vue : visé d'où le joueur est au début de chaque regard."""
+        if search["turns"] == 0:
+            centre = chase_centre(self.marked, reading.position, reading.yaw, self.bob)
+            search["goal"] = chase_look(centre, search["plan"][0])
+        return search["goal"]
 
     def _turn_view(self, plan):
         """Émet un mouvement du regard, pendant le maintien du saut."""

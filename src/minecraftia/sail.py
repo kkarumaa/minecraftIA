@@ -56,9 +56,12 @@ class SailLimits:
     poll: float = 0.05
     # Reprise du bateau (BAT-06).
     hit_reach: float = 3.0  # portée d'un coup, de l'œil au point visé
-    hit_wait: float = 0.05  # s entre un coup et la lecture suivante ; un bateau se répare entre deux coups
+    hit_wait: float = 0.01  # s entre un coup et la lecture suivante ; un bateau se répare entre deux coups
     max_hits: int = 20
+    float_margin: float = 0.05  # bloc : tête assez haute pour viser sans remonter d'abord
     aim_tolerance: float = 3.0  # degrés
+    aim_slack: float = 0.2  # bloc d'écart admis sur la coque, haute de 0,56
+    survey_slack: float = 0.1  # id. à l'examen de la place du passager, dont les points sont à 0,3 l'un de l'autre
     damage: float = 10.0  # par coup, main nue ; le bateau cède au-delà de ``strength`` et se répare de 1 par pas du jeu
     strength: float = 40.0
     lean: float = 1.2  # s au plus d'avance accroupie vers le bord de la berge, avant le premier coup
@@ -132,6 +135,14 @@ def dock_shore(shores, column, level, position):
     return min(found, key=facing, default=None)
 
 
+def beside(shores, shore):
+    """Berges qui prolongent ``shore`` d'une colonne, face au même côté de l'eau : y débarquer revient au même."""
+    side = shore.column[0] - shore.water[0], shore.column[1] - shore.water[2]
+    return tuple(other for other in shores if other.feet[1] == shore.feet[1] and other.column != shore.column
+                 and (other.column[0] - other.water[0], other.column[1] - other.water[2]) == side
+                 and math.dist(other.column, shore.column) <= 1.0)
+
+
 def dock_point(shore, limits=DEFAULT_SAIL_LIMITS):
     """Centre du bateau à l'arrêt devant ``shore`` : presque au contact, d'où la descente mène sur la berge."""
     side = shore.column[0] - shore.water[0], shore.column[1] - shore.water[2]
@@ -165,15 +176,19 @@ class Helm:
 
     ``bow`` : cap du bateau à la première lecture. Le jeu fait tourner le regard du passager avec son bateau : tant que
     la souris ne bouge pas, le lacet lu donne donc le cap, même à l'arrêt. Sans ``bow``, le cap n'est connu qu'après un
-    déplacement (``forget`` l'efface après une rotation) ; une ligne droite rapide suffit ensuite à l'étalonner."""
+    déplacement (``forget`` l'efface après une rotation) ; une ligne droite rapide suffit ensuite à l'étalonner.
 
-    def __init__(self, end, level, *, shore=None, bow=None, limits=DEFAULT_SAIL_LIMITS,
+    ``banks`` : berges voisines de ``shore`` (``beside``), où l'arrêt vaut autant."""
+
+    def __init__(self, end, level, *, shore=None, banks=(), bow=None, limits=DEFAULT_SAIL_LIMITS,
                  boat_limits=DEFAULT_BOAT_LIMITS):
         self.bow, self.offset, self.spins = bow, None, []  # ``spins`` : ``(instant, degrés)`` : élan de chaque rotation
         # ``boat_limits`` : portée de la descente, réduite avec un passager (C5).
         self.end, self.level, self.shore, self.limits, self.boat_limits = end, level, shore, limits, boat_limits
+        self.banks = tuple(banks)
         self.seen, self.heading, self.position, self.start = [], None, None, None
         self.best, self.best_at = math.inf, None
+        self.yaws = []  # lacets lus dans la fenêtre : stables, ils prouvent que le bateau ne tourne plus
 
     def add(self, at, position, yaw=None):
         limits, self.position = self.limits, position
@@ -200,6 +215,14 @@ class Helm:
         if course is not None and self.speed >= STRAIGHT_SPEED and abs(self.pending(at)) < 2.0:
             if self.offset is None or abs(_turned(course - yaw - self.offset)) > STRAIGHT_ERROR:
                 self.offset = course - yaw
+        self.yaws = [entry for entry in self.yaws if entry[0] >= at - self.limits.window - 1e-9] + [(at, yaw)]
+        if (self.offset is None and course is not None and abs(self.pending(at)) < 2.0
+                and at - self.yaws[0][0] >= self.limits.window / 2
+                and all(abs(_turned(yaw - other)) < 0.5 for _, other in self.yaws)):
+            # Cap inconnu (reprise après une coupure) : une impulsion droite le donne déjà. Vu en jeu : pris pour le
+            # cap, le sens de la glissade d'un virage envoyait le bateau d'un bord à l'autre (``heading_lost``). La
+            # ligne droite rapide, ci-dessus, corrige ensuite l'écart.
+            self.offset = course - yaw
         if self.offset is not None:
             self.heading = _turned(yaw + self.offset)
         elif course is not None:
@@ -237,10 +260,11 @@ class Helm:
     @property
     def reached(self):
         """Près du point visé ; devant une berge, là d'où ``leave_boat`` y mène, d'ici **et** du point où l'élan
-        s'arrêtera : vu en jeu, un bateau dit arrivé glissait encore d'un bloc le long de la berge."""
+        s'arrêtera : vu en jeu, un bateau dit arrivé glissait encore d'un bloc le long de la berge. Contre une berge
+        voisine, il y est aussi : se recaler d'une demi-case coûtait des demi-tours sur place (15 s, vu en jeu)."""
         if self.shore is not None:
-            return all(dock((self.shore,), (x, self.position[1], z), self.level, self.boat_limits) is not None
-                       for x, z in (flat(self.position), self.rest))
+            return all(dock((self.shore, *self.banks), (x, self.position[1], z), self.level, self.boat_limits)
+                       is not None for x, z in (flat(self.position), self.rest))
         # En pleine eau, un bateau qui a dépassé le point d'un bloc de plus y est : revenir coûtait un demi-tour (4 s).
         (x, z), (ex, ez), (sx, sz) = flat(self.position), self.end, self.start
         past = (x - ex) * (ex - sx) + (z - ez) * (ez - sz) > 0
@@ -330,5 +354,5 @@ def gained(before, after, item):
     return sum((new[1] if new[0] == item else 0) - (old[1] if old[0] == item else 0) for old, new in pairs) == 1
 
 
-__all__ = ["DEFAULT_SAIL_LIMITS", "Helm", "Order", "SailLimits", "dock_point", "dock_shore", "gained", "lane_refusal",
-           "worn"]
+__all__ = ["DEFAULT_SAIL_LIMITS", "Helm", "Order", "SailLimits", "beside", "dock_point", "dock_shore", "gained",
+           "lane_refusal", "worn"]

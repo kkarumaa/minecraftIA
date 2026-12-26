@@ -21,7 +21,14 @@ import json
 
 from .screen_contracts import FrameLike, Rect
 from .screen_gauges import GaugeSet
-from .screen_icons import EMPTY_CONFIDENCE, ICON_CONFIDENCE, IconGeometry, fingerprint_icon
+from .screen_icons import (
+    EMPTY_CONFIDENCE,
+    ICON_CONFIDENCE,
+    NO_DRAWING,
+    UNKNOWN_DRAWING,
+    IconGeometry,
+    fingerprint_icon,
+)
 from .screen_observation import Field, Quality, Source
 from .screen_templates import (
     DEFAULT_TOLERANCE,
@@ -123,11 +130,16 @@ class CompositeIconReader:
         return fingerprint_icon(frame, rect, self.geometry)
 
     def identify_drawing(self, frame: FrameLike, rect: Rect, *, captured_at: float) -> Field[str | None]:
-        """Objet d'une case sur fond inconnu (barre rapide en vue de jeu) d'après son dessin appris dans un menu, sinon
-        inconnu. Ne sert qu'à cette lecture : ``identify`` (menus) reste inchangé."""
-        if self.learned is None or not hasattr(self.learned, "identify_drawing"):
-            return Field.unknown(Quality.UNREADABLE, captured_at, "aucun dessin d'objet appris")
-        return self.learned.identify_drawing(frame, rect, captured_at=captured_at)
+        """Objet d'une case sur fond inconnu (barre rapide en vue de jeu) d'après son dessin appris dans un menu ou, si
+        aucun dessin appris n'y ressemble (objet trop fin pour être appris : canne à pêche, vu en jeu), d'après les
+        gabarits, comme une pile portée. Une collision de dessins reste inconnue. ``identify`` (menus) est inchangé."""
+        drawn = Field.unknown(Quality.UNREADABLE, captured_at, NO_DRAWING)
+        if self.learned is not None and hasattr(self.learned, "identify_drawing"):
+            drawn = self.learned.identify_drawing(frame, rect, captured_at=captured_at)
+        if drawn.ok or self._template_reader is None or drawn.evidence not in (NO_DRAWING, UNKNOWN_DRAWING):
+            return drawn
+        flat = self.held().identify(frame, rect, captured_at=captured_at)
+        return flat if flat.ok and flat.value is not None else drawn
 
     def with_drawings(self, drawings):
         """Calibration enrichie des dessins lus dans un menu, ``None`` si rien ne change ou sans empreintes."""

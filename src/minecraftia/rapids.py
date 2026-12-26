@@ -27,8 +27,8 @@ from .swim import (
     swimmable,
     water_path,
 )
-from .terrain import SOLID
-from .water_map import DRY, SIDES, USABLE, in_lava_margin, surface
+from .terrain import EMPTY, SOLID
+from .water_map import DRY, SIDES, UNKNOWN, USABLE, WATER, in_lava_margin, near_lava, surface
 
 REACHED = "reached"
 
@@ -64,6 +64,17 @@ def belt_refusal(terrain, fluids, position, column, level, belt):
     """Motif si, à ``belt`` cases d'eau de la ligne, le courant peut mener à une case non vue (``belt_unknown``), au
     bord d'une chute (``fall_on_belt``), à de la lave ou à un fond qui aspire ; ``None`` sinon. Un bloc plein connu
     arrête le joueur sans danger."""
+    return next((code for code, _cell in _belt(terrain, fluids, position, column, level, belt)), None)
+
+
+def belt_doubts(terrain, fluids, position, column, level, belt=DEFAULT_RAPIDS_LIMITS.belt):
+    """Cases à regarder pour que ``belt_refusal`` se prononce ; ``None`` si un danger connu interdit la traversée."""
+    found = tuple(_belt(terrain, fluids, position, column, level, belt))
+    return None if any(code != "belt_unknown" for code, _ in found) else tuple(cell for _, cell in found)
+
+
+def _belt(terrain, fluids, position, column, level, belt):
+    """``(motif, case)`` de chaque case de la bande qui interdit la traversée, les plus proches de la ligne d'abord."""
     start, end = flat(position), center(column)
     steps = max(1, math.ceil(math.dist(start, end) / 0.1))
     seeds = {(math.floor(start[0] + (end[0] - start[0]) * i / steps),
@@ -74,13 +85,16 @@ def belt_refusal(terrain, fluids, position, column, level, belt):
         cell = (x, level, z)
         known = terrain.get(cell)
         if in_lava_margin(terrain, fluids, (cell, (x, level + 1, z))):
-            return "hazard_on_path"
+            yield "hazard_on_path", cell
+            continue
         if not swimmable(terrain, fluids, here, level):
-            if known is not None and known.state == SOLID and not known.contradictions:
-                continue
-            return "fall_on_belt" if fluids.state(cell) == DRY else "belt_unknown"
+            if known is None or known.state != SOLID or known.contradictions:
+                yield "fall_on_belt" if fluids.state(cell) == DRY else "belt_unknown", surface(
+                    terrain, fluids, cell)[1] or cell  # souvent la case du dessus : l'eau, elle, est déjà lue
+            continue
         if column_kind(terrain, fluids, here, level) == PULLS:
-            return "pull_on_path"
+            yield "pull_on_path", cell
+            continue
         if depth[here] == belt:
             continue
         for dx, dz in SIDES:
@@ -88,7 +102,6 @@ def belt_refusal(terrain, fluids, position, column, level, belt):
             if other not in depth:
                 depth[other] = depth[here] + 1
                 queue.append(other)
-    return None
 
 
 def plan_crossing(terrain, fluids, position, goal, level, entries=(), limits=DEFAULT_RAPIDS_LIMITS):
@@ -146,14 +159,33 @@ class FallPlan:
 
 
 def _open_side(terrain, fluids, column, low, high):
-    """Colonne voisine du bassin dont tout l'air, jusqu'au-dessus de la chute, est prouvé libre ; ``None`` sinon."""
+    """Colonne voisine du bassin dont tout l'air, jusqu'au-dessus de la chute, est prouvé libre ; ``None`` sinon. Sa
+    case du bas est prouvée sèche ; les autres, rarement traversées jusqu'en bas par un regard, peuvent n'être que
+    lues vides : un fluide y tomberait jusqu'à celle du bas."""
+
+    def free(cell):
+        known = terrain.get(cell)
+        return fluids.state(cell) == DRY or (
+            cell[1] > low + 1 and fluids.state(cell) == UNKNOWN and known is not None and known.state == EMPTY
+            and not known.contradictions and not near_lava(fluids, cell))
+
     for dx, dz in SIDES:
         x, z = side = column[0] + dx, column[1] + dz
         cells = [(x, y, z) for y in range(low + 1, high + 3)]
-        if (swimmable(terrain, fluids, side, low) and all(fluids.state(cell) == DRY for cell in cells)
+        if (swimmable(terrain, fluids, side, low) and all(free(cell) for cell in cells)
                 and not any((known := terrain.get(cell)) is not None and known.state == SOLID for cell in cells)):
             return side
     return None
+
+
+def _foot(terrain, fluids, cell):
+    """Pied de la chute, dans le bassin : cerné d'eau, aucun regard ne le nomme jamais (vu en jeu). Une case lue vide
+    sous une eau vue est pourtant de l'eau, puisque celle du dessus y tombe. La lave et sa marge l'excluent."""
+    x, y, z = cell
+    known = terrain.get(cell)
+    return (known is not None and known.state == EMPTY and not known.contradictions
+            and fluids.state(cell) == UNKNOWN and fluids.state((x, y + 1, z)) == WATER
+            and not near_lava(fluids, cell) and not in_lava_margin(terrain, fluids, (cell,)))
 
 
 def plan_fall(terrain, fluids, position, to, level, max_seconds, entries=(), limits=DEFAULT_RAPIDS_LIMITS):
@@ -170,7 +202,7 @@ def plan_fall(terrain, fluids, position, to, level, max_seconds, entries=(), lim
         refuse("fall_too_high", f"dénivelé de {high - low} blocs pour {limits.max_fall} admis.")
     if surface(terrain, fluids, (x, high, z))[0] != USABLE:
         refuse("ascent_unknown", "le haut de la chute n'est pas une surface vue et découverte.")
-    code = ascent_refusal(terrain, fluids, {column}, low, high)
+    code = ascent_refusal(terrain, fluids, {column}, low + 1 if _foot(terrain, fluids, (x, low, z)) else low, high)
     if code is not None:
         refuse(code, "la chute n'est pas une colonne d'eau vue, libre et sans danger.")
     if column_kind(terrain, fluids, column, high) == PULLS:
@@ -217,6 +249,8 @@ class FallMonitor:
         if head_out(reading.position, plan.high, 0.1) if plan.up else inside and y < plan.low + 1:
             return REACHED
         if not inside:
+            if not plan.up and column_of(reading.position) == plan.side:
+                return REACHED  # poussé par la chute au-dessus du bassin : l'appelant y prouve la tête sortie
             late = now - self.started_at > limits.enter_seconds
             return "left_column" if self.entered_at is not None or not plan.up else "path_blocked" if late else None
         self.entered_at = reading.at if self.entered_at is None else self.entered_at
@@ -230,4 +264,4 @@ class FallMonitor:
 
 
 __all__ = ["DEFAULT_RAPIDS_LIMITS", "REACHED", "SURFACE", "FallMonitor", "FallPlan", "RapidsLimits", "belt_refusal",
-           "choose_arrival", "plan_crossing", "plan_fall"]
+           "belt_doubts", "choose_arrival", "plan_crossing", "plan_fall"]

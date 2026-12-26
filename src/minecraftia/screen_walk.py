@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from .state import Uncertain
 from .terrain import (
+    EDGE,
     FLOOR_TOLERANCE,
     MAX_DROP,
     PLAYER_HALF_WIDTH,
@@ -127,15 +128,24 @@ def body_columns(position):
     return {(math.floor(cx), math.floor(cz)) for cx in (x - half, x + half) for cz in (z - half, z + half)}
 
 
+def bearing_columns(position):
+    """Colonnes qui peuvent porter le joueur : celles que le corps touche, à l'arrondi de F3 près. Retenu tout au bord,
+    il ne touche plus que d'un cheveu le bloc qui le porte."""
+    x, z = position[0], position[-1]
+    half = PLAYER_HALF_WIDTH + EDGE
+    return {(math.floor(cx), math.floor(cz)) for cx in (x - half, x + half) for cz in (z - half, z + half)}
+
+
 def _leaves_edge(states, start, end):
-    """Colonnes vides que le corps surplombe déjà, retenu au bord, si le tronçon s'en éloigne vers le bloc praticable
-    qui le porte (arrivée voisine) : revenir n'y fait pas tomber. Vide sinon."""
+    """Colonnes vides ou de lave que le corps surplombe déjà, retenu au bord, si le tronçon s'en éloigne vers le bloc
+    praticable qui le porte (arrivée voisine) : revenir n'y fait pas tomber. Vide sinon."""
     here, there = (math.floor(start[0]), math.floor(start[2])), (math.floor(end[0]), math.floor(end[1]))
-    if (states.get(here) != "hole" or states.get(there) != "walkable"
+    if (states.get(here) not in ("hole", "hazard") or states.get(there) != "walkable"
             or max(abs(here[0] - there[0]), abs(here[1] - there[1])) != 1):
         return frozenset()
-    body = body_columns(start)
-    return frozenset(column for column in body if states.get(column) == "hole") if there in body else frozenset()
+    if there not in bearing_columns(start):
+        return frozenset()
+    return frozenset(column for column in body_columns(start) if states.get(column) in ("hole", "hazard"))
 
 
 def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=0.5):
@@ -169,6 +179,8 @@ def choose_mode(terrain, start, end, calibration=DEFAULT_CALIBRATION, *, margin=
                 raise Uncertain(f"{reason}: case ({cx}, {feet}, {cz}) non praticable sur le tronçon.")
     beyond = _sweep(x0, z0, ux, uz, length, length + calibration.glide + margin)
     # au-delà de l'arrivée, un mur connu arrête la glissade aussi sûrement qu'un sol praticable la porte
+    # Retenu tout au bord, au-dessus du vide ou de la lave : jamais debout tant que le bloc qui porte n'est pas rejoint.
+    held = held or terrain.classify((math.floor(x0), feet, math.floor(z0))) in ("hole", "hazard")
     if not held and all(terrain.classify((cx, feet, cz)) in ("walkable", "blocked") for cx, cz in beyond):
         return STANDING
     return SNEAKING

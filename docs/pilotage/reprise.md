@@ -1,6 +1,6 @@
 # Reprendre le développement
 
-Point d’entrée d’une nouvelle session, mis à jour le 2026-12-24 à la suspension des premiers essais de l’eau en jeu. Le développement continue directement dans ce dépôt, **sans l’orchestrateur** qui a produit le chantier « eau et bateaux ». En cas d’écart entre un document et le code, le code fait foi.
+Point d’entrée d’une nouvelle session, mis à jour le 2026-12-26 pendant la quatrième série d’essais de l’eau en jeu. Le développement continue directement dans ce dépôt, **sans l’orchestrateur** qui a produit le chantier « eau et bateaux ». En cas d’écart entre un document et le code, le code fait foi.
 
 Ensuite : [état du projet](etat.md) (exigences, décisions, dette), [journal](journal.md) (historique), [AGENTS.md](../../AGENTS.md) (règles).
 
@@ -16,41 +16,62 @@ Ensuite : [état du projet](etat.md) (exigences, décisions, dette), [journal](j
 git switch main
 ```
 
-## Chantier en cours : essais de l’eau en jeu (suspendu le 2026-12-24)
+<a id="chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24"></a>
 
-Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qualifier, corriger, et obtenir un résultat fluide. Corrections commitées sur `main` (`7340921`). Suite complète réussie. Minecraft est fermé et le monde Nature restauré (identique à la référence).
+## Chantier en cours : essais de l’eau en jeu (en cours au 2026-12-26)
 
-**Joué** (vanilla 1.20.6, solo, échelle 4, monde Nature, bassin de sources à berges au ras de l’eau)
+Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qualifier, corriger, et obtenir un résultat fluide. Les corrections sont commitées sur `main`. Avant toute reprise, restaurer le monde Nature depuis sa référence.
 
-| Sujet | Résultat |
+**Joué** (vanilla 1.20.6, solo, échelle 4, monde Nature). « Conforme » : après les corrections de cette série.
+
+| Procédure | Résultat |
 | --- | --- |
-| 10.105, 10.148 | Réussies pour la pierre et l’eau. Herbe, plante d’eau et eau qui coule : non essayées |
-| Entrer, nager, regarder, sortir, se maintenir (10.109, 10.110, 10.112, en partie) | Fonctionnent |
-| 10.111 | Glissade et sortie au ras : 3 sur 3. Berge un bloc plus haute, seule : non jouée |
-| `move_to`, 32 blocs, eau jamais vue, budget 120 s | **6 sur 6**, 53 à 68 s, 16 à 21 actes |
-| `move_to`, 32 blocs, eau déjà vue, à la nage | Réussi : 25 à 28 s |
-| `move_to` en bateau, aller et retour, eau déjà vue | **4 sur 4**, 20 à 21 s, 9 actes, bateau repris à chaque fois. Joué **avant** la dernière correction de la barre |
-| 10.113, 10.114 : demi-tour, accostage, descente | Après la dernière correction de la barre : 6 sur 6 (radeau de bambou et bateau à coffre). Radeau repris 2 fois sur 2 |
-| 10.138, coffre d’un bateau | **Échec** : `open_boat_chest` refusé `entity_unreadable`, 2 fois sur 2 |
-| 10.116, plongée | **Échec** : `dive_to` refusé `unseen_water`, 2 fois sur 2 ; troisième essai arrêté par un balayage « incertain ». Aucune plongée jouée. Corrigé depuis (eau déduite acceptée), **en simulation seulement** |
-| 10.149, bassin seul | 195 cases déduites, aucune hors de l’eau posée. Site avec surplomb, plante, eau qui coule et lave : non joué |
+| 10.105, 10.109 à 10.115, 10.148 | Conformes. Une berge un bloc plus haute que l’eau est infranchissable à la nage : elle est refusée |
+| 10.116 | Plongée 3 sur 3. Restent 5 blocs, `dive_too_long`, `sneak_toggled` |
+| 10.117, 10.119 à 10.124 | Conformes : interruptions, blocs lus, glace, courant, bulles, chutes, sous la glace |
+| 10.125 à 10.129 | Conformes. Lave **sans protection** : sortie réussie, vie de 20 à 4, une seule fois ; ne pas rejouer. Restent la berge et la nage près de la lave, `sneak_toggled`, la pose et la glace de 10.129 |
+| 10.131 | Cycle du bateau 4 sur 4 |
+| 10.132, 10.133 | Conformes. Clics sur les plantes non joués |
+| 10.134 | Pêche : 1 prise en 35 s, 4 en 116 s, 6 en 187 s. `no_bite` non joué |
+| 10.135, 10.136, 10.142 | Seau conforme ; lave de 1, 3 et 5 cases changée en obsidienne, eau reprise |
+| 10.137 | Conforme. Eau connue : bateau et nage à égalité vers 24 cases ; 45 cases en 34,7 s contre 40,1. Un tonneau derrière la coque n’est jamais ouvert |
+| 10.138 | Coffre du bateau conforme. Restent `chest_stale` et un trajet avec ce seul bateau |
+| 10.139 | Conforme : cochon chargé, transporté, déchargé, bateau repris ; loup à bord, aucun coup ; poule disparue, `rider_lost` |
+| 10.143, 10.145 | Une case de lave conforme. Restent la coulée longue et l’étalement |
+| 10.144 | Passage de 1 case en 79 s, de 3 en 72 s ; 5 refusé sans rien verser. Restent le choix blocs ou seau, la torche, la lave qui coule, le détour |
 
-Tout le reste de 10.107 à 10.160 n’est pas joué.
+| 10.140, 10.141, 10.146, 10.149 à 10.154 | Conformes après corrections |
+| 10.155 | Poche d’air à 3 blocs : aller 8,7 s, retour 8,5 s (borne d’essai 10 s) ; refus et demi-tours conformes |
+| 10.156 | Casse et combat immergés conformes ; `gone` ne prouve pas la mort (gardien reparti vivant) |
+| 10.157 | Combat en surface conforme : aucun coup tête sous l’eau, santé basse et trident ramènent à la berge |
+| 10.158 | Épave : coffre immergé vidé en 44 s, avec potion en 50 s, coffre à terre en 42 s ; refus, objet absent, F8 et focus conformes. **Accès par une poche d’air non réussi** : dernier essai arrêté sur `air_unknown`, cause non établie |
 
-**Mesures** : nage 2,34 blocs/s ; élan 0,5 bloc ; descente avec Maj 4 à 4,5 blocs/s (2 supposés) ; remontée 2,3 blocs/s ; entrée 1,3 s ; sortie 2,3 à 4,1 s ; flottaison 0,523, conforme ; bateau : pose 1,1 à 1,3 s, embarquement 1,7 s, 15 blocs en 3,8 s, demi-tour et retour 6 à 7,5 s, descente 1,1 à 1,7 s, reprise 5,3 s et 10 coups. Un appui bref tourne le bateau d’environ 10° ; il glisse encore d’un demi-bloc de côté après un virage. Les vitesses de plongée et la table des [constantes à qualifier](../eau-et-bateaux.md#constantes-à-qualifier) restent à mettre à jour.
-
-**Défauts connus, non corrigés**
-
-- `open_boat_chest` exige la ligne « Targeted Entity », poussée hors de l’écran à l’échelle 4 par les étiquettes du bloc vu sous l’eau. Le bateau à coffre n’est donc pas repris non plus (`chest_unproven`).
-- Après un tronçon en pleine eau, le bateau glisse encore : l’action suivante peut être refusée (« immobilité »).
-- Un regard non prouvé avant une marche laisse un « incertain » que `reconcile` ne lève pas.
+**Non joué** : 10.107, 10.108, 10.159, 10.160, et les restes cités dans la table.
 
 **À faire ensuite, dans l’ordre**
 
-1. Rejouer l’aller et retour de `move_to` en bateau avec la barre corrigée, puis les largeurs de 10.115.
-2. Jouer la plongée (10.116), depuis une colonne balayée avec ses voisines ; traiter le coffre du bateau (ci-dessus), puis le rejouer.
-3. Finir A (10.107, 10.108, berge haute de 10.111, 10.117), 10.149, puis B, C et D, essais risqués compris (accord ci-dessous).
-4. Écrire les tests manquants : regard rasant de `sight`, `_shore_unseen`, `entity_hidden`, `boarding_shore`, `WET_SIGHT`, `LOOK_AGAIN`, `_lean`.
+1. Reporter les mesures dans la table des [constantes à qualifier](../eau-et-bateaux.md#constantes-à-qualifier) et dans les procédures de [execution-ecran.md](../execution-ecran.md) : ces deux documents ne sont que partiellement à jour. Le relevé détaillé est local (`captures/eau/notes25.md`, ignoré par Git).
+2. Finir l’accès par la poche de 10.158, puis jouer 10.159 et 10.160.
+3. Jouer les restes de la table.
+4. Écrire les tests manquants : regard rasant de `sight`, `_shore_unseen`, `entity_hidden`, `boarding_shore`, `WET_SIGHT`, `LOOK_AGAIN`, `_lean`, `chase`, `give_up_detours`, `result_unnamed` au backend, `read_again`, `moved` pendant `unload_rider`.
+
+**Changements de comportement à connaître**
+
+- L’eau déduite est aussi admise pour les colonnes de bulles et sous la glace.
+- `lava` : une tête vue vide au-dessus de pieds lus secs suffit à dire la case sèche ; fuir le feu admet un sol dont la tête n’est pas vue.
+- Seau : la ligne d’entité masquée est tolérée, comme pour le bateau ; l’eau versée se reprend même si le joueur dérive.
+- `board_boat` et les coups : si le dessus de la coque est hors de portée, la coque lue sur le regard suffit. La recherche d’un passager n’a alors pas lieu.
+- Passagers : un animal debout sur la coque n’est plus dit à bord. Sur un **radeau**, rien ne distingue les deux cas : `load_rider` y est refusé, `raft_unproven`. Un jeune debout échappe encore à cette preuve.
+- Un bateau laissé à flot est contourné par le nageur.
+- Barre rapide : un objet jamais appris est aussi cherché parmi les gabarits ; main secondaire dite vide dans une scène très sombre.
+
+**Défauts connus, non corrigés**
+
+- Bateau jamais choisi sur une eau inconnue : elle doit d’abord être vue sur trois cases de large.
+- L’action suivante peut être refusée (« immobilité ») quand le bateau glisse encore.
+- À la nage, l’objet du bateau cassé tombe souvent hors de portée (`item_missing`) ; le trajet va le chercher.
+- Arrêt pendant la pêche : la ligne reste à l’eau et la canne lancée n’est plus reconnue (`rod_not_held`).
+- Barre pleine de pierre : `hotbar_unread`.
 
 **Accords du joueur, 2026-12-24**
 
@@ -79,6 +100,8 @@ Installation et configuration : [README](../../README.md#installation-et-observa
 & .\.venv\Scripts\python.exe -m compileall -q runtime scripts src tests
 & .\.venv\Scripts\python.exe -m pip check
 ```
+
+**Sur `35c9089` plus les corrections commitées le 2026-12-26** : `ruff check`, `compileall` et `pip check` réussis ; suite complète réussie, aucun échec.
 
 **Sur `7340921`** (2026-12-24) : `ruff check`, `compileall` et `pip check` réussis ; suite complète : 5118 réussis, 2 ignorés, aucun échec, environ 2 min 30 s avec `pytest -n 20 --dist worksteal`.
 

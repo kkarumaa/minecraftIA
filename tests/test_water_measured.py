@@ -17,8 +17,10 @@ from runtime.screen_swim import BOB, CALM_SECONDS
 
 from boat_sim import SimBoat
 from minecraftia.boat import lands_on
+from minecraftia.goals import HANDS_AGAIN, READ_AGAIN, GoalRun
 from minecraftia.sail import DEFAULT_SAIL_LIMITS, Helm, gained, worn
 from minecraftia.screen_f3 import _Scan
+from minecraftia.screen_observation import ScreenUncertain
 from minecraftia.swim import SURFACE, Shore, center, ledge
 from minecraftia.terrain import EMPTY, STANDING_EYE, TerrainMap
 from minecraftia.water_map import DRY, LAVA, UNKNOWN, FluidMap, skimmed
@@ -26,6 +28,32 @@ from test_screen_swim import LEVEL, POND, SwimCase
 from test_water_map import pool
 
 EAST = -90.0  # lacet vers +x
+
+
+class ReadTests(unittest.TestCase):
+    """Une gerbe d'eau passe derrière la case vide pendant une seconde : la main, seule illisible, est relue."""
+
+    def reads(self, failures, names, code="unreadable"):
+        waits, left = [], [failures]
+        run = GoalRun.__new__(GoalRun)
+        run.reads, run.env = 0, SimpleNamespace(wait=waits.append)
+
+        def look():
+            if left[0]:
+                left[0] -= 1
+                raise ScreenUncertain(code, "illisible", names)
+            return "lu"
+        return run.read(look), len(waits)
+
+    def test_a_splash_over_the_hand_is_waited_out(self):
+        self.assertEqual(self.reads(HANDS_AGAIN, ["empty_hands"]), ("lu", HANDS_AGAIN))
+
+    def test_other_fields_and_a_lasting_doubt_still_stop(self):
+        for failures, names, code in ((HANDS_AGAIN + 1, ["empty_hands"], "unreadable"),
+                                      (READ_AGAIN + 1, ["empty_hands", "position"], "unreadable"),
+                                      (1, ["empty_hands"], "masked")):
+            with self.subTest(names=names, code=code), self.assertRaises(ScreenUncertain):
+                self.reads(failures, names, code)
 
 
 class HelmTests(unittest.TestCase):
@@ -38,6 +66,22 @@ class HelmTests(unittest.TestCase):
         self.assertAlmostEqual(helm.gap(), 0.0)
         helm.add(0.1, (0.0, 64.1, 0.0), 50.0)
         self.assertAlmostEqual(helm.gap(), -20.0)
+
+    def test_a_heading_lost_by_a_cut_is_read_again_from_one_straight_stroke(self):
+        """Vu en jeu : sans étalonnage, la glissade d'un virage passait pour le cap et le bateau zigzaguait."""
+        helm = Helm((10.0, 0.0), LEVEL)
+        for step in range(5):
+            helm.add(0.05 * step, (0.1 * step, 64.1, 0.0), 30.0)
+        self.assertTrue(helm.tracked)
+        self.assertAlmostEqual(helm.gap(), 0.0)
+        helm.spin(0.2, 0.2)
+        for step in range(5, 45):  # le bateau glisse toujours vers l'est, mais il a tourné de 40°
+            helm.add(0.05 * step, (0.4 + 0.02 * step, 64.1, 0.0), 70.0)
+        self.assertAlmostEqual(helm.heading, EAST + 40.0)
+        turning = Helm((10.0, 0.0), LEVEL)
+        for step in range(5):
+            turning.add(0.05 * step, (0.1 * step, 64.1, 0.0), 30.0 + 5.0 * step)
+        self.assertFalse(turning.tracked)  # un bateau qui tourne encore n'étalonne rien
 
     def test_the_rotation_still_to_come_is_not_asked_twice(self):
         helm = Helm((10.0, 0.0), LEVEL, bow=EAST - 40.0)

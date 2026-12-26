@@ -66,7 +66,7 @@ def landing_refusal(terrain, node, other, calibration=DEFAULT_CALIBRATION):
 def ice_limits(limits, calibration=DEFAULT_CALIBRATION):
     """Bornes d'un tronçon sur la glace : arrêt plus long à constater, et arrivée plus courte admise, car la distance
     d'arrêt est surestimée (``ice.REACTION``, ``ice.STOP_MARGIN``)."""
-    short = calibration.sneak_speed * REACTION + STOP_MARGIN + 0.03
+    short = calibration.sneak_speed * (REACTION + 0.2) + STOP_MARGIN + 0.03
     return replace(limits, end_tolerance=max(limits.end_tolerance, short),
                    stop_timeout=max(limits.stop_timeout, ICE_STOP_SECONDS))
 

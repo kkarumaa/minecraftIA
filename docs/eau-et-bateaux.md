@@ -71,7 +71,7 @@ Décisions pures dans `src/minecraftia/swim.py`, exécution dans `runtime/screen
 
 **Courant et obstacle.** L’écart à la ligne ou le cap perdu fait remesurer la dérive. Une avance insuffisante écarte la colonne devant le joueur et cherche un autre trajet par l’eau vue ; sinon le joueur rejoint l’eau de la berge connue la plus proche et la demande est rendue non réussie. Six tronçons au plus par trajet.
 
-**Sortie.** Trois essais par berge, trois berges au plus : d’abord celles sans aucun doute et les cases d’entrée, au ras de l’eau ; celles un bloc plus hautes viennent toujours après (hauteur franchissable **à qualifier**). Ensuite `exit_failed`.
+**Sortie.** Trois essais par berge, trois berges au plus : d’abord celles sans aucun doute et les cases d’entrée, au ras de l’eau ; une berge un bloc plus haute est refusée (mesuré : le joueur ne s’y hisse pas). Ensuite `exit_failed`.
 
 **Sortie sur une autre colonne (A8, simulation seulement).** Le long d’une berge murée, le joueur peut glisser et monter à côté. Dès qu’une lecture le montre hors de l’eau sur une autre colonne que la berge visée, toutes les touches sont relâchées, puis il est relu jusqu’à être immobile :
 
@@ -173,7 +173,7 @@ Partiel : simulation seulement. Choix du trajet dans `src/minecraftia/travel.py`
 
 **Choix du trajet.** Un seul graphe réunit les cases où marcher (`route.Ground`) et les cases d'eau de surface vues ; le trajet le plus court en **secondes estimées** gagne, sans modèle. À pied : 0,23 s par bloc connu, 0,77 s par bloc inconnu. À la nage : 0,53 s par bloc et 3 s par tronçon de 12 blocs (environ 0,78 s par bloc), plus 12 s d'entrée et de sortie et un premier tronçon de 3 s. Un détour à pied plus rapide l'emporte donc. Le trajet est recalculé après chaque pas. Le bateau (A6) s'y ajoute par ses arêtes et sa vitesse.
 
-**Berge visée.** Une traversée n'est retenue que si `leave_water` finirait sur cette berge : le calcul reprend sa préférence (au ras de l'eau d'abord, puis la plus proche). Une berge un bloc plus haute n'est donc pas visée si l'eau vue mène aussi à une berge au ras de l'eau.
+**Berge visée.** Une traversée n'est retenue que si `leave_water` finirait sur cette berge : le calcul reprend sa préférence (au ras de l'eau d'abord, puis la plus proche).
 
 **Cases douteuses.** Une eau peut-être ou une berge non prouvée n'est jamais empruntée. Si elle raccourcit assez le trajet, elle est d'abord visée depuis la terre : `scan_area` avec `targets` et `water`, une lecture complète par regard, qui alimente la carte des fluides (le balayage de cases choisies ne lisait que le terrain). La case visée n'est pas toujours la case douteuse : de loin, un regard vers son centre toucherait une eau plus proche (`travel.sight`). Une colonne où l'eau voisine monte peut-être au corps est visée, puis évitée si elle reste douteuse. À durée égale, l'eau vue passe devant l'eau douteuse. Le même balayage vise aussi le sol sous le joueur, quand il n'est pas prouvé sec : `in_water` vaut alors `false`. Sans aucun balayage ni lecture de ce sol, il reste `null`, même si le joueur n'a pas quitté la terre : la position seule ne distingue pas un joueur posé au fond d'une eau non vue.
 
@@ -860,7 +860,7 @@ Motifs des capacités internes, dans le champ `swim` ou `boat` :
 | Cassage ralenti (D8), champ `break` | `mining_fatigue`, `break_too_long`, `fatigue_unknown` |
 | Épave (D4), but interne | voir [D4](#d4--épaves-et-ruines) ; de plus `water_unavailable`, `hands_not_empty`, `submerged_needs_breathing`, `return_blocked`, `click_unproven`, `gain_unproven` |
 | Monument (D5), but interne | `monument_unavailable`, `fighting_not_permitted`, `monument_unrecognized`, `no_floor`, `block_unseen`, `block_mismatch`, `no_entry_water`, `not_ashore`, `night`, `guardians_unknown`, `retreated`, `look_unaligned`, `not_still`, `break_unproven`, `gain_unproven`, `too_many_trips` |
-| Passagers (C5) | `animal_not_supported`, `one_seat`, `already_loaded`, `boat_occupied`, `not_loaded`, `no_rider`, `rider_hidden`, `rider_lost`, `lead_not_held`, `not_unloaded`, `still_aboard`, `unload_unproven`, `place_unproven` ; reprise : `rider_aboard`, `rider_unverified`, `boat_ambiguous` |
+| Passagers (C5) | `animal_not_supported`, `one_seat`, `raft_unproven`, `already_loaded`, `boat_occupied`, `not_loaded`, `no_rider`, `rider_hidden`, `rider_lost`, `lead_not_held`, `not_unloaded`, `still_aboard`, `unload_unproven`, `place_unproven` ; reprise : `rider_aboard`, `rider_unverified`, `boat_ambiguous` |
 
 ## Constantes à qualifier
 
@@ -884,7 +884,7 @@ Tableau écrit avant les premiers essais en jeu et **pas encore mis à jour** : 
 | `MAX_ESCAPES`, `MAX_SEAT_BURNS`, `MAX_PASSAGES`, `PASSAGE_MARGIN` | 3, 8, 3, 30 s, `travel_run.py` | Réactions et passages réels | B3 |
 | `EMPTY_FLUID` | `minecraft:empty` | Ce que F3 affiche quand le regard s’arrête sur une case sans fluide | A1 |
 | `RAY_EDGE` | 0,05 bloc | Écart réel entre rayon calculé et case lue à 20 blocs | A1 |
-| `MAX_BANK_RISE` | 1 bloc | Sortie réelle au ras de l’eau et un bloc plus haut | A1 |
+| `MAX_BANK_RISE` | 0 bloc, **mesuré** | Au ras de l’eau : sortie réussie. Un bloc plus haut : infranchissable, 0,07 bloc manque après 10 s de sauts | A1 |
 | `NOT_GROUND` | liste | Autres blocs visés qui ne portent pas le joueur | A1 |
 | `max_dive_seconds` | 8 s, réglable | Marge d’air réelle à la remontée | A3 |
 | Essais de sortie | 3 (cahier) | Taux de réussite par hauteur de berge | A2 |
@@ -1013,7 +1013,7 @@ REG-01 : règles d’[AGENTS.md](../AGENTS.md). TST-01 : tests simulés, avec re
 ## Limites connues
 
 - **La ligne de fluide peut sortir de l’écran.** Mesure N0 : à l’échelle 4 en 1104 px de haut, les étiquettes de `grass_block` la repoussent sous le bas. Une berge en herbe peut donc rester `return_bank_unconfirmed`. C’est le premier point à mesurer en jeu. A2 y répond pour la seule case d’où le joueur est entré (berge d’entrée).
-- **Berge un bloc plus haute** : le nageur simulé ne s’y hisse pas. Elle reste admise, en dernier, jusqu’à une mesure en jeu.
+- **Berge un bloc plus haute** : refusée (`bank_too_high`) ; mesuré en jeu, le joueur ne s’y hisse pas.
 - **Santé et air sous F3** : à grande échelle, le texte de F3 peut masquer la barre d’air. La nage est alors refusée ou arrêtée, jamais supposée sûre.
 - **Entre deux actions, les touches sont relâchées** : le joueur coule lentement. Chaque demande commence donc par une remontée.
 - **Une seule carte de l’eau suffit à nager** : elle n’est alimentée que par le balayage `scan_area`, et une eau couverte ou modifiée depuis n’est pas revue avant le départ.
@@ -1035,7 +1035,7 @@ La fermeture est la capacité `close` des coffres. Le transfert est le clic gard
 
 **Bateaux et radeaux.** Pose, embarquement, navigation, descente et reprise sont celles d’A5 et A6, avec l’objet, l’entité et la hauteur assise de chaque variante. Seule la reprise d’un bateau à coffre a une condition de plus.
 
-**Ouverture.** Un clic de `key.use` **accroupi**, depuis la terre. Debout, le même clic fait monter le joueur : ce cas est reconnu (`boarded_instead`). Le dépôt ne contient aucune mesure de ce geste : il vient de la mémoire du jeu, **à qualifier**. L’ouverture à bord, par `key.inventory`, n’est pas offerte.
+**Ouverture.** Un clic de `key.use` **accroupi**, depuis la terre. Debout, le même clic fait monter le joueur : ce cas est reconnu (`boarded_instead`). Si la ligne d’entité est masquée (échelle 4), le clic reste permis, main vide, à la place connue du bateau : le menu de 27 cases, qui n’est celui d’aucun bloc, fait preuve. L’ouverture à bord, par `key.inventory`, n’est pas offerte.
 
 **Bloc derrière le bateau (corrigé en C9).** Avant ce clic, le bloc visé est nommé comme pour la pose, avec les mêmes refus : `target_unread`, `interactive_target`, `target_doubtful` ([A5](#a5--ce-qui-est-livré), « Bloc visé »). Un tonneau ou une porte n’étaient pas reconnus auparavant.
 
@@ -1120,7 +1120,7 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 | Santé basse ou illisible, dégât | `low_health`, `health_unknown`, `damage_taken` | `test_refusals_send_nothing`, `test_health_and_water_watched_while_waiting`, `test_damage_just_before_the_strike` |
 | Canne presque usée (barre sous 3 px sur 13) | `rod_worn`, `rod_wear_unreadable` | `test_refusals_send_nothing`, `RodWearTests` |
 | Bouchon déjà visible avant le lancer | `line_already_out` | `test_refusals_send_nothing` |
-| Bouchon absent, ambigu, perdu, scène sombre | `bobber_unreadable`, `bobber_ambiguous`, `bobber_lost`, `too_dark` | `test_stops_without_striking`, `BobberTests` |
+| Bouchon absent, ambigu, perdu, scène sombre | `bobber_unreadable`, `bobber_ambiguous`, `too_dark` | `test_stops_without_striking`, `BobberTests` |
 | Images trop espacées, vue déplacée | `frames_too_sparse`, `view_moved` | `test_stops_without_striking` |
 | Une image isolée n'est pas une touche | (aucune prise) | `test_single_dipped_frame_is_not_a_bite`, `test_idle_bobbing_is_not_a_bite` |
 | Visée perdue pendant l'attente | `water_lost` | `test_health_and_water_watched_while_waiting` |
@@ -1139,7 +1139,7 @@ Après un arrêt motivé, aucune entrée : la ligne restée à l'eau est signal�
 ### À qualifier et limites
 
 - Constantes en tête de `fishing.py` et `fish_run.py` : couleur et taille du bouchon, descente d'une touche, délais, zone lue, barre de durabilité.
-- Un bouchon qui plonge entièrement sous l'eau, ou qui tombe dans le carré du viseur, n'est pas ferré : arrêt `bobber_lost`, `bobber_unreadable` ou `bobber_ambiguous`.
+- Une touche se reconnaît au bouchon disparu sous l'eau pendant trois images de suite (mesuré en jeu ; la houle ne le cache jamais plus de deux). Un bouchon qui tombe dans le carré du viseur n'est pas ferré : arrêt `bobber_unreadable` ou `bobber_ambiguous`.
 - Pas de déplacement vers l'eau (`travel*.py` non modifiés).
 - Une ligne déjà à l'eau dont le bouchon est sous le viseur n'est pas vue avant le lancer : l'impulsion la ramène, puis arrêt `bobber_unreadable` avec `line_in_water` annoncé vrai à tort.
 - La nuit, sous la pluie ou avec un décor rouge, la lecture peut être refusée.
@@ -1372,9 +1372,11 @@ Tests dans `tests/test_screen_boat_rider.py`. Écrits pour échouer si la garde 
 - Un second animal de la même espèce n’est pas toujours distingué du premier : le bateau est alors plein et l’embarquement échoue (`not_boarded`).
 - De mémoire, un animal descendu peut remonter après environ 3 s s’il touche encore le bateau. Il faut l’éloigner, ou reprendre le bateau aussitôt.
 - Un bateau à coffre n’a qu’une place : `one_seat`.
+- Un animal debout sur la coque n’est pas un passager. Mesuré en jeu : assis dans un bateau, ses pattes sont 0,375 bloc plus bas ; un regard juste au-dessus du dos d’un passager assis tranche. Sur un radeau, l’écart n’est que de 0,06 bloc : `load_rider` y est refusé, `raft_unproven`. Un jeune debout échappe à cette preuve.
+- Dessus de la coque hors de portée (bateau posé à 3 blocs) : l’examen n’a pas lieu, la coque lue sur le regard suffit, pour monter comme pour frapper.
 - Chaque embarquement et chaque reprise ajoutent au moins neuf regards, dont la durée réelle est à mesurer. `Pace` les compte depuis [C6](#c6--bateau-fabriqué-pendant-un-trajet-bateau-à-coffre-repris).
 
-**À qualifier**, tout vient de la mémoire du jeu : montée spontanée et ses conditions, places et hauteurs des passagers, désignation par F3 d’un animal assis, descente par la laisse, `RIDERS` et les bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
+**Mesuré en jeu le 2026-12-25** (vanilla 1.20.6) : hauteur des six animaux assis, désignation par F3 d’un animal assis, place du joueur devant un passager (0,197 bloc), descente du cochon par la laisse. **À qualifier** : conditions de la montée spontanée, laisse pour les autres animaux, les autres bornes en tête de `boat_rider.py`, créatures de `tests/boat_sim.py`.
 
 ## D1 : effets et potions
 

@@ -18,9 +18,11 @@ Toutes les durées et amplitudes sont « à qualifier » en jeu.
 
 from dataclasses import dataclass, field
 
+from .block_place import angles_to, direction
 from .block_tools import BlockTags, tool_kind
 from .state import Uncertain
 from .survival import DEFAULT_SURVIVAL, points, vitals_block, vitals_of
+from .terrain import STANDING_EYE
 
 # Recharge entre deux coups (à qualifier) : épée vanilla 1,6 coup/s (0,625 s) ; hache 0,8 à 1,0 coup/s (1,25 s retenu,
 # valeur la plus lente). Un coup avant la fin de la recharge inflige moins de dégâts, sans autre risque.
@@ -34,6 +36,9 @@ REACQUIRE_LOOKS = 8
 REACQUIRE_STEP = 10.0
 REACQUIRE_YAW = 30.0
 REACQUIRE_PITCH = 20.0
+CHASE_REACH = 2.0  # blocs supposés entre l'œil et la cible à la dernière lecture qui la montrait (portée : 3)
+# Pas de ``REACQUIRE_STEP`` autour de ce point : la cible repoussée revient en 1 à 3 s, le regard y repasse donc.
+CHASE_LOOKS = ((0, 0), (0, 1), (0, 2), (1, 1), (-1, 1), (0, 0), (0, 1), (2, 0), (-2, 0), (0, 1), (0, 0))
 PITCH_BOUND = 80.0  # le regard de réacquisition ne s'approche pas des butées verticales
 # Ordre de spirale en multiples du pas : d'abord le lacet (une cible au sol se déplace surtout à l'horizontale).
 _SPIRAL = ((1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (3, 0), (-3, 0), (0, 2), (0, -2), (1, 1), (-1, 1),
@@ -181,6 +186,24 @@ def reacquire_plan(yaw, pitch, *, looks=REACQUIRE_LOOKS, step=REACQUIRE_STEP, ma
     return tuple(plan)
 
 
+def chase_centre(seen, position, yaw, bob=0.0):
+    """Direction ``(lacet, tangage)`` où chercher la cible perdue de vue depuis ``seen``, dernière lecture qui la
+    montrait : ``(position, lacet, tangage)``. Elle y est supposée à ``CHASE_REACH`` blocs, et le regard vise ce point
+    depuis la place lue. Vu en jeu, sous l'eau : un coup reçu porte le joueur 1,5 bloc en arrière et 1,3 plus haut ; la
+    cible reste 25 à 35° sous l'ancien regard. Un coup porté la repousse elle-même hors de portée. ``bob`` : écart de
+    hauteur, en blocs, qui n'est que le balancement d'un nageur à la surface ; il aura changé avant la lecture."""
+    height = seen[0][1] if abs(position[1] - seen[0][1]) <= bob else position[1]
+    eye = seen[0][0], seen[0][1] + STANDING_EYE, seen[0][2]
+    point = tuple(a + CHASE_REACH * b for a, b in zip(eye, direction(seen[1], seen[2]), strict=True))
+    return angles_to((position[0], height + STANDING_EYE, position[2]), point, yaw)
+
+
+def chase_look(centre, offset):
+    """Orientation absolue d'un pas ``offset`` de ``CHASE_LOOKS`` autour de ``centre``."""
+    pitch = max(-PITCH_BOUND, min(PITCH_BOUND, centre[1] + offset[1] * REACQUIRE_STEP))
+    return round(_wrap(centre[0] + offset[0] * REACQUIRE_STEP), 3), round(pitch, 3)
+
+
 # -- machine d'état ---------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -303,5 +326,5 @@ __all__ = [
     "AXE_INTERVAL", "HIT_INTERVAL", "MAX_HITS", "MAX_HITS_CAP", "MAX_SECONDS", "MAX_SECONDS_CAP", "REACQUIRE_LOOKS",
     "REACQUIRE_PITCH", "REACQUIRE_STEP", "REACQUIRE_YAW", "STOP_STATUSES", "WEAPON_KINDS", "WEAPON_TIERS",
     "FightLimits", "FightMachine", "FightResult", "Sight", "WeaponChoice", "choose_weapon", "fight_limits",
-    "hit_interval", "reacquire_plan", "weapon_kind", "weapon_score", "weapon_tier",
+    "hit_interval", "chase_centre", "chase_look", "reacquire_plan", "weapon_kind", "weapon_score", "weapon_tier",
 ]
