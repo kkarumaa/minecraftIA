@@ -1,5 +1,5 @@
 """But ``loot_wreck`` (SUB-05, docs/eau-et-bateaux.md, tâche D4) : chercher une épave ou une ruine sous-marine, prendre
-un objet dans ses coffres autorisés et ressortir. Simulation seulement.
+un objet dans ses coffres autorisés et ressortir. Essayé en jeu sur des décors bâtis (10.158).
 
 ``{"kind": "loot_wreck", "item", "quantity", "structure"?, "radius"?, "seconds"?}``. **Hors du catalogue** : ``goals``
 ne l'accepte que de ``run_goal`` ; ``parse_goal``, donc ``delegate``, le refuse tant que l'opérateur n'a pas accepté ce

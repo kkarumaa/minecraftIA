@@ -2547,7 +2547,22 @@ Le joueur remonte d’abord, sans effet : la créature peut le suivre et le noye
 - **Constantes mesurées :** `AIM_SECONDS`, `PRESS_SECONDS`, `PRESS_SLACK`, `PROOF_SECONDS`, `GATHER_SECONDS`, `SWEEP_SECONDS`, `SWEEP_STEP`, `SWEEP_PITCHES`, `ADMIT_SECONDS`, `FIGHT_SECONDS`, `FIGHT_HITS`, `FIGHT_SLACK`, `ENTER_SECONDS`, `LONGEST_EFFECT` ; `NEAR`, `MIN_SEEN`, `MIN_KINDS`, `FAMILY` (seulement sur un vrai monument) ; bornes de `monument_run.py` : `MAX_MONUMENT_ACTIONS`, `MAX_MOVES`, `MAX_LOOKS`, `MAX_TRIPS`, `SAFE_MARGIN` ; `MAX_TURNS` et `PAUSE` de `screen_monument.py`.
 - **Arrêt :** cassage commencé avec un gardien en vue, santé perdue pendant un appui au-delà de 6 points, étape plus longue que son annonce, ou bloc cassé deux fois.
 
+**Jouée en partie le 2026-12-26** (vanilla 1.20.6, solo, échelle 4).
+
+| Étape | Résultat |
+| --- | --- |
+| 1, 2 | Témoins conformes. Un bloc : `collected` en 29 à 38 s. L’objet remonte environ une fois sur deux : passe en surface réussie 4 fois sur 4, 59 à 73 s au total. Deux blocs voisins : 3 fois sur 3 en 35 s environ, après deux essais où un objet sur deux avait été perdu |
+| 3 | Sans créature : `collected` en 38 s, tour de 8 s |
+| 4 | Fatigue avant le trajet : `mining_fatigue`, sans plongée |
+| 5, gardien immobile | **Échec.** Un seul coup, puis `no_retreat` : les épines poussent le joueur jusqu’à deux cases, hors de l’eau connue. Retour et mise au sec corrects, bloc non cassé. Recommencer le trajet ne suffit pas : six trajets, un coup chacun, 3 points de santé perdus |
+| 5, gardien actif | **Échec.** Le joueur est touché près de la berge ou dès l’entrée : `uncertain damage_taken`, aucun combat |
+| 6 | Grand gardien à distance : fatigue réelle lue, retour sans casser, `mining_fatigue`. Appelé juste avant le but : bloc cassé et `collected` en 30 s, fatigue présente à la relecture après l’essai |
+
+**Reste :** vaincre un gardien, immobile puis actif ; `not_ashore` au départ, environ 4 fois sur 30, inexpliqué.
+
 ### 10.160 Interruptions en action
+
+**Jouée le 2026-12-26** (vanilla 1.20.6, solo, échelle 4), F8 et perte de focus : `read_effects` inventaire ouvert, tour des gardiens, appui de cassage. Les autres gestes ont été coupés pendant 10.153, 10.155, 10.156 et 10.157, le coffre ouvert pendant 10.158. Relâché en 0 à 13 ms, aucune entrée ensuite, `in_water` à `true` et `head_out` à `null` dans l’eau. Menu resté ouvert : `reconcile` rend `uncertain` tant que le joueur ne l’a pas fermé, puis `failed`. Coffre : ce `failed` ne dit pas si la pile cliquée a été prise ; relire l’inventaire.
 
 - **Prérequis :** sites des sections réussies, **à 3 blocs au plus de la surface**, sous effet sauf en D3 ; une série restaurée par essai.
 - **Geste :** F8, puis perte de focus, pendant : `read_effects` inventaire ouvert ; l’aller et le retour de `swim_breathing` ; `swim_to_pocket` ; un coup et un repli immergés ; le combat en surface et sa fuite ; le tour des gardiens et un appui de cassage. Ensuite `reconcile`. F8 au coffre se joue en 10.158, pendant une potion en 10.151.

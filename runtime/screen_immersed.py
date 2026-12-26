@@ -40,7 +40,7 @@ from minecraftia.survival import ATTACK_PRESS_SECONDS
 from minecraftia.swim import HEAD_OUT, NOT_SURFACED, SwimRefused, column_of, head_out, surface_level
 from minecraftia.terrain import STANDING_EYE
 from minecraftia.water_config import DEFAULT_WATER
-from minecraftia.water_map import WATER
+from minecraftia.water_map import water_known
 
 PRESS_BOUND = 1.0  # s : échéance du maintien d'un coup, dont l'appui dure ``ATTACK_PRESS_SECONDS``
 # Joueur, fenêtre ou envoi des entrées en cause : aucune entrée ne suit. Toute autre erreur mène au repli.
@@ -149,7 +149,8 @@ class ImmersedFighter(ScreenWaterFighter):
         if not first.usable:
             raise SwimRefused("unreadable", "position ou regard illisibles.")
         self.last, (x, z), y = first, column_of(first.position), first.position[1]
-        if WATER not in {self.fluids.state((x, math.floor(height), z)) for height in (y, y + STANDING_EYE)}:
+        # Eau déduite comprise (D10), comme pour y descendre et en remonter : vu en jeu, refus au pied du monument.
+        if not any(water_known(self.fluids, (x, math.floor(height), z), True) for height in (y, y + STANDING_EYE)):
             raise SwimRefused("not_in_water", "le joueur n'est pas dans une eau vue.")
         try:
             prepare = getattr(self.port.source, "prepare", None)

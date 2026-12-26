@@ -1,5 +1,5 @@
-"""But ``monument`` (SUB-06, docs/eau-et-bateaux.md, tâche D5) : récupérer des blocs d'un monument sous-marin, en
-simulation seulement.
+"""But ``monument`` (SUB-06, docs/eau-et-bateaux.md, tâche D5) : récupérer des blocs d'un monument sous-marin.
+Essayé en jeu (10.159), sans gardien vaincu.
 
 **Hors du catalogue de la manageuse** : ``goals.parse_goal`` ne le connaît pas, donc ``delegate`` le refuse, tant que
 l'opérateur n'a pas accepté son format. ``run_monument_goal`` le mène directement.
@@ -146,7 +146,7 @@ class MonumentRun(GoalRun):
         self.known = self.stock = None  # reconnaissance ; inventaire d'avant le premier trajet
         self.broken, self.doubt = set(), set()  # cases prouvées cassées ; cassages restés sans preuve
         self.fights, self.ended, self.drunk, self.last_plan = [], None, 0, None
-        self.gain, self.skimmed = {}, False  # passe en surface après les objets remontés : une seule par but
+        self.gain, self.skimmed, self.lost = {}, False, 0  # une seule passe en surface par but ; objets manquants
 
     # -- fin -----------------------------------------------------------------------------------------------------------
 
@@ -409,7 +409,9 @@ class MonumentRun(GoalRun):
         if trip.pending and not trip._settle():  # une relecture, sans aucune entrée ; rien n'est renvoyé
             raise _Stop("uncertain", "effect_unverified", step="raid_monument", code=outcome.code,
                         engine_reason=outcome.reason)
-        self.ended = self._judge_end(swim.get("reason") or outcome.code or "engine_refused")
+        said = str(outcome.reason or "").split(" : ")[0]  # refus avant le trajet : le motif précis est dans le texte
+        self.ended = self._judge_end(swim.get("reason") or (said if said in MESSAGES else outcome.code)
+                                     or "engine_refused")
         self.phase = "count"
 
     def _note(self, swim):
@@ -441,7 +443,7 @@ class MonumentRun(GoalRun):
             raise _Stop("uncertain", UNPROVEN, produced=produced, missing=missing, detail=MESSAGES[UNPROVEN])
         if not self._remaining():
             if missing and self.ended == "visited" and not self.skimmed:
-                self.phase, self.skimmed = "skim", True
+                self.phase, self.skimmed, self.lost = "skim", True, sum(one["count"] for one in missing)
                 return
             if missing:
                 raise _Stop("blocked", "gain_unproven", produced=produced, missing=missing,
@@ -459,16 +461,21 @@ class MonumentRun(GoalRun):
                 or any((cell := self.env.terrain.get((x, y, z))) is not None and cell.block is not None
                        for y in (level, level + 1)))
 
-    def _caught(self):
-        """La barre rapide montre un objet de plus, même non identifié : la passe a servi. L'inventaire en décide."""
+    def _bar(self):
         try:
-            bar = self.read(lambda: self.env.read_player("hotbar"))
+            return self.read(lambda: self.env.read_player("hotbar"))
         except Uncertain as error:
             if getattr(error, "code", "") in INTERRUPTIONS or type(error).__name__ == "Stopped":
                 raise
-            return False
-        return any(old is None and new is not None for old, new in zip(self.stock.slots[:9], bar.slots[:9], strict=True)
-                   ) or bool(judge(self.stock, bar, CollectDropsGoal(self.goal.stand)).gain)
+            return None
+
+    def _caught(self, before):
+        """La barre rapide montre un objet de plus qu'à terre, même non identifié : la passe a servi. L'inventaire en
+        décide. Une pile non identifiée qui grossit ne se voit pas : la passe va alors à son terme."""
+        bar = None if before is None else self._bar()
+        return bar is not None and (
+            any(old is None and new is not None for old, new in zip(before.slots[:9], bar.slots[:9], strict=True))
+            or bool(judge(before, bar, CollectDropsGoal(self.goal.stand)).gain))
 
     def _skim(self):
         """Passe en surface au-dessus des blocs cassés, puis autour. Mesuré en jeu : un objet cassé sous l'eau sur deux
@@ -494,6 +501,7 @@ class MonumentRun(GoalRun):
             for start in range(0, len(unseen), MAX_SPOTS):
                 self.act("scan_area", {"water": True, "targets": [
                     list(aim(*spot)) for spot in unseen[start:start + MAX_SPOTS]]})
+        before = self._bar() if self.lost == 1 else None  # plusieurs objets : le tour entier
         outcome, swim = trip._propose("enter_water", {"to": [water[0], water[2]]})
         if outcome.status != "confirmed":
             trip._missed("enter_water", outcome, swim)
@@ -505,7 +513,7 @@ class MonumentRun(GoalRun):
                 if outcome.status == "uncertain" or trip.cut or swim.get("reason") in SAFETY_REASONS:
                     trip._missed("swim_segment", outcome, swim)
                     return
-                if self._caught():
+                if self._caught(before):
                     return
                 if outcome.status != "confirmed":
                     break

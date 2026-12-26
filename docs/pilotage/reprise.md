@@ -8,7 +8,7 @@ Ensuite : [état du projet](etat.md) (exigences, décisions, dette), [journal](j
 
 - Travail à jour : **`main`**, qui contient l’eau, les bateaux et la lave depuis le 2026-12-24 (avance rapide depuis `73819e9`, accord du joueur).
 - `orchestrateur/minecraftia-eau-et-bateaux` est la branche d’origine de ce travail, conservée ; ne plus y développer.
-- `main` est poussée sur `origin/main` depuis le 2026-12-24. Tout nouvel envoi : accord du joueur.
+- `main` est poussée sur `origin/main` depuis le 2026-12-24. Commits et envois autorisés par le joueur le 2026-12-26 pour ce chantier.
 - Les branches `orchestrator/…` non fusionnées contiennent deux ébauches anciennes (`effects.py`, `boat.py`), remplacées par les modules actuels. Ne pas les fusionner.
 - Des worktrees de l’orchestrateur et d’anciens agents existent encore (`git worktree list`). Leur nettoyage demande l’accord du joueur.
 
@@ -39,19 +39,20 @@ Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qu
 | 10.139 | Conforme : cochon chargé, transporté, déchargé, bateau repris ; loup à bord, aucun coup ; poule disparue, `rider_lost` |
 | 10.143, 10.145 | Une case de lave conforme. Restent la coulée longue et l’étalement |
 | 10.144 | Passage de 1 case en 79 s, de 3 en 72 s ; 5 refusé sans rien verser. Restent le choix blocs ou seau, la torche, la lave qui coule, le détour |
-
 | 10.140, 10.141, 10.146, 10.149 à 10.154 | Conformes après corrections |
 | 10.155 | Poche d’air à 3 blocs : aller 8,7 s, retour 8,5 s (borne d’essai 10 s) ; refus et demi-tours conformes |
 | 10.156 | Casse et combat immergés conformes ; `gone` ne prouve pas la mort (gardien reparti vivant) |
 | 10.157 | Combat en surface conforme : aucun coup tête sous l’eau, santé basse et trident ramènent à la berge |
 | 10.158 | Épave : coffre immergé vidé en 44 s, avec potion en 50 s, coffre à terre en 42 s ; par une poche d’air en 62 s ; refus, objet absent, F8 et focus conformes. Aller vers la poche : 96 réussis sur 97 après correction, un arrêt au fond (`path_blocked`) inexpliqué, joueur laissé sous l’eau |
+| 10.159 | **Partielle** : blocs, passe en surface, potion et fatigue conformes ; gardien jamais vaincu ([détail](../execution-ecran.md#10159-monument-d5)) |
+| 10.160 | Conforme. Un menu resté ouvert doit être fermé par le joueur avant `reconcile` |
 
-**Non joué** : 10.107, 10.108, 10.159, 10.160, et les restes cités dans la table.
+**Non joué** : 10.107, 10.108, et les restes cités dans la table.
 
 **À faire ensuite, dans l’ordre**
 
 1. Reporter les mesures dans la table des [constantes à qualifier](../eau-et-bateaux.md#constantes-à-qualifier) et dans les procédures de [execution-ecran.md](../execution-ecran.md) : ces deux documents ne sont que partiellement à jour. Le relevé détaillé est local (`captures/eau/notes25.md`, ignoré par Git).
-2. Jouer 10.159, puis 10.160.
+2. Finir 10.159 : le recul du premier coup sort le joueur de l’eau connue (`no_retreat`). Piste : regarder l’eau à deux cases autour de la place avant le combat, puis admettre ce recul. Ensuite le gardien actif.
 3. Jouer les restes de la table.
 4. Écrire les tests manquants : regard rasant de `sight`, `_shore_unseen`, `entity_hidden`, `boarding_shore`, `WET_SIGHT`, `LOOK_AGAIN`, `_lean`, `chase`, `give_up_detours`, `result_unnamed` au backend, `read_again`, `moved` pendant `unload_rider`.
 
@@ -63,6 +64,8 @@ Demande du joueur : mesurer en jeu tout ce que « eau et bateaux » laisse à qu
 - `board_boat` et les coups : si le dessus de la coque est hors de portée, la coque lue sur le regard suffit. La recherche d’un passager n’a alors pas lieu.
 - Passagers : un animal debout sur la coque n’est plus dit à bord. Sur un **radeau**, rien ne distingue les deux cas : `load_rider` y est refusé, `raft_unproven`. Un jeune debout échappe encore à cette preuve.
 - Un bateau laissé à flot est contourné par le nageur.
+- Monument : passe en surface après un objet manquant ; fatigue affichée refusée avant la plongée ; combat accepté depuis une eau déduite ; recul d’une case toléré.
+- Une case devenue illisible dans le menu du joueur est nommée par survol, sans clic.
 - Barre rapide : un objet jamais appris est aussi cherché parmi les gabarits ; main secondaire dite vide dans une scène très sombre.
 
 **Défauts connus, non corrigés**
@@ -100,6 +103,8 @@ Installation et configuration : [README](../../README.md#installation-et-observa
 & .\.venv\Scripts\python.exe -m compileall -q runtime scripts src tests
 & .\.venv\Scripts\python.exe -m pip check
 ```
+
+**Sur `94621c1` plus les corrections commitées avec cette page** (2026-12-26) : `ruff check`, `compileall` et `pip check` réussis ; suite complète : 5199 réussis, 2 ignorés, aucun échec.
 
 **Sur `35c9089` plus les corrections commitées le 2026-12-26** : `ruff check`, `compileall` et `pip check` réussis ; suite complète réussie, aucun échec.
 

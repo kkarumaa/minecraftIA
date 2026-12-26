@@ -18,6 +18,16 @@ Ne consigner ni coordonnées réelles, ni captures, ni données personnelles : e
 - **Passation :** ce que le successeur doit faire en premier.
 ```
 
+## 2026-12-26 — Monument et interruptions en jeu, cinquième série
+
+- **Agent / modèle :** Claude Code, session directe du joueur, depuis `bf81589` (`main`).
+- **Objectif de la session :** jouer 10.159 et 10.160, corriger.
+- **Réalisé :** `94621c1`, puis les corrections commitées avec cette entrée : fatigue affichée refusée avant la plongée, combat accepté depuis une eau déduite, recul d’une case toléré, passe en surface arrêtée plus tôt pour un seul objet manquant.
+- **Vérifications :** suite complète : 5199 réussis, 2 ignorés ; `ruff check`, `compileall`, `pip check` réussis. En jeu (vanilla 1.20.6, solo, échelle 4) : [10.159](../execution-ecran.md#10159-monument-d5) partielle, 10.160 conforme.
+- **Décisions :** commits et envois autorisés par le joueur. Nouveau trajet après `no_retreat` essayé puis retiré : le gardien n’était pas vaincu et le joueur perdait de la santé.
+- **Non terminé / blocages :** aucun gardien vaincu ; `not_ashore` intermittent ; report des mesures dans la table des constantes.
+- **Passation :** suivre « À faire ensuite » du [chantier en cours](reprise.md#chantier-en-cours--essais-de-leau-en-jeu-suspendu-le-2026-12-24).
+
 ## 2026-12-26 — Eau et bateau en jeu, quatrième série, en cours
 
 - **Agent / modèle :** Claude Code, session directe du joueur, depuis `35c9089` (`main`).

@@ -30,6 +30,7 @@ from minecraftia.monument_run import MonumentRun, parse_monument_goal, run_monum
 from minecraftia.screen_input import InputRefused, resolve_binding
 from minecraftia.state import Uncertain
 from minecraftia.survival import parse_fighting
+from minecraftia.water_map import DEDUCED, FluidCell
 from monument_sim import BRICKS, LOW, PICKAXE, PRISMARINE, STAND, TOP, MonumentWorld, SiteObserver, SiteTracker, chart
 from test_monument import MONUMENT
 from test_screen_dive import HELD
@@ -243,6 +244,14 @@ class GuardianTests(RaidCase):
         self.assertEqual((found["trips"], len(self.world.strikes), len(self.pressed("attack"))), (2, 2, 4))
         self.ashore()
 
+    def test_a_guardian_is_fought_from_a_place_whose_water_is_only_deduced(self):
+        self.start(seconds=400.0, creatures=[Creature(GUARDIAN, yaw=AWAY)])
+        for cell in (STAND, (STAND[0], STAND[1] + 1, STAND[2])):
+            self.fluids.deduced[cell] = FluidCell(DEDUCED, None, self.clock(), self.clock())
+            self.fluids.cells.pop(cell)
+        fight, = self.ends_with("succeeded", "collected", MONUMENT)["fights"]
+        self.assertEqual((fight["status"], fight["hits"]), ("gone", 2))
+
     def test_low_health_flees_by_the_known_return_and_ends_the_goal(self):
         self.start(seconds=400.0, creatures=[Creature(GUARDIAN, yaw=AWAY, hp=50)])
         self.world.on_strike = lambda world: setattr(world, "health", 10)
@@ -272,7 +281,10 @@ class GuardianTests(RaidCase):
                                fluids=self.fluids, trip_limits=DEFAULT_TRIP_LIMITS)
         retreat, here = KnownReturn(trip), (103.5, 63.0, 100.5)
         self.assertEqual(retreat.seconds(here, 0.0), 5.0 + DEFAULT_TRIP_LIMITS.margin_seconds)
-        self.assertIsNone(retreat.seconds((102.5, 63.0, 100.5), 0.0))  # poussé hors de sa place
+        # Poussé d'une case par les épines d'un gardien (vu en jeu) : le retour à la place s'ajoute.
+        self.assertEqual(retreat.seconds((102.5, 63.0, 100.5), 0.0), 6.0 + DEFAULT_TRIP_LIMITS.margin_seconds)
+        self.assertIsNone(retreat.seconds((101.5, 63.0, 100.5), 0.0))  # deux cases : trop loin
+        self.assertIsNone(retreat.seconds((103.5, 63.0, 99.5), 0.0))  # case pleine ou inconnue
         self.terrain.placed((101, 64, 100), STONE, 2.0)
         self.assertIsNone(retreat.seconds(here, 0.0))  # retour fermé
 
@@ -345,10 +357,19 @@ class BreakTests(RaidCase):
         self.ashore()
 
 
+class TiredTests(RaidCase):
+    def test_a_fatigue_shown_before_the_dive_refuses_it(self):
+        self.start()
+        with unittest.mock.patch("runtime.screen_monument.look_fatigue", lambda control: True):
+            found = self.ends_with("blocked", "mining_fatigue")
+        self.assertEqual((found["broken"], self.pressed("sneak")), ([], []))
+        self.ashore()
+
+
 class SkimTests(unittest.TestCase):
     """Passe en surface après un objet remonté, eau entièrement vue."""
 
-    def run_of(self, hidden=(), caught_at=None):
+    def run_of(self, hidden=(), caught_at=None, lost=1):
         world = CaveWorld(fx.FakeClock(), {(x, y, z) for x in range(100, 109) for y in (62, 63, 64)
                                            for z in range(96, 105)},
                           {(x, y, z) for x in range(97, 109) for y in range(65, 69) for z in range(96, 105)},
@@ -365,6 +386,7 @@ class SkimTests(unittest.TestCase):
         env = SimpleNamespace(terrain=terrain, fluids=fluids, config=CONFIG, read_player=bar, now=lambda: 0.0)
         run = MonumentRun(parse_monument_goal(QUIET, CONFIG), env)
         run.read, run.stock, run.broken = lambda what: what(), empty, {(104, 63, 100)}
+        run.lost = lost
         run._reading = lambda: SimpleNamespace(position=tuple(self.at))
         run.act = lambda name, args: self.scans.append(args["targets"])
 
@@ -386,6 +408,8 @@ class SkimTests(unittest.TestCase):
     def test_it_stops_as_soon_as_the_hotbar_shows_something_new(self):
         self.run_of(caught_at=2)
         self.assertEqual(self.legs, [(104, 100), (104, 98)])
+        self.run_of(caught_at=2, lost=2)  # il en manque un autre : tour entier
+        self.assertEqual(len(self.legs), 6)
 
     def test_unseen_water_is_looked_at_from_the_bank_and_never_swum(self):
         self.run_of(hidden=((105, 98),))

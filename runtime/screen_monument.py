@@ -14,14 +14,15 @@ doute. Un appui sans preuve n'est jamais renvoyé. Arrêt d'urgence, focus perdu
 
 import math
 from functools import partial
+from itertools import product
 
 from runtime.screen_breath_trip import run_breath_trip
-from runtime.screen_effects import breath_of
+from runtime.screen_effects import breath_of, look_fatigue
 from runtime.screen_immersed import BandPort, EntityReader, ImmersedFighter
 from runtime.screen_water_combat import run_water_fight
 
 from minecraftia.breath_trip import strayed
-from minecraftia.cave import way_refusal
+from minecraftia.cave import cell_refusal, way_refusal
 from minecraftia.engine import WATER_FIGHT, Stopped
 from minecraftia.immersed_combat import ImmersedOffer, caller_way
 from minecraftia.monument import (
@@ -45,10 +46,12 @@ from minecraftia.monument import (
 from minecraftia.navigation import Action
 from minecraftia.screen_input import InputRefused, plan_smooth_look
 from minecraftia.screen_target import reachable_angles
+from minecraftia.slow_break import TIRED
 from minecraftia.state import FocusLost, Uncertain
 from minecraftia.swim import rests
 
 MONUMENT_CAPABILITIES = ("raid_monument",)
+PUSHED_SECONDS = 1.0  # par case, pour revenir à la place après un recul, élan contraire compris
 PAUSE = 0.01  # s entre deux lectures, sans touche tenue
 MAX_TURNS = 6  # mouvements du regard par direction
 LEAN, LEAN_SECONDS = 0.14, 0.8  # blocs du centre de la place vers le bloc à casser (contact à 0,2) ; s d'appui au plus
@@ -65,14 +68,22 @@ class KnownReturn:
 
     def seconds(self, position, now):
         """Durée au pire : celle que le plan de D7 garde pour revenir de la place (``far_back``, jamais plus courte que
-        celle de sa surveillance), plus sa marge. ``None`` dès que le joueur a quitté sa place ou qu'une case du retour
-        n'est plus connue et libre. Joueur à sa place : tout le chemin de l'aller est parcouru, cases déduites (D10)
-        comprises."""
-        trip = self.trip
-        if (strayed(trip.plan.to, position, trip.trip_limits)
-                or way_refusal(trip.terrain, trip.fluids, trip.plan.cells, deduced=True) is not None):
+        celle de sa surveillance), plus sa marge. ``None`` dès que le joueur est à plus d'une case de sa place ou
+        qu'une case du retour n'est plus connue et libre. Joueur à sa place : tout le chemin de l'aller est parcouru,
+        cases déduites (D10) comprises. Poussé d'une case dans une eau connue (épines d'un gardien, vu en jeu au
+        premier coup), il y revient d'abord : ce temps s'ajoute."""
+        trip, extra = self.trip, 0.0
+        if strayed(trip.plan.to, position, trip.trip_limits):
+            here = tuple(math.floor(value) for value in (position[0], position[1] + 0.1, position[2]))
+            steps = [abs(a - b) for a, b in zip(here, trip.plan.to, strict=True)]
+            between = product(*(sorted({a, b}) for a, b in zip(here, trip.plan.to, strict=True)))
+            if max(steps) > 1 or any(cell_refusal(trip.terrain, trip.fluids, cell, deduced=True) is not None
+                                     for cell in between):
+                return None
+            extra = PUSHED_SECONDS * sum(steps)
+        if way_refusal(trip.terrain, trip.fluids, trip.plan.cells, deduced=True) is not None:
             return None
-        return trip.plan.back + trip.trip_limits.margin_seconds
+        return trip.plan.back + trip.trip_limits.margin_seconds + extra
 
     def run(self, fighter):
         """Mène le retour de D7 depuis la dernière place lue par le combattant."""
@@ -300,11 +311,14 @@ def run_monument(control, action, before):
     """Exécute ``raid_monument`` par le trajet de D7. ``control.last_swim`` gagne ``work``, même après une
     interruption."""
     to = tuple(math.floor(value) for value in action.target)
-    code = floor_refusal(control.terrain, to)
+    guarded = action.kind == "guarded"
+    # Fatigue déjà affichée : le premier cassage la refuserait au fond (vu en jeu, 10 s de plongée pour rien). Avec le
+    # tour des gardiens, le trajet garde un sens : vaincre celui qui la donne.
+    code = floor_refusal(control.terrain, to) or (TIRED if not guarded and look_fatigue(control) is True else None)
     if code is not None:
         control.last_swim = control.swim_final = None
         raise InputRefused(code, f"{code} : {MESSAGES[code]}")
-    raid = Raid(control, before, action.prefer, action.kind == "guarded")
+    raid = Raid(control, before, action.prefer, guarded)
     try:
         run_breath_trip(control, action, before, raid.steps())
     finally:
